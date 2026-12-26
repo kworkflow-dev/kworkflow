@@ -116,3 +116,63 @@ func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
 		}
 	}
 }
+
+// Each alert says what to do, names a section of docs/operations.md, has its name in that file, and has
+// a promtool case in which it fires and one in which it stays quiet.
+func TestEveryAlertIsDocumentedAndTested(t *testing.T) {
+	read := func(file string, into any) string {
+		src, err := os.ReadFile(file)
+		if err == nil && into != nil {
+			err = yaml.Unmarshal(src, into)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(src)
+	}
+	var rules struct {
+		Groups []struct {
+			Rules []struct {
+				Alert       string `json:"alert"`
+				Annotations struct {
+					Description string `json:"description"`
+				} `json:"annotations"`
+			} `json:"rules"`
+		} `json:"groups"`
+	}
+	read("../../charts/kworkflow/files/alerts.yaml", &rules)
+	var promtool struct {
+		Tests []struct {
+			AlertRuleTest []struct {
+				Alertname string `json:"alertname"`
+				ExpAlerts []any  `json:"exp_alerts"`
+			} `json:"alert_rule_test"`
+		} `json:"tests"`
+	}
+	read("../../charts/kworkflow/tests/alerts.promtool.yaml", &promtool)
+	fires, quiet := map[string]bool{}, map[string]bool{}
+	for _, c := range promtool.Tests {
+		for _, a := range c.AlertRuleTest {
+			if len(a.ExpAlerts) > 0 {
+				fires[a.Alertname] = true
+			} else {
+				quiet[a.Alertname] = true
+			}
+		}
+	}
+	docs := read("../../docs/operations.md", nil)
+	section := regexp.MustCompile(`"([^"]+)" in docs/operations\.md`)
+	for _, g := range rules.Groups {
+		for _, r := range g.Rules {
+			if m := section.FindStringSubmatch(r.Annotations.Description); m == nil || !regexp.MustCompile(`(?m)^#+ `+regexp.QuoteMeta(m[1])+`$`).MatchString(docs) {
+				t.Errorf("the description of %s names no section of docs/operations.md", r.Alert)
+			}
+			if !strings.Contains(docs, "| `"+r.Alert+"`") {
+				t.Errorf("no table in docs/operations.md has %s", r.Alert)
+			}
+			if !fires[r.Alert] || !quiet[r.Alert] {
+				t.Errorf("%s fires in a promtool case: %v, stays quiet in one: %v", r.Alert, fires[r.Alert], quiet[r.Alert])
+			}
+		}
+	}
+}

@@ -141,6 +141,19 @@ helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow \
 Read [Deploying](docs/operations.md#deploying) first. kagent needs ServiceAccount auth, the
 release name must not change, and Helm never upgrades the CRDs.
 
+A new install tells nobody when something fails. Metrics, alerts, dashboards and traces are off
+by default, because they need the Prometheus Operator, Grafana and an OTLP collector. Turn on what you
+have:
+
+| Value | What you get |
+|---|---|
+| `podMonitor.enabled=true` | Prometheus scrapes kworkflow. The next two need it |
+| `prometheusRule.enabled=true` | [Alerts](docs/operations.md#alerts) for failed runs, lost events and processes that are down |
+| `dashboards.enabled=true` | Grafana dashboards. Their log panels need Loki |
+| `otlpEndpoint=http://<collector>:4317` | A trace of each event and run, for Tempo or another store |
+
+Two alerts and some panels also need [Temporal's own metrics](docs/operations.md#scrape-temporal-too).
+
 ## Docs
 
 | Doc | Covers |
@@ -152,7 +165,7 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, calling another Workflow, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations with an agent |
 | [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, discussing an approval with an agent, and the limits |
-| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, compiling Workflows in CI, what to do for each Slack alert, flags |
+| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, events that started no run, large payloads, compiling Workflows in CI, what to do for each alert, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |

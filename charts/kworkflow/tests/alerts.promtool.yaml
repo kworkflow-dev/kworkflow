@@ -18,12 +18,12 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
       - eval_time: 118m
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
       - {eval_time: 122m, alertname: KworkflowDispatchDropped, exp_alerts: []}
   # A worker restarts in place: its counter goes from 1 back to 0, and the next drop fires.
   - interval: 1m
@@ -38,7 +38,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # Two workers' drops sum into one alert per kind.
   - interval: 1m
     input_series:
@@ -55,7 +55,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # A 10-minute scrape outage with no drop doesn't fire.
   - interval: 1m
     input_series:
@@ -78,7 +78,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place during a 10-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -110,7 +110,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place during a 50-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -142,7 +142,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place during a 70-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -174,7 +174,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place during a 90-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -197,7 +197,7 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place with no scrape outage and drops before its next scrape
   # reads 1 before and after: missed.
   - interval: 1m
@@ -219,12 +219,12 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 117m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - {eval_time: 122m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # Without an up series for its job, a lane series new in an old worker still fires.
   - interval: 1m
@@ -237,12 +237,12 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 119m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - {eval_time: 122m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # A lane count on an old series fires.
   - interval: 1m
@@ -257,7 +257,7 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A worker restarts in place and has no lane series for 10 minutes, then abandons an event: 1 to 1 fires.
   - interval: 1m
     input_series:
@@ -270,12 +270,12 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 126m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A 10-minute scrape outage with no new count doesn't fire.
   - interval: 1m
     input_series:
@@ -298,7 +298,7 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place and abandons an event during a 10-minute scrape outage reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -320,12 +320,12 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 166m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A 50-minute scrape outage with no new count doesn't fire.
   - interval: 1m
     input_series:
@@ -348,7 +348,7 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place and abandons an event during a 50-minute scrape outage reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -370,12 +370,12 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 186m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A 70-minute scrape outage with no new count doesn't fire.
   - interval: 1m
     input_series:
@@ -398,7 +398,7 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place and abandons an event during a 70-minute scrape outage reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -420,12 +420,12 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 206m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A 90-minute scrape outage with no new count doesn't fire.
   - interval: 1m
     input_series:
@@ -448,7 +448,7 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
   # A worker that restarts in place and abandons an event during a 90-minute scrape outage reads 1 before and after: missed.
   - interval: 1m
     input_series:
@@ -483,12 +483,12 @@ tests:
         alertname: KworkflowDispatchDropped
         exp_alerts:
           - exp_labels: {severity: warning, kind: start}
-            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (start)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
       - eval_time: 1666m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - {eval_time: 1730m, alertname: KworkflowDispatchDropped, exp_alerts: []}
       - {eval_time: 1730m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # A new pod takes an old pod's IP:port, so up has two series for one job and instance in the
@@ -515,16 +515,16 @@ tests:
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: other, group: h}
-            exp_annotations: {summary: "A lane in other/h dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in other/h dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
           - exp_labels: {severity: warning, namespace: team, group: g}
-            exp_annotations: {summary: "A lane in team/g dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team/g dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - eval_time: 1560m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: other, group: h}
-            exp_annotations: {summary: "A lane in other/h dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in other/h dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
           - exp_labels: {severity: warning, namespace: team, group: g}
-            exp_annotations: {summary: "A lane in team/g dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+            exp_annotations: {summary: "A lane in team/g dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... . See \"Alerts\" in docs/operations.md."}
       - {eval_time: 1585m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # The panels. internal/metrics TestPanelsMatchTheirPromtoolCases checks these are
   # the expressions dashboards/generate.py writes. A lane series that appears at 1 shows no
@@ -620,14 +620,14 @@ tests:
       - eval_time: 32m
         alertname: KworkflowStepsFailing
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: ns, workflow: issue-to-pr, step: plan, status: failed}
-            exp_annotations: {summary: "Step issue-to-pr/plan failed in the last 15 minutes"}
+          - exp_labels: {severity: warning, namespace: ns, workflow: issue-to-pr, step: plan, status: failed, failure_type: AgentFailed}
+            exp_annotations: {summary: "Step issue-to-pr/plan failed in the last 15 minutes (AgentFailed)", description: "The run fails too, unless the step has onFailure: continue. See \"Diagnose a failed run\" in docs/operations.md for the run and the cause."}
       - {eval_time: 60m, alertname: KworkflowStepsFailing, exp_alerts: []}
       - eval_time: 95m
         alertname: KworkflowStepsFailing
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: ns, workflow: issue-to-pr, step: plan, status: failed}
-            exp_annotations: {summary: "Step issue-to-pr/plan failed in the last 15 minutes"}
+          - exp_labels: {severity: warning, namespace: ns, workflow: issue-to-pr, step: plan, status: failed, failure_type: AgentFailed}
+            exp_annotations: {summary: "Step issue-to-pr/plan failed in the last 15 minutes (AgentFailed)", description: "The run fails too, unless the step has onFailure: continue. See \"Diagnose a failed run\" in docs/operations.md for the run and the cause."}
       - {eval_time: 120m, alertname: KworkflowStepsFailing, exp_alerts: []}
     promql_expr_test:
       - expr: 'sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~".*", failure_type!=""}[1h]) unless last_over_time(kw_steps_total{workflow=~".*", failure_type!=""}[1d] offset 1h)) or increase(kw_steps_total{workflow=~".*", failure_type!=""}[1h])) > 0'
@@ -890,9 +890,9 @@ tests:
       - eval_time: 32m
         alertname: KworkflowInboxUnavailable
         exp_alerts:
-          - exp_labels: {severity: warning}
-            exp_annotations: {summary: "The inbox answered 503, so people can't see or answer their tasks"}
-      - {eval_time: 40m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+          - exp_labels: {severity: warning, route: tasks}
+            exp_annotations: {summary: "The inbox answered 503 to tasks, so people can't see or answer their tasks", description: "Someone got an error in the inbox, Slack or an API client. Nothing is lost, so they can try again. The server's ERROR lines have the cause, usually Temporal, the worker, the Kubernetes API or the OIDC issuer. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 50m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
   # kagent refuses the worker's token. A reason that kagent names itself fires nothing.
   - interval: 1m
     input_series:
@@ -905,5 +905,522 @@ tests:
       - eval_time: 30m
         alertname: KworkflowKagentErrors
         exp_alerts:
-          - exp_labels: {severity: warning, method: GetTask}
-            exp_annotations: {summary: "kagent GetTask calls failing", description: "Usually the kagent controller is unreachable or restarting. When reason is UNAUTHORIZED on kw_kagent_calls_total, kagent refuses the worker's token."}
+          - exp_labels: {severity: warning, method: GetTask, reason: UNAUTHORIZED}
+            exp_annotations: {summary: "kagent GetTask calls fail (UNAUTHORIZED)", description: "Agent steps wait, and fail when kagent stays away. For unknown, kagent's controller is usually unreachable or restarting. For UNAUTHORIZED, kagent refuses the worker's token. See \"Alerts\" in docs/operations.md."}
+  # What the alerts are quiet about. Three minutes without Temporal, retries that worked, a
+  # rejection, refused events beside good ones, and a burst of reconcile errors.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '1x120'
+      - series: 'up{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '1x120'
+      - series: 'up{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-controller-a",container="controller"}'
+        values: '1x120'
+      - series: 'kw_human_tasks_open{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '3x40 NaN NaN NaN 3x80'
+      - series: 'kw_human_tasks_overdue{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x40 1x3 0x80'
+      - series: 'kw_event_waits_overdue{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x120'
+      - series: 'temporal_long_request_failure_total{operation="PollWorkflowTaskQueue",status_code="UNAVAILABLE",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1 2 3 3x80'
+      - series: 'approximate_backlog_age_seconds{exported_namespace="kworkflow",taskqueue="kagent_workflows",task_type="Workflow",job="temporal"}'
+        values: '2x120'
+      - series: 'approximate_backlog_age_seconds{exported_namespace="other",taskqueue="kagent_workflows",task_type="Workflow",job="temporal"}'
+        values: '600x120'
+      - series: 'schedule_missed_catchup_window{exported_namespace="other",job="temporal"}'
+        values: '_x40 5x80'
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="WorkflowError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'temporal_workflow_failed_total{workflow_type="WorkflowRun_v1",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 5x80'
+      - series: 'temporal_activity_execution_failed_total{activity_type="Notify",workflow_type="HumanTask_v1",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 4x80'
+      - series: 'temporal_activity_execution_failed_total{activity_type="StartRuns",workflow_type="EventDispatch_v2",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 2x80'
+      - series: 'kw_payload_decrypt_failures_total{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0x120'
+      - series: 'kw_runs_total{status="completed",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '0+1x120'
+      - series: 'kw_runs_total{status="rejected",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_runs_total{status="canceled",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_steps_total{step="ship",status="rejected",failure_type="ApprovalRejected",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_steps_total{step="call",status="failed",failure_type="ApprovalRejected",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_steps_total{step="call",status="failed",failure_type="CalledRunFailed",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_steps_total{step="plan",status="retried",failure_type="AgentFailed",namespace="team-a",workflow="review",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_kagent_calls_total{method="GetTask",reason="unknown",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x40 2x80'
+      - series: 'kw_kagent_calls_total{method="SendAnswer",reason="SESSION_LOCKED",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x40 1x80'
+      - series: 'kw_kagent_calls_total{method="SendOpening",reason="SESSION_LOCKED",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '5x40 6x80'
+      - series: 'kw_events_total{source="github",outcome="accepted",reason="",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '0+1x120'
+      - series: 'kw_events_total{source="github",outcome="rejected",reason="unauthenticated",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '0+1x120'
+      - series: 'kw_events_total{source="github",outcome="unavailable",reason="outage",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '0x120'
+      - series: 'kw_events_total{source="",outcome="rejected",reason="unknown_source",namespace="",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '0+1x120'
+      - series: 'kw_events_total{source="quiet",outcome="rejected",reason="unauthenticated",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x40 2x80'
+      - series: 'kw_events_total{source="orders",outcome="dropped",reason="invalid",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '0x120'
+      - series: 'kw_consumer_up{source="orders",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '1x40 0x3 1x80'
+      - series: 'kw_correlated_events_total{source="github",key="pr",outcome="buffered",namespace="team-a",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '0+1x120'
+      - series: 'controller_runtime_reconcile_errors_total{controller="workflowtrigger",job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-controller-a",container="controller"}'
+        values: '0x40 9x80'
+      - series: 'kw_inbox_requests_total{route="tasks",outcome="unavailable",job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x120'
+      - series: 'kw_authoring_calls_total{tool="",outcome="unavailable",job="kworkflow",instance="10.0.0.4:9090",namespace="kw",pod="kw-authoring-a",container="authoring"}'
+        values: '0x120'
+      - series: 'kw_authoring_calls_total{tool="",outcome="refused",job="kworkflow",instance="10.0.0.4:9090",namespace="kw",pod="kw-authoring-a",container="authoring"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: KworkflowTargetDown, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowTargetDown, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowTargetDown, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowTargetDown, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowTemporalUnreachable, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowTemporalUnreachable, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowTemporalUnreachable, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowTemporalUnreachable, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowTaskQueueBacklog, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowTaskQueueBacklog, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowTaskQueueBacklog, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowTaskQueueBacklog, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowDeadlinesOverdue, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowDeadlinesOverdue, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowDeadlinesOverdue, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowDeadlinesOverdue, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowRunsFailing, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowRunsFailing, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowRunsFailing, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowRunsFailing, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowStepsFailing, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowStepsFailing, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowStepsFailing, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowStepsFailing, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowSessionLocked, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowSessionLocked, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowSessionLocked, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowSessionLocked, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowTaskNoticesFailing, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowTaskNoticesFailing, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowTaskNoticesFailing, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowTaskNoticesFailing, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowGatewayUnavailable, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowGatewayUnavailable, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowGatewayUnavailable, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowGatewayUnavailable, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowEventGivenUp, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowEventGivenUp, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowEventGivenUp, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowEventGivenUp, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowSourceDown, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowSourceDown, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowSourceDown, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowSourceDown, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowTriggerSkipped, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowTriggerSkipped, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowTriggerSkipped, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowTriggerSkipped, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowDispatchDelayed, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowDispatchDelayed, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowDispatchDelayed, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowDispatchDelayed, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowMailboxEventDropped, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowMailboxEventDropped, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowMailboxEventDropped, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowMailboxEventDropped, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowScheduleMissed, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowScheduleMissed, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowScheduleMissed, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowScheduleMissed, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowReconcileErrors, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowReconcileErrors, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowReconcileErrors, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowReconcileErrors, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowAuthoringUnavailable, exp_alerts: []}
+      - {eval_time: 44m, alertname: KworkflowAuthoringUnavailable, exp_alerts: []}
+      - {eval_time: 62m, alertname: KworkflowAuthoringUnavailable, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowAuthoringUnavailable, exp_alerts: []}
+  # A Workflow's first failed run on a worker fires, though its series starts at 1. So do the first
+  # of each kind below.
+  - interval: 1m
+    input_series:
+      - series: 'kw_runs_total{namespace="team-a",workflow="review",status="failed",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowRunsFailing, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowRunsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, workflow: review}
+            exp_annotations: {summary: "Workflow team-a/review had a failed run in the last 15 minutes", description: "The run ended without its result. The worker's ERROR line \"run failed\" has its ID and the cause. See \"Diagnose a failed run\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowRunsFailing, exp_alerts: []}
+  # A payload that a process can't decrypt.
+  - interval: 1m
+    input_series:
+      - series: 'kw_payload_decrypt_failures_total{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowPayloadUndecryptable
+        exp_alerts:
+          - exp_labels: {severity: critical, container: worker}
+            exp_annotations: {summary: "The kworkflow worker can't decrypt a payload", description: "A run or an event that needs the payload stands still or fails. Put the key that the ERROR line \"payload not decrypted\" names back in the key ring. See \"Rotate a key\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+  # An event that got a 503.
+  - interval: 1m
+    input_series:
+      - series: 'kw_events_total{source="github",outcome="unavailable",reason="outage",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowGatewayUnavailable, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowGatewayUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, source: github, reason: outage, namespace: team-a}
+            exp_annotations: {summary: "The gateway answered 503 to an event for team-a/github (outage)", description: "The sender got a 503. One that doesn't try again, such as GitHub, lost the event, so send it again from there. A broker delivers its message again. The server's line \"event refused\" has the cause. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowGatewayUnavailable, exp_alerts: []}
+  # An answer that got a 503 before the server's first scrape.
+  - interval: 1m
+    input_series:
+      - series: 'kw_inbox_requests_total{route="respond",outcome="unavailable",job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowInboxUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning, route: respond}
+            exp_annotations: {summary: "The inbox answered 503 to respond, so people can't see or answer their tasks", description: "Someone got an error in the inbox, Slack or an API client. Nothing is lost, so they can try again. The server's ERROR lines have the cause, usually Temporal, the worker, the Kubernetes API or the OIDC issuer. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+  # An agent that the authoring server couldn't check.
+  - interval: 1m
+    input_series:
+      - series: 'kw_authoring_calls_total{tool="",outcome="unavailable",job="kworkflow",instance="10.0.0.4:9090",namespace="kw",pod="kw-authoring-a",container="authoring"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowAuthoringUnavailable, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowAuthoringUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "The authoring server couldn't check who called it", description: "An agent's call failed with a 503. The ERROR line \"caller not identified\" says whether kagent or the token issuer was away. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowAuthoringUnavailable, exp_alerts: []}
+  # A broker's message that was dropped.
+  - interval: 1m
+    input_series:
+      - series: 'kw_events_total{source="orders",outcome="dropped",reason="invalid",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowEventGivenUp, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowEventGivenUp
+        exp_alerts:
+          - exp_labels: {severity: warning, source: orders, outcome: dropped, reason: invalid, namespace: team-a}
+            exp_annotations: {summary: "A broker's message for team-a/orders was dropped (invalid)", description: "It started no run and won't be delivered again. A dead-lettered message is in the source's dead-letter subject or topic, and a dropped one is lost. The server's WARN line names the message and the cause. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowEventGivenUp, exp_alerts: []}
+  # A trigger that an event skipped.
+  - interval: 1m
+    input_series:
+      - series: 'kw_trigger_skips_total{source="github",reason="error",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowTriggerSkipped, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowTriggerSkipped
+        exp_alerts:
+          - exp_labels: {severity: warning, source: github, reason: error, namespace: team-a}
+            exp_annotations: {summary: "An event for team-a/github started no run of a trigger (error)", description: "The gateway took the event, so nothing sends it again. The server's ERROR line \"trigger skipped\" names the trigger and the cause, such as a Workflow that doesn't compile or an input that reads a missing field. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowTriggerSkipped, exp_alerts: []}
+  # A full mailbox.
+  - interval: 1m
+    input_series:
+      - series: 'kw_correlated_events_total{source="github",key="pr",outcome="dropped",namespace="team-a",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowMailboxEventDropped, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowMailboxEventDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, source: github, key: pr, namespace: team-a}
+            exp_annotations: {summary: "A full mailbox dropped an event for team-a/github (pr)", description: "A run that waits for that event later won't see it. One value of the correlation key got over 100 events, or 1 MiB, that no run was waiting for. The worker's WARN line \"mailbox full, event dropped\" under WorkflowID=mbx/... has the event ID. Use a narrower key. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowMailboxEventDropped, exp_alerts: []}
+  # A notice that failed all 5 tries.
+  - interval: 1m
+    input_series:
+      - series: 'temporal_activity_execution_failed_total{activity_type="Notify",workflow_type="HumanTask_v1",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x29 3 5x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowTaskNoticesFailing, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowTaskNoticesFailing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Notices of new human tasks don't go out", description: "Nobody is told that a run waits for them. The tasks are open in the inbox. Check the webhook in worker.notifySecret. The worker's WARN line \"notification failed\" has the task and the cause. See \"Route alerts and task notices\" in docs/operations.md."}
+      - {eval_time: 60m, alertname: KworkflowTaskNoticesFailing, exp_alerts: []}
+  # A dispatch that failed whole.
+  - interval: 1m
+    input_series:
+      - series: 'temporal_workflow_failed_total{workflow_type="EventDispatch_v2",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowDispatchDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: event}
+            exp_annotations: {summary: "An accepted event didn't reach its runs (event)", description: "start is a run that never started, delivery a waiting run that never got the event, and event a dispatch that failed whole. The sender got a 202 and won't send it again. The worker's ERROR line \"event dropped\" has the event ID and the cause. Check whether the run exists before you send the event again. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 95m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A locked session refuses once a minute. The second refusal fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_kagent_calls_total{method="SendAnswer",reason="SESSION_LOCKED",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1+1x15 16x80'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowSessionLocked, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowSessionLocked
+        exp_alerts:
+          - exp_labels: {severity: critical, method: SendAnswer}
+            exp_annotations: {summary: "kagent keeps refusing SendAnswer because a session is locked", description: "A person's answer or a message doesn't reach the agent. It is safe in the workflow, which tries again each minute for 30 minutes. Find the session in the worker's WARN line \"session is locked\". See \"Locked sessions\" in docs/operations.md."}
+      - {eval_time: 80m, alertname: KworkflowSessionLocked, exp_alerts: []}
+  # A run that the new release can't replay.
+  - interval: 1m
+    input_series:
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowRunsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, workflow_type: WorkflowRun_v1, failure_reason: NonDeterminismError}
+            exp_annotations: {summary: "WorkflowRun_v1 workflows can't go on (NonDeterminismError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Find the runs by WorkflowID in the worker's ERROR line \"Workflow panic\", then roll back, or terminate and start them again. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+      - {eval_time: 95m, alertname: KworkflowRunsStuck, exp_alerts: []}
+  # A workflow that panics on each try. Temporal tries again every 10 minutes, and the alert stays.
+  - interval: 1m
+    input_series:
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="EventMailbox_v1",failure_reason="WorkflowError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1 2 3 4 5x9 6x9 7x9 8x9 9x9 10x9 11x9 12x9 13x9 14x9'
+    alert_rule_test:
+      - {eval_time: 32m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - eval_time: 35m
+        alertname: KworkflowRunsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, workflow_type: EventMailbox_v1, failure_reason: WorkflowError}
+            exp_annotations: {summary: "EventMailbox_v1 workflows can't go on (WorkflowError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Find the runs by WorkflowID in the worker's ERROR line \"Workflow panic\", then roll back, or terminate and start them again. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+      - eval_time: 120m
+        alertname: KworkflowRunsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, workflow_type: EventMailbox_v1, failure_reason: WorkflowError}
+            exp_annotations: {summary: "EventMailbox_v1 workflows can't go on (WorkflowError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Find the runs by WorkflowID in the worker's ERROR line \"Workflow panic\", then roll back, or terminate and start them again. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+  # Temporal's own series have no kworkflow job.
+  # A schedule that missed ticks.
+  - interval: 1m
+    input_series:
+      - series: 'schedule_missed_catchup_window{exported_namespace="kworkflow",reason="not_buffered",job="temporal"}'
+        values: '_x30 10x90'
+      - series: 'approximate_backlog_age_seconds{exported_namespace="kworkflow",taskqueue="kagent_workflows",task_type="Activity",job="temporal"}'
+        values: '0x30 0+60x90'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowScheduleMissed, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowScheduleMissed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "A schedule missed its time, and that run won't start", description: "Temporal was down or slow for more than a minute at that time. Start the run by hand if it matters. This alert needs Temporal's own metrics, which don't say which schedule it was. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 95m, alertname: KworkflowScheduleMissed, exp_alerts: []}
+      - {eval_time: 35m, alertname: KworkflowTaskQueueBacklog, exp_alerts: []}
+      - eval_time: 40m
+        alertname: KworkflowTaskQueueBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, task_type: Activity}
+            exp_annotations: {summary: "Activity tasks are waiting over a minute for the worker", description: "Runs are slow or stand still, because the worker is down, stuck or out of slots. This alert needs Temporal's own metrics. See \"Alerts\" in docs/operations.md."}
+  # A webhook secret that changed on one side. The third refusal in an hour without a good event
+  # fires, and a good event ends it.
+  - interval: 1m
+    input_series:
+      - series: 'kw_events_total{source="github",outcome="accepted",reason="",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '0+1x10 10x90 11x100'
+      - series: 'kw_events_total{source="github",outcome="rejected",reason="unauthenticated",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x70 1x10 2x5 3x115'
+    alert_rule_test:
+      - {eval_time: 60m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - {eval_time: 80m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - eval_time: 95m
+        alertname: KworkflowEventsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, source: github, namespace: team-a}
+            exp_annotations: {summary: "The gateway refuses every event for team-a/github", description: "No event from this source starts a run. After a changed webhook secret or token, the sender and the EventSource no longer agree. The server's line \"event refused\" has the reason. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 110m, alertname: KworkflowEventsRefused, exp_alerts: []}
+  # A broker that is away from one of two servers.
+  - interval: 1m
+    input_series:
+      - series: 'kw_consumer_up{source="orders",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '1x30 0x60'
+      - series: 'kw_consumer_up{source="orders",namespace="team-a",job="kworkflow",instance="10.0.0.5:9090",pod="kw-server-b",container="server"}'
+        values: '1x90'
+    alert_rule_test:
+      - {eval_time: 33m, alertname: KworkflowSourceDown, exp_alerts: []}
+      - eval_time: 37m
+        alertname: KworkflowSourceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, source: orders, namespace: team-a}
+            exp_annotations: {summary: "The server doesn't consume the source team-a/orders", description: "Messages wait in the broker and start no runs. The server's line \"source not consumed\" has the cause, such as a missing stream, a refused login or a broker that is away. See \"Alerts\" in docs/operations.md."}
+  # Starts that keep failing, as when Temporal refuses them.
+  - interval: 1m
+    input_series:
+      - series: 'temporal_activity_execution_failed_total{activity_type="StartRuns",workflow_type="EventDispatch_v2",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1 3 6 7x5 8x5 9x5 10x5 11x5 12x5 13x5 14x5'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: KworkflowDispatchDelayed, exp_alerts: []}
+      - eval_time: 50m
+        alertname: KworkflowDispatchDelayed
+        exp_alerts:
+          - exp_labels: {severity: warning, activity_type: StartRuns}
+            exp_annotations: {summary: "Accepted events have not reached their runs for 15 minutes", description: "Runs that events should have started or resumed are late. The worker keeps trying for a day, then drops them. Its \"Activity error.\" lines under WorkflowID=evt/... have the cause. See \"Alerts\" in docs/operations.md."}
+  # A trigger whose schedule can't be written. The controller tries again every 17 minutes at most.
+  - interval: 1m
+    input_series:
+      - series: 'controller_runtime_reconcile_errors_total{controller="workflowtrigger",job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-controller-a",container="controller"}'
+        values: '0x30 14x16 15x16 16x16 17x16'
+    alert_rule_test:
+      - {eval_time: 50m, alertname: KworkflowReconcileErrors, exp_alerts: []}
+      - eval_time: 60m
+        alertname: KworkflowReconcileErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, controller: workflowtrigger}
+            exp_annotations: {summary: "The controller can't apply a workflowtrigger", description: "A new or changed resource does nothing, and a schedule can be missing. The controller's ERROR line \"Reconciler error\" names the object and the cause. See \"Alerts\" in docs/operations.md."}
+      - eval_time: 90m
+        alertname: KworkflowReconcileErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, controller: workflowtrigger}
+            exp_annotations: {summary: "The controller can't apply a workflowtrigger", description: "A new or changed resource does nothing, and a schedule can be missing. The controller's ERROR line \"Reconciler error\" names the object and the cause. See \"Alerts\" in docs/operations.md."}
+  # Temporal is gone. The server can't count, and the worker can't poll.
+  - interval: 1m
+    input_series:
+      - series: 'kw_human_tasks_open{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '3x30 NaN+0x60'
+      - series: 'temporal_long_request_failure_total{operation="PollWorkflowTaskQueue",status_code="UNAVAILABLE",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_x30 5+12x60'
+    alert_rule_test:
+      - {eval_time: 33m, alertname: KworkflowTemporalUnreachable, exp_alerts: []}
+      - eval_time: 38m
+        alertname: KworkflowTemporalUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, container: server}
+            exp_annotations: {summary: "The kworkflow server can't reach Temporal", description: "No run starts or goes on, and events and answers get a 503. When both the server and the worker say so, Temporal is down. When one does, look at its network path and its Temporal certificate. See \"Alerts\" in docs/operations.md."}
+          - exp_labels: {severity: critical, container: worker}
+            exp_annotations: {summary: "The kworkflow worker can't reach Temporal", description: "No run starts or goes on, and events and answers get a 503. When both the server and the worker say so, Temporal is down. When one does, look at its network path and its Temporal certificate. See \"Alerts\" in docs/operations.md."}
+  # The worker's pod is gone, and the server's doesn't answer.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '1x30 stale'
+      - series: 'up{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '1x30 0x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-controller-a",container="controller"}'
+        values: '1x120'
+    alert_rule_test:
+      - {eval_time: 33m, alertname: KworkflowTargetDown, exp_alerts: []}
+      - eval_time: 41m
+        alertname: KworkflowTargetDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kworkflow, container: worker}
+            exp_annotations: {summary: "The kworkflow worker has not answered a scrape for 5 minutes", description: "Without the worker, runs stand still. Without the server, events and answers are refused. Without the controller, changes to Workflows and triggers do nothing. Look at the pod, and at the Deployment when there is no pod. See \"Alerts\" in docs/operations.md."}
+          - exp_labels: {severity: warning, job: kworkflow, instance: "10.0.0.2:9090", namespace: kw, pod: kw-server-a, container: server}
+            exp_annotations: {summary: "The kworkflow server has not answered a scrape for 5 minutes", description: "Without the worker, runs stand still. Without the server, events and answers are refused. Without the controller, changes to Workflows and triggers do nothing. Look at the pod, and at the Deployment when there is no pod. See \"Alerts\" in docs/operations.md."}
+  # A worker that is stuck.
+  - interval: 1m
+    input_series:
+      - series: 'kw_human_tasks_overdue{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x30 2x60'
+      - series: 'kw_event_waits_overdue{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x30 1x60'
+    alert_rule_test:
+      - {eval_time: 38m, alertname: KworkflowDeadlinesOverdue, exp_alerts: []}
+      - eval_time: 42m
+        alertname: KworkflowDeadlinesOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "3 human tasks and event waits are past their deadline and still open", description: "The worker should have closed them, so it is stuck or down, and their runs stand still. A few seconds over is normal. See \"Alerts\" in docs/operations.md."}
+  # Counters that first appear with their whole count, and a source whose events only hit the limit.
+  - interval: 1m
+    input_series:
+      - series: 'kw_payload_decrypt_failures_total{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x40'
+      - series: 'kw_kagent_calls_total{method="GetTask",reason="unknown",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 5x40'
+      - series: 'kw_kagent_calls_total{method="SendOpening",reason="SESSION_LOCKED",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 2x40'
+      - series: 'kw_events_total{source="github",outcome="rejected",reason="unauthenticated",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x30 3x40'
+      - series: 'kw_events_total{source="busy",outcome="rejected",reason="limited",namespace="team-a",job="kworkflow",instance="10.0.0.2:9090",pod="kw-server-a",container="server"}'
+        values: '_x30 9x40'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowPayloadUndecryptable, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowPayloadUndecryptable
+        exp_alerts:
+          - exp_labels: {container: worker, severity: critical}
+            exp_annotations: {summary: "The kworkflow worker can't decrypt a payload", description: "A run or an event that needs the payload stands still or fails. Put the key that the ERROR line \"payload not decrypted\" names back in the key ring. See \"Rotate a key\" in docs/operations.md."}
+      - {eval_time: 29m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowKagentErrors
+        exp_alerts:
+          - exp_labels: {method: GetTask, reason: unknown, severity: warning}
+            exp_annotations: {summary: "kagent GetTask calls fail (unknown)", description: "Agent steps wait, and fail when kagent stays away. For unknown, kagent's controller is usually unreachable or restarting. For UNAUTHORIZED, kagent refuses the worker's token. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 29m, alertname: KworkflowSessionLocked, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowSessionLocked
+        exp_alerts:
+          - exp_labels: {method: SendOpening, severity: critical}
+            exp_annotations: {summary: "kagent keeps refusing SendOpening because a session is locked", description: "A person's answer or a message doesn't reach the agent. It is safe in the workflow, which tries again each minute for 30 minutes. Find the session in the worker's WARN line \"session is locked\". See \"Locked sessions\" in docs/operations.md."}
+      - {eval_time: 29m, alertname: KworkflowEventsRefused, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowEventsRefused
+        exp_alerts:
+          - exp_labels: {namespace: team-a, source: github, severity: warning}
+            exp_annotations: {summary: "The gateway refuses every event for team-a/github", description: "No event from this source starts a run. After a changed webhook secret or token, the sender and the EventSource no longer agree. The server's line \"event refused\" has the reason. See \"Alerts\" in docs/operations.md."}

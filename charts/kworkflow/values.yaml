@@ -27,7 +27,7 @@ temporal:
   address: temporal-frontend.temporal.svc:7233
   # -- The Temporal namespace every process and the versioned worker use. Changing it on an
   # existing install leaves its runs and schedules in the old namespace. The dashboards and
-  # the task queue backlog alert select this namespace.
+  # the alerts on Temporal's own metrics select this namespace.
   namespace: kworkflow
   # -- TLS to the frontend, off by default. Whoever holds a credential Temporal accepts can
   # read every run and decide any task. See "Temporal TLS" and "Who can decide tasks
@@ -495,6 +495,7 @@ podMonitor:
   # -- Adds a PodMonitor that scrapes every process's metrics port.
   enabled: false
 prometheusRule:
+  # -- Adds a PrometheusRule with the alerts. "Alerts" in docs/operations.md says what to do for each.
   enabled: false
 
 # -- Adds a ConfigMap with the label grafana_dashboard="1", which Grafana's dashboard sidecar

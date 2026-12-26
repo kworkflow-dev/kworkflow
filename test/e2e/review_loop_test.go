@@ -45,7 +45,8 @@ import (
 // and any other CI conclusion each route to stuck. A message sent to the run in the inbox
 // reaches implement's next visit, and one sent at the merge approval goes to the reviewer,
 // whose answer the next approval shows. One sent while the coder works gives it another turn, and
-// the run goes on with that turn's commit. A maintainer cancels a run through the inbox, which then
+// the run goes on with that turn's commit. A question of the coder goes to a maintainer before the
+// first review, and to the reviewer after it. A maintainer cancels a run through the inbox, which then
 // says how many messages no agent step read. A bridge signed in with its ServiceAccount token answers
 // a gate for a maintainer. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
@@ -108,18 +109,25 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		} else if _, err := fmt.Sscanf(text, "Fix issue %d", &issue); err == nil {
 			mu.Lock()
 			implemented[issue]++
-			reply = fmt.Sprintf(`{"sha": %q}`, sha(issue, implemented[issue]))
+			visit := implemented[issue]
+			reply = fmt.Sprintf(`{"sha": %q}`, sha(issue, visit))
 			mu.Unlock()
+			if issue == 21 {
+				return []fakea2a.Stage{{State: string(kagent.StateInputRequired), Request: fakea2a.AskUser(fmt.Sprint("ask-", visit), "Which test?", "a new one", "the old one")},
+					{State: string(kagent.StateCompleted), Text: reply}}
+			}
 		} else if strings.HasPrefix(text, "Review commit ") {
 			reply = `{"verdict": "approve", "findings": []}`
 			switch {
-			case strings.Contains(text, sha(1, 2)), strings.Contains(text, sha(4, 2)), strings.Contains(text, "for issue 2."):
+			case strings.Contains(text, sha(1, 2)), strings.Contains(text, sha(4, 2)), strings.Contains(text, sha(21, 1)), strings.Contains(text, "for issue 2."):
 				reply = `{"verdict": "changes", "findings": ["add a test"]}`
 			case strings.Contains(text, "is it safe?"):
 				reply = `{"verdict": "approve", "findings": [], "answer": "It only adds a test."}`
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
+		} else if strings.HasPrefix(text, "Another agent") {
+			reply = `{"answer": "a new one"}`
 		} else if strings.Contains(text, `"text":"what is this waiting for?"`) && strings.Contains(text, `"now":{"step":"Approve the merge","state":"waits for a person`) {
 			reply = "I wait for a yes or no on the merge."
 		} else {
@@ -409,6 +417,43 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		turns := opens("People sent you the messages")
 		if len(turns) != 1 || turns[0]["contextId"] == "" || !strings.Contains(turns[0]["parts"].([]map[string]any)[0]["text"].(string), `"text": "use the helper instead"`) {
 			t.Errorf("the coder got %v, want one more turn in its session with the message", turns)
+		}
+	})
+
+	t.Run("the coder's question goes to a maintainer before the first review, and to the reviewer after it", func(t *testing.T) {
+		run := labelled(t, 21)
+		var question string
+		waitFor(t, 30*time.Second, "alice's question", func() bool {
+			for _, task := range alice.Tasks() {
+				if task.Kind == engine.KindQuestion {
+					question = task.ID
+				}
+			}
+			return question != ""
+		})
+		if status, body := alice.Respond(question, map[string]any{"answers": [][]string{{"the old one"}}}); status != http.StatusOK {
+			t.Fatalf("answer the coder: %d %s", status, body)
+		}
+		ci(t, "YOUR-CI-WORKFLOW", sha(21, 1), "completed", "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(21, 2), "completed", "success")
+		decide(t, "Merge the fix for issue 21 at "+sha(21, 2)+"?", map[string]any{"approved": true})
+		if got, want := visits(finish(t, run)), map[string]int{"implement": 2, "ci": 2, "review": 2, "approve": 1}; !maps.Equal(got, want) {
+			t.Errorf("visits = %v, want %v", got, want)
+		}
+		var got []string
+		for _, a := range fake.Answers() {
+			got = append(got, fmt.Sprint(a.Payload["answers"]))
+		}
+		if len(got) != 2 || !strings.Contains(got[0], "the old one") || !strings.Contains(got[1], `The agent of the step "Review the fix" answered this, not a person: a new one`) {
+			t.Errorf("the coder got %q, want alice's answer and then the reviewer's", got)
+		}
+		asked, reviews := opens("Another agent"), opens("Review commit "+sha(21, 2))
+		if len(asked) != 1 || len(reviews) != 1 || asked[0]["contextId"] == "" || asked[0]["contextId"] != reviews[0]["contextId"] {
+			t.Errorf("the reviewer got %v, want one question in its session", asked)
+		}
+		v, _ := alice.Run(run.GetID())
+		if a := v.AgentAnswers; len(a) != 1 || a[0].Step != "implement" || a[0].By != "review" || a[0].Count != 1 || a[0].Visit != "implement/2" {
+			t.Errorf("the inbox says %+v answered questions, want review once", a)
 		}
 	})
 

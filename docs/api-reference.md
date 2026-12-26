@@ -41,6 +41,7 @@ _Appears in:_
 | `policy` _string_ | Policy answers the agent's questions and tool approvals. Without one, a pause fails the step. |  | Optional: \{\} <br /> |
 | `continueFrom` _string_ | ContinueFrom names an agent stage that runs before this one, whose kagent session<br />this step continues. The agent gets the message as a new turn, with the earlier turns<br />in context. Only a stage's own agent step may set it, and only for a stage with the<br />same agentRef. The step continues the session of the named stage's latest successful<br />visit, and opens a new session when there is none or when it retries. The worker must<br />send as the identity that opened the session. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 | `onMissing` _[OnMissing](#onmissing)_ | OnMissing is what the step does when the session ContinueFrom names is gone, or<br />belongs to another identity. fresh, the default, opens a new session, and fail fails<br />the step with ConversationLost. Only a step with continueFrom may set it. |  | Enum: [fresh fail] <br />Optional: \{\} <br /> |
+| `askFirst` _[AskFirst](#askfirst)_ | AskFirst asks the agent of an earlier step before a person when this step's agent pauses<br />with a question. Only a step with a policy may set it. A tool approval always goes to a<br />person. |  | Optional: \{\} <br /> |
 
 
 #### ApprovalStep
@@ -63,6 +64,23 @@ _Appears in:_
 | `title` _string_ | Title is shown to the approver. May contain $\{\{ \}\} expressions. |  | Required: \{\} <br /> |
 | `onReject` _[OnReject](#onreject)_ | OnReject decides whether a rejection fails the run or lets it continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 | `discussWith` _string_ | DiscussWith names an agent stage with a path to this one. A message to the run then<br />closes the approval without a decision and sends the run to that stage, whatever next<br />says, so the agent can answer before the approval opens again. Only a stage's own<br />approval step may set it. After each such message, the first visit to each stage doesn't<br />count toward its maxVisits. After 10 in one run, the approval stays open and messages<br />wait for the next agent step. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
+
+
+#### AskFirst
+
+
+
+AskFirst names the agent that a question goes to before a person.
+
+
+
+_Appears in:_
+- [AgentStep](#agentstep)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `step` _string_ | Step names an agent step that can have finished before this one. The question goes to the<br />session of that step's latest successful visit, and the step's result stays as it was. A<br />person gets the question when the step has not succeeded in this run, when its agent<br />fails, asks something itself or gives no answer, and after three questions in one attempt. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout is how long the question waits for that agent before a person gets it, as a Go<br />duration. It ends earlier when half of the time that this step has left has passed.<br />Defaults to 5m. |  | Optional: \{\} <br /> |
 
 
 #### Branch

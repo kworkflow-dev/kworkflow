@@ -30,11 +30,12 @@ var (
 	sendOpeningOptions = workflow.ActivityOptions{
 		ScheduleToCloseTimeout: 15 * time.Minute,
 		StartToCloseTimeout:    3 * time.Minute,
-		RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: 30 * time.Second},
+		RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: 30 * time.Second, NonRetryableErrorTypes: []string{ErrSessionBusy}},
 	}
 	resendOpeningOptions = workflow.ActivityOptions{
 		ScheduleToCloseTimeout: 5 * time.Minute,
 		StartToCloseTimeout:    sendOpeningOptions.StartToCloseTimeout,
+		RetryPolicy:            &temporal.RetryPolicy{NonRetryableErrorTypes: []string{ErrSessionBusy}},
 	}
 	// deliverAnswerOptions give kagent time to apply an answer and let DeliverAnswer recheck
 	// history between attempts, so a lost response is not delivered twice
@@ -82,7 +83,13 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	span := workflowSpan(ctx)
 	if in.Run != "" {
 		span.SetAttributes(namespaceAttr.String(in.Namespace), workflowAttr.String(in.Workflow), runAttr.String(in.Run),
-			stepAttr.String(in.Step), attemptAttr.Int(in.Attempt))
+			stepAttr.String(in.Step))
+	}
+	if in.Attempt > 0 {
+		span.SetAttributes(attemptAttr.Int(in.Attempt))
+	}
+	if in.AskedBy != "" {
+		span.SetAttributes(askedByAttr.String(in.AskedBy))
 	}
 	if in.Visit > 0 {
 		span.SetAttributes(visitAttr.Int(in.Visit))
@@ -113,23 +120,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	if err := pinOpening(ctx, &opening); err != nil {
 		return nil, err
 	}
-	sendOptions := func() (workflow.ActivityOptions, error) {
-		o := sendOpeningOptions
-		left := deadline.Sub(workflow.Now(ctx))
-		if left <= 0 {
-			return o, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
-		}
-		o.ScheduleToCloseTimeout = min(o.ScheduleToCloseTimeout, left)
-		return o, nil
-	}
-	// The cleanup below isn't registered yet, so a step with no time left sends nothing
-	// (TestAStepWithNoTimeLeftSendsNothing).
-	openOptions, err := sendOptions()
-	if err != nil {
-		return nil, err
-	}
 	var opened TaskRef
-	var refusedBusy, askedAgain bool
+	// maybeSent says that kagent may have a task for the opening.
+	var maybeSent, askedAgain bool
 	send := func(ctx workflow.Context) error {
 		err := workflow.ExecuteActivity(ctx, a.SendOpening, opening).Get(ctx, &opened)
 		if err == nil {
@@ -167,9 +160,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		// TestAFailedOpeningCancelsTheTaskItCreated shows. Finding the task without a resend is on the
 		// roadmap.
 		if opened.TaskID == "" {
-			// kagent stores nothing for a refused continuation, so a resend would only start a
-			// turn once the busy one ends (TestACleanupAfterSessionBusyLandsNoTurn).
-			if refusedBusy {
+			if !maybeSent {
 				return
 			}
 			if oerr := send(workflow.WithActivityOptions(dctx, resendOpeningOptions)); oerr != nil {
@@ -183,42 +174,70 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 	}()
 
-	// kagent may create the task before a cancellation reaches the step, so the send finishes
+	// kagent may create the task before a cancellation reaches the step, so a send finishes
 	// on a disconnected context and the step learns the task ID it has to cancel.
 	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
 	defer cancelOpen()
-	err = send(workflow.WithActivityOptions(octx, openOptions))
+	// open sends the opening until the session takes it or the time for it ends. A busy session
+	// stores nothing. So the wait for the next send is on ctx, and a step that is stopped or out of time
+	// then leaves no turn behind (TestAStopWhileAgentsWaitForAColleague,
+	// TestACleanupAfterSessionBusyLandsNoTurn).
+	open := func() error {
+		maybeSent = false
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		o, retry := sendOpeningOptions, sendOpeningOptions.RetryPolicy
+		left := deadline.Sub(workflow.Now(ctx))
+		stepEndsFirst := left < o.ScheduleToCloseTimeout
+		o.ScheduleToCloseTimeout = min(left, o.ScheduleToCloseTimeout)
+		until := workflow.Now(ctx).Add(o.ScheduleToCloseTimeout)
+		var err error
+		for wait := retry.InitialInterval; o.ScheduleToCloseTimeout > 0; wait = min(2*wait, retry.MaximumInterval) {
+			maybeSent = true
+			err = send(workflow.WithActivityOptions(octx, o))
+			// When Temporal cuts an attempt off, it gives the attempt before it as the cause. kagent
+			// may have taken the message then (TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask).
+			if ErrorType(err) != ErrSessionBusy || temporal.IsTimeoutError(err) {
+				act, ok := errors.AsType[*temporal.ActivityError](err)
+				if !ok || !stepEndsFirst || act.RetryState() != enumspb.RETRY_STATE_TIMEOUT {
+					return err
+				}
+				break
+			}
+			maybeSent = false
+			if wait >= until.Sub(workflow.Now(ctx)) {
+				break
+			}
+			if err := workflow.Sleep(ctx, wait); err != nil {
+				return err
+			}
+			o.ScheduleToCloseTimeout = until.Sub(workflow.Now(ctx))
+		}
+		if !stepEndsFirst {
+			return err
+		}
+		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+			return finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, app.Message())
+		}
+		return finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+	}
+	err = open()
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
 		fresh := opening
 		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Pinned = "", false, deterministicID(id+"/open/fresh"), false
 		if err = pinOpening(ctx, &fresh); err == nil {
-			if openOptions, err = sendOptions(); err == nil {
-				opening = fresh
-				err = send(workflow.WithActivityOptions(octx, openOptions))
-			}
+			opening = fresh
+			err = open()
 		}
-	}
-	openingError := func(err error) error {
-		// Temporal fails the activity with its last attempt's error when it has no time for
-		// another. When it cuts an attempt off, it times the activity out instead, and gives the
-		// attempt before it as the cause. kagent may have taken the message then
-		// (TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask).
-		refusedBusy = ErrorType(err) == ErrSessionBusy && !temporal.IsTimeoutError(err)
-		act, ok := errors.AsType[*temporal.ActivityError](err)
-		if ok && act.RetryState() == enumspb.RETRY_STATE_TIMEOUT && openOptions.ScheduleToCloseTimeout < sendOpeningOptions.ScheduleToCloseTimeout {
-			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
-				return finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, app.Message())
-			}
-			return finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
-		}
-		return err
 	}
 	if err != nil {
-		return nil, openingError(err)
+		return nil, err
 	}
 
 	lastKey := ""
+	var asks asks
 	for {
 		remaining := deadline.Sub(workflow.Now(ctx))
 		if remaining <= 0 {
@@ -247,12 +266,11 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if askedAgain || !replyLost(err) {
 				return nil, err
 			}
-			next, noTime := sendOptions()
-			if noTime != nil {
+			if deadline.Sub(workflow.Now(ctx)) <= 0 {
 				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, failureText(err))
 			}
 			workflow.GetLogger(ctx).Warn("the agent's last reply may be lost, so the step asks the agent to finish", "task", opened.TaskID, "session", opened.ContextID)
-			askedAgain, openOptions = true, next
+			askedAgain = true
 			opening = SendOpeningInput{
 				Namespace: in.Namespace,
 				Agent:     in.Agent,
@@ -263,13 +281,13 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				Pinned:    true,
 			}
 			opened = TaskRef{}
-			if err := send(workflow.WithActivityOptions(octx, openOptions)); err != nil {
+			if err := open(); err != nil {
 				// A conversation runs a turn again after ErrConversationLost, which would repeat the
 				// work (TestASessionLostBeforeTheFollowUpDoesNotRepeatTheTurn).
 				if ErrorType(err) == ErrConversationLost {
 					return nil, finalError(ErrSessionLost, "%s", failureText(err))
 				}
-				return nil, openingError(err)
+				return nil, err
 			}
 			continue
 		}
@@ -279,7 +297,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if askedAgain && snap.Text == "" {
 				return nil, finalError(ErrAgentFailed, "the agent sent a blank reply")
 			}
-			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant}, nil
+			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant, Asked: asks.asked, Answered: asks.answered}, nil
 		case OutcomeNeedsHuman:
 			if in.Policy == nil {
 				return nil, finalError(ErrNoPolicy, "agent asked for human input but the step has no policy")
@@ -289,7 +307,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 
 		key := snap.Request.Key()
-		answer, err := askHuman(ctx, id, in, snap.Request, key, deadline)
+		answer, err := asks.ask(ctx, id, in, snap.Request, key, opened.ContextID, deadline)
 		if err != nil {
 			return nil, err
 		}

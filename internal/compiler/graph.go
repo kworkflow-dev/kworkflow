@@ -195,6 +195,9 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
 		}
 	}
+	if a := st.Agent; a != nil && a.AskFirst != nil && a.AskFirst.Step == name && !before[name] {
+		errs = append(errs, notBefore(name))
+	}
 	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits)}
 	for _, s := range inner[name] {
 		seen[s] = true

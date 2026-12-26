@@ -248,7 +248,10 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 			return "too_many_strangers", nil
 		}
 	}
-	if err := h.Threads.Deliver(ctx, e); err != nil {
+	switch err := h.Threads.Deliver(ctx, e); {
+	case errors.Is(err, thread.ErrTooLarge):
+		return "", errTooLarge
+	case err != nil:
 		return "", h.failed(ctx, "store a chat event", err)
 	}
 	return "", nil

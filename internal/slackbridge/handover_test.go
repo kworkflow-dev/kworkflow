@@ -285,18 +285,24 @@ func (p *wholePath) shown(m humanSaid) post {
 	return tasks[0]
 }
 
-// taken is how many events the thread of m took.
-func (p *wholePath) taken(m humanSaid) (n int) {
+// handled waits until the workflow of m's thread has gone through n events.
+func (p *wholePath) handled(m humanSaid, n int, what string) {
 	p.t.Helper()
-	history := p.client.GetWorkflowHistory(p.t.Context(), chatthread.ID(p.place(m.ts)), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-	for history.HasNext() {
-		e, err := history.Next()
-		require.NoError(p.t, err)
-		if e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetAcceptedRequest().GetInput().GetName() == "event" {
-			n++
+	p.eventually(what, func() bool {
+		got, done := 0, false
+		history := p.client.GetWorkflowHistory(p.t.Context(), chatthread.ID(p.place(m.ts)), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		for history.HasNext() {
+			e, err := history.Next()
+			require.NoError(p.t, err)
+			switch {
+			case e.GetWorkflowExecutionSignaledEventAttributes().GetSignalName() == "event":
+				got, done = got+1, false
+			case e.GetEventType() == enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED:
+				done = true
+			}
 		}
-	}
-	return n
+		return got == n && done
+	})
 }
 
 // TestWhatPeopleDoInSlackIsNotLost goes from Slack through the bridge and the server to a thread's workflow,
@@ -318,7 +324,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		require.NoError(t, err)
 		click := p.fs.send("interactive", json.RawMessage(raw))
 		p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
-		require.Equal(t, 2, p.taken(m), "the message and the click")
+		p.handled(m, 2, "the message and the click")
 		p.oneTrace(t, m)
 	})
 
@@ -338,8 +344,8 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.fs.mu.Unlock()
 		p.again(m, m.envelope)
 		p.untilAcked(m)
+		p.handled(m, 2, "the same message twice")
 		p.shown(m)
-		require.Equal(t, 1, p.taken(m))
 	})
 
 	p.run("the server is down", func(t *testing.T) {
@@ -363,9 +369,8 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	p.run("no worker", func(t *testing.T) {
 		stopWorker()
 		m := p.ask()
-		p.unstored(m)
-		stopWorker = p.work(bridge)
 		p.untilAcked(m)
+		stopWorker = p.work(bridge)
 		p.shown(m)
 	})
 
@@ -437,7 +442,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 			p.fs.push(p.fs.conn, click, "interactive", json.RawMessage(raw))
 			p.fs.mu.Unlock()
 			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
-			require.Equal(t, 2, p.taken(m), "the message and the click on "+label)
+			p.handled(m, 2, "the message and the click on "+label)
 		}
 	})
 
@@ -475,8 +480,8 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.fs.push(first, "to-the-first", "events_api", m.payload)
 		p.fs.mu.Unlock()
 		p.eventually("both acknowledge", func() bool { return p.fs.acked("to-the-first") && p.fs.acked(m.envelope) })
+		p.handled(m, 2, "the message from both bridges")
 		p.shown(m)
-		require.Equal(t, 1, p.taken(m))
 	})
 
 	p.mu.Lock()
@@ -531,7 +536,7 @@ func (p *wholePath) oneTrace(t *testing.T, m humanSaid) {
 			names[s.Name()] = true
 		}
 	}
-	for _, name := range []string{"slack event", "POST " + intake.EventsPath, "chat event", "UpdateWithStartWorkflow:event", "HandleUpdate:event", "RunActivity:PostMessage", "chat serve post"} {
+	for _, name := range []string{"slack event", "POST " + intake.EventsPath, "chat event", "RunActivity:PostMessage", "chat serve post"} {
 		require.True(t, names[name], "%s isn't in the trace, which has %v", name, names)
 	}
 	p.fs.mu.Lock()

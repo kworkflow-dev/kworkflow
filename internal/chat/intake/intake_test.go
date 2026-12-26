@@ -357,6 +357,16 @@ func TestAnEventThatTemporalLacksIsNotStored(t *testing.T) {
 	require.InDelta(t, before+2, metricstest.Value(t, "kw_chat_events_total", labels), 0)
 }
 
+// TestAnEventThatGrowsPastTheLimit is a body of 60 KB that Temporal would get as 360 KB, because JSON
+// escapes each character.
+func TestAnEventThatGrowsPastTheLimit(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
+	body, err := json.Marshal(change(r.written(alice, "100.0", true), func(e *chat.Event) { e.Message.Text = "TEXT" }))
+	require.NoError(t, err)
+	code, _ := r.post("good", EventsPath, strings.Replace(string(body), "TEXT", strings.Repeat("<", 60_000), 1))
+	require.Equal(t, http.StatusRequestEntityTooLarge, code, "the bridge gives up, where it would send again after a 503")
+}
+
 func TestNoMessageTextInTheLog(t *testing.T) {
 	r, _, _ := serve(t)
 	_, out := r.send(EventsPath, r.written(alice, "100.0", true))

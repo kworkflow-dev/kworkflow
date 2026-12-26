@@ -317,7 +317,8 @@ type RunMessaged struct {
 
 // AgentMessageCall sends a person's message to the agent that answers in the channel. A repeat with the
 // same Message gets the same turn while the conversation is open (TestAConversationOverHTTP in
-// internal/inbox). Requests are the phrases that the person can start a run with.
+// internal/inbox). Requests are the phrases that the person can start a run with. The turn's Text is Text and
+// nothing else, because a workflow that doesn't know which try worked compares the two.
 type AgentMessageCall struct {
 	Place    Place    `json:"place"`
 	Person   string   `json:"person"`

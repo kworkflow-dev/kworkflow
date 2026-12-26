@@ -286,7 +286,7 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 	case t.began(m.ID):
 		t.Starting = nil
 		return "started"
-	case t.Run == "":
+	case t.Run == "" || t.Unsure == m.ID:
 		return t.ask(ctx, q)
 	case m.At.Before(t.Since):
 		return "before_the_run"
@@ -357,7 +357,7 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 	}
 	call := chat.TellCall{Place: place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
 	lost := false
-	for range 4 {
+	for try := range 6 {
 		var out chat.Result
 		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.TellPerson, Call[chat.TellCall]{Place: t.in.Place, Call: call, Cause: cause}).Get(ctx, &out); err != nil {
 			out = lostAnswer
@@ -369,7 +369,7 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 		case out.Outcome != chat.Later:
 			return lost || out.Outcome != chat.Refused
 		}
-		if workflow.Sleep(ctx, min(max(out.Wait, time.Second), time.Minute)) != nil {
+		if workflow.Sleep(ctx, min(max(out.Wait, time.Second<<try), time.Minute)) != nil {
 			break
 		}
 	}

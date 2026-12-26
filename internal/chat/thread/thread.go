@@ -140,6 +140,8 @@ type State struct {
 	// last one's that the thread knows.
 	Asked []Ask `json:",omitempty"`
 	Turn  int   `json:",omitempty"`
+	// Unsure is the ID of the message that the agent may have, until an answer says so.
+	Unsure string `json:",omitempty"`
 	// Latest is when somebody last wrote in the thread, the bot included.
 	Latest time.Time `json:",omitzero"`
 
@@ -166,7 +168,7 @@ type thread struct {
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
-	// talk is what the last read of the conversation with the channel's agent found.
+	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
 	// loaded says that the thread has what the execution before it knew.
 	loaded bool

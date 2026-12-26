@@ -89,7 +89,9 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	if m.ID == t.in.Place.Thread && m.Mention {
 		t.Called = m.At
 	}
-	forBot := q.Direct || m.Mention
+	// An edit doesn't take back what the agent may have (TestAnEditWhileNobodyKnows).
+	sent := t.Unsure == m.ID
+	forBot := q.Direct || m.Mention || sent
 	switch {
 	case m.Person == nil:
 		return "no_person"
@@ -119,6 +121,8 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	case asked.Outcome != chat.Done:
 		t.tellOne(ctx, m.Person.ID, words(askUnread), q.Cause)
 		return "refused"
+	case sent:
+		return t.converse(ctx, q, asked)
 	case t.Blind:
 		// It can be a run's.
 		t.tellOne(ctx, m.Person.ID, words(noThread), q.Cause)
@@ -216,7 +220,7 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 	switch {
 	case t.began(message) && r.Outcome != chat.Done:
 		t.Starting = nil
-		return chat.Started{Result: chat.Result{Outcome: chat.Done}}, "started"
+		return chat.Started{Outcome: chat.Done}, "started"
 	case waits(ctx, r.Result, q):
 		return r, notYet
 	case r.Outcome == chat.Uncertain:

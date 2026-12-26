@@ -65,8 +65,14 @@ func TestATalkOnTheDevServer(t *testing.T) {
 // TestMessagesWhileATalkEnds has each of many messages meet a thread that starts, works or ends, and an agent
 // that answers at once. Each gets to the agent once and gets one answer, in order.
 func TestMessagesWhileATalkEnds(t *testing.T) {
-	s := newTalkService(t)
-	const messages = 40
+	newTalkService(t).converses(40, func() {})
+}
+
+// converses has two people write messages, and an agent answer each at once. midway comes after half of them. It
+// returns the thread's place once all is said.
+func (s *service) converses(messages int, midway func()) chat.Place {
+	t := s.t
+	t.Helper()
 	e := s.write(s.channel, alice, bot+"0")
 	ctx, stop := context.WithCancel(t.Context())
 	var agent sync.WaitGroup
@@ -83,7 +89,10 @@ func TestMessagesWhileATalkEnds(t *testing.T) {
 	defer agent.Wait()
 	defer stop()
 	for i := 1; i < messages; i++ {
-		s.write(e.Place, bob, fmt.Sprint(i))
+		if i == messages/2 {
+			midway()
+		}
+		s.write(e.Place, []chat.Person{alice, bob}[i%2], fmt.Sprint(i))
 	}
 	s.eventually(func() bool { return s.answered() >= messages })
 	s.ends(e.Place)
@@ -101,6 +110,7 @@ func TestMessagesWhileATalkEnds(t *testing.T) {
 	}
 	require.Equal(t, want, texts)
 	require.Equal(t, answers, got)
+	return e.Place
 }
 
 // TestABusyAgentHoldsUpNobody has a read of its turns hang while somebody asks for a run, its status and a stop.

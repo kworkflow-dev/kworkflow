@@ -207,7 +207,9 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 					require.Equal(t, turn, out.Turn)
 				}
 			}
-			require.Len(t, r.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: alice.ID}).Conversation.Turns, 2)
+			turns := r.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: alice.ID}).Conversation.Turns
+			require.Len(t, turns, 2)
+			require.Equal(t, "why?", turns[0].Text)
 		},
 		"a read": func(t *testing.T, r *room) {
 			first := r.Say(r.Channel(), alice, "hello")

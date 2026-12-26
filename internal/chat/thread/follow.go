@@ -301,7 +301,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 			a.Text = ""
 		}
 		t.Answers = append(t.Answers, a)
-		t.queue(ctx, post{Post: a.post(t.Run)}, r.Cause)
+		t.queue(ctx, post{Post: a.post(t.Run), writers: []string{r.Person}}, r.Cause)
 	}
 	t.heardAll(ctx, replies)
 }
@@ -318,6 +318,9 @@ func causeAmong(replies []Reply, answered []string) string {
 func answering(p post, replies []Reply) post {
 	for _, r := range replies {
 		p.Answers = append(p.Answers, r.ID)
+		if !slices.Contains(p.writers, r.Person) {
+			p.writers = append(p.writers, r.Person)
+		}
 	}
 	return p
 }

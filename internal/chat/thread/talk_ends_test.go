@@ -88,7 +88,7 @@ func TestAReadLeavesOutTexts(t *testing.T) {
 		if info.ActivityType.Name == "ReadTalk" {
 			var seen TalkSeen
 			require.NoError(t, result.Get(&seen))
-			read = append(read, seen.Turns...)
+			read = append(read, *seen.Turn)
 		}
 	})
 	w.after(0, func() { w.deliver(e) })
@@ -123,7 +123,8 @@ func TestAConversationThatIsGone(t *testing.T) {
 	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled, turnFailure("")}, w.shown())
 }
 
-// TestAPersonWhoMayNotRead hears that nobody can post the answer. Whoever else asked can read it for them.
+// TestAPersonWhoMayNotRead hears that nobody can post the answer, also when somebody who may read asked before
+// or after them.
 func TestAPersonWhoMayNotRead(t *testing.T) {
 	w, e := newTalk(t, bot+"one")
 	w.MayNotRead(alice.ID)
@@ -133,11 +134,18 @@ func TestAPersonWhoMayNotRead(t *testing.T) {
 	require.Equal(t, []string{agentNoReply}, w.told(alice))
 	require.Empty(t, w.posts())
 
-	w, e = newTalk(t, bot+"one")
-	w.MayNotRead(alice.ID)
-	w.after(0, func() { w.deliver(e); w.say(bob, "two") })
-	w.then(func() { w.answers(1, "A."); w.answers(2, "B.") })
-	w.lives()
-	require.Equal(t, []string{"A.\n~ " + hintCalled, "B."}, w.shown())
-	require.Empty(t, append(w.told(alice), w.told(bob)...))
+	for _, barred := range []chat.Person{alice, bob} {
+		w, e = newTalk(t, bot+"one")
+		w.MayNotRead(barred.ID)
+		w.after(0, func() { w.deliver(e); w.say(bob, "two"); w.say(alice, "three") })
+		w.then(func() { w.Reply(w.place, "", 3, "C."); w.Reply(w.place, "", 2, "B."); w.answers(1, "A.") })
+		w.after(5*time.Second, func() { require.Equal(t, []string{agentNoReply}, w.told(barred)) })
+		w.lives()
+		want := []string{"B."}
+		if barred == bob {
+			want = []string{"A.\n~ " + hintCalled, "C."}
+		}
+		require.Equal(t, want, w.shown())
+		require.Len(t, append(w.told(alice), w.told(bob)...), 1)
+	}
 }

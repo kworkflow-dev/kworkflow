@@ -262,7 +262,7 @@ func (s *service) record(id, name string) {
 	s.recordRun(id, "", name)
 }
 
-func (s *service) recordRun(id, run, name string) {
+func (s *service) history(id, run string) *history.History {
 	s.t.Helper()
 	iter := s.Client.GetWorkflowHistory(s.t.Context(), id, run, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	var h history.History
@@ -271,12 +271,18 @@ func (s *service) recordRun(id, run, name string) {
 		require.NoError(s.t, err)
 		h.Events = append(h.Events, event)
 	}
-	s.t.Logf("%s: %d events, %d bytes", name, len(h.Events), proto.Size(&h))
+	return &h
+}
+
+func (s *service) recordRun(id, run, name string) {
+	s.t.Helper()
+	h := s.history(id, run)
+	s.t.Logf("%s: %d events, %d bytes", name, len(h.Events), proto.Size(h))
 	dir := os.Getenv("KW_E2E_RECORD_DIR")
 	if dir == "" {
 		return
 	}
-	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(&h)
+	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
 	require.NoError(s.t, err)
 	require.NoError(s.t, os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600))
 	require.NoError(s.t, os.WriteFile(filepath.Join(dir, name+".workflowid"), []byte(id), 0o600))

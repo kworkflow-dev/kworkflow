@@ -333,7 +333,7 @@ func TestNothingIsLeftWhenAThreadEnds(t *testing.T) {
 func TestAnOlderReadComesLast(t *testing.T) {
 	w := newWorld(t, fixing())
 	run := fixing()
-	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(RunSeen{Result: chat.Result{Outcome: chat.Done}, Run: &run, Digest: digestOf(run)}, nil).After(20 * time.Second).Once()
+	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(RunSeen{Outcome: chat.Done, Run: &run, Digest: digestOf(run)}, nil).After(20 * time.Second).Once()
 	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(w.activities.ReadRun)
 	w.begins()
 	w.after(5*time.Second, func() { w.SetRun(moves(fixing(), "implement", "", "review")); w.say(bob, "status") })

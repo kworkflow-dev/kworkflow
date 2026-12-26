@@ -258,7 +258,7 @@ func TestWhichEventsAThreadTakes(t *testing.T) {
 	elsewhere.Thread = "m9"
 	many := func(n, size int) (out []Queued) {
 		for i := range n {
-			out = append(out, Queued{Event: chat.Event{Kind: chat.Written, Place: at, Message: chat.Message{ID: fmt.Sprint(i), Text: strings.Repeat("a", size)}}})
+			out = append(out, Queued{Kind: chat.Written, Place: at, Message: chat.Message{ID: fmt.Sprint(i), Text: strings.Repeat("a", size)}})
 		}
 		return out
 	}
@@ -276,7 +276,7 @@ func TestWhichEventsAThreadTakes(t *testing.T) {
 		"the last that fits":      {many(499, 1), func(*chat.Event) {}, ""},
 		"too many bytes":          {many(8, 64<<10), func(*chat.Event) {}, errFull},
 	} {
-		th := &thread{in: Input{Place: at}, loaded: true, State: State{Queue: tt.queue}}
+		th := &thread{in: Input{Place: at}, loaded: true, Queue: tt.queue}
 		err := th.validate(nil, Delivered{Event: written(tt.change)})
 		if tt.want == "" {
 			require.NoError(t, err, name)

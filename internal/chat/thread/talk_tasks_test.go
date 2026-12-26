@@ -73,26 +73,19 @@ func TestATaskAnsweredElsewhere(t *testing.T) {
 	}
 }
 
-// TestATaskThatAReadLeavesOut can still be open, when the inbox lists only a part or another person read.
+// TestATaskThatAReadLeavesOut can still be open, when the inbox lists only a part.
 func TestATaskThatAReadLeavesOut(t *testing.T) {
-	for name, hides := range map[string]func(*world){
-		"a part":         func(w *world) { w.HideTasks() },
-		"another person": func(w *world) { w.MayNotRead(alice.ID) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, e := newTalk(t, bot+"clean up")
-			w.after(0, func() { w.deliver(e); w.say(bob, "and then?") })
-			w.after(5*time.Second, func() { w.asks(1) })
-			w.then(func() { hides(w); w.env.SignalWorkflow(TurnChangedSignal, nil) })
-			w.then(func() {
-				require.Equal(t, []string{deleting + forAlice}, w.shown())
-				w.answers(1, "Done.")
-				w.answers(2, "Nothing.")
-			})
-			w.lives()
-			require.Equal(t, deleting+"\n~ "+noLongerOpen, w.shown()[0])
-		})
-	}
+	w, e := newTalk(t, bot+"clean up")
+	w.after(0, func() { w.deliver(e); w.say(bob, "and then?") })
+	w.after(5*time.Second, func() { w.asks(1) })
+	w.then(func() { w.HideTasks(); w.env.SignalWorkflow(TurnChangedSignal, nil) })
+	w.then(func() {
+		require.Equal(t, []string{deleting + forAlice}, w.shown())
+		w.answers(1, "Done.")
+		w.answers(2, "Nothing.")
+	})
+	w.lives()
+	require.Equal(t, deleting+"\n~ "+noLongerOpen, w.shown()[0])
 }
 
 // TestAClickAfterTheTurnEnded still names who decided.

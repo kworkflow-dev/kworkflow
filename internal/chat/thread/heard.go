@@ -2,6 +2,7 @@ package thread
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -151,6 +152,9 @@ func (t *thread) trim() {
 			if h.At.After(t.Cut) {
 				t.Cut = h.At
 			}
+			for _, about := range []string{replyKey, heardKey, lateKey, cardKey, overKey} {
+				delete(t.Told, about+h.ID)
+			}
 		}
 		t.Heard = slices.Clone(t.Heard[extra:])
 	}
@@ -160,6 +164,27 @@ func (t *thread) trim() {
 	}
 	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
+	if t.Run == "" {
+		clear(t.Rejecters)
+		maps.DeleteFunc(t.Told, func(key string, _ bool) bool {
+			return (strings.HasPrefix(key, taskKey) || strings.HasPrefix(key, answerKey)) && !slices.ContainsFunc(t.Asked, func(a Ask) bool { return a.asks(key) })
+		})
+	}
+	// Nothing asks again what any other message shows.
+	changes := map[string]bool{t.First: true}
+	for _, c := range t.Changes {
+		changes[c.Message] = true
+	}
+	for _, c := range t.Cards {
+		changes[c.Message] = true
+	}
+	for _, task := range slices.Concat(t.Tasks, t.Decided) {
+		changes[task.Message] = true
+	}
+	for _, a := range t.Answers {
+		changes[a.Message] = true
+	}
+	maps.DeleteFunc(t.Shown, func(message, _ string) bool { return !changes[message] })
 	size := 0
 	for i := range slices.Backward(t.Answers) {
 		a := &t.Answers[i]

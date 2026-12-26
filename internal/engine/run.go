@@ -430,8 +430,8 @@ type runner struct {
 	round          []string
 	messageReports []MessageReport
 	agentAnswers   []AgentAnswers
-	// retries are when the agents of the step that runs, and that failed, start again.
-	retries []time.Time
+	// retries are the waits of the running step's failed agents.
+	retries []*wait
 	// result is the evaluated Result of the definition.
 	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
@@ -452,6 +452,11 @@ type runner struct {
 	free    map[string]int
 	news    news
 	waits
+}
+
+// wait is an agent step's wait for its next attempt, which starts at next.
+type wait struct {
+	next time.Time
 }
 
 type session struct {
@@ -959,20 +964,21 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 // called run that the step is in times out (TestAWaitThatNoAttemptCanFollowEndsTheStep), and a
 // cancel ends the wait (TestACancelEndsTheWaitForTheNextAttempt).
 func (r *runner) waitToRetry(ctx workflow.Context, sc *scope, step ir.Step, id string, attempt int, err error) error {
-	began, wait, failure := workflow.Now(ctx), retryWait(id, attempt, ErrorType(err)), failureType(err)
-	at := began.Add(wait)
+	began, delay, failure := workflow.Now(ctx), retryWait(id, attempt, ErrorType(err)), failureType(err)
+	w := &wait{next: began.Add(delay)}
 	logger := workflow.GetLogger(ctx)
-	if ends := r.endsBy(sc); !ends.IsZero() && !at.Before(ends) {
-		logger.Warn("no time is left for another attempt of an agent step", "step", step.Name, "attempt", attempt, "wait", wait, "error", err)
+	if ends := r.endsBy(sc); !ends.IsZero() && !w.next.Before(ends) {
+		logger.Warn("no time is left for another attempt of an agent step", "step", step.Name, "attempt", attempt, "wait", delay, "error", err)
 		return err
 	}
-	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", wait, "error", err)
-	if wait > 0 {
-		r.showRetries(append(r.retries, at))
+	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", delay, "error", err)
+	if delay > 0 {
+		r.retries = append(r.retries, w)
+		r.changed(false)
 		r.now.messagesUntil = time.Time{}
-		err := workflow.Sleep(ctx, wait)
-		i := slices.Index(r.retries, at)
-		r.showRetries(slices.Delete(r.retries, i, i+1))
+		err := workflow.Sleep(ctx, delay)
+		r.retries = slices.DeleteFunc(r.retries, func(other *wait) bool { return other == w })
+		r.changed(false)
 		r.traceStep(ctx, codes.Unset, "wait to try again", step.Name, sc.visit, began, failure, attemptAttr.Int(attempt))
 		if err != nil {
 			return err
@@ -1084,15 +1090,6 @@ func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res A
 func retryable(err error) bool {
 	kind := ErrorType(err)
 	return kind == "" || failures[kind].retry
-}
-
-// showRetries sets when the agents that wait to start again do so, for the status of the step.
-func (r *runner) showRetries(at []time.Time) {
-	r.retries, r.now.Retries = at, nil
-	if len(at) > 0 {
-		r.now.Retries = &Retries{Count: len(at), Next: slices.MinFunc(at, time.Time.Compare)}
-	}
-	r.changed(false)
 }
 
 // retryWaits are how long a step waits after its first failed attempt, its second, and so on. The

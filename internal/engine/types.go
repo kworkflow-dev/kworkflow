@@ -262,6 +262,8 @@ type Call struct {
 	CallerAgentWritten bool `json:",omitempty"`
 	// Timeout is the calling step's. The run ends itself when it passes.
 	Timeout time.Duration
+	// EndsBy is when the fan-out or the called run that the calling step is in times out, or zero.
+	EndsBy time.Time `json:",omitzero"`
 	// MaxOutput is the most bytes of output the caller keeps.
 	MaxOutput int
 }

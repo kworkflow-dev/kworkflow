@@ -411,7 +411,8 @@ type runner struct {
 	total int
 	// top is the run's own scope.
 	top *scope
-	// deadline is when the step that called the run times out, or zero.
+	// deadline is when the step that called the run times out, or the fan-out around that step, whichever is
+	// first. It is zero for a run that no step called.
 	deadline time.Time
 	// rows are the run's checklist for StatusQuery, and now the row that runs, or that ran last.
 	// last is the listed step that ended last.
@@ -931,15 +932,16 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
-		if attempt < step.MaxAttempts && !temporal.IsCanceledError(err) && retryable(err) {
-			if err = r.waitToRetry(ctx, sc, step, id, attempt, err); err == nil {
-				continue
-			}
-		}
 		if !r.stopping() {
 			r.returnMessages(input.Data)
 		}
-		return StepResult{}, err
+		input.Data = rendered.Data
+		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
+			return StepResult{}, err
+		}
+		if err := r.waitToRetry(ctx, sc, step, id, attempt, err); err != nil {
+			return StepResult{}, err
+		}
 	}
 }
 
@@ -955,18 +957,20 @@ func (r *runner) waitToRetry(ctx workflow.Context, sc *scope, step ir.Step, id s
 		logger.Warn("no time is left for another attempt of an agent step", "step", step.Name, "attempt", attempt, "wait", wait, "error", err)
 		return err
 	}
-	r.countStep(ctx, step, "retried", failure)
 	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", wait, "error", err)
-	if wait == 0 {
-		return nil
+	if wait > 0 {
+		r.showRetries(append(r.retries, at))
+		r.now.messagesUntil = time.Time{}
+		err := workflow.Sleep(ctx, wait)
+		i := slices.Index(r.retries, at)
+		r.showRetries(slices.Delete(r.retries, i, i+1))
+		r.traceStep(ctx, codes.Unset, "wait to try again", step.Name, sc.visit, began, failure, attemptAttr.Int(attempt))
+		if err != nil {
+			return err
+		}
 	}
-	r.showRetries(append(r.retries, at))
-	r.now.messagesUntil = time.Time{}
-	err = workflow.Sleep(ctx, wait)
-	i := slices.Index(r.retries, at)
-	r.showRetries(slices.Delete(r.retries, i, i+1))
-	r.traceStep(ctx, codes.Unset, "wait to try again", step.Name, sc.visit, began, failure, attemptAttr.Int(attempt))
-	return err
+	r.countStep(ctx, step, "retried", failure)
+	return nil
 }
 
 // agentOutput is a step's output when res is its agent's only reply. Expressions read it as it is,

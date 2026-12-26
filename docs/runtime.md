@@ -642,8 +642,8 @@ fails. A model or a kagent that is down needs time to come back, so the step wai
 | 4 | 1.5 to 2 minutes |
 | 5 and later | 3.75 to 5 minutes |
 
-The run's ID and the attempt pick the time in that range, so runs that fail together don't all come
-back together. Tests: `TestEachAttemptWaitsLongerThanTheOneBefore`, `TestRunsThatFailTogetherComeBackApart`.
+The run, the step and the attempt decide the time in that range, so runs that fail together don't all
+come back together. Tests: `TestEachAttemptWaitsLongerThanTheOneBefore`, `TestRunsThatFailTogetherComeBackApart`.
 With `maxAttempts: 3`, the waits add up to 40 seconds at most. That is enough for a short failure and
 not for a long outage.
 
@@ -655,11 +655,13 @@ not for a long outage.
 - Each attempt has the step's whole `timeout`, and a wait doesn't count toward it. The `timeout` of a
   `parallel`, a `forEach` or a `workflow` step does include the waits of the steps in it. When the
   next attempt couldn't start before that `timeout`, the step fails at once with the agent's error.
-  Test: `TestAWaitThatNoAttemptCanFollowEndsTheStep`.
+  Tests: `TestAWaitThatNoAttemptCanFollowEndsTheStep`,
+  `TestACalledRunInAParallelWaitsNoLongerThanTheParallel`.
 - Only the branch or item that failed waits. An item that waits still counts toward the `forEach`'s
   `concurrency`. Test: `TestOnlyTheFailedItemWaits`.
 - Stopping the run ends the wait. Test: `TestACancelEndsTheWaitForTheNextAttempt`.
-- A message that comes during the wait goes to the next attempt. Test:
+- A message that the failed attempt had, or that comes during the wait, goes to the next agent that
+  starts. That is the next attempt, unless another branch or item starts an agent first. Test:
   `TestAMessageDuringTheWaitGoesToTheNextAttempt`.
 
 [The steps of a run](#the-steps-of-a-run) show the wait as `retries`.

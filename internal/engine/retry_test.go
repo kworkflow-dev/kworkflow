@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -146,6 +147,26 @@ func TestAWaitThatNoAttemptCanFollowEndsTheStep(t *testing.T) {
 	}
 }
 
+func TestACalledRunInAParallelWaitsNoLongerThanTheParallel(t *testing.T) {
+	env, tries := agentEnv(t, "run/1", failsWith(engine.ErrAgentFailed))
+	def := definition(tried(3, agentStep("a", "go")))
+	env.OnActivity("LoadDefinition", mock.Anything, mock.Anything).Return(&def, nil)
+	env.OnActivity("CountTree", mock.Anything, mock.Anything).Return(1, nil)
+	both := parallelStep(true, []ir.Step{callStep("c", "child", true, nil)})
+	both.Timeout = 20 * time.Second
+	began := env.Now()
+	res, err := run(t, env, definition(both), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Steps["c"].Output["failure"]; !reflect.DeepEqual(got, map[string]any{"type": engine.ErrAgentFailed}) {
+		t.Errorf("the call failed with %v, want %s", got, engine.ErrAgentFailed)
+	}
+	if took := env.Now().Sub(began); took >= both.Timeout || len(*tries) != 2 {
+		t.Errorf("the call ended after %s and %d attempts, want 2 within %s", took, len(*tries), both.Timeout)
+	}
+}
+
 func TestACancelEndsTheWaitForTheNextAttempt(t *testing.T) {
 	env, tries := agentEnv(t, "run/1", failsFirst)
 	began := env.Now()
@@ -194,28 +215,35 @@ func TestOnlyTheFailedItemWaits(t *testing.T) {
 	}
 }
 
-// A message that comes during the wait goes to the next attempt, and nobody hears that an agent works.
+// During the wait, the message that the failed attempt had waits for an agent, and so does a new one.
 func TestAMessageDuringTheWaitGoesToTheNextAttempt(t *testing.T) {
 	env, tries := agentEnv(t, "run/1", failsFirst)
 	var during, after engine.RunStatus
-	tell(env, time.Second, "use the helper")
-	env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 2*time.Second)
-	env.RegisterDelayedCallback(func() { after = queryStatus(t, env) }, time.Minute)
-	def := definition(tried(2, agentStep("a", "go")), approvalStep(false))
-	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
-	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
+	approve := approvalStep(false)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(5*time.Second).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	tell(env, time.Second, "before the agent")
+	tell(env, 6*time.Second, "during the wait")
+	env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 7*time.Second)
+	last := approvalStep(false)
+	last.Name = "last"
+	env.RegisterDelayedCallback(func() { after = queryStatus(t, env) }, 16*time.Second)
+	if _, err := run(t, env, definition(approve, tried(2, agentStep("a", "go")), last), map[string]any{"v": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if fate := (engine.RunView{RunStatus: during}).Fate(1, ""); fate != engine.FateNextAgent {
-		t.Errorf("the message's fate is %d, want %d", fate, engine.FateNextAgent)
+	for number := 1; number <= 2; number++ {
+		if fate := (engine.RunView{RunStatus: during}).Fate(number, ""); fate != engine.FateNextAgent {
+			t.Errorf("the fate of message %d is %d, want %d", number, fate, engine.FateNextAgent)
+		}
 	}
-	if now := during.Current(); now == nil || now.Agents != 0 || now.Retries == nil || now.Retries.Count != 1 || now.Retries.Next.Sub(*now.Since) != (*tries)[1].at {
+	if now := during.Current(); now == nil || now.Agents != 0 || now.Retries == nil || now.Retries.Count != 1 || now.Retries.Next.Sub(*now.Since) != (*tries)[1].at-5*time.Second {
 		t.Errorf("the status during the wait is %+v, want one attempt at %s", now, (*tries)[1].at)
 	}
-	if done := after.Steps[0]; done.Status != engine.StatusSucceeded || done.Retries != nil || len(after.Waiting) != 0 {
+	if done := after.Steps[1]; done.Status != engine.StatusSucceeded || done.Retries != nil || len(after.Waiting) != 0 {
 		t.Errorf("after the second attempt the step is %+v and %v wait", done, after.Waiting)
 	}
-	if first, second := (*tries)[0].Data[ir.MessagesKey], (*tries)[1].Data[ir.MessagesKey]; first != nil || second == nil {
-		t.Errorf("the attempts got the messages %v and %v, want only the second to have one", first, second)
+	for i, want := range []int{1, 2} {
+		if got, _ := (*tries)[i].Data[ir.MessagesKey].([]any); len(got) != want {
+			t.Errorf("attempt %d got the messages %v, want %d", i+1, (*tries)[i].Data[ir.MessagesKey], want)
+		}
 	}
 }

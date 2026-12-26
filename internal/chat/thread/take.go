@@ -174,7 +174,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 	if t.Rooted && !t.Read.IsZero() {
 		call.Since = t.Read.Add(-lagFor)
 	}
-	if t.Direct {
+	if t.Direct || t.First == t.in.Place.Thread {
 		call.Asked = time.Time{}
 	}
 	for _, q := range t.Queue {

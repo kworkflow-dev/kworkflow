@@ -163,6 +163,11 @@ func TestAReplyBeforeTheThreadsWorkflow(t *testing.T) {
 		"the run ends soon": func(w *world, _ chat.Event) {
 			w.after(clickWait/2, w.close)
 		},
+		"the first message shows its marks late": func(w *world, _ chat.Event) {
+			show := w.Unmark(w.place.Thread)
+			w.env.SetStartTime(w.env.Now().Add(time.Second))
+			w.after(2*time.Second, show)
+		},
 		"its event comes too": func(w *world, e chat.Event) {
 			w.after(0, func() { w.deliver(e) })
 			w.after(time.Minute, func() { w.deliver(e) })
@@ -183,6 +188,19 @@ func TestAReplyBeforeTheThreadsWorkflow(t *testing.T) {
 			require.Equal(t, "I'm done. 1 message still waited for an agent.", w.shown()[1])
 		})
 	}
+}
+
+// TestAThreadReadsForEarlyRepliesOnce has the opener tell the thread its run three times, as it does when a signal finds
+// no thread.
+func TestAThreadReadsForEarlyRepliesOnce(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	for range 2 {
+		w.then(w.hearsOfItsRun)
+	}
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, 2, w.Calls("ReadThread"), "at once and after clickWait")
 }
 
 // TestAReplyWhileTheOpenersWorkerIsDead has the worker die after the chat service took the thread's first message.

@@ -938,6 +938,8 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 Someone can reply to a run's first message before the thread's workflow starts. The server ignores that reply,
 but the workflow reads the thread when it learns its run, and once more 10 seconds later. So the run still gets
 the reply, and gets it once (`TestAReplyBeforeTheThreadsWorkflow`, `TestAReplyWhileTheOpenersWorkerIsDead`).
+The reply is still lost when Slack refuses the read, as for a missing scope, or shows the reply late and the run
+ends within those 10 seconds. It is also lost when the worker was down for longer than the namespace's retention.
 
 | Threat | Effect | Control |
 |---|---|---|

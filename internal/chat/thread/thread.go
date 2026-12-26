@@ -356,6 +356,10 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		if s.First != "" {
 			t.First, t.Began, t.Rooted = s.First, s.Began, true
 			t.Told[firstKey], t.Shown[s.First] = true, s.Digest
+			// The server drops a reply to the opener's post that comes before this workflow begins. The chat service
+			// can show it late, so this reads twice (TestAReplyBeforeTheThreadsWorkflow).
+			t.readThread = true
+			readSoon(ctx, &t.readThread)
 		}
 	}
 }

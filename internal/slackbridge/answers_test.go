@@ -51,7 +51,7 @@ func (s *stubInbox) answer(n int, reply string) {
 func (s *stubInbox) decide() {
 	s.change(func(d *inbox.RunDetail) {
 		next := atStage("approve_plan", ir.KindApproval, 1)
-		next.Steps[0].DiscussWith, next.Agent, next.Messages, next.Unread = "plan", d.Agent, d.Messages, d.Unread
+		next.Steps[0].DiscussWith, next.Agent, next.Messages, next.Waiting = "plan", d.Agent, d.Messages, d.Waiting
 		*d = next
 	})
 }
@@ -127,9 +127,9 @@ func TestAMessageToAnAgentThatWorks(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, gets, contextOf(lastPost(fs)))
 
-	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	s.change(func(d *inbox.RunDetail) { d.Waiting = nil })
 	write(t, b, fs, "C1", root, "UALICE", "did the agent hear me?")
-	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	s.change(func(d *inbox.RunDetail) { d.Waiting = nil })
 	s.answer(2, "Yes, it has your message.")
 	b.pollOnce(t.Context())
 	require.Equal(t, "The agent has your message.", contextOf(lastPost(fs)))
@@ -168,7 +168,7 @@ func TestWhatAWorkingAgentAnswers(t *testing.T) {
 			}
 			answers := func(number int, at time.Time, report string) {
 				s.change(func(d *inbox.RunDetail) {
-					d.Unread = 0
+					d.Waiting = nil
 					d.MessageReports = append(d.MessageReports, engine.MessageReport{Step: "implement", Number: number, At: at, Report: report})
 				})
 			}
@@ -783,11 +783,11 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		" 2 messages still waited for an agent, and I didn't get to answer them.": func(_ *stubInbox, write func(string)) { write("one"); write("two") },
 		" I didn't get to answer 1 message.": func(s *stubInbox, write func(string)) {
 			write("one")
-			s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+			s.change(func(d *inbox.RunDetail) { d.Waiting = nil })
 		},
 		" 1 message still waited for an agent, and I didn't get to answer it. I didn't get to answer 1 other message.": func(s *stubInbox, write func(string)) {
 			write("one")
-			s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+			s.change(func(d *inbox.RunDetail) { d.Waiting = nil })
 			write("two")
 		},
 		" 1 message still waited for an agent, and I didn't get to answer it.": func(s *stubInbox, write func(string)) {

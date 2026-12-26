@@ -113,7 +113,7 @@ func describe(v RunView, at time.Time) RunWords {
 }
 
 func (v RunView) words(at time.Time) RunWords {
-	out := RunWords{About: v.Title, Waiting: v.Unread}
+	out := RunWords{About: v.Title, Waiting: len(v.Waiting)}
 	if r := v.Result; r != nil && (r.Text != "" || len(r.Links) > 0) {
 		out.Result = &ir.Result{Text: r.Text, Links: r.Links}
 	}

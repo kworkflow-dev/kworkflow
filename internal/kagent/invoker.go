@@ -22,9 +22,11 @@ type InvokerTokens struct {
 	ServiceAccount string
 	Audience       string
 
-	mu      sync.Mutex
-	tokens  map[string]invokerToken
-	minting singleflight.Group
+	mu     sync.Mutex
+	tokens map[string]invokerToken
+	// replaced is when each namespace's refused token last left the cache.
+	replaced map[string]time.Time
+	minting  singleflight.Group
 }
 
 type invokerToken struct {
@@ -32,24 +34,50 @@ type invokerToken struct {
 	refreshAt time.Time
 }
 
-// tokenLifetime is what the worker asks for. A token is reused for most of it.
-const tokenLifetime = time.Hour
+const (
+	// tokenLifetime is what the worker asks for. A token is reused for most of it.
+	tokenLifetime = time.Hour
+	// replaceEvery is how often a refused token can leave the cache, so that a kagent that
+	// refuses every token doesn't cost a mint per call (TestARefusedInvokerTokenIsReplaced).
+	replaceEvery = time.Minute
+	mintTimeout  = 30 * time.Second
+)
 
-// Token returns namespace's invoker token. Callers for one namespace share a mint, and a
-// mint blocks no other namespace, as TestInvokerTokensShareAMintPerNamespace and
-// TestInvokerTokensSlowMintBlocksOnlyItsNamespace show.
-func (t *InvokerTokens) Token(ctx context.Context, namespace string) (string, error) {
+// Token returns namespace's invoker token. A refused one leaves the cache, because a
+// ServiceAccount that was deleted and made again needs a new token. Callers for one namespace
+// share a mint, and a mint blocks no other namespace, as
+// TestInvokerTokensShareAMintPerNamespace and TestInvokerTokensSlowMintBlocksOnlyItsNamespace
+// show. A caller whose context ends doesn't end the mint for the others
+// (TestACancelledCallerLeavesTheMintToTheOthers).
+func (t *InvokerTokens) Token(ctx context.Context, namespace, refused string) (string, error) {
 	t.mu.Lock()
 	cached, ok := t.tokens[namespace]
+	if ok && cached.value == refused && time.Since(t.replaced[namespace]) >= replaceEvery {
+		delete(t.tokens, namespace)
+		if t.replaced == nil {
+			t.replaced = map[string]time.Time{}
+		}
+		t.replaced[namespace] = time.Now()
+		ok = false
+	}
 	t.mu.Unlock()
 	if ok && time.Now().Before(cached.refreshAt) {
 		return cached.value, nil
 	}
-	token, err, _ := t.minting.Do(namespace, func() (any, error) { return t.mint(ctx, namespace) })
-	if err != nil {
-		return "", err
+	minted := t.minting.DoChan(namespace, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintTimeout)
+		defer cancel()
+		return t.mint(ctx, namespace)
+	})
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-minted:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
 	}
-	return token.(string), nil
 }
 
 func (t *InvokerTokens) mint(ctx context.Context, namespace string) (string, error) {

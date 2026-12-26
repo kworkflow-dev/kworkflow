@@ -6,7 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -317,53 +317,68 @@ func TestAnUnlistedFailureTriesAgain(t *testing.T) {
 // A type that the engine raises and that failures lacks would try again, whatever it means. Two
 // have no entry: NoChange, AwaitTask's retry signal, and "Failed", a dispatch's.
 func TestEveryFailureTheEngineRaisesIsListed(t *testing.T) {
-	files, err := parser.ParseDir(token.NewFileSet(), ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	consts := map[string]string{}
-	ast.Inspect(files["engine"], func(n ast.Node) bool {
-		if v, ok := n.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
-			if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				consts[v.Names[0].Name], _ = strconv.Unquote(lit.Value)
-			}
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		return true
-	})
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	consts := map[string]string{}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if v, ok := n.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
+				if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					consts[v.Names[0].Name], _ = strconv.Unquote(lit.Value)
+				}
+			}
+			return true
+		})
+	}
 	typeArg := map[string]int{"finalError": 0, "rejection": 0, "NewApplicationError": 1, "NewNonRetryableApplicationError": 1, "NewApplicationErrorWithCause": 1, "NewApplicationErrorWithOptions": 1}
 	unlisted := append([]string{"NoChange", "Failed"}, refusalTypes...)
 	checked := 0
-	ast.Inspect(files["engine"], func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var name string
+			switch f := call.Fun.(type) {
+			case *ast.Ident:
+				name = f.Name
+			case *ast.SelectorExpr:
+				name = f.Sel.Name
+			}
+			i, ok := typeArg[name]
+			if !ok || len(call.Args) <= i {
+				return true
+			}
+			var kind string
+			switch a := call.Args[i].(type) {
+			case *ast.BasicLit:
+				kind, _ = strconv.Unquote(a.Value)
+			case *ast.Ident:
+				kind = consts[a.Name]
+			}
+			if kind == "" {
+				return true
+			}
+			if checked++; engine.KnownFailure(kind) != kind && !slices.Contains(unlisted, kind) {
+				t.Errorf("the engine raises %s, which failures lacks, so a step would try again after it", kind)
+			}
 			return true
-		}
-		var name string
-		switch f := call.Fun.(type) {
-		case *ast.Ident:
-			name = f.Name
-		case *ast.SelectorExpr:
-			name = f.Sel.Name
-		}
-		i, ok := typeArg[name]
-		if !ok || len(call.Args) <= i {
-			return true
-		}
-		var kind string
-		switch a := call.Args[i].(type) {
-		case *ast.BasicLit:
-			kind, _ = strconv.Unquote(a.Value)
-		case *ast.Ident:
-			kind = consts[a.Name]
-		}
-		if kind == "" {
-			return true
-		}
-		if checked++; engine.KnownFailure(kind) != kind && !slices.Contains(unlisted, kind) {
-			t.Errorf("the engine raises %s, which failures lacks, so a step would try again after it", kind)
-		}
-		return true
-	})
+		})
+	}
 	if checked < 40 {
 		t.Errorf("found %d failures raised, want at least 40", checked)
 	}

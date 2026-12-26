@@ -1373,16 +1373,16 @@ counted or logged appears twice.
 | `outage` | Temporal or Kubernetes couldn't be reached, was overloaded or timed out |
 | `error` | Any other failure, such as a missing Secret, a start that Temporal refused or a panic |
 
-Failed runs in the last hour, and the steps that failed them:
+Failed runs, and the steps that failed them, since each worker started:
 
 ```promql
-sum by (namespace, workflow) (increase(kw_runs_total{status="failed"}[1h]))
-sum by (workflow, step, status, failure_type) (increase(kw_steps_total{status=~"failed|timed_out"}[1h]))
+sum by (namespace, workflow) (kw_runs_total{status="failed"})
+sum by (workflow, step, status, failure_type) (kw_steps_total{status=~"failed|timed_out"})
 ```
 
-`increase()` misses the first count of a new series. So these queries miss a Workflow's first
-failed run since its worker started, and a step's first failure of each type. The
-[alerts](#alerts) and the dashboards' counts add it.
+`increase()` misses the first count of a new series, such as a Workflow's first failed run since its
+worker started. For the failures in the last hour, copy the query of "Runs" or "Failures by reason" on the Workflows
+dashboard, which adds it.
 
 ### Many triggers on one source
 
@@ -1552,49 +1552,63 @@ The chart's alerts are in [`files/alerts.yaml`](../charts/kworkflow/files/alerts
 the Slack bridge have [their own section](#slack-alerts). Each of these is a `warning` unless it says
 `critical`. The logs named here are JSON lines, and [Logs](#logs) says what they carry.
 
+An alert that resolves doesn't mean that someone fixed the cause. Most of these count failures, and
+resolve 15 minutes after the last one, also when nobody did anything. The last column says how long
+each one stays, and what tells you that the cause is gone.
+
 When nothing works:
 
-| Alert | What people notice | What to do |
-|---|---|---|
-| `KworkflowTemporalUnreachable` (critical) | Runs stand still, and events and answers get a 503. Fires after 5 minutes, for the server, the worker or both | For both, look at Temporal. For one, read its log, and check its network path, its certificate and its `temporal.address` |
-| `KworkflowTargetDown` | Without the worker, runs stand still. Without the server, events and answers fail. Without the controller, changes to Workflows and triggers do nothing | `kubectl get pods`, then the pod's log and events. With no pod, describe the Deployment. This also fires when Prometheus doesn't scrape kworkflow |
-| `KworkflowTaskQueueBacklog` | Runs are slow or stand still | Restart a worker that is stuck. For one that is only busy, see [Sizing the worker](#sizing-the-worker). Needs [Temporal's own metrics](#scrape-temporal-too) |
-| `KworkflowDeadlinesOverdue` | Human tasks and event waits stay open past their deadline | As for `KworkflowTaskQueueBacklog`. A task closes a few seconds late in normal work, so this fires after 10 minutes |
+| Alert | What people notice | What to do | How long it stays, and what says that it's over |
+|---|---|---|---|
+| `KworkflowTemporalUnreachable` (critical) | Runs stand still, and events and answers get a 503. Fires after 5 minutes, for the server, the worker or both | For both, look at Temporal. For one, read its log, and check its network path, its certificate and its `temporal.address` | Resolves within 2 minutes of the first good call. Then it's over |
+| `KworkflowTargetDown` | Without the worker, runs stand still. Without the server, events and answers fail. Without the controller, changes to Workflows and triggers do nothing. Fires after 5 minutes, for each process that the release runs | `kubectl get pods`, then the pod's log and events. With no pod, describe the Deployment. This also fires when Prometheus doesn't scrape kworkflow | Resolves at the first scrape that works. Then it's over, unless `KworkflowContainerRestarting` fires |
+| `KworkflowContainerRestarting` | Runs stop and go on again, or a message to the Slack bridge is lost. Fires on the third restart in an hour | `kubectl describe pod` has the last state, such as `OOMKilled`, and `kubectl logs --previous` has the last lines. After `OOMKilled`, raise the memory limit | Up to an hour. The restart count in `kubectl get pods` no longer grows |
+| `KworkflowTaskQueueBacklog` | Runs are slow or stand still | Restart a worker that is stuck. For one that is only busy, see [Sizing the worker](#sizing-the-worker). Needs [Temporal's own metrics](#scrape-temporal-too) | Resolves when no task waits over a minute. Then it's over |
+| `KworkflowDeadlinesOverdue` | Human tasks and event waits stay open past their deadline | As for `KworkflowTaskQueueBacklog`. A task closes a few seconds late in normal work, so this fires after 10 minutes | Resolves when the last overdue one closes. Then it's over |
 
 When runs fail or stand still:
 
-| Alert | What people notice | What to do |
-|---|---|---|
-| `KworkflowRunsFailing` | A run ended without its result. Fires on the first one, and not for a run that a person rejected | [Diagnose a failed run](#diagnose-a-failed-run) |
-| `KworkflowStepsFailing` | A step failed or timed out. With `onFailure: continue`, the run goes on | The same. `failure_type` says why |
-| `KworkflowRunsStuck` | Runs stay open, do nothing and don't fail | Find `Workflow panic` in the worker's log, with each run's `WorkflowID`. After `NonDeterminismError`, roll the worker back, or terminate the runs and start them again, as [Upgrading](#upgrading) says. `ExternalStorageError` means that the bucket doesn't answer. Report any other reason as a bug |
-| `KworkflowPayloadUndecryptable` (critical) | Runs stand still or fail, and an event can be lost | Put the key that the line `payload not decrypted` names back in the key ring. See [Rotate a key](#rotate-a-key) |
-| `KworkflowKagentErrors` | Agent steps wait, then fail | For `UNAUTHORIZED`, check the worker's token, as [Deploying](#deploying) says. For `unknown`, check that kagent's controller runs, and read `Activity error.` in the worker's log |
-| `KworkflowSessionLocked` (critical) | A person's answer or a message doesn't reach the agent. Fires on the second refusal within 10 minutes, because kagent refuses one call when an agent's worker restarts | [Locked sessions](#locked-sessions) |
-| `KworkflowTaskNoticesFailing` | Nobody hears of a new human task. Fires once a notice failed all 5 tries | Check the webhook in `worker.notifySecret`, and tell the assignees. The line `notification failed` has the task as its `WorkflowID` |
+| Alert | What people notice | What to do | How long it stays, and what says that it's over |
+|---|---|---|---|
+| `KworkflowRunsFailing` | A run ended without its result. Fires on the first one, and not for a run that a person rejected | [Diagnose a failed run](#diagnose-a-failed-run). Nothing starts a failed run again | 15 minutes. The Workflow's next run ends as `completed` |
+| `KworkflowStepsFailing` | A step failed or timed out. With `onFailure: continue`, the run goes on | The same. `failure_type` says why | 15 minutes. The step's next one ends as `succeeded` |
+| `KworkflowRunsStuck` | Runs stay open, do nothing and don't fail | Find the runs by the `WorkflowID` in the worker's lines `Workflow panic` and `Failed to process workflow task.` After `NonDeterminismError`, roll the worker back, or terminate the runs and start them again, as [Upgrading](#upgrading) says. `ExternalStorageError` means that the bucket doesn't answer. Report any other reason as a bug | 15 minutes for `NonDeterminismError`, and up to an hour for another reason. Temporal tries again at least every 10 minutes, so no new line in 15 minutes means that no run is stuck |
+| `KworkflowPayloadUndecryptable` (critical) | Runs stand still or fail, and an event can be lost | Put the key that the line `payload not decrypted` names back in the key ring. See [Rotate a key](#rotate-a-key) | 15 minutes after the last read, also when the key is still missing. It's over when the key is back and the runs that stood still go on |
+| `KworkflowKagentErrors` | Agent steps wait, then fail | For `UNAUTHORIZED`, check the worker's token, as [Deploying](#deploying) says. For `unknown`, check that kagent's controller runs, and read `Activity error.` in the worker's log | Up to 15 minutes. `kw_kagent_calls_total{reason="ok"}` grows for the same `method` |
+| `KworkflowSessionLocked` (critical) | A person's answer or a message doesn't reach the agent. Fires on the second refusal within 15 minutes, because kagent refuses one call when an agent's worker restarts | [Locked sessions](#locked-sessions) | Up to 15 minutes. It's over when the step goes on. After 30 minutes the worker stops trying, and the step fails with `SessionLocked` |
+| `KworkflowTaskNoticesFailing` | Nobody hears of a new human task. Fires once a notice failed all 5 tries | Check the webhook in `worker.notifySecret`, and tell the assignees. The worker's `Activity error.` lines with the `ActivityType` `Notify` have the task in their `WorkflowID` | Up to 15 minutes. The next task's notice arrives. Nothing sends the lost one again |
 
 When events start no runs:
 
-| Alert | What people notice | What to do |
-|---|---|---|
-| `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender |
-| `KworkflowEventsRefused` | A source got 3 events or more in an hour and refused them all | Read `event refused`. For `unauthenticated`, make the Secret that the `EventSource` names match the sender's. Anyone can post to a source, so look at who sends first |
-| `KworkflowSourceDown` | Messages wait in NATS or Kafka. Fires after 5 minutes | Read `source not consumed`. The broker's own metrics have the backlog |
-| `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message dead-lettered` or `message terminated`. Fix the cause, then publish the message again |
-| `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, with another ID if another trigger took it |
-| `KworkflowDispatchDelayed` | Runs start late. Fires after 15 minutes of failed tries | Read `Activity error.` under `WorkflowID=evt/...` in the worker's log. The worker tries for a day |
-| `KworkflowDispatchDropped` | The sender got a 202, and a run never started or a waiting run never got the event | Read `event dropped`. Check whether the run exists, since a start can land and its answer get lost. Then send the event again. For the kind `event`, there is no such line, and `temporal workflow list --query "WorkflowType='EventDispatch_v2' AND ExecutionStatus='Failed'"` lists the dispatches |
-| `KworkflowLaneEventAbandoned` | An event with a [concurrency key](runtime.md#concurrency-keys) never ran | Read `run abandoned`, then send the event again |
-| `KworkflowMailboxEventDropped` | A run that waits for the event later doesn't see it. If no run ever does, nothing is lost | One value of the correlation key got over 100 events, or 1 MiB, with no run waiting. Use a narrower key, such as a pull request and not a repository |
-| `KworkflowScheduleMissed` | A scheduled run didn't start, because Temporal was away for over a minute | `temporal schedule list` and `temporal schedule describe` show which schedule has `MissedCatchupWindow`. A trigger with `at` has `Fired=False` with the reason `Missed`. Start the run by hand. Needs [Temporal's own metrics](#scrape-temporal-too) |
+| Alert | What people notice | What to do | How long it stays, and what says that it's over |
+|---|---|---|---|
+| `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
+| `KworkflowSourceDown` | Messages wait in NATS or Kafka. Fires after 5 minutes | Read `source not consumed`. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
+| `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
+| `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
+| `KworkflowDispatchDelayed` | Runs start late. Fires after 15 minutes of failed tries | Read `Activity error.` under `WorkflowID=evt/...` in the worker's log. The worker tries for a day | Up to 10 minutes after the last failed try. The dispatch `evt/...` is `Completed` in Temporal |
+| `KworkflowDispatchDropped` | The sender got a 202, and a run never started or a waiting run never got the event | Read `event dropped`, which has the run or the mailbox as `target`. Check whether the run exists, since a start can land and its answer get lost. If it doesn't, [send the event again](#send-an-event-again). When only the kind `event` fires, there is no such line, and the command below lists the dispatches | 15 minutes. Nothing tries that event again, so it's over when each lost event has its run |
+| `KworkflowLaneEventAbandoned` | An event with a [concurrency key](runtime.md#concurrency-keys) never ran | Read `run abandoned`, which has the `run`. Then [send the event again](#send-an-event-again) | The same |
+| `KworkflowMailboxEventDropped` | A run that waits for the event later doesn't see it. If no run ever does, nothing is lost | One value of the correlation key got over 100 events, or 1 MiB, with no run waiting. Use a narrower key, such as a pull request and not a repository | 15 minutes. It comes back with the next event over the limit |
+| `KworkflowScheduleMissed` | A scheduled run didn't start, because Temporal was away for over a minute | Start the run by hand. The commands below show which schedule counts a `MissedCatchupWindow`. A trigger with `at` has `Fired=False` with the reason `Missed`. Needs [Temporal's own metrics](#scrape-temporal-too) | 15 minutes. The schedule's next run starts |
+
+The dispatches that failed, and the count of missed times of one schedule, in the Temporal namespace
+that `temporal.namespace` names:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType = 'EventDispatch_v2' AND ExecutionStatus = 'Failed'"
+temporal schedule list --namespace <namespace>
+temporal schedule describe --namespace <namespace> --schedule-id <ID>
+```
 
 When people or agents get errors:
 
-| Alert | What people notice | What to do |
-|---|---|---|
-| `KworkflowInboxUnavailable` | The inbox, Slack or an API client answers with an error. Fires on the first one | Read the server's ERROR lines. The usual causes are Temporal, a worker that doesn't run, the Kubernetes API and the OIDC issuer |
-| `KworkflowAuthoringUnavailable` | An agent can't add or follow a Workflow | Read `caller not identified` at the authoring server. kagent or the token issuer didn't answer |
-| `KworkflowReconcileErrors` | A new or changed resource does nothing. Fires after 25 minutes of errors, so not for a short outage | Read `Reconciler error` in the controller's log, which names the object. A resource that is wrong itself has a condition and fires nothing |
+| Alert | What people notice | What to do | How long it stays, and what says that it's over |
+|---|---|---|---|
+| `KworkflowInboxUnavailable` | The inbox, Slack or an API client answers with an error. Fires on the first one | Read the server's ERROR lines. The usual causes are Temporal, a worker that doesn't run, the Kubernetes API and the OIDC issuer | 15 minutes. The same request works |
+| `KworkflowAuthoringUnavailable` | An agent can't add or follow a Workflow | Read `caller not identified` at the authoring server. kagent or the token issuer didn't answer | 15 minutes. "Authoring calls" on the Operations dashboard shows `ok` |
+| `KworkflowReconcileErrors` | A new or changed resource does nothing. Fires after 25 minutes of errors, so not for a short outage | Read `Reconciler error` in the controller's log, which names the object. A resource that is wrong itself has a condition and fires nothing | 20 minutes after the last error. The controller tries again within 17 minutes, so then it's over |
 
 A [called run](runtime.md#calling-another-workflow) counts under its own Workflow's name, so its failure
 fires `KworkflowRunsFailing` for the called Workflow and `KworkflowStepsFailing` for its failed step. The step
@@ -1605,42 +1619,63 @@ No alert says that a step or a waiting event takes long, because a person may ta
 "Slow steps" on the Workflows dashboard shows how long steps took. To see which run holds a concurrency key, read
 `event queued` in the worker's log, which has the lane's `WorkflowID`, the waiting `run` and the `running` one.
 
-Most counters get their series at their first failure, and `increase()` misses that count, so these alerts
-take the whole count of a new series. They miss a failure when the container restarted in the same pod within a
-day of the same failure. After a day without scrapes, they can fire once for old failures.
+No alert says that a source refuses events, because anyone can post to a source and could then fire it. When
+a source goes quiet, look at "Refused events by source" on the [Gateway dashboard](#the-gateway-dashboard).
+`unauthenticated` with nothing `accepted` beside it means that the sender and the Secret that the
+`EventSource` names no longer agree, as after a changed webhook secret. `event refused` in the server's log has
+each reason.
 
-`KworkflowLaneEventAbandoned` and `KworkflowDispatchDropped` fire for about an hour and also see most counts
-after a restart or during a scrape outage. They miss two cases:
+#### What the counts miss
 
-- A worker restarts in place and counts back to exactly its old count before Prometheus
-  scrapes it again, so Prometheus never sees the reset.
-- After a scrape outage of an hour or more, a worker that restarted during it reads no more
-  than before.
+Most counters get their series at their first failure, and `increase()` misses that count. It misses it
+again after each restart. So the alerts read `kworkflow:failures:new15m`, a recording rule in the same file, which
+takes the whole count of a new series. It needs the job name `kworkflow` for every process. It misses:
 
-So read the worker's ERROR lines after an outage. The lane alert compares a series with the same pod's
-`up{job="kworkflow"}`, so with another job name it misses a worker's first count after a restart.
+- A failure while Prometheus was away for over 15 minutes, when the container also restarted and has since counted
+  no more than before.
+- A failure in the first 15 minutes after you load the rules, when it isn't the first of its kind.
+- Every failure while Prometheus was away for over a day.
 
-[`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has a case in which each alert
-fires and one in which it stays quiet, and CI runs it with `promtool test rules`. The lane panel shows
+So read the worker's ERROR lines after a long outage. `KworkflowScheduleMissed` reads Temporal's metrics and has
+an expression of its own. It can also fire once for old misses, when you load the rules or after a day without scrapes.
+
+[`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these cases, and one for each alert in
+which it fires and one in which it stays quiet. CI runs it with `promtool test rules`. The lane panel shows
 `increase()` per hour, so it misses a lane series' first count. For an `abandoned` series, the alert catches that
 count. Tests: `TestEveryAlertIsDocumentedAndTested`, `TestPanelsMatchTheirPromtoolCases`.
+
+#### Send an event again
+
+The gateway starts one dispatch per event ID, and answers a second event with the same ID as a `duplicate` until
+Temporal's retention removes the first dispatch. A redelivery from GitHub's webhook page keeps its ID. So
+after the gateway took an event, a redelivery starts nothing. You have two ways:
+
+- Cause a new event at the sender, or send one with a new ID to a source whose sender sets the ID. It starts a
+  run of every trigger that matches, also of those that took the first one.
+- Start the Workflow with `POST /v1/runs/{namespace}/{workflow}`, when its `allowedStarters` lets you. See
+  [Who may start a run in the inbox](auth.md#who-may-start-a-run-in-the-inbox).
+
+An event that got a 503 has no dispatch, so there a redelivery with the same ID works.
 
 ### Load the alerts and dashboards
 
 | Value | What the chart adds |
 |---|---|
 | `podMonitor.enabled` | A PodMonitor for every process. The alerts and dashboards read its series |
-| `prometheusRule.enabled` | A PrometheusRule with the alerts |
+| `prometheusRule.enabled` | A PrometheusRule with the alerts. `KworkflowTargetDown` looks for each process that these values turn on |
 | `dashboards.enabled` | A ConfigMap with four dashboards for Grafana's sidecar: "kworkflow / Operations", "kworkflow / Workflows", [Gateway](#the-gateway-dashboard) and [Slack](#the-slack-dashboard) |
 
-The first two need the Prometheus Operator. Without it, list the chart's
+The first two need the Prometheus Operator. kube-prometheus-stack takes only objects with its own `release` label, unless you
+set `podMonitorSelectorNilUsesHelmValues` and `ruleSelectorNilUsesHelmValues` to `false` under its
+`prometheus.prometheusSpec`. Without the operator, list the chart's
 [`files/alerts.yaml`](../charts/kworkflow/files/alerts.yaml) under `rule_files` in Prometheus. Scrape each pod's
 `metrics` port with the job name `kworkflow` and `honor_labels: true`, and set the labels `namespace`, `pod` and
 `container` from the pod. Without Grafana's sidecar, import the JSON files in
 [`dashboards/`](../charts/kworkflow/dashboards), or provision them from a folder. They pick their data
 sources from variables. These files need no Helm. They select the Temporal namespace `kworkflow`. With another
 `temporal.namespace`, take both the alerts and the dashboards from `helm template` with your values instead,
-which writes that namespace into them.
+which writes that namespace into them. The file looks for a controller, a server and a worker, so do the same when you
+run only some of them, or more than one release.
 
 #### Scrape Temporal too
 
@@ -1688,16 +1723,15 @@ These alerts are about the [Slack bridge](slack.md), and stay silent without one
 other than Slack too, such as by email or phone push. What breaks the bridge can also keep an alert out
 of Slack.
 
-| Alert | Fires when | What people in Slack miss | What to do |
-|---|---|---|---|
-| `KworkflowSlackDisconnected` (critical) | The bridge's pod has had no Socket Mode connection for 5 minutes, or doesn't answer scrapes | Messages, buttons and `/kw` do nothing | Read the bridge's log. After `invalid_auth`, put a new app-level token in `slack.tokensSecret`. Otherwise search Tempo for `{ name = "slack connect" && status = error }`, and check that the pod can reach `slack.com` and `wss-primary.slack.com` |
-| `KworkflowSlackConnectionUnstable` (warning) | The bridge lost its connection more than 3 times in 30 minutes. A reconnect that Slack asks for doesn't count | Messages, buttons and `/kw` work late or not at all | Search Tempo for `{ name = "slack disconnect" && status = error }`. For `ping_timeout`, look for a proxy or a firewall that drops quiet connections. For `closed` or `connection`, look for a proxy that ends long ones, then at [Slack's status page](https://slack-status.com) |
-| `KworkflowSlackAccessRefused` (critical) | Slack refused a call for a reason that lasts until someone changes something. Fires on the first one | Whatever the method is for: `chat.postMessage` posts, `chat.update` changes a post, `reactions.add` marks a message as taken | See the errors below. Then restart the bridge if you changed a token |
-| `KworkflowSlackCallsFailing` (warning) | More than 3 calls of a method failed in 10 minutes with the same other error, for 10 minutes | Posts and changes are late. After `invalid_blocks` they have [no formatting](slack.md#when-slack-refuses-what-a-message-holds) | For `slack_503` or another `slack_` status from 500 up, look at [Slack's status page](https://slack-status.com) and wait. For `connection` or `timeout`, check the cluster's way out. For `bad_answer`, look for a proxy that answers in Slack's place. For `ratelimited`, give busy Workflows channels of their own |
-| `KworkflowSlackGaveUp` (warning) | The bridge stopped trying something that a person needed. Fires on the first one | See the kinds below | Search Tempo for `{ span.slack.gave_up = "<kind>" }`. Tell the person, or answer the task in the inbox |
-| `KworkflowSlackLoopStalled` (critical) | A loop got nothing done for 10 minutes, not even a read that failed. With `slack.pollInterval` near 10 minutes, it fires with nothing wrong | News of runs and new questions (`runs`), or replies from agents (`conversations`) | Save the log and restart the pod. The bridge finds its threads again. Report it as a bug |
-| `KworkflowSlackInboxFailing` (warning) | More than 3 calls to the inbox failed in 10 minutes with the same error, for 10 minutes. Of the 4xx, only a 401 counts, and a 403 or 404 for a channel's reader. A person whom the inbox refuses doesn't count | News of runs. Messages and buttons get an error | For `inbox_403` or `inbox_404`, check that the `reader` of each channel in `slack.channels` may read its runs. For `inbox_401` or `token_file`, check the bridge's ServiceAccount token and `server.inboxTokenReview`. Otherwise check the server and Temporal |
-| `KworkflowSlackRestarted` (warning) | The bridge's container started again in its pod | What the bridge was doing for someone when it ended. Slack doesn't send that again | Search Tempo for `{ name = "slack panic" }`, and read the last container's log. Without a panic, look for `OOMKilled` |
+| Alert | Fires when | What people in Slack miss | What to do | How long it stays, and what says that it's over |
+|---|---|---|---|---|
+| `KworkflowSlackDisconnected` (critical) | The bridge's pod has had no Socket Mode connection for 5 minutes, or doesn't answer scrapes | Messages, buttons and `/kw` do nothing | Read the bridge's log. After `invalid_auth`, put a new app-level token in `slack.tokensSecret`. Otherwise search Tempo for `{ name = "slack connect" && status = error }`, and check that the pod can reach `slack.com` and `wss-primary.slack.com` | Resolves at the first scrape with a connection. Then it's over |
+| `KworkflowSlackConnectionUnstable` (warning) | The bridge lost its connection more than 3 times in 30 minutes. A reconnect that Slack asks for doesn't count | Messages, buttons and `/kw` work late or not at all | Search Tempo for `{ name = "slack disconnect" && status = error }`. For `ping_timeout`, look for a proxy or a firewall that drops quiet connections. For `closed` or `connection`, look for a proxy that ends long ones, then at [Slack's status page](https://slack-status.com) | Up to 30 minutes. "Failed calls to Slack" on the Slack dashboard shows no new `socket` error |
+| `KworkflowSlackAccessRefused` (critical) | Slack refused a call for a reason that lasts until someone changes something. Fires on the first one | Whatever the method is for: `chat.postMessage` posts, `chat.update` changes a post, `reactions.add` marks a message as taken | See the errors below. Then restart the bridge if you changed a token | 15 minutes after the last refusal, also when nobody changed anything. It's over when the same method works, as with a new post |
+| `KworkflowSlackCallsFailing` (warning) | More than 3 calls of a method failed in 10 minutes with the same other error, for 10 minutes | Posts and changes are late. After `invalid_blocks` they have [no formatting](slack.md#when-slack-refuses-what-a-message-holds) | For `slack_503` or another `slack_` status from 500 up, look at [Slack's status page](https://slack-status.com) and wait. For `connection` or `timeout`, check the cluster's way out. For `bad_answer`, look for a proxy that answers in Slack's place. For `ratelimited`, give busy Workflows channels of their own | Up to 10 minutes. New posts arrive |
+| `KworkflowSlackGaveUp` (warning) | The bridge stopped trying something that a person needed. Fires on the first one | See the kinds below | Search Tempo for `{ span.slack.gave_up = "<kind>" }`. Tell the person, or answer the task in the inbox | 15 minutes. The bridge doesn't try again, so it's over when each person has what they missed |
+| `KworkflowSlackLoopStalled` (critical) | A loop got nothing done for 10 minutes, not even a read that failed. With `slack.pollInterval` near 10 minutes, it fires with nothing wrong | News of runs and new questions (`runs`), or replies from agents (`conversations`) | Save the log and restart the pod. The bridge finds its threads again. Report it as a bug | Resolves when the loop gets something done, or its pod restarts |
+| `KworkflowSlackInboxFailing` (warning) | More than 3 calls to the inbox failed in 10 minutes with the same error, for 10 minutes. Of the 4xx, only a 401 counts, and a 403 or 404 for a channel's reader. A person whom the inbox refuses doesn't count | News of runs. Messages and buttons get an error | For `inbox_403` or `inbox_404`, check that the `reader` of each channel in `slack.channels` may read its runs. For `inbox_401` or `token_file`, check the bridge's ServiceAccount token and `server.inboxTokenReview`. Otherwise check the server and Temporal | Up to 10 minutes. News of runs arrives in Slack |
 
 What to change after an access error:
 
@@ -1727,11 +1761,10 @@ The kinds of `kw_slack_gave_up_total`:
 | `run` | Everything more of a run that the bridge may no longer read |
 | `checklist`, `buttons` | Nothing. A run's first message, an answer or a task's buttons are out of date. These two don't alert |
 
-Slack asks for a new connection every few hours, and that takes seconds, so it doesn't alert. A first
-count of an error starts a new series, and the alerts that fire on the first one see it. When the
-bridge's container restarted in the same pod within a day of the same access error, the alert comes up to
-15 minutes late. A pod that never
-starts, as after a wrong image name, has no `up`, so watch the Deployment too.
+Slack asks for a new connection every few hours, and that takes seconds, so it doesn't alert. When the
+bridge restarts three times in an hour, `KworkflowContainerRestarting` fires. Slack doesn't send again what the bridge
+was doing for someone when it ended. Search Tempo for `{ name = "slack panic" }`. When the bridge has no pod,
+as after a wrong image name, `KworkflowTargetDown` fires with the container `slack`.
 [`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has a case for each alert.
 
 ### Route alerts and task notices
@@ -1776,6 +1809,26 @@ receivers:
     webhook_configs:
       - url: https://push.example.com/alerts
 ```
+
+One outage fires several alerts. These rules hold back the ones that only follow from another:
+
+```yaml
+inhibit_rules:
+  # Temporal is away. The inbox, the bridge and the worker's queue fail with it.
+  - source_matchers: ['alertname = "KworkflowTemporalUnreachable"']
+    target_matchers: ['alertname =~ "Kworkflow(InboxUnavailable|SlackInboxFailing|DispatchDelayed|DeadlinesOverdue|TaskQueueBacklog|ReconcileErrors)"']
+  # kagent is away or refuses the worker. Steps fail or time out with it.
+  - source_matchers: ['alertname = "KworkflowKagentErrors"']
+    target_matchers: ['alertname = "KworkflowStepsFailing"', 'failure_type =~ "StepFailed|StepTimedOut|OpeningRefused"']
+  # A failed step names its Workflow, so the run's own alert adds nothing.
+  - source_matchers: ['alertname = "KworkflowStepsFailing"']
+    target_matchers: ['alertname = "KworkflowRunsFailing"']
+    equal: [namespace, workflow]
+```
+
+They leave `KworkflowGatewayUnavailable` and `KworkflowScheduleMissed` alone, because those name events and runs that nothing
+brings back after the outage. After a kagent outage, look at "Failed runs" on the Workflows dashboard for the
+runs to start again. If you run kworkflow in more than one cluster, add the label that names the cluster to each `equal`.
 
 A warning from kworkflow goes only to `kworkflow-operators`, and a critical alert to `phone` too. Neither goes to
 `chat`, and the alerts of other teams keep their own routes.
@@ -2699,13 +2752,13 @@ reported steps after them.
 Each refused answer logs a worker WARN line, `session is locked, answer not delivered yet`, with the
 kagent `task` and `session` IDs, and counts in
 `kw_kagent_calls_total{method="SendAnswer",reason="SESSION_LOCKED"}`. The chart's
-`KworkflowSessionLocked` alert fires on the second refusal in 10 minutes, of any method. Cancelling a locked task hangs
+`KworkflowSessionLocked` alert fires on the second refusal in 15 minutes, of any method. Cancelling a locked task hangs
 upstream, so the engine caps each cancel attempt at 30 seconds.
 
 kagent v1.1.0 sends the same refusal when a worker drains its runtime for a restart, and
 the next send resumes the session on another worker. This refusal counts as
 `SESSION_LOCKED`. One doesn't fire the alert, but a rolling restart of the agent workers can
-refuse two answers within 10 minutes, and then it fires and clears once the resent answers land. A session that kagent is recovering from a crash
+refuse two answers within 15 minutes, and then it fires, and clears within 15 minutes after the resent answers land. A session that kagent is recovering from a crash
 refuses the send with a different message. That refusal counts as
 `KAGENT_SEND_NOT_ACCEPTED` and doesn't fire the alert. The paragraph on
 `sessions.automaticRecovery` below describes how the engine retries it. kagent also sends

@@ -86,8 +86,10 @@ def row(title, y):
 
 def counted(by, window, counter):
     """What counter counted in the window. increase() misses the first count of a new series, so a
-    series that is new in the window adds its whole count."""
+    series that is new in the window adds its whole count. The second line has one that came back
+    after its container restarted before the window."""
     return (f"sum by ({by}) ((last_over_time({counter}[{window}]) unless last_over_time({counter}[1d] offset {window}))"
+            f" or ({counter} unless {counter} offset {window} and on (job, instance, pod) up offset {window} == 1)"
             f" or increase({counter}[{window}])) > 0")
 
 
@@ -187,7 +189,10 @@ operations = dashboard("kw-operations", "kworkflow / Operations", [
     series("Authoring calls", 12, 52, 12, 8,
            [target(counted("tool, outcome", "1h", "kw_authoring_calls_total"), "{{tool}} {{outcome}}")],
            desc="Per hour. A request that the server refused before any tool ran has no tool."),
-    logs("Warnings and errors", 0, 60, 24, 10,
+    series("Container restarts", 0, 60, 24, 6,
+           [target(f"changes(process_start_time_seconds{{{JOB}}}[1h])", "{{container}} {{pod}}")],
+           desc="Restarts in the same pod, per hour. The end of the last container's log and the pod's last state have the cause."),
+    logs("Warnings and errors", 0, 66, 24, 10,
          '{namespace="$namespace", container!="slack"} | json | level=~"WARN|ERROR"',
          "The Slack dashboard has the bridge's lines."),
 ])
@@ -288,7 +293,7 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
            "noMatch means no trigger matched and no correlation key had a value."),
     series("Refused events by source", 12, 5, 12, 8,
            [target(counted("namespace, source, outcome, reason", "1h", f'kw_events_total{{{S}, outcome=~"rejected|unavailable|dead_lettered|dropped"}}'), "{{namespace}}/{{source}} {{outcome}} {{reason}}")], None,
-           "Per hour. rejected is a 4xx, or a 503 that callers alone can cause. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again."),
+           "Per hour. rejected is a 4xx, or a 503 that callers alone can cause. No alert fires on it, because anyone can post to a source. When a source goes quiet, look for unauthenticated here. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again."),
     row("Latency", 13),
     series("Accept latency p95 by source", 0, 14, 12, 8,
            [target(f"histogram_quantile(0.95, sum by (le, namespace, source) (rate(kw_event_accept_seconds_bucket{{{S}}}[5m])))", "{{namespace}}/{{source}}")], "s",

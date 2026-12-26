@@ -1,0 +1,66 @@
+suite: alert rules
+templates:
+  - templates/prometheusrule.yaml
+release:
+  name: kw
+  namespace: prod
+set:
+  prometheusRule.enabled: true
+  responseSigning.publicKeys: [key]
+tests:
+  - it: looks for each process in the release's namespace
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="controller"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="server"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="worker"\}\)$'
+
+  - it: looks for no process that is switched off
+    set:
+      controller.enabled: false
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="server"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="worker"\}\)$'
+
+  - it: looks for no worker when it has no replicas
+    set:
+      worker.replicas: 0
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="controller"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="server"\}\)$'
+
+  - it: looks for the Slack bridge when it runs
+    set:
+      slack.enabled: true
+      slack.tokensSecret: slack
+      slack.agents: {C1: {namespace: a, name: b}}
+      server.inboxTokenReview.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="controller"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="server"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="slack"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="worker"\}\)$'
+
+  - it: looks only for the authoring server in an authoring-only release
+    set:
+      controller.enabled: false
+      worker.enabled: false
+      server.enabled: false
+      authoring.gitops.enabled: true
+      authoring.gitops.repository: example/gitops
+      authoring.gitops.tokenSecret: github-authoring
+      authoring.identity.agentTokensSecret: agent-tokens
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="authoring"\}\)$'
+
+  - it: looks for no process when none runs
+    set:
+      controller.enabled: false
+      worker.enabled: false
+      server.enabled: false
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0$'

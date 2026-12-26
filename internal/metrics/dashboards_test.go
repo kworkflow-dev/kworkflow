@@ -74,7 +74,9 @@ func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
 	var tested []string
 	for _, c := range promtool.Tests {
 		for _, e := range c.PromQLExprTest {
-			tested = append(tested, e.Expr)
+			if !strings.Contains(e.Expr, "(ALERTS{") {
+				tested = append(tested, e.Expr)
+			}
 		}
 	}
 	files, err := filepath.Glob("../../charts/kworkflow/dashboards/*.json")
@@ -117,8 +119,8 @@ func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
 	}
 }
 
-// Each alert says what to do, names a section of docs/operations.md, has its name in that file, and has
-// a promtool case in which it fires and one in which it stays quiet.
+// Each alert says what to do, names a section of docs/operations.md, has its own row in a table there, and
+// has a promtool case in which it fires and one in which it stays quiet.
 func TestEveryAlertIsDocumentedAndTested(t *testing.T) {
 	read := func(file string, into any) string {
 		src, err := os.ReadFile(file)
@@ -164,11 +166,14 @@ func TestEveryAlertIsDocumentedAndTested(t *testing.T) {
 	section := regexp.MustCompile(`"([^"]+)" in docs/operations\.md`)
 	for _, g := range rules.Groups {
 		for _, r := range g.Rules {
+			if r.Alert == "" { // a recording rule
+				continue
+			}
 			if m := section.FindStringSubmatch(r.Annotations.Description); m == nil || !regexp.MustCompile(`(?m)^#+ `+regexp.QuoteMeta(m[1])+`$`).MatchString(docs) {
 				t.Errorf("the description of %s names no section of docs/operations.md", r.Alert)
 			}
-			if !strings.Contains(docs, "| `"+r.Alert+"`") {
-				t.Errorf("no table in docs/operations.md has %s", r.Alert)
+			if !strings.Contains(docs, "\n| `"+r.Alert+"`") {
+				t.Errorf("no table in docs/operations.md has a row for %s", r.Alert)
 			}
 			if !fires[r.Alert] || !quiet[r.Alert] {
 				t.Errorf("%s fires in a promtool case: %v, stays quiet in one: %v", r.Alert, fires[r.Alert], quiet[r.Alert])

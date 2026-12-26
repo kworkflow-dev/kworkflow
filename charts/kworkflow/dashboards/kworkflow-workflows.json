@@ -114,7 +114,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum by () ((last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[1d] offset 24h)) or increase(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h])) > 0) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[1d] offset 24h)) or (kw_runs_total{workflow=~\"$workflow\", status=\"completed\"} unless kw_runs_total{workflow=~\"$workflow\", status=\"completed\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -148,7 +148,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum by () ((last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[1d] offset 24h)) or increase(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h])) > 0) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[1d] offset 24h)) or (kw_runs_total{workflow=~\"$workflow\", status=\"failed\"} unless kw_runs_total{workflow=~\"$workflow\", status=\"failed\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -216,7 +216,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum by () ((last_over_time(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h]) unless last_over_time(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[1d] offset 24h)) or increase(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h])) > 0) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h]) unless last_over_time(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[1d] offset 24h)) or (kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"} unless kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -250,7 +250,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, status) ((last_over_time(kw_runs_total{workflow=~\"$workflow\"}[1h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\"}[1d] offset 1h)) or increase(kw_runs_total{workflow=~\"$workflow\"}[1h])) > 0",
+          "expr": "sum by (workflow, status) ((last_over_time(kw_runs_total{workflow=~\"$workflow\"}[1h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\"}[1d] offset 1h)) or (kw_runs_total{workflow=~\"$workflow\"} unless kw_runs_total{workflow=~\"$workflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_runs_total{workflow=~\"$workflow\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{workflow}} {{status}}"
         }
@@ -276,7 +276,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, step, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1d] offset 1h)) or increase(kw_steps_total{workflow=~\"$workflow\"}[1h])) > 0",
+          "expr": "sum by (workflow, step, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1d] offset 1h)) or (kw_steps_total{workflow=~\"$workflow\"} unless kw_steps_total{workflow=~\"$workflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_steps_total{workflow=~\"$workflow\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{workflow}}/{{step}} {{status}}"
         }
@@ -302,7 +302,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, step, kind, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1d] offset 24h)) or increase(kw_steps_total{workflow=~\"$workflow\"}[24h])) > 0",
+          "expr": "sum by (workflow, step, kind, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_steps_total{workflow=~\"$workflow\"} unless kw_steps_total{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_steps_total{workflow=~\"$workflow\"}[24h])) > 0",
           "refId": "A",
           "instant": true,
           "range": false
@@ -348,7 +348,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, step, kind, decision) ((last_over_time(kw_human_tasks_total{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_human_tasks_total{workflow=~\"$workflow\"}[1d] offset 24h)) or increase(kw_human_tasks_total{workflow=~\"$workflow\"}[24h])) > 0",
+          "expr": "sum by (workflow, step, kind, decision) ((last_over_time(kw_human_tasks_total{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_human_tasks_total{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_human_tasks_total{workflow=~\"$workflow\"} unless kw_human_tasks_total{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_human_tasks_total{workflow=~\"$workflow\"}[24h])) > 0",
           "refId": "A",
           "instant": true,
           "range": false
@@ -462,7 +462,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 1h)) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h])) > 0",
+          "expr": "sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 1h)) or (kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} unless kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{failure_type}} {{status}}"
         }
@@ -488,7 +488,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(20, sum by (workflow, step, failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 24h)) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h])) > 0)",
+          "expr": "topk(20, sum by (workflow, step, failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 24h)) or (kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} unless kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h])) > 0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -638,7 +638,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(20, (sum by (workflow, step, kind) ((last_over_time(kw_step_seconds_sum{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_step_seconds_sum{workflow=~\"$workflow\"}[1d] offset 24h)) or increase(kw_step_seconds_sum{workflow=~\"$workflow\"}[24h])) > 0) / (sum by (workflow, step, kind) ((last_over_time(kw_step_seconds_count{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_step_seconds_count{workflow=~\"$workflow\"}[1d] offset 24h)) or increase(kw_step_seconds_count{workflow=~\"$workflow\"}[24h])) > 0))",
+          "expr": "topk(20, (sum by (workflow, step, kind) ((last_over_time(kw_step_seconds_sum{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_step_seconds_sum{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_step_seconds_sum{workflow=~\"$workflow\"} unless kw_step_seconds_sum{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_step_seconds_sum{workflow=~\"$workflow\"}[24h])) > 0) / (sum by (workflow, step, kind) ((last_over_time(kw_step_seconds_count{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_step_seconds_count{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_step_seconds_count{workflow=~\"$workflow\"} unless kw_step_seconds_count{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_step_seconds_count{workflow=~\"$workflow\"}[24h])) > 0))",
           "refId": "A",
           "instant": true,
           "range": false

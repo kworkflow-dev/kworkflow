@@ -1,16 +1,87 @@
-# The PrometheusRule's spec. templates/prometheusrule.yaml swaps in temporal.namespace.
+# The PrometheusRule's spec. templates/prometheusrule.yaml swaps in temporal.namespace, and the
+# processes that the release runs.
 # Metric names and labels are the contract in docs/operations.md ("Metrics").
-#
-# Most counters get a series only at their first failure, at 1, and increase() misses that count.
-# So the first two lines of most expressions take the whole count of a series that is new in the
-# window. After a day without scrapes, that also fires once for old failures. It misses a failure
-# that a container repeats after it restarted in the same pod within a day.
 groups:
   - name: kworkflow
     rules:
+      # Most counters get a series only at their first failure, at 1, and increase() misses that
+      # count. It misses it again after each restart. So the alerts on a first failure read
+      # kworkflow:failures:new15m, which has what each series counted in the last 15 minutes.
+      # kworkflow:failures:count has the series, with the name of the alert that reads it.
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowRunsStuck}
+        expr: temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason="NonDeterminismError"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowPayloadUndecryptable}
+        expr: kw_payload_decrypt_failures_total
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowRunsFailing}
+        expr: kw_runs_total{status="failed"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowStepsFailing}
+        expr: kw_steps_total{status=~"failed|timed_out", failure_type!~"ApprovalRejected|CalledRunFailed"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowKagentErrors}
+        expr: kw_kagent_calls_total{reason=~"unknown|UNAUTHORIZED"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowSessionLocked}
+        expr: kw_kagent_calls_total{reason="SESSION_LOCKED"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowTaskNoticesFailing}
+        expr: temporal_activity_execution_failed_total{job="kworkflow", activity_type="Notify"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowGatewayUnavailable}
+        expr: kw_events_total{outcome="unavailable"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowEventGivenUp}
+        expr: kw_events_total{outcome=~"dead_lettered|dropped"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowTriggerSkipped}
+        expr: kw_trigger_skips_total
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowDispatchDropped}
+        expr: kw_dispatch_dropped_total
+      # A dispatch that failed whole, such as one the worker can't read. No code of ours ran then, so
+      # only Temporal's SDK counts it.
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowDispatchDropped, kind: event}
+        expr: temporal_workflow_failed_total{job="kworkflow", workflow_type=~"EventDispatch_.*"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowLaneEventAbandoned}
+        expr: kw_lane_events_total{outcome="abandoned"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowMailboxEventDropped}
+        expr: kw_correlated_events_total{outcome="dropped"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowInboxUnavailable}
+        expr: kw_inbox_requests_total{outcome="unavailable"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowAuthoringUnavailable}
+        expr: kw_authoring_calls_total{outcome="unavailable"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowSlackAccessRefused}
+        expr: kw_slack_calls_total{outcome="denied"}
+      - record: kworkflow:failures:count
+        labels: {alert: KworkflowSlackGaveUp}
+        expr: kw_slack_gave_up_total{kind!~"checklist|buttons"}
+      - record: kworkflow:up:max
+        expr: max by (job, instance, pod) (up{job="kworkflow"})
+      - record: kworkflow:failures:new15m
+        # The first three lines take a series' whole count, because all of it is new:
+        # 1. The process started in the window.
+        # 2. A scrape in the window didn't have the series.
+        # 3. The day before the window has scrapes, and none has the series.
+        # The last line takes what a series grew by, also while nobody scraped it.
+        expr: >-
+          (kworkflow:failures:count and on (job, instance, pod) process_start_time_seconds{job="kworkflow"} > time() - 900)
+          or (kworkflow:failures:count and count_over_time(kworkflow:failures:count[15m]) < on (job, instance, pod) group_left sum_over_time(kworkflow:up:max[15m]))
+          or (last_over_time(kworkflow:failures:count[15m]) unless last_over_time(kworkflow:failures:count[1d] offset 15m) and on (job, instance, pod) max_over_time(kworkflow:up:max[1d] offset 15m) == 1)
+          or (last_over_time(kworkflow:failures:count[15m]) - last_over_time(kworkflow:failures:count[1d] offset 15m) > 0)
+
       - alert: KworkflowTargetDown
-        # KworkflowSlackDisconnected is for the bridge. A pod that is gone has no up, so absent()
-        # looks for the three processes that each install runs.
+        # KworkflowSlackDisconnected is for a bridge that has a pod. A pod that is gone has no up, so
+        # absent() looks for each process. The chart writes one for each that the release runs, in the
+        # release's namespace.
         expr: >-
           up{job="kworkflow", container!="slack"} == 0
           or absent(up{job="kworkflow", container="controller"})
@@ -23,8 +94,23 @@ groups:
           summary: "The kworkflow {{ $labels.container }} has not answered a scrape for 5 minutes"
           description: >-
             Without the worker, runs stand still. Without the server, events and answers are refused.
-            Without the controller, changes to Workflows and triggers do nothing. Look at the pod, and
-            at the Deployment when there is no pod. See "Alerts" in docs/operations.md.
+            Without the controller, changes to Workflows and triggers do nothing. Without authoring,
+            agents can't add Workflows. Without slack, Slack shows nothing. Look at the pod, and at the
+            Deployment when there is no pod. See "Alerts" in docs/operations.md.
+
+      - alert: KworkflowContainerRestarting
+        # KworkflowTargetDown is for one that ends before each scrape. An upgrade replaces the pod, so
+        # it doesn't count.
+        expr: changes(process_start_time_seconds{job="kworkflow"}[1h]) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "The kworkflow {{ $labels.container }} restarted {{ $value }} times in an hour"
+          description: >-
+            Each restart cuts off what the process was doing. Runs go on where they were, but a message
+            or a click that the Slack bridge had just taken may be lost. The end of the last
+            container's log and the pod's last state have the cause, such as a panic or OOMKilled. See
+            "Alerts" in docs/operations.md.
 
       - alert: KworkflowTemporalUnreachable
         # The server counts the open tasks in Temporal on each scrape. The count is NaN, which equals
@@ -56,7 +142,8 @@ groups:
             alert needs Temporal's own metrics. See "Alerts" in docs/operations.md.
 
       - alert: KworkflowDeadlinesOverdue
-        expr: max(kw_human_tasks_overdue) + max(kw_event_waits_overdue) > 0
+        # A count that Temporal didn't answer is NaN. > 0 leaves it out, so the other one still fires.
+        expr: sum(max by (__name__) ({__name__=~"kw_human_tasks_overdue|kw_event_waits_overdue"} > 0))
         for: 10m
         labels:
           severity: warning
@@ -68,17 +155,11 @@ groups:
 
       - alert: KworkflowRunsStuck
         # Temporal tries a failed workflow task again, a few times in the first minutes and then every
-        # 10 minutes. One failure for another reason can be a lost connection.
+        # 10 minutes. One failure for another reason can be a lost connection, so those need a few.
         expr: >-
-          sum by (workflow_type, failure_reason) (
-            (last_over_time(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason="NonDeterminismError"}[1h])
-              unless last_over_time(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason="NonDeterminismError"}[1d] offset 1h))
-            or increase(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason="NonDeterminismError"}[1h])
-          ) > 0
+          sum by (workflow_type, failure_reason) (kworkflow:failures:new15m{alert="KworkflowRunsStuck"}) > 0
           or sum by (workflow_type, failure_reason) (
-            (last_over_time(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason!="NonDeterminismError"}[1h])
-              unless last_over_time(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason!="NonDeterminismError"}[1d] offset 1h))
-            or increase(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason!="NonDeterminismError"}[1h])
+            increase(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason!="NonDeterminismError"}[1h])
           ) > 3
         labels:
           severity: warning
@@ -86,17 +167,12 @@ groups:
           summary: "{{ $labels.workflow_type }} workflows can't go on ({{ $labels.failure_reason }})"
           description: >-
             They stay open and do nothing, and no run fails. NonDeterminismError means that this
-            release can't replay a run from another one. Find the runs by WorkflowID in the worker's
-            ERROR line "Workflow panic", then roll back, or terminate and start them again. See
-            "Upgrading" and "Alerts" in docs/operations.md.
+            release can't replay a run from another one. Roll back, or terminate the runs and start
+            them again. The worker's lines "Workflow panic" and "Failed to process workflow task." have
+            each run's WorkflowID. See "Upgrading" and "Alerts" in docs/operations.md.
 
       - alert: KworkflowPayloadUndecryptable
-        expr: >-
-          sum by (container) (
-            (last_over_time(kw_payload_decrypt_failures_total[15m])
-              unless last_over_time(kw_payload_decrypt_failures_total[1d] offset 15m))
-            or increase(kw_payload_decrypt_failures_total[15m])
-          ) > 0
+        expr: sum by (container) (kworkflow:failures:new15m{alert="KworkflowPayloadUndecryptable"}) > 0
         labels:
           severity: critical
         annotations:
@@ -108,12 +184,7 @@ groups:
 
       - alert: KworkflowRunsFailing
         # A run that a person rejected has the status rejected.
-        expr: >-
-          sum by (namespace, workflow) (
-            (last_over_time(kw_runs_total{status="failed"}[15m])
-              unless last_over_time(kw_runs_total{status="failed"}[1d] offset 15m))
-            or increase(kw_runs_total{status="failed"}[15m])
-          ) > 0
+        expr: sum by (namespace, workflow) (kworkflow:failures:new15m{alert="KworkflowRunsFailing"}) > 0
         labels:
           severity: warning
         annotations:
@@ -124,12 +195,7 @@ groups:
 
       - alert: KworkflowStepsFailing
         # A called run that fails fires under its own name, and a rejection isn't a failure.
-        expr: >-
-          sum by (namespace, workflow, step, status, failure_type) (
-            (last_over_time(kw_steps_total{status=~"failed|timed_out", failure_type!~"ApprovalRejected|CalledRunFailed"}[15m])
-              unless last_over_time(kw_steps_total{status=~"failed|timed_out", failure_type!~"ApprovalRejected|CalledRunFailed"}[1d] offset 15m))
-            or increase(kw_steps_total{status=~"failed|timed_out", failure_type!~"ApprovalRejected|CalledRunFailed"}[15m])
-          ) > 0
+        expr: sum by (namespace, workflow, step, status, failure_type) (kworkflow:failures:new15m{alert="KworkflowStepsFailing"}) > 0
         labels:
           severity: warning
         annotations:
@@ -139,12 +205,7 @@ groups:
             docs/operations.md for the run and the cause.
 
       - alert: KworkflowKagentErrors
-        expr: >-
-          sum by (method, reason) (
-            (last_over_time(kw_kagent_calls_total{reason=~"unknown|UNAUTHORIZED"}[10m])
-              unless last_over_time(kw_kagent_calls_total{reason=~"unknown|UNAUTHORIZED"}[1d] offset 10m))
-            or increase(kw_kagent_calls_total{reason=~"unknown|UNAUTHORIZED"}[10m])
-          ) > 3
+        expr: sum by (method, reason) (kworkflow:failures:new15m{alert="KworkflowKagentErrors"}) > 3
         labels:
           severity: warning
         annotations:
@@ -156,13 +217,7 @@ groups:
 
       - alert: KworkflowSessionLocked
         # kagent also refuses one call this way when an agent's worker restarts, and takes the next.
-        # increase() can read a little over 1 for one refusal.
-        expr: >-
-          sum by (method) (
-            (last_over_time(kw_kagent_calls_total{reason="SESSION_LOCKED"}[10m])
-              unless last_over_time(kw_kagent_calls_total{reason="SESSION_LOCKED"}[1d] offset 10m))
-            or increase(kw_kagent_calls_total{reason="SESSION_LOCKED"}[10m])
-          ) > 1.5
+        expr: sum by (method) (kworkflow:failures:new15m{alert="KworkflowSessionLocked"}) > 1
         labels:
           severity: critical
         annotations:
@@ -174,28 +229,19 @@ groups:
 
       - alert: KworkflowTaskNoticesFailing
         # The worker tries each notice 5 times, so 5 failures are one lost notice.
-        expr: >-
-          sum(
-            (last_over_time(temporal_activity_execution_failed_total{job="kworkflow", activity_type="Notify"}[15m])
-              unless last_over_time(temporal_activity_execution_failed_total{job="kworkflow", activity_type="Notify"}[1d] offset 15m))
-            or increase(temporal_activity_execution_failed_total{job="kworkflow", activity_type="Notify"}[15m])
-          ) > 4
+        expr: sum(kworkflow:failures:new15m{alert="KworkflowTaskNoticesFailing"}) > 4
         labels:
           severity: warning
         annotations:
           summary: "Notices of new human tasks don't go out"
           description: >-
             Nobody is told that a run waits for them. The tasks are open in the inbox. Check the
-            webhook in worker.notifySecret. The worker's WARN line "notification failed" has the task
-            and the cause. See "Route alerts and task notices" in docs/operations.md.
+            webhook in worker.notifySecret. The worker's ERROR line "Activity error." with the
+            ActivityType Notify has the task and the cause. See "Route alerts and task notices" in
+            docs/operations.md.
 
       - alert: KworkflowGatewayUnavailable
-        expr: >-
-          sum by (namespace, source, reason) (
-            (last_over_time(kw_events_total{outcome="unavailable"}[15m])
-              unless last_over_time(kw_events_total{outcome="unavailable"}[1d] offset 15m))
-            or increase(kw_events_total{outcome="unavailable"}[15m])
-          ) > 0
+        expr: sum by (namespace, source, reason) (kworkflow:failures:new15m{alert="KworkflowGatewayUnavailable"}) > 0
         labels:
           severity: critical
         annotations:
@@ -203,37 +249,10 @@ groups:
           description: >-
             The sender got a 503. One that doesn't try again, such as GitHub, lost the event, so send
             it again from there. A broker delivers its message again. The server's line "event
-            refused" has the cause. See "Alerts" in docs/operations.md.
-
-      - alert: KworkflowEventsRefused
-        # Anyone can send a bad event, so a few beside good ones are normal.
-        expr: >-
-          sum by (namespace, source) (
-            (last_over_time(kw_events_total{source!="", outcome="rejected", reason!~"canceled|limited"}[1h])
-              unless last_over_time(kw_events_total{source!="", outcome="rejected", reason!~"canceled|limited"}[1d] offset 1h))
-            or increase(kw_events_total{source!="", outcome="rejected", reason!~"canceled|limited"}[1h])
-          ) > 2
-          unless sum by (namespace, source) (
-            (last_over_time(kw_events_total{outcome=~"accepted|duplicate|noMatch"}[1h])
-              unless last_over_time(kw_events_total{outcome=~"accepted|duplicate|noMatch"}[1d] offset 1h))
-            or increase(kw_events_total{outcome=~"accepted|duplicate|noMatch"}[1h])
-          ) > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "The gateway refuses every event for {{ $labels.namespace }}/{{ $labels.source }}"
-          description: >-
-            No event from this source starts a run. After a changed webhook secret or token, the
-            sender and the EventSource no longer agree. The server's line "event refused" has the
-            reason. See "Alerts" in docs/operations.md.
+            refused", or "event not accepted" for a broker, has the cause. See "Alerts" in docs/operations.md.
 
       - alert: KworkflowEventGivenUp
-        expr: >-
-          sum by (namespace, source, outcome, reason) (
-            (last_over_time(kw_events_total{outcome=~"dead_lettered|dropped"}[15m])
-              unless last_over_time(kw_events_total{outcome=~"dead_lettered|dropped"}[1d] offset 15m))
-            or increase(kw_events_total{outcome=~"dead_lettered|dropped"}[15m])
-          ) > 0
+        expr: sum by (namespace, source, outcome, reason) (kworkflow:failures:new15m{alert="KworkflowEventGivenUp"}) > 0
         labels:
           severity: warning
         annotations:
@@ -256,12 +275,7 @@ groups:
             "Alerts" in docs/operations.md.
 
       - alert: KworkflowTriggerSkipped
-        expr: >-
-          sum by (namespace, source, reason) (
-            (last_over_time(kw_trigger_skips_total[15m])
-              unless last_over_time(kw_trigger_skips_total[1d] offset 15m))
-            or increase(kw_trigger_skips_total[15m])
-          ) > 0
+        expr: sum by (namespace, source, reason) (kworkflow:failures:new15m{alert="KworkflowTriggerSkipped"}) > 0
         labels:
           severity: warning
         annotations:
@@ -288,26 +302,7 @@ groups:
             See "Alerts" in docs/operations.md.
 
       - alert: KworkflowDispatchDropped
-        # The worker exports each kind but event at 0 from its start, so increase() sees a drop after
-        # Prometheus scraped the 0. The second term catches a drop during a scrape outage of
-        # an hour or more. The last term catches a new pod that drops before its first scrape,
-        # and it fires after a scrape outage of a day or more. No term catches a worker that
-        # restarts in place and drops back to exactly its old count before Prometheus scrapes
-        # it again.
-        # charts/kworkflow/tests/alerts.promtool.yaml has the cases, the misses included.
-        # event is a dispatch that failed whole, such as one the worker can't read. No code of ours
-        # ran then, so only Temporal's SDK counts it.
-        expr: >-
-          sum by (kind) (
-            (increase(kw_dispatch_dropped_total[1h]) > 0)
-            or (kw_dispatch_dropped_total > last_over_time(kw_dispatch_dropped_total[1d] offset 1h))
-            or (kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 1h))
-            or label_replace(
-              (last_over_time(temporal_workflow_failed_total{job="kworkflow", workflow_type=~"EventDispatch_.*"}[1h])
-                unless last_over_time(temporal_workflow_failed_total{job="kworkflow", workflow_type=~"EventDispatch_.*"}[1d] offset 1h))
-              or increase(temporal_workflow_failed_total{job="kworkflow", workflow_type=~"EventDispatch_.*"}[1h]),
-              "kind", "event", "", "")
-          ) > 0
+        expr: sum by (kind) (kworkflow:failures:new15m{alert="KworkflowDispatchDropped"}) > 0
         labels:
           severity: warning
         annotations:
@@ -315,46 +310,23 @@ groups:
           description: >-
             start is a run that never started, delivery a waiting run that never got the event, and
             event a dispatch that failed whole. The sender got a 202 and won't send it again. The
-            worker's ERROR line "event dropped" has the event ID and the cause. Check whether the run
-            exists before you send the event again. See "Alerts" in docs/operations.md.
+            worker's ERROR line "event dropped" has the event ID and the cause. If the run
+            doesn't exist, start it by hand or send the event with a new ID. The gateway takes the same
+            ID for a duplicate. See "Alerts" in docs/operations.md.
 
       - alert: KworkflowLaneEventAbandoned
-        # A worker exports a lane series only from its first count, at 1, so increase()
-        # misses a series that appears, whether new or after the worker restarted in place.
-        # The third term catches such a series when its pod had a successful scrape without it
-        # in the hour. It matches on pod too, because a new pod can take an old pod's IP and
-        # port within the hour. The second term catches a count that went up during a scrape
-        # outage of an hour or more. The last term catches a series with no sample in the day
-        # before the hour, without up, and it fires after a scrape outage of a day or more.
-        # No term catches a worker that restarts in place and counts back to exactly its old
-        # count before Prometheus scrapes it again.
-        # charts/kworkflow/tests/alerts.promtool.yaml has the cases, the misses included.
-        expr: >-
-          sum by (namespace, group) (
-            (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
-            or (kw_lane_events_total{outcome="abandoned"} > last_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
-            or (
-              kw_lane_events_total{outcome="abandoned"}
-              and (count_over_time(kw_lane_events_total{outcome="abandoned"}[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))
-            )
-            or (kw_lane_events_total{outcome="abandoned"} unless present_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
-          ) > 0
+        expr: sum by (namespace, group) (kworkflow:failures:new15m{alert="KworkflowLaneEventAbandoned"}) > 0
         labels:
           severity: warning
         annotations:
           summary: "A lane in {{ $labels.namespace }}/{{ $labels.group }} dropped an event whose run never started"
           description: >-
             The lane tried to start the event's run for a day and no start landed, so the event
-            never ran. Find the run ID in the worker's ERROR line "run abandoned" under
-            WorkflowID=lane/... . See "Alerts" in docs/operations.md.
+            never ran. The worker's ERROR line "run abandoned" under WorkflowID=lane/... has the run ID.
+            Start the run by hand or send the event with a new ID. See "Alerts" in docs/operations.md.
 
       - alert: KworkflowMailboxEventDropped
-        expr: >-
-          sum by (namespace, source, key) (
-            (last_over_time(kw_correlated_events_total{outcome="dropped"}[15m])
-              unless last_over_time(kw_correlated_events_total{outcome="dropped"}[1d] offset 15m))
-            or increase(kw_correlated_events_total{outcome="dropped"}[15m])
-          ) > 0
+        expr: sum by (namespace, source, key) (kworkflow:failures:new15m{alert="KworkflowMailboxEventDropped"}) > 0
         labels:
           severity: warning
         annotations:
@@ -366,11 +338,17 @@ groups:
             "Alerts" in docs/operations.md.
 
       - alert: KworkflowScheduleMissed
+        # Temporal has its own job and no process_start_time_seconds, so kworkflow:failures:new15m
+        # can't have this one. The second pair of lines sees a miss after Temporal restarted in its
+        # pod, up to 15 minutes late.
         expr: >-
           sum(
-            (last_over_time(schedule_missed_catchup_window{exported_namespace="kworkflow"}[1h])
-              unless last_over_time(schedule_missed_catchup_window{exported_namespace="kworkflow"}[1d] offset 1h))
-            or increase(schedule_missed_catchup_window{exported_namespace="kworkflow"}[1h])
+            (last_over_time(schedule_missed_catchup_window{exported_namespace="kworkflow"}[15m])
+              unless last_over_time(schedule_missed_catchup_window{exported_namespace="kworkflow"}[1d] offset 15m))
+            or (schedule_missed_catchup_window{exported_namespace="kworkflow"}
+              unless schedule_missed_catchup_window{exported_namespace="kworkflow"} offset 15m
+              and on (job, instance, pod) up offset 15m == 1)
+            or increase(schedule_missed_catchup_window{exported_namespace="kworkflow"}[15m])
           ) > 0
         labels:
           severity: warning
@@ -396,12 +374,7 @@ groups:
             docs/operations.md.
 
       - alert: KworkflowInboxUnavailable
-        expr: >-
-          sum by (route) (
-            (last_over_time(kw_inbox_requests_total{outcome="unavailable"}[15m])
-              unless last_over_time(kw_inbox_requests_total{outcome="unavailable"}[1d] offset 15m))
-            or increase(kw_inbox_requests_total{outcome="unavailable"}[15m])
-          ) > 0
+        expr: sum by (route) (kworkflow:failures:new15m{alert="KworkflowInboxUnavailable"}) > 0
         labels:
           severity: warning
         annotations:
@@ -412,12 +385,7 @@ groups:
             Kubernetes API or the OIDC issuer. See "Alerts" in docs/operations.md.
 
       - alert: KworkflowAuthoringUnavailable
-        expr: >-
-          sum(
-            (last_over_time(kw_authoring_calls_total{outcome="unavailable"}[15m])
-              unless last_over_time(kw_authoring_calls_total{outcome="unavailable"}[1d] offset 15m))
-            or increase(kw_authoring_calls_total{outcome="unavailable"}[15m])
-          ) > 0
+        expr: sum(kworkflow:failures:new15m{alert="KworkflowAuthoringUnavailable"}) > 0
         labels:
           severity: warning
         annotations:
@@ -456,18 +424,8 @@ groups:
             docs/operations.md.
 
       - alert: KworkflowSlackAccessRefused
-        # The errors that last until a person changes something. The first refusal starts a new
-        # series, as in KworkflowStepsFailing. The second pair of lines sees the first refusal of a
-        # container that restarted within a day of the same one, up to 15 minutes late. up tells
-        # that from a gap in the scrapes.
-        expr: >-
-          sum by (method, error) (
-            (last_over_time(kw_slack_calls_total{outcome="denied"}[15m])
-              unless last_over_time(kw_slack_calls_total{outcome="denied"}[1d] offset 15m))
-            or (kw_slack_calls_total{outcome="denied"} unless kw_slack_calls_total{outcome="denied"} offset 15m
-              and on (namespace, pod) up{job="kworkflow", container="slack"} offset 15m == 1)
-            or increase(kw_slack_calls_total{outcome="denied"}[15m])
-          ) > 0
+        # The errors that last until a person changes something.
+        expr: sum by (method, error) (kworkflow:failures:new15m{alert="KworkflowSlackAccessRefused"}) > 0
         labels:
           severity: critical
         annotations:
@@ -495,14 +453,7 @@ groups:
             "Slack alerts" in docs/operations.md.
 
       - alert: KworkflowSlackGaveUp
-        # The bridge exports each kind at 0 from its start. The first line catches one that came
-        # before the first scrape.
-        expr: >-
-          sum by (kind) (
-            (last_over_time(kw_slack_gave_up_total{kind!~"checklist|buttons"}[15m])
-              unless last_over_time(kw_slack_gave_up_total{kind!~"checklist|buttons"}[1d] offset 15m))
-            or increase(kw_slack_gave_up_total{kind!~"checklist|buttons"}[15m])
-          ) > 0
+        expr: sum by (kind) (kworkflow:failures:new15m{alert="KworkflowSlackGaveUp"}) > 0
         labels:
           severity: warning
         annotations:
@@ -538,15 +489,3 @@ groups:
           description: >-
             Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search
             { name = "slack poll" && status = error }. See "Slack alerts" in docs/operations.md.
-
-      - alert: KworkflowSlackRestarted
-        # A panic takes the counts of its last seconds with it.
-        expr: changes(process_start_time_seconds{job="kworkflow", container="slack"}[15m]) > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: The Slack bridge's container restarted
-          description: >-
-            A message, a click or a command that it had just taken from Slack may have done nothing.
-            In Tempo, search { name = "slack panic" }, and read the end of the last container's log.
-            See "Slack alerts" in docs/operations.md.

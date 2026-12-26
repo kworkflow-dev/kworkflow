@@ -192,7 +192,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum by () ((last_over_time(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h]) unless last_over_time(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1d] offset 1h)) or increase(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h])) > 0) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h]) unless last_over_time(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1d] offset 1h)) or (kw_kagent_calls_total{reason=\"SESSION_LOCKED\"} unless kw_kagent_calls_total{reason=\"SESSION_LOCKED\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -522,7 +522,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow_type, failure_reason) ((last_over_time(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1h]) unless last_over_time(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1d] offset 1h)) or increase(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1h])) > 0",
+          "expr": "sum by (workflow_type, failure_reason) ((last_over_time(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1h]) unless last_over_time(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1d] offset 1h)) or (temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"} unless temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{workflow_type}} {{failure_reason}}"
         },
@@ -531,7 +531,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (container) ((last_over_time(kw_payload_decrypt_failures_total[1h]) unless last_over_time(kw_payload_decrypt_failures_total[1d] offset 1h)) or increase(kw_payload_decrypt_failures_total[1h])) > 0",
+          "expr": "sum by (container) ((last_over_time(kw_payload_decrypt_failures_total[1h]) unless last_over_time(kw_payload_decrypt_failures_total[1d] offset 1h)) or (kw_payload_decrypt_failures_total unless kw_payload_decrypt_failures_total offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_payload_decrypt_failures_total[1h])) > 0",
           "refId": "B",
           "legendFormat": "{{container}} payload not decrypted"
         }
@@ -557,7 +557,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (activity_type) ((last_over_time(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1h]) unless last_over_time(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1d] offset 1h)) or increase(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1h])) > 0",
+          "expr": "sum by (activity_type) ((last_over_time(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1h]) unless last_over_time(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1d] offset 1h)) or (temporal_activity_execution_failed_total{namespace=\"kworkflow\"} unless temporal_activity_execution_failed_total{namespace=\"kworkflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{activity_type}}"
         }
@@ -624,7 +624,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by () ((last_over_time(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1h]) unless last_over_time(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1d] offset 1h)) or increase(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1h])) > 0",
+          "expr": "sum by () ((last_over_time(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1h]) unless last_over_time(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1d] offset 1h)) or (schedule_missed_catchup_window{exported_namespace=\"kworkflow\"} unless schedule_missed_catchup_window{exported_namespace=\"kworkflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1h])) > 0",
           "refId": "B",
           "legendFormat": "missed schedule times"
         }
@@ -650,7 +650,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (tool, outcome) ((last_over_time(kw_authoring_calls_total[1h]) unless last_over_time(kw_authoring_calls_total[1d] offset 1h)) or increase(kw_authoring_calls_total[1h])) > 0",
+          "expr": "sum by (tool, outcome) ((last_over_time(kw_authoring_calls_total[1h]) unless last_over_time(kw_authoring_calls_total[1d] offset 1h)) or (kw_authoring_calls_total unless kw_authoring_calls_total offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_authoring_calls_total[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{tool}} {{outcome}}"
         }
@@ -658,11 +658,37 @@
       "description": "Per hour. A request that the server refused before any tool ran has no tool."
     },
     {
+      "type": "timeseries",
+      "title": "Container restarts",
+      "gridPos": {
+        "x": 0,
+        "y": 60,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "changes(process_start_time_seconds{job=\"kworkflow\"}[1h])",
+          "refId": "A",
+          "legendFormat": "{{container}} {{pod}}"
+        }
+      ],
+      "description": "Restarts in the same pod, per hour. The end of the last container's log and the pod's last state have the cause."
+    },
+    {
       "type": "logs",
       "title": "Warnings and errors",
       "gridPos": {
         "x": 0,
-        "y": 60,
+        "y": 66,
         "w": 24,
         "h": 10
       },

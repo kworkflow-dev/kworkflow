@@ -57,13 +57,16 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		return err
 	})
 	run(func() error {
-		conn := connection{logger: b.logger, why: why}
+		conn := connection{logger: b.logger, why: why, down: b.started}
 		for {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case evt := <-sm.Events:
 				conn.trace(ctx, evt)
+				if evt.Type == socketmode.EventTypeConnected {
+					b.reconnected(conn.down)
+				}
 				b.dispatch(ctx, sm, evt)
 			}
 		}
@@ -85,6 +88,8 @@ type connection struct {
 	// since is when the client began the try to connect.
 	since time.Time
 	why   losses
+	// down is when the bridge last noticed that it had no connection.
+	down time.Time
 }
 
 // losses is a log for the Socket Mode client that keeps why it lost each connection. The client writes
@@ -135,6 +140,7 @@ func (c *connection) trace(ctx context.Context, evt socketmode.Event) {
 	case *slack.ConnectingEvent:
 		if data.ConnectionCount > 0 && data.Attempt == 1 {
 			c.lost(ctx)
+			c.down = time.Now()
 		}
 		c.since = time.Now()
 		connected.Record(ctx, 0)

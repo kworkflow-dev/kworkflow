@@ -1885,7 +1885,8 @@ The bridge's spans are:
 |---|---|---|
 | `slack poll` | Each `slack.pollInterval`, with a `GET` for each channel's list and each run it reads | Error status when the inbox fails or refuses a read. Its events name the channel or run. When Slack refused the formatting of a post, `slack.plain_text` is its error |
 | `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn`. `slack.context.messages` and `slack.context.omitted` count the messages of the thread and of links that the bridge sent along and left out |
-| `slack missed reply` | Each reply in a run's thread that no post answers, when the bridge first reads the thread. It is under `slack poll` | The same as `slack event` |
+| `slack missed replies` | Each read of a thread for replies that the bridge may have [missed without a connection](slack.md#limits). It is under `slack poll` | Error status when Slack refuses the read or asks the bridge to wait |
+| `slack missed reply` | Each reply that such a read found, and each reply in a run's thread that no post answers when the bridge first reads the thread after a restart | The same as `slack event` |
 | `slack wait` | Under `slack event`, while a message waits for the one before it in its thread | None |
 | `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
 | `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |
@@ -1907,8 +1908,8 @@ The bridge's spans are:
   `stop` or [request for a run](slack.md#ask-for-a-run) that the person hasn't confirmed yet. A
   request that started nothing has `several_workflows`, `lacks_a_value`, `no_request`, `too_long` or
   `already_asked`, and a press on its card `not_the_asker`, `already_settled`, `thread_of_a_run` or
-  `not_shown_here`. A message in a run's thread that Slack delivers again is `ignored` with
-  `already_heard`. On `slack reply`, the outcome
+  `not_shown_here`. A message that Slack delivers again, or that the bridge
+  finds again after a new connection, is `ignored` with `already_heard`. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
 - A reply in an agent's channel that doesn't mention the bot can be `ignored` because its
   thread didn't start with a mention of the bot (`not_mentioned`) or lost its first message

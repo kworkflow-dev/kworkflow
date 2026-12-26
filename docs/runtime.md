@@ -678,9 +678,10 @@ A tool approval always goes to a person (`TestAToolApprovalNeverGoesToAColleague
 turn at a time. When several items of a `forEach` ask the same agent, they take turns, and each waits up
 to its own `timeout`. None waits more than 15 minutes for its turn, also with a longer `timeout`. Each
 tries again 2, 4, 8 and 16 seconds after a refusal, and then every 30 seconds. So when many wait for one
-agent, about one gets an answer every 30 seconds. With the default `timeout` of 5 minutes, about 13 get
-one, and a person gets the other questions. A stop of the run ends each wait and cancels the turn that
-runs, and the waiting questions start no turn (`TestAStopWhileAgentsWaitForAColleague`). A message that
+agent, about one gets an answer every 30 seconds. The rate is lower when the agent's turns take longer
+than that. In one measurement, 40 asked a busy agent at once. 10 got an answer within the default
+`timeout` of 5 minutes, and a person got the other questions. A stop of the run ends each wait and cancels the turn that runs, and the waiting
+questions start no turn (`TestAStopWhileAgentsWaitForAColleague`). A message that
 is on its way to kagent at that moment can still start one, and the worker cancels it. When `timeout`
 passes, a person gets the question at once, and the worker cancels the turn meanwhile
 (`TestAnAgentOutOfTimeForAColleagueGoesToAPerson`). A restarted worker goes on with the open question and

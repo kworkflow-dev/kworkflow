@@ -1,0 +1,354 @@
+package intake
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+)
+
+const (
+	bridge = "system:serviceaccount:kworkflow:kworkflow-fake"
+	secret = "the text of a message"
+)
+
+var (
+	alice    = chat.Person{ID: "U1", User: "alice"}
+	stranger = chat.Person{ID: "U9"}
+)
+
+// room is the server and a bridge's rights: the names of channels and people.
+type room struct {
+	http.Handler
+	t      *testing.T
+	rights []string
+	place  chat.Place
+	log    bytes.Buffer
+}
+
+func newRoom(t *testing.T, threads thread.Threads) *room {
+	r := &room{t: t, place: chat.Place{Service: "fake", Workspace: "T1", Channel: testutil.Queue(t), Thread: "100.0"}}
+	r.rights = []string{"fake/" + r.place.Channel, "alice"}
+	h := &Handler{Callers: r, Grants: r, Threads: threads, Logger: slog.New(slog.NewJSONHandler(&r.log, nil))}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	r.Handler = mux
+	return r
+}
+
+func (r *room) ServiceAccount(req *http.Request) (inbox.Identity, error) {
+	if httpx.BearerToken(req.Header) != "good" {
+		return inbox.Identity{}, httpx.Error(http.StatusUnauthorized, "unauthenticated")
+	}
+	return inbox.Identity{User: bridge}, nil
+}
+
+func (r *room) MayReport(_ context.Context, b inbox.Identity, channel string) (bool, error) {
+	return b.User == bridge && slices.Contains(r.rights, channel), nil
+}
+
+func (r *room) MayActFor(_ context.Context, b inbox.Identity, user string) (bool, error) {
+	return b.User == bridge && slices.Contains(r.rights, user), nil
+}
+
+func (r *room) post(token, path, body string) (int, Outcome) {
+	r.t.Helper()
+	req := httptest.NewRequestWithContext(r.t.Context(), http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var out Outcome
+	_ = json.NewDecoder(w.Body).Decode(&out)
+	return w.Code, out
+}
+
+func (r *room) send(path string, v any) (int, Outcome) {
+	r.t.Helper()
+	body, err := json.Marshal(v)
+	require.NoError(r.t, err)
+	return r.post("good", path, string(body))
+}
+
+// written is a message of person at the thread's root, or a reply.
+func (r *room) written(person chat.Person, id string, mention bool) chat.Event {
+	at := time.Now().UTC()
+	return chat.Event{Kind: chat.Written, Place: r.place, Message: chat.Message{ID: id, At: at, Person: &person, Text: secret, Mention: mention}}
+}
+
+func (r *room) clicked(action chat.Action) chat.Event {
+	return chat.Event{Kind: chat.Clicked, Place: r.place, Message: chat.Message{ID: "100.0"}, Click: &chat.Click{Person: alice, At: time.Now().UTC(), Action: action}}
+}
+
+// temporalOnly answers DescribeWorkflow with err. Any other call of it panics.
+type temporalOnly struct {
+	client.Client
+	err error
+}
+
+func (c temporalOnly) DescribeWorkflow(context.Context, string, string) (*client.WorkflowExecutionDescription, error) {
+	return nil, c.err
+}
+
+func change(e chat.Event, f func(*chat.Event)) chat.Event {
+	f(&e)
+	return e
+}
+
+// serve is a room with a worker and a chat service.
+func serve(t *testing.T) (*room, *chattest.Fake, thread.Threads) {
+	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-intake", Identity: "test"})
+	threads := thread.Threads{Client: c, Queue: testutil.Queue(t)}
+	fake := chattest.New(time.Now)
+	w := worker.New(c, threads.Queue, worker.Options{WorkerStopTimeout: time.Second})
+	thread.Register(w, &thread.Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Threads: threads, Retention: 24 * time.Hour})
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context) error { return workflow.Sleep(ctx, time.Hour) }, workflow.RegisterOptions{Name: engine.RunWorkflowName})
+	w.RegisterWorkflowWithOptions(func(workflow.Context) error { return nil }, workflow.RegisterOptions{Name: "Other"})
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	return newRoom(t, threads), fake, threads
+}
+
+func has(t *testing.T, c client.Client, id string) bool {
+	t.Helper()
+	_, err := c.DescribeWorkflow(t.Context(), id, "")
+	if _, none := errors.AsType[*serviceerror.NotFound](err); none {
+		return false
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.TerminateWorkflow(context.Background(), id, "", "the test is over") })
+	return true
+}
+
+// TestWhichEventsStartAThread sends each kind of event to a thread that has no workflow.
+func TestWhichEventsStartAThread(t *testing.T) {
+	r, _, threads := serve(t)
+	r.rights = append(r.rights, "fake/direct")
+	for i, c := range []struct {
+		name   string
+		event  chat.Event
+		reason string
+	}{
+		{"a mention", r.written(alice, "100.0", true), ""},
+		{"a mention in a reply", r.written(alice, "101.0", true), ""},
+		{"a mention by someone whom nobody mapped", r.written(stranger, "100.0", true), ""},
+		{"a direct message", change(r.written(alice, "100.0", false), func(e *chat.Event) { e.Direct, e.Place.Channel = true, "D1"+r.place.Channel }), ""},
+		{"a mention that an edit adds", change(r.written(alice, "100.0", true), func(e *chat.Event) { e.Kind, e.Message.Edited = chat.Edited, time.Now().UTC() }), ""},
+		{"a click that starts a run", r.clicked(chat.Start), ""},
+		{"a click that cancels a start", r.clicked(chat.Cancel), ""},
+		{"a click that passes a message on", r.clicked(chat.PassOn), ""},
+		{"a message at the top of a channel", r.written(alice, "100.0", false), "not_for_the_bot"},
+		{"a reply", r.written(alice, "101.0", false), "not_our_thread"},
+		{"an edit", change(r.written(alice, "100.0", false), func(e *chat.Event) { e.Kind, e.Message.Edited = chat.Edited, time.Now().UTC() }), "not_our_thread"},
+		{"a deletion", chat.Event{Kind: chat.Deleted, Place: r.place, Message: chat.Message{ID: "100.0"}}, "not_our_thread"},
+		{"an answer that the inbox has", r.clicked(chat.Answer), "not_our_thread"},
+		{"a stop that the inbox has", r.clicked(chat.Stop), "not_our_thread"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := c.event
+			root := e.Message.ID == e.Place.Thread
+			e.Place.Thread = strings.Repeat("1", i+1)
+			if root {
+				e.Message.ID = e.Place.Thread
+			}
+			code, out := r.send(EventsPath, e)
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, Outcome{Stored: c.reason == "", Reason: c.reason}, out)
+			require.Equal(t, out.Stored, has(t, threads.Client, thread.ID(e.Place)))
+		})
+	}
+}
+
+// TestAThreadGetsWhatHappensInIt sends the events that start nothing to a thread that has a workflow, and to
+// one whose workflow ended.
+func TestAThreadGetsWhatHappensInIt(t *testing.T) {
+	r, _, threads := serve(t)
+	code, out := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, out.Stored)
+	id := thread.ID(r.place)
+	require.True(t, has(t, threads.Client, id))
+	more := func() {
+		for _, e := range []chat.Event{
+			r.written(alice, time.Now().Format(time.RFC3339Nano), false),
+			r.written(stranger, time.Now().Format(time.RFC3339Nano)+"s", false),
+			r.clicked(chat.Answer),
+			change(r.written(alice, "100.0", false), func(e *chat.Event) { e.Kind, e.Message.Edited = chat.Edited, time.Now().UTC() }),
+			{Kind: chat.Deleted, Place: r.place, Message: chat.Message{ID: "100.0"}},
+		} {
+			code, out := r.send(EventsPath, e)
+			require.Equal(t, http.StatusOK, code, e.Kind)
+			require.Equal(t, Outcome{Stored: true}, out, e.Kind)
+		}
+	}
+	more()
+	require.NoError(t, threads.Client.TerminateWorkflow(t.Context(), id, "", "the thread is over"))
+	more()
+}
+
+// TestOtherPeoplesMessagesWriteNothing gives the server a Temporal that takes no write.
+func TestOtherPeoplesMessagesWriteNothing(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{err: serviceerror.NewNotFound("none")}})
+	code, out := r.send(EventsPath, r.written(stranger, "101.0", false))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "not_our_thread", out.Reason)
+
+	r = newRoom(t, thread.Threads{})
+	code, out = r.send(EventsPath, r.written(stranger, "100.0", false))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "not_for_the_bot", out.Reason)
+}
+
+// TestWhatABridgeMayNotSay has no Temporal behind the server, so a request that gets past the checks panics.
+func TestWhatABridgeMayNotSay(t *testing.T) {
+	r := newRoom(t, thread.Threads{})
+	mention := r.written(alice, "100.0", true)
+	marshal := func(v any) string {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(b)
+	}
+	event := func(f func(*chat.Event)) string { return marshal(change(mention, f)) }
+	elsewhere := r.place
+	elsewhere.Channel = "C2"
+	run := Opening{Run: "run/team-a/t/1", Place: elsewhere}
+	for _, c := range []struct {
+		name, token, path, body string
+		code                    int
+	}{
+		{"no token", "", EventsPath, marshal(mention), http.StatusUnauthorized},
+		{"no token for a run", "", RunsPath, marshal(run), http.StatusUnauthorized},
+		{"another channel", "good", EventsPath, event(func(e *chat.Event) { e.Place = elsewhere }), http.StatusForbidden},
+		{"another service", "good", EventsPath, event(func(e *chat.Event) { e.Place.Service = "other" }), http.StatusForbidden},
+		{"a direct message to a bridge that takes none", "good", EventsPath, event(func(e *chat.Event) { e.Place, e.Direct = elsewhere, true }), http.StatusForbidden},
+		{"a run in another channel", "good", RunsPath, marshal(run), http.StatusForbidden},
+		{"another person", "good", EventsPath, event(func(e *chat.Event) { e.Message.Person = &chat.Person{ID: "U2", User: "bob"} }), http.StatusForbidden},
+		{"a click of another person", "good", EventsPath, marshal(change(r.clicked(chat.Start), func(e *chat.Event) { e.Click.Person.User = "bob" })), http.StatusForbidden},
+		{"a click on another person's message", "good", EventsPath, marshal(change(r.clicked(chat.PassOn), func(e *chat.Event) { e.Message.Person = &chat.Person{ID: "U2", User: "bob"} })), http.StatusForbidden},
+		{"a message ID that floods the log", "good", EventsPath, event(func(e *chat.Event) { e.Message.ID = strings.Repeat("flood", 1000) }), http.StatusBadRequest},
+		{"no JSON", "good", EventsPath, "{", http.StatusBadRequest},
+		{"no kind", "good", EventsPath, event(func(e *chat.Event) { e.Kind = "" }), http.StatusBadRequest},
+		{"no thread", "good", EventsPath, event(func(e *chat.Event) { e.Place.Thread = "" }), http.StatusBadRequest},
+		{"no person", "good", EventsPath, event(func(e *chat.Event) { e.Message.Person = nil }), http.StatusBadRequest},
+		{"no click", "good", EventsPath, event(func(e *chat.Event) { e.Kind = chat.Clicked }), http.StatusBadRequest},
+		{"an ID that Temporal won't take", "good", EventsPath, event(func(e *chat.Event) { e.Place.Thread = strings.Repeat("%", 400) }), http.StatusBadRequest},
+		{"no run", "good", RunsPath, marshal(Opening{Run: "chat/x", Place: r.place}), http.StatusBadRequest},
+		{"too much", "good", EventsPath, event(func(e *chat.Event) { e.Message.Text = strings.Repeat("x", maxEvent) }), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, _ := r.post(c.token, c.path, c.body)
+			require.Equal(t, c.code, code)
+		})
+	}
+	require.NotContains(t, r.log.String(), "floodflood")
+}
+
+func TestABridgeThatCallsTooOften(t *testing.T) {
+	r := newRoom(t, thread.Threads{})
+	var codes []int
+	for range callBurst * 3 {
+		code, _ := r.send(EventsPath, r.written(alice, "100.0", false))
+		codes = append(codes, code)
+	}
+	require.Contains(t, codes[callBurst:], http.StatusTooManyRequests)
+	require.NotContains(t, codes[:callBurst], http.StatusTooManyRequests)
+}
+
+// TestStrangersStartAFewThreads has people whom the bridge acts for nobody as mention the bot over and over.
+func TestStrangersStartAFewThreads(t *testing.T) {
+	r, fake, threads := serve(t)
+	fake.Always("Requests", chattest.Limited(time.Hour))
+	busy := r.place
+	_, out := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.True(t, out.Stored)
+	require.True(t, has(t, threads.Client, thread.ID(busy)))
+	started := 0
+	for i := range strangerBurst + 5 {
+		r.place.Thread = strings.Repeat("2", i+1)
+		_, out = r.send(EventsPath, r.written(stranger, r.place.Thread, true))
+		if has(t, threads.Client, thread.ID(r.place)) {
+			started++
+		}
+	}
+	require.Equal(t, "too_many_strangers", out.Reason)
+	require.Less(t, started, strangerBurst+5)
+	require.GreaterOrEqual(t, started, strangerBurst)
+
+	r.place = busy
+	_, out = r.send(EventsPath, r.written(stranger, "101.0", false))
+	require.True(t, out.Stored, "a thread that runs takes strangers")
+	r.place.Thread = "4"
+	_, out = r.send(EventsPath, r.written(alice, "4", true))
+	require.True(t, out.Stored, "a mapped person starts threads")
+	require.True(t, has(t, threads.Client, thread.ID(r.place)))
+}
+
+// TestAnEventThatTemporalLacksIsNotStored has the server say so, because the bridge acknowledges the rest.
+func TestAnEventThatTemporalLacksIsNotStored(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{err: serviceerror.NewUnavailable("temporal is down: " + secret)}})
+	labels := map[string]string{"kind": "message", "outcome": "failed", "reason": "unavailable"}
+	before := metricstest.Value(t, "kw_chat_events_total", labels)
+	for _, e := range []chat.Event{r.written(alice, "100.0", true), r.written(alice, "101.0", false)} {
+		code, _ := r.send(EventsPath, e)
+		require.Equal(t, http.StatusServiceUnavailable, code)
+	}
+	require.InDelta(t, before+2, metricstest.Value(t, "kw_chat_events_total", labels), 0)
+}
+
+func TestNoMessageTextInTheLog(t *testing.T) {
+	r, _, _ := serve(t)
+	_, out := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.True(t, out.Stored)
+	r.rights = nil
+	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusForbidden, code)
+	log := r.log.String()
+	require.Equal(t, 2, strings.Count(log, `"msg":"chat event"`), log)
+	require.NotContains(t, log, secret)
+}
+
+// TestOpenARunsThread opens the thread of a run, and of what isn't one.
+func TestOpenARunsThread(t *testing.T) {
+	r, _, threads := serve(t)
+	begin := func(name string) string {
+		id := "run/team-a/t/" + strings.ToLower(name+r.place.Channel)
+		_, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: threads.Queue}, name)
+		require.NoError(t, err)
+		require.True(t, has(t, threads.Client, id))
+		return id
+	}
+	at := r.place
+	at.Thread = ""
+	run := begin(engine.RunWorkflowName)
+	for range 2 {
+		code, _ := r.send(RunsPath, Opening{Run: run, Place: at})
+		require.Equal(t, http.StatusNoContent, code)
+	}
+	require.True(t, has(t, threads.Client, thread.OpenerID(run)))
+	for _, id := range []string{"run/team-a/t/none", begin("Other")} {
+		code, _ := r.send(RunsPath, Opening{Run: id, Place: at})
+		require.Equal(t, http.StatusNotFound, code)
+		require.False(t, has(t, threads.Client, thread.OpenerID(id)))
+	}
+}

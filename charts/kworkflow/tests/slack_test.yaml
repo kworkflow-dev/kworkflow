@@ -299,6 +299,28 @@ tests:
           path: $[?(@.kind == "ClusterRoleBinding")].metadata.name
           value: kw-slack-token-review
 
+  - it: tells the server only of the channels that the config names
+    set:
+      slack.enabled: true
+      slack.serveWorker: true
+      slack.channels:
+        - {namespace: team-a, name: triage, channel: C2, reader: {user: watcher}}
+        - {namespace: team-a, channel: C1, reader: {user: watcher}}
+      slack.agents:
+        C1: {namespace: team-a, name: coder}
+        directMessages: {namespace: team-a, name: coder}
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [inbox.kworkflow.dev]
+            resources: [chatevents]
+            verbs: [create]
+            resourceNames: [slack/C1, slack/C2, slack/direct]
+        documentSelector:
+          path: $[?(@.kind == "ClusterRole")].metadata.name
+          value: kw-slack-impersonator
+
   - it: gets nothing of Temporal's when it serves the worker
     set:
       slack.enabled: true

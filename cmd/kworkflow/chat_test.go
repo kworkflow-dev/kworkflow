@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -22,11 +23,12 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // TestTheBridgeServesOnlyTheWorker checks callers' tokens as the bridge's ServiceAccount, with the access that
-// the chart gives it.
+// the chart gives it, and what the server lets the bridge say.
 func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
@@ -88,6 +90,17 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 		"the worker's Kubernetes token": token("kworkflow", "kw-worker"),
 	} {
 		require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Caller}, call(other), name)
+	}
+
+	grants, slack := &inbox.Impersonators{Kube: admin}, inbox.Identity{User: "system:serviceaccount:kworkflow:kw-slack"}
+	for _, c := range []struct {
+		may  func(context.Context, inbox.Identity, string) (bool, error)
+		name string
+		want bool
+	}{{grants.MayReport, "slack/C1", true}, {grants.MayReport, "slack/C2", false}, {grants.MayReport, "slack/direct", false}, {grants.MayActFor, "alice", true}, {grants.MayActFor, "bob", false}} {
+		ok, err := c.may(t.Context(), slack, c.name)
+		require.NoError(t, err)
+		require.Equal(t, c.want, ok, c.name)
 	}
 
 	kube, err := ctrlclient.New(asBridge, ctrlclient.Options{})

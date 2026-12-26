@@ -76,6 +76,20 @@ rules:
     verbs: [impersonate]
     resourceNames: {{ toJson $groups }}
   {{- end }}
+  {{- if $slack.serveWorker }}
+  {{- $places := list }}
+  {{- range $slack.channels }}
+  {{- $places = append $places (printf "slack/%s" .channel) }}
+  {{- end }}
+  {{- range $where, $_ := $slack.agents }}
+  {{- $places = append $places (printf "slack/%s" (ternary "direct" $where (eq $where "directMessages"))) }}
+  {{- end }}
+  # The channels whose events the server takes from the bridge, and slack/direct for direct messages.
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [chatevents]
+    verbs: [create]
+    resourceNames: {{ $places | uniq | sortAlpha | toJson }}
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

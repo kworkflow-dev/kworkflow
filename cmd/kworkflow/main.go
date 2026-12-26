@@ -48,6 +48,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
@@ -704,6 +706,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}
 	}
 	ib.Routes(mux)
+	(&intake.Handler{Callers: ib, Grants: grants, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue}, Logger: logger}).Routes(mux)
 	if f.codec != nil {
 		var allow ir.Policy
 		if f.codecAccess != "" {

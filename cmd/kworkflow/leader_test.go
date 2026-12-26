@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -26,15 +25,7 @@ import (
 // while the first leads, and takes over once the first stops and releases the Lease,
 // without overlapping a reconcile the first still has in flight.
 func TestOneControllerReconcilesAtATime(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}).Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	if err != nil {
 		t.Fatal(err)
@@ -103,15 +94,7 @@ func TestOneControllerReconcilesAtATime(t *testing.T) {
 
 // Two releases' controllers in one namespace each name their own Lease, so each leads.
 func TestControllersWithTheirOwnLeasesBothLead(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
 	for _, id := range []string{"a-controller", "b-controller"} {
 		mgr, err := ctrl.NewManager(cfg, controllerOptions(id, "default"))
 		if err != nil {

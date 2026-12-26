@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -191,16 +190,10 @@ func TestSuspendedPinnedTriggersTakeNoShare(t *testing.T) {
 // An unpinned trigger is read from the informer, so a change to it takes effect once the
 // informer sees it. The gateway runs as the server's ServiceAccount under the chart's Role.
 func TestTriggersFollowTheInformer(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}).Config
 	admin, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -360,16 +353,10 @@ func TestTheLoadStopsWhileDiscoveryHangs(t *testing.T) {
 // /readyz names the API server's refusal, and stays not ready until the server may list
 // every namespace it watches.
 func TestReadyNamesTheRefusal(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}).Config
 	admin, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -401,13 +388,7 @@ func TestReadyNamesTheRefusal(t *testing.T) {
 // didn't at start. Once it is ready, the gateway serves an event without asking the API
 // server, so the first event after a start doesn't wait for a list.
 func TestReadyOnceTheTriggersAreListed(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}).Config
 	admin, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	require.NoError(t, err)
 	ctx := t.Context()

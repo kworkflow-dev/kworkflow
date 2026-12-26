@@ -699,13 +699,7 @@ func TestAKeptAnswerForAPersonIsNotOneForAGroup(t *testing.T) {
 // The API server's RBAC decides who may talk to an agent, by the agent's name, as
 // docs/auth.md tells an operator to grant it. No rule an install had before grants it.
 func TestConversationsAskTheAuthorizerByName(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../test/crds"}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{"../../test/crds"}, ErrorIfCRDPathMissing: true}).Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	ctx := t.Context()

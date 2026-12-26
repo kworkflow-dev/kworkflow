@@ -63,16 +63,10 @@ func TestABridgeThatServesNobody(t *testing.T) {
 // TestTheBridgeServesOnlyTheWorker checks callers' tokens as the bridge's ServiceAccount, with the access that
 // the chart gives it, and what the server lets the bridge say.
 func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
 	admin, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	for _, ns := range []string{"kworkflow", "team-a"} {

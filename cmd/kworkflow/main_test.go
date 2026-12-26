@@ -400,14 +400,7 @@ func TestServerIsReadyOnceItHasListedTheTriggers(t *testing.T) {
 	})
 
 	t.Run("API server up", func(t *testing.T) {
-		if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-			t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-		}
-		env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
-		if _, err := env.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = env.Stop() })
+		env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
 		url := serve(t, env.KubeConfig)
 		deadline := time.Now().Add(20 * time.Second)
 		for code, body := probe(url + "/readyz"); code != http.StatusOK; code, body = probe(url + "/readyz") {

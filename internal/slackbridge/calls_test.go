@@ -416,6 +416,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- e.Bridge.Run(ctx, e.slack.client()) }()
 		is(1)
+		require.Eventually(t, e.slack.connected, testutil.Scale(10*time.Second), time.Millisecond)
 		for _, garbage := range []string{`{"type":"hologram","payload":{"text":"hunter2"}}`, "hunter2"} {
 			lost, spans := series(t, "kw_slack_gave_up_total", "kind", lostEvent), len(e.spans(envelopeSpan))
 			e.slack.mu.Lock()
@@ -466,7 +467,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- e.Bridge.Run(ctx, sm) }()
-			require.Eventually(t, func() bool { return e.has(connectSpan) }, testutil.Scale(10*time.Second), time.Millisecond)
+			require.Eventually(t, func() bool { return e.has(connectSpan) && e.slack.connected() }, testutil.Scale(10*time.Second), time.Millisecond)
 			if lose != nil {
 				e.slack.mu.Lock()
 				lose(e)

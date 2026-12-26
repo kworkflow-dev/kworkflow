@@ -235,7 +235,7 @@ func (l *callLab) children(id, kind string) []string {
 
 // The worker stops while the colleague works on the question, and nobody is asked twice.
 func TestACrashDuringAQuestionToAColleague(t *testing.T) {
-	t.Parallel()
+	// Not parallel, because PurgeStickyWorkflowCache takes the runs of every test out of the cache.
 	l := newCallLab(t, nil)
 	var said atomic.Bool
 	talks(l.fake, []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}, []fakea2a.Stage{{State: working, Until: said.Load}, reply(`{"answer": "B"}`)})

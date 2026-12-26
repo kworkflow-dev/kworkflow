@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +36,30 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
+
+// TestABridgeThatServesNobody has no Kubernetes config, and needs one only for --chat-caller. Its context is
+// over, so it doesn't call Slack.
+func TestABridgeThatServesNobody(t *testing.T) {
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	file := func(name, content string) string {
+		path := filepath.Join(t.TempDir(), name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = taken.Close() }()
+	args := []string{"--inbox-url", "http://127.0.0.1:1", "--inbox-token", file("inbox", "a"), "--slack-bot-token", file("bot", "xoxb-a"), "--slack-app-token", file("app", "xapp-a"),
+		"--slack-config", file("config", `{"agents":{"C1":{"namespace":"team-a","name":"coder"}}}`), "--metrics-addr", "127.0.0.1:0", "--listen", taken.Addr().String()}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = run(ctx, slog.New(slog.DiscardHandler), "slack", args)
+	if err != nil {
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	require.ErrorContains(t, run(ctx, slog.New(slog.DiscardHandler), "slack", append(args, "--chat-caller", "system:serviceaccount:kw:worker")), "no Kubernetes config")
+}
 
 // TestTheBridgeServesOnlyTheWorker checks callers' tokens as the bridge's ServiceAccount, with the access that
 // the chart gives it, and what the server lets the bridge say.
@@ -78,7 +105,17 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 
 	asBridge := rest.AnonymousClientConfig(cfg)
 	asBridge.BearerToken = token("kworkflow", "kw-slack")
-	h, err := chatHandler(t.Context(), asBridge, slog.New(slog.DiscardHandler), caller, chattest.New(time.Now))
+	var reviews atomic.Int64
+	counted := rest.CopyConfig(asBridge)
+	counted.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTrip(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/tokenreviews") {
+				reviews.Add(1)
+			}
+			return next.RoundTrip(r)
+		})
+	})
+	h, err := chatHandler(t.Context(), counted, slog.New(slog.DiscardHandler), caller, chattest.New(time.Now))
 	require.NoError(t, err)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -98,6 +135,13 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	} {
 		require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Caller}, call(other), name)
 	}
+	junk := 0
+	require.Eventually(t, func() bool {
+		junk++
+		before := reviews.Load()
+		require.Equal(t, chat.Caller, call(fmt.Sprintf("%s%04d", worker[:len(worker)-4], junk)).Reason)
+		return reviews.Load() == before
+	}, testutil.Scale(5*time.Second), 10*time.Millisecond, "a token that the cluster didn't sign costs no review")
 
 	grants, slack := &inbox.Impersonators{Kube: admin}, inbox.Identity{User: "system:serviceaccount:kworkflow:kw-slack"}
 	for _, c := range []struct {
@@ -120,6 +164,10 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, kube.Create(t.Context(), &authenticationv1.SelfSubjectReview{}), "cannot impersonate", "acting for a person holds for the inbox alone")
 }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestAWorkerRunsChatThreadsOnlyWithABridge begins a run's thread with a worker that knows a bridge, and with
 // one that knows none.

@@ -9,6 +9,9 @@
 {{- if not (or $slack.channels $slack.agents) }}
 {{- fail "set slack.channels, slack.agents or both: the bridge posts runs only to the channels it names, and agents answer only where it names them" }}
 {{- end }}
+{{- if not (kindIs "bool" $slack.serveWorker) }}
+{{- fail "slack.serveWorker must be true or false, not text" }}
+{{- end }}
 {{- range $where, $agent := $slack.agents }}
 {{- if not (and ($agent | default dict).namespace ($agent | default dict).name) }}
 {{- fail (printf "slack.agents.%s needs a namespace and a name" $where) }}

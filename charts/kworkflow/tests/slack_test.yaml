@@ -180,6 +180,14 @@ tests:
       - failedTemplate:
           errorPattern: slack.agents.C1.context must be thread or none
 
+  - it: refuses text for serveWorker
+    set:
+      slack.enabled: true
+      slack.serveWorker: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.serveWorker must be true or false
+
   - it: refuses a channel without a reader
     set:
       slack.enabled: true

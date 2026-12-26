@@ -864,14 +864,25 @@ ServiceAccount alone:
   `TestTheBridgeServesOnlyTheWorker` (envtest).
 - A NetworkPolicy lets only pods with the worker's labels in the release namespace reach the port,
   where your CNI enforces it. The metrics port stays open, because Prometheus can run anywhere.
+- The bridge posts and reads only in its own workspace, in the channels that `slack.channels` and
+  `slack.agents` name, and in direct messages when `slack.agents.directMessages` is set. Test:
+  `TestAPlaceThatTheConfigDoesNotName`.
 
 To check tokens, the bridge's ServiceAccount gets `create` on `tokenreviews` and `get` on
 `/openid/v1/jwks`, and its pod mounts a Kubernetes token. The bridge gets no Temporal address,
 certificate or payload key.
 
+Threads that began before you turn it on change in two ways:
+
+- An agent's conversation goes on only when someone mentions the bot again. A reply without a mention
+  is ignored. The same holds for a thread that Temporal no longer keeps, because its workflow ended
+  longer ago than the namespace's retention.
+- A message that the bridge already answered can get one more answer, if its writer edits it and it
+  mentions the bot.
+
 | Threat | Effect | Control |
 |---|---|---|
-| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot, reads the threads and channels that the bot can read, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
+| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot and reads threads in the channels that the config names, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
 | Someone takes over the bridge's pod | Besides what the pod could already do, they can ask the API server whom a token they hold belongs to, and use what the cluster lets every ServiceAccount do. They can't read Secrets, ask what someone may do, or act for a person outside the inbox | The ClusterRole has nothing else. Test: `TestTheBridgeServesOnlyTheWorker` |
 
 ### What the Slack bridge may tell the server
@@ -908,7 +919,7 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | Before these routes, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that is any channel the bot is in, because the server can't tell a direct message's channel from another. A thread can show that someone decided a task who didn't. The inbox's record stays right. They can open a run's thread before the bridge does, in another thread of a channel that they may name, and the run gets no other thread. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
+| The bridge's inbox token leaks | Before these routes, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. They can open a run's thread before the bridge does, in another thread of a channel that they may name, and the run gets no other thread. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### What a conversation keeps of a thread
 

@@ -219,6 +219,10 @@ tests:
           content: {name: slack-token}
           any: true
       - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: slack-token}
+          any: true
+      - notContains:
           path: spec.template.spec.containers[0].env
           content: {name: CHAT_BRIDGES}
           any: true

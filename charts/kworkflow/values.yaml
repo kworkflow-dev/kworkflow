@@ -489,7 +489,8 @@ slack:
   # the worker posts through the bridge on port 8080. It isn't finished, so leave it off: a run that
   # nobody asked for in Slack gets no thread. It gives the bridge's ServiceAccount create on
   # tokenreviews, get on /openid/v1/jwks, and create on chatevents in inbox.kworkflow.dev for the
-  # channels that this config names. A NetworkPolicy lets only the worker's pods reach the port. See
+  # channels that this config names. A NetworkPolicy lets only the worker's pods reach the port. In a
+  # conversation with an agent that began before you turn it on, people mention the bot again. See
   # docs/auth.md#who-may-call-the-slack-bridge.
   serveWorker: false
   # -- The bridge's container resources.

@@ -38,8 +38,7 @@ func wentWrongAs(status engine.ExecutionStatus) bool {
 const unknownFailure = "something went wrong that I can't explain here"
 
 // failureReasons say why a run failed, by the failure's type. The failure's own text can quote
-// the run's data or the cluster, so the thread never has it
-// (TestAFailedRunHidesItsError).
+// the run's data or the cluster, so the thread never has it (TestAFailedRunHidesItsError).
 var failureReasons = map[string]string{
 	engine.ErrAgentFailed:         "I didn't get the agent's full reply, and some of the work may already be done",
 	engine.ErrSessionLost:         "the agent's conversation was gone before I got its full reply, and some of the work may already be done",
@@ -111,7 +110,7 @@ func ending(run inbox.RunDetail, rejecters map[string]string, stopper string) li
 }
 
 // failedAt says whether the step that failed run opened task. It is false for a forEach item's
-// task, because the run doesn't say which item failed it (TestHowARunEnded).
+// task, because the run doesn't say which item failed it (TestAFailedItemNamesNobody).
 func failedAt(run inbox.RunDetail, task string) bool {
 	return run.FailedStep != "" && strings.HasPrefix(task, run.ID+"/s/"+run.FailedStep+"/")
 }

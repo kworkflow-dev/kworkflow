@@ -186,7 +186,7 @@ func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 			continue
 		case how == noLongerOpen && (task.Missed.IsZero() || !t.runAt.After(task.Missed)):
 			// The inbox reads a run before its tasks, so one read can miss how the task ended
-			// (TestATaskThatOneReadMissed).
+			// (TestHowATaskEnds).
 			if task.Missed.IsZero() {
 				task.Missed = t.runAt
 				workflow.Go(ctx, func(ctx workflow.Context) {
@@ -368,7 +368,7 @@ func (t *thread) answerable(run inbox.RunDetail) []Reply {
 
 // settle takes the agent's answer to r, and says whether there is nothing more to wait for. When the run
 // is stopping, an answer from before would say that it goes on (TestAnAnswerAfterAStop). An answer to a
-// text that its writer changed can repeat what they took out (TestAnEditBeforeTheAnswer).
+// text that its writer changed can repeat what they took out (TestWhatAPersonDeletesGoes).
 func (t *thread) settle(r *Reply, stopping bool) bool {
 	if r.Turn == 0 || stopping {
 		return true

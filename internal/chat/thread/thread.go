@@ -168,10 +168,10 @@ type thread struct {
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
 	digest                    string
-	// busy counts what is under way and can't be carried to another run. posting and changing name what
-	// the chat service may be getting now.
-	busy              int
-	posting, changing string
+	// busy counts what is under way and can't be carried to another run. posting is the key of
+	// the post that the chat service may be getting now.
+	busy    int
+	posting string
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
 	updates  int

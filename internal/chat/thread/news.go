@@ -37,10 +37,11 @@ type happening struct {
 func cameOut(visit string) string        { return "out/" + visit }
 func isOn(step *engine.StepState) string { return "on/" + step.Visit() }
 
-// news are posts with all that run did and the thread hasn't told, oldest first. They are one post up to maxNews characters (TestTheNewsOfALongRun).
+// news are posts with all that run did and the thread hasn't told, oldest first. They are one
+// post up to maxNews characters (TestTheNewsOfALongRun).
 func news(run inbox.RunDetail, told map[string]bool) []post {
 	now := run.Current()
-	// Between two steps, the next poll knows what comes next. An open decision's own post can say what
+	// Between two steps, the next read knows what comes next. An open decision's own post can say what
 	// came out of the step before it, so the news waits for that post.
 	if run.Close == nil && (now == nil || now.Kind == ir.KindApproval && len(run.Tasks) == 0 && !run.Elsewhere) {
 		return nil

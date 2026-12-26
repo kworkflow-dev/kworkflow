@@ -64,7 +64,7 @@ func command(text string) string {
 	return ""
 }
 
-// Fate of a message at its writer's hands since the thread took it.
+// change is what a person did to their message since the thread took it.
 type change string
 
 const (

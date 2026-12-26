@@ -402,7 +402,7 @@ func TestAMessageWhoseHandlingFailed(t *testing.T) {
 	w.after(20*time.Minute, func() {
 		require.Empty(t, w.Sent(stubRun))
 		w.say(alice, "second")
-		w.deliver(w.Edit(w.say(alice, "thrid"), "third"))
+		w.deliver(w.Edit(w.say(alice, "4th"), "third"))
 		e := w.say(alice, "never mind")
 		w.deliver(w.Delete(w.place, e.Message.ID))
 	})
@@ -495,7 +495,10 @@ func TestAStrangerWhoWroteUnheard(t *testing.T) {
 	var unheard chat.Event
 	w.then(func() { unheard = w.Say(w.place, carol, "me too") })
 	w.then(func() { w.say(dave, "and me") })
-	w.then(func() { w.deliver(unheard) })
+	w.then(func() {
+		require.Equal(t, []string{unmapped}, w.told(carol))
+		w.deliver(unheard)
+	})
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{unmapped}, w.told(carol))
@@ -506,7 +509,7 @@ func TestAStrangerWhoWroteUnheard(t *testing.T) {
 // TestAMessageChangedWhileItWaits goes to the run as its writer left it, or not at all.
 func TestAMessageChangedWhileItWaits(t *testing.T) {
 	written := func(id, text string) Queued {
-		return Queued{Event: chat.Event{Kind: chat.Written, Message: chat.Message{ID: id, Text: text}}}
+		return Queued{Kind: chat.Written, Message: chat.Message{ID: id, Text: text}}
 	}
 	later := func(kind chat.Kind, text string) Queued {
 		q := written("a", text)

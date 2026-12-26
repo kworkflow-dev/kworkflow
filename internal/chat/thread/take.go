@@ -116,10 +116,10 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			if t.heard(m.ID) != nil {
 				kind = chat.Edited
 			}
-			t.hear(Queued{Event: chat.Event{Kind: kind, Place: t.in.Place, Direct: first.Direct, Message: m}, Came: began, Read: true})
+			t.hear(Queued{Kind: kind, Place: t.in.Place, Direct: first.Direct, Message: m, Came: began, Read: true})
 		}
 		for _, id := range seen.Gone {
-			t.changed(Queued{Event: chat.Event{Kind: chat.Deleted, Message: chat.Message{ID: id}}})
+			t.changed(Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
 		}
 		if seen.Root {
 			root = true

@@ -269,8 +269,7 @@ func TestHowATaskEnds(t *testing.T) {
 	}
 }
 
-// TestATaskThatOneReadMissed is "one read missed" of TestHowATaskEnds, and TestATaskNobodySaw has one
-// that ends before the chat service takes its post.
+// TestATaskNobodySaw ends before the chat service takes its post.
 func TestATaskNobodySaw(t *testing.T) {
 	run := atWork()
 	run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}
@@ -430,9 +429,7 @@ func TestWhatAPersonDeletesGoes(t *testing.T) {
 	}
 }
 
-// TestAnEditBeforeTheAnswer is that of TestWhatAPersonDeletesGoes that nobody posted yet. Here the
-// thread learns of the edit only from the agent's turn, and TestAnAnswerAfterAStop has an answer that
-// comes too late.
+// TestAnAnswerAfterAStop has an answer from before the stop, which would say that the run goes on.
 func TestAnAnswerAfterAStop(t *testing.T) {
 	w := newWorld(t, atWork())
 	w.begins()
@@ -461,4 +458,16 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		run.Unread, run.Messages = tt.unread, tt.messages
 		require.Equal(t, want, typed(lost(run, tt.kept, tt.replies)))
 	}
+}
+
+// TestAnAnswerWaitsForAReadThatHasTheMessage has reads from before the run took a message, and from
+// before it closed.
+func TestAnAnswerWaitsForAReadThatHasTheMessage(t *testing.T) {
+	run := fixing()
+	th := &thread{Owed: []Reply{{ID: "a", Number: 1}, {ID: "b", Late: true}}}
+	require.Empty(t, th.answerable(run))
+	run.Messages = 1
+	require.Len(t, th.answerable(run), 1)
+	run.Close = clock(9, 0)
+	require.Len(t, th.answerable(run), 2)
 }

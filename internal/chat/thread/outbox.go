@@ -212,12 +212,10 @@ func (t *thread) changeNext(ctx workflow.Context) {
 	s := &t.Changes[soonest(t.Changes)]
 	call := chat.ChangeCall{Attempt: s.attempt(ctx), Place: t.in.Place, Message: s.Message, Post: s.Post}
 	cause := s.Cause
-	t.changing = s.Message
 	var out chat.Result
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ChangeMessage, Call[chat.ChangeCall]{Place: t.in.Place, Call: call, Cause: cause}).Get(ctx, &out); err != nil {
 		out = lostAnswer
 	}
-	t.changing = ""
 	i := slices.IndexFunc(t.Changes, func(s Sending) bool { return s.Message == call.Message })
 	s = &t.Changes[i]
 	done, why := s.after(ctx, call.Attempt, out, t.Closed)

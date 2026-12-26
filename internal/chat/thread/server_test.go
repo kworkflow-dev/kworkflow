@@ -56,7 +56,7 @@ func newService(t *testing.T, updatesPerRun int) *service {
 
 func newIdleService(t *testing.T, updatesPerRun int) *service {
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "test"})
-	s := &service{Fake: chattest.New(time.Now), Threads: Threads{Client: c, Queue: testutil.Queue(t), updatesPerRun: updatesPerRun}, t: t}
+	s := &service{Fake: chattest.New(time.Now), Client: c, Queue: testutil.Queue(t), updatesPerRun: updatesPerRun, t: t}
 	s.id, s.channel = "run/team-a/"+s.Queue, channel
 	s.channel.Channel = s.Queue
 	return s
@@ -323,7 +323,10 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 	s.show(place, moves(fixing(), "implement", "", "review"))
 	s.eventually(func() bool { return s.Calls("Change") == 1 })
 	s.close(place)
-	s.eventually(func() bool { return len(s.Posts()) == 3 })
+	s.eventually(func() bool {
+		d, err := s.Client.DescribeWorkflow(t.Context(), ID(place), "")
+		return err == nil && len(s.Posts()) == 3 && len(d.RawResponse.PendingActivities) == 1 && d.RawResponse.PendingWorkflowTask == nil
+	})
 	close(hold)
 	s.ends(place)
 	require.Contains(t, drawn(s.Posts()[0].Post), "\nDone, ")

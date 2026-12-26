@@ -341,3 +341,29 @@ func TestHowARunEnded(t *testing.T) {
 		require.Equal(t, strings.ReplaceAll(tt.want, "*", ""), typed(ending(tt.run, tt.rejecters, "")))
 	}
 }
+
+// TestAFailedItemNamesNobody has a rejected item of a fan-out, whose task isn't one of the failed step.
+func TestAFailedItemNamesNobody(t *testing.T) {
+	run := inbox.RunDetail{ID: stubRun, Status: statusFailed, FailureType: engine.ErrRejected, FailedStep: "ok"}
+	rejecters := map[string]string{stubRun + "/s/each/0/s/ok/h": "UALICE"}
+	require.Equal(t, "The answer to ok was no, so I've stopped.", typed(ending(run, rejecters, "")))
+}
+
+// TestTheNewsOfALongRun has more news than one post takes.
+func TestTheNewsOfALongRun(t *testing.T) {
+	var run inbox.RunDetail
+	for i := range 30 {
+		run.Steps = append(run.Steps, engine.StepState{Name: fmt.Sprint("s", i), Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 1,
+			Since: clock(9, i), Ended: clock(9, i+1), Report: fmt.Sprintf("report %d: %s", i, strings.Repeat("a", 400))})
+	}
+	run.Steps = append(run.Steps, engine.StepState{Name: "last", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 31), Agents: 1})
+	posts := news(run, map[string]bool{})
+	require.Greater(t, len(posts), 1)
+	for _, p := range posts {
+		require.LessOrEqual(t, length(p.Parts), maxNews+500)
+	}
+	all := plain(posts)
+	for i := range 30 {
+		require.Equal(t, 1, strings.Count(all, fmt.Sprintf("report %d:", i)))
+	}
+}

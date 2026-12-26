@@ -187,7 +187,7 @@ func TestHungSlackPostIsCutShort(t *testing.T) {
 		_, _ = io.Copy(w, resp.Body)
 	}))
 	t.Cleanup(slow.Close)
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(slow.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(200*time.Millisecond)))
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(slow.URL+"/api/"), slack.OptionHTTPClient(SlackClient(200*time.Millisecond)))
 	s.update(func() {
 		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))

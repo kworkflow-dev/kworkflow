@@ -152,12 +152,12 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, calling another Workflow, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations with an agent |
 | [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, discussing an approval with an agent, and the limits |
-| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, compiling Workflows in CI, flags |
+| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, compiling Workflows in CI, what to do for each Slack alert, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |
 | [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kworkflow compares with Argo Workflows, when to pick each, and how to use both |
-| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, asking for a run in your own words, replies and the agent that answers them, stopping a run, approvals, `/kw`, talking to an agent in a channel or a direct message, and what the agent knows of a thread. How to set up the Slack app, and how to find what happened in Tempo |
+| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, asking for a run in your own words, replies and the agent that answers them, stopping a run, approvals, `/kw`, talking to an agent in a channel or a direct message, and what the agent knows of a thread. How to set up the Slack app, how to find what happened in Tempo, and how to hear when the bridge fails |
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
 | [`skills/kworkflow`](skills/kworkflow/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |

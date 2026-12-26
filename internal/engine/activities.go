@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -488,18 +489,27 @@ func (a *Activities) Notify(ctx context.Context, in TaskInput, taskID string) er
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.NotifyURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return withoutURL(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return withoutURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("notifier returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// withoutURL drops the URL that net/http puts in its errors. The webhook's URL is a credential, and an
+// activity's error reaches logs, spans and the run's history (TestNotifyErrorsLeaveOutTheURL).
+func withoutURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
 }
 
 // Remind starts a human task's notifier agent, with the inbox link added to its data.

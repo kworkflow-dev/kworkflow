@@ -100,7 +100,7 @@ func main() {
 // newLogger writes JSON lines to w and makes them the default for slog and controller-runtime,
 // which logs through logr and drops every line until it has a logger.
 func newLogger(w io.Writer) *slog.Logger {
-	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{AddSource: true, ReplaceAttr: logrAttrs}))
+	logger := slog.New(tracing.LogHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{AddSource: true, ReplaceAttr: logrAttrs})))
 	slog.SetDefault(logger)
 	ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
 	return logger
@@ -958,9 +958,8 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 		tokens[i] = strings.TrimSpace(string(data))
 	}
-	httpClient := slackbridge.HTTPClient(30 * time.Second)
-	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient), slack.OptionRetry(1))
-	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: httpClient}
+	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(slackbridge.SlackClient(30*time.Second)), slack.OptionRetry(1))
+	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: slackbridge.HTTPClient(30 * time.Second)}
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })

@@ -40,7 +40,7 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, restarts=%t", code, restarts), func(t *testing.T) {
 				s, b, fs, logs := newStub(t)
 				refused := fs.refuseWith(code, hasBlocks)
-				before := metricstest.Value(t, "kw_slack_posts_total", map[string]string{"outcome": "refused"})
+				before := metricstest.Value(t, "kw_slack_calls_total", map[string]string{"outcome": "refused", "error": code})
 				step := func(run inbox.RunDetail) {
 					s.open(run)
 					for range 2 {
@@ -74,7 +74,7 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 				require.Contains(t, bridgeThreads(fs)[0].text, "\nNow: Write the fix, since ")
 				require.Equal(t, []string{ended("Shall *I* &lt;go&gt; ahead?", "Approved in the inbox.")}, visible(fs))
 
-				require.InDelta(t, *refused, metricstest.Value(t, "kw_slack_posts_total", map[string]string{"outcome": "refused"})-before, 0)
+				require.InDelta(t, *refused, metricstest.Value(t, "kw_slack_calls_total", map[string]string{"outcome": "refused", "error": code})-before, 0)
 				seen := *refused
 				step(going)
 				require.Equal(t, seen, *refused, "nothing goes out again")

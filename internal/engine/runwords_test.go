@@ -244,7 +244,7 @@ func TestDescribeARun(t *testing.T) {
 	now := second(100_000)
 	ago := func(d time.Duration) *time.Time { at := now.Add(-d); return &at }
 	view := engine.RunView{Status: "Running",
-		Title: "issue #12: Fix the login", Unread: 1,
+		Title: "issue #12: Fix the login", Waiting: []int{1},
 		Descriptions: map[string]string{"implement": "Write the fix", "ci": "Wait for the CI run"},
 		Steps: []engine.StepState{
 			{Name: "triage", Kind: ir.KindAgent, Status: engine.StatusSkipped},
@@ -334,7 +334,7 @@ func TestDescribeARun(t *testing.T) {
 func TestWhatBecomesOfAMessage(t *testing.T) {
 	at := func(s engine.StepState) engine.RunView {
 		s.Status = engine.StatusRunning
-		return engine.RunView{Steps: []engine.StepState{s}, Messages: 3, Unread: 1}
+		return engine.RunView{Steps: []engine.StepState{s}, Messages: 3, Waiting: []int{3}}
 	}
 	works, approval := at(engine.StepState{Name: "code", Kind: ir.KindAgent, TakesMessages: true}), at(engine.StepState{Name: "ok", Kind: ir.KindApproval, Times: 2, DiscussWith: "plan"})
 	stopping, stopped, closed, discussed := works, approval, works, approval
@@ -351,7 +351,7 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		"an agent took it, and the run stops": {stopping, 2, "", engine.FateTaken, "has this message"},
 		"the agent that works takes messages": {works, 3, "", engine.FateTurnEnd, "when it finishes what it's doing, if there's time"},
 		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, "", engine.FateNextAgent, "An agent that already works doesn't see it."},
-		"no step runs":                        {engine.RunView{Messages: 3, Unread: 1}, 3, "", engine.FateNextAgent, "The next agent that starts"},
+		"no step runs":                        {engine.RunView{Messages: 3, Waiting: []int{3}}, 3, "", engine.FateNextAgent, "The next agent that starts"},
 		"it closes the approval":              {approval, 3, "", engine.FateDiscussed, "closes the open decision"},
 		"it closed an earlier approval":       {discussed, 3, "", engine.FateNextAgent, "The next agent that starts"},
 		"the run stops":                       {stopping, 3, "", engine.FateNoAgent, "starts no more agents"},

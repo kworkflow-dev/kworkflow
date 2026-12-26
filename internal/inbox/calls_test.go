@@ -285,7 +285,7 @@ func (r *callRig) asks(t *testing.T, id, token string) (task TaskItem) {
 
 type tokenFor func(namespace string) string
 
-func (f tokenFor) Token(_ context.Context, namespace string) (string, error) {
+func (f tokenFor) Token(_ context.Context, namespace, _ string) (string, error) {
 	return f(namespace), nil
 }
 

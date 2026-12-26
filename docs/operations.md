@@ -1854,7 +1854,8 @@ the request. Test:
 
 The worker's `Notify` call to `NOTIFY_WEBHOOK_URL` and the Slack bridge's replies to a
 command's `response_url` make no HTTP client span. Their URL holds a secret, and an HTTP client
-span records the full URL. `RunActivity:Notify` and `slack command reply` time the calls.
+span records the full URL. `RunActivity:Notify` and `slack command reply` time the calls. Their errors
+leave the URL out. Tests: `TestNotifyErrorsLeaveOutTheURL` and `TestEveryPathIsTracedWithoutItsText`.
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,

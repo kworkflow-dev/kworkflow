@@ -153,26 +153,29 @@ func digestOf(v any) string {
 }
 
 // ThreadCall reads what is new in a thread since Since. Known are the messages of then that the thread
-// has, and it has all of before Cut. Watch are those whose deletion it wants to hear of.
+// has, and it has all of before Cut. Watch are those whose deletion it wants to hear of. Asked is when
+// somebody first asked the bot something, or zero when every message can be for it.
 type ThreadCall struct {
 	Since  time.Time `json:",omitzero"`
 	Cut    time.Time `json:",omitzero"`
 	Cursor string    `json:",omitempty"`
 	Known  []Heard   `json:",omitempty"`
 	Watch  []string  `json:",omitempty"`
+	Asked  time.Time `json:",omitzero"`
 }
 
 // ThreadSeen is what a read of a thread found: messages of people that weren't known, and the ones
-// watched that are gone. Root says that the thread's first message was there, Called that it mentions the
-// bot, and Rootless that somebody deleted it. When the read began at the start of the thread, Run is the
-// run that the bot's posts name, First the message that shows what it does now, Began the earliest time at
-// which First can have been written, and Keys are those of all the bot's posts. Next is set when there is more.
+// watched that are gone. Root says that the thread's first message was there, Called when it was written
+// if it mentions the bot, and Rootless that somebody deleted it. When the read began at the start of the
+// thread, Run is the run that the bot's posts name, First the message that shows what it does now, Began
+// the earliest time at which First can have been written, and Keys are those of all the bot's posts. Next
+// is set when there is more.
 type ThreadSeen struct {
 	chat.Result
 	New      []chat.Message `json:"new,omitempty"`
 	Gone     []string       `json:"gone,omitempty"`
 	Root     bool           `json:"root,omitempty"`
-	Called   bool           `json:"called,omitempty"`
+	Called   time.Time      `json:"called,omitzero"`
 	Rootless bool           `json:"rootless,omitempty"`
 	Run      string         `json:"run,omitempty"`
 	First    string         `json:"first,omitempty"`
@@ -187,6 +190,9 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 		known[h.ID] = h.Edited
 	}
 	seen, size := ThreadSeen{Gone: c.Call.Watch}, 0
+	// What people write among themselves before somebody asks the bot something may be long. The bridge gives
+	// it to an agent as context, so its text stays out of Temporal (TestWhatWasSaidBeforeStaysOutOfTheHistory).
+	aside := c.Call.Since.IsZero() && c.Call.Cursor == ""
 	read := chat.ReadCall{Place: c.Place, Since: c.Call.Since, Cursor: c.Call.Cursor}
 	for {
 		page, ok := do(ctx, a, "read thread", Call[chat.ReadCall]{Place: c.Place, Call: read, Cause: c.Cause}, (*chat.Client).ReadThread)
@@ -199,10 +205,18 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 		}
 		for _, m := range page.Messages {
 			if m.ID == c.Place.Thread {
-				seen.Root, seen.Called = true, m.Mention && m.Person != nil
+				if seen.Root = true; m.Mention && m.Person != nil {
+					seen.Called = m.At
+				}
 			}
-			if m.Person == nil && m.Run != "" && c.Call.Since.IsZero() {
-				seen.Run, seen.Keys = m.Run, append(seen.Keys, m.Key)
+			if aside = aside && seen.Root && !m.Mention && m.Run == "" && m.At.Before(c.Call.Asked); aside {
+				m.Text, m.Files, m.Forwarded = "", nil, false
+			}
+			if m.Person == nil && m.Key != "" && c.Call.Since.IsZero() {
+				seen.Keys = append(seen.Keys, m.Key)
+				if m.Run != "" {
+					seen.Run = m.Run
+				}
 				if m.Key == firstKey {
 					seen.First, seen.Began = m.ID, m.At.Add(-sendFor)
 				}

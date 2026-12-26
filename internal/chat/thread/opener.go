@@ -80,7 +80,7 @@ func (s Threads) threadOf(ctx context.Context, run string) (at chat.Place, err e
 // its run, and passes the run's signals on. It stays until the run is over, so that no other opener has its
 // ID meanwhile (TestTwoOpenersOfOneRun).
 func Open(ctx workflow.Context, in Opening) error {
-	o := &opener{in: in, signals: workflow.GetSignalChannel(ctx, RunChangedSignal), turns: workflow.GetSignalChannel(ctx, TurnEndedSignal)}
+	o := &opener{in: in, signals: workflow.GetSignalChannel(ctx, RunChangedSignal), turns: workflow.GetSignalChannel(ctx, TurnChangedSignal)}
 	if o.in.Place.Thread == "" {
 		if err := o.begin(ctx); err != nil || o.in.Place.Thread == "" {
 			return err

@@ -112,8 +112,8 @@ func TestTheOpenerForwardsSignals(t *testing.T) {
 	w := newWorld(t, run)
 	var got []string
 	w.then(func() { w.env.SignalWorkflow(RunChangedSignal, nil) })
-	w.then(func() { w.env.SignalWorkflow(TurnEndedSignal, nil) })
-	w.then(func() { w.env.SignalWorkflow(TurnEndedSignal, nil) })
+	w.then(func() { w.env.SignalWorkflow(TurnChangedSignal, nil) })
+	w.then(func() { w.env.SignalWorkflow(TurnChangedSignal, nil) })
 	w.then(func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	show := Call[Shows]{Place: w.place, Call: Shows{Run: stubRun}}
 	require.Equal(t, []Call[Shows]{show, show}, w.opens(w.place, func(name string) error {
@@ -122,7 +122,7 @@ func TestTheOpenerForwardsSignals(t *testing.T) {
 		}
 		return nil
 	}), "at the start, and when the second signal found nobody")
-	require.Equal(t, []string{RunChangedSignal, TurnEndedSignal, TurnEndedSignal, RunChangedSignal}, got, "the last one once the run is over")
+	require.Equal(t, []string{RunChangedSignal, TurnChangedSignal, TurnChangedSignal, RunChangedSignal}, got, "the last one once the run is over")
 	require.Len(t, w.Posts(), 1, "somebody asked for the run in the thread, so the opener posts nothing")
 }
 

@@ -48,8 +48,8 @@ type Fit struct {
 }
 
 // Asked is what a message asks for: the Workflows that fit it best, or the value that it lacks and the
-// phrase with it. Phrases are all that the person can ask for in the channel. Agent says that an agent
-// answers there.
+// phrase with it. Phrases are all that the person can ask for in the channel, and Near those that the
+// message may have meant. Agent says that an agent answers there.
 type Asked struct {
 	chat.Result
 	Agent   bool     `json:"agent,omitempty"`
@@ -57,6 +57,7 @@ type Asked struct {
 	Need    string   `json:"need,omitempty"`
 	Phrase  string   `json:"phrase,omitempty"`
 	Phrases []string `json:"phrases,omitempty"`
+	Near    []string `json:"near,omitempty"`
 }
 
 // AskCall reads Text by the phrases of Person.
@@ -88,6 +89,9 @@ func match(requests []chat.Request, text string) Asked {
 		}
 		out.Phrases = append(out.Phrases, p.String())
 		m := p.Match(text)
+		if m.Fit == phrase.Near {
+			out.Near = append(out.Near, p.String())
+		}
 		if m.Fit == phrase.Lacks && out.Need == "" {
 			out.Need, out.Phrase = m.Need, p.String()
 		}

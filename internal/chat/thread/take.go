@@ -29,13 +29,10 @@ const (
 // urgent says that q needs nothing of what came before it. A status or a stop has to work also behind a
 // message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait).
 func (t *thread) urgent(q Queued) bool {
-	switch {
-	case t.Run == "":
-		return false
-	case q.Kind == chat.Clicked:
+	if q.Kind == chat.Clicked {
 		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop
 	}
-	return q.Kind == chat.Written && command(q.Message.Text) != ""
+	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != ""
 }
 
 // takeUrgent acts on each urgent event by itself, so that none holds up another.
@@ -126,11 +123,17 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		t.Rooted = true
 		return
 	}
-	call := ThreadCall{Cut: t.Cut}
+	call := ThreadCall{Cut: t.Cut, Asked: began}
 	if t.Rooted && !t.Read.IsZero() {
 		call.Since = t.Read.Add(-lagFor)
 	}
 	for _, q := range t.Queue {
+		switch {
+		case q.Direct:
+			call.Asked = time.Time{}
+		case q.Message.Mention && q.Message.At.Before(call.Asked):
+			call.Asked = q.Message.At
+		}
 		// A click passes on or starts what a message says now.
 		if id, at := t.asks(q.Click); id != "" {
 			call.Watch = append(call.Watch, id)
@@ -172,7 +175,9 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.changed(ctx, Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
 		}
 		if seen.Root {
-			root, t.Called = true, seen.Called
+			if root = true; !t.Rooted || t.Blind {
+				t.Called = seen.Called
+			}
 		} else if seen.Rootless {
 			root, t.Rootless = true, true
 		}
@@ -423,8 +428,13 @@ func (t *thread) message(ctx workflow.Context, options workflow.ActivityOptions,
 func (t *thread) changed(ctx workflow.Context, q Queued) string {
 	id, did := q.Message.ID, edited
 	if id == t.in.Place.Thread {
-		// It decides as it reads now which replies are for the bot.
-		t.Called = q.Kind == chat.Edited && q.Message.Mention
+		// It decides as it reads now which replies are for the bot, but no edit makes a request of what was
+		// said before it (TestAChangedFirstMessage).
+		if q.Kind != chat.Edited || !q.Message.Mention {
+			t.Called = time.Time{}
+		} else if t.Called.IsZero() {
+			t.Called = q.Message.Edited
+		}
 	}
 	t.withdraw(ctx, id)
 	if q.Kind == chat.Deleted {

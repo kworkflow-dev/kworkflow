@@ -78,7 +78,7 @@ type Fake struct {
 	split    int
 	calls    map[string]int
 	requests []chat.Request
-	agent    bool
+	agent    agent
 	keyed    bool
 	runs     map[string]inbox.RunDetail
 	started  map[string]string
@@ -94,7 +94,8 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, turns: map[string][]engine.Turn{}}
+		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, turns: map[string][]engine.Turn{},
+		agent: agent{over: map[string]bool{}, tasks: map[string][]inbox.TaskItem{}, barred: map[string]bool{}}}
 }
 
 type anyone struct{}
@@ -155,13 +156,6 @@ func (f *Fake) Offer(requests ...chat.Request) {
 	f.requests = requests
 }
 
-// AgentAnswers has an agent answer in every channel.
-func (f *Fake) AgentAnswers() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.agent = true
-}
-
 // OneAtATime has a Workflow start nothing while another run of it with the same input is open.
 func (f *Fake) OneAtATime() {
 	f.mu.Lock()
@@ -203,10 +197,14 @@ func (f *Fake) Sent(run string) []string {
 
 // Reply ends turn n of the agent in run, or in place's thread when run is "".
 func (f *Fake) Reply(place chat.Place, run string, n int, text string) {
+	f.Turn(place, run, n, func(turn *engine.Turn) { turn.State, turn.Reply = engine.TurnDone, text })
+}
+
+// Turn changes turn n as Reply does.
+func (f *Fake) Turn(place chat.Place, run string, n int, change func(*engine.Turn)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	turn := &f.turns[talk(place, run)][n-1]
-	turn.State, turn.Reply = engine.TurnDone, text
+	change(&f.turns[talk(place, run)][n-1])
 }
 
 // Calls is how often method was called.
@@ -254,7 +252,7 @@ func (f *Fake) Delete(place chat.Place, id string) chat.Event {
 }
 
 // Click has person press the button of on that says label. As a bridge does, it has the inbox take a
-// Stop first.
+// Stop or an Answer to the channel's agent first.
 func (f *Fake) Click(on Message, person chat.Person, label string) chat.Event {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -262,6 +260,9 @@ func (f *Fake) Click(on Message, person chat.Person, label string) chat.Event {
 	if run, ok := f.runs[button.Value]; ok && button.Action == chat.Stop {
 		run.Stopping = true
 		f.runs[run.ID] = run
+	}
+	if button.Action == chat.Answer {
+		f.answered(talk(on.Place, ""), button.Answer.Task)
 	}
 	return chat.Event{Kind: chat.Clicked, Place: on.Place, Message: on.Message, Click: &chat.Click{Person: person, At: f.now(), Action: button.Action, Value: button.Value, Answer: button.Answer}}
 }

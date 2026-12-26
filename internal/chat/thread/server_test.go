@@ -242,7 +242,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
 		s.Reply(place, s.id, i+1, "Nearly there.")
-		require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnEndedSignal, nil))
+		require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnChangedSignal, nil))
 		s.eventually(func() bool { return len(s.Posts()) == 5+i })
 	}
 	onCI := moves(writing, "implement", fixed, "ci")
@@ -342,7 +342,7 @@ func TestAnEditThatStartsTheThread(t *testing.T) {
 	s.say(place, "hm")
 	s.eventually(func() bool { return len(s.Sent(s.id)) == 2 })
 	s.Reply(place, s.id, 1, "I got it.")
-	require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnEndedSignal, nil))
+	require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnChangedSignal, nil))
 	answer := func() string {
 		for _, m := range s.Posts() {
 			if m.Key == heardKey+e.Message.ID {

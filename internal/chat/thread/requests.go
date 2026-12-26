@@ -210,6 +210,15 @@ func (a *Activities) MessageRun(ctx context.Context, c Call[RunMessage]) (RunMes
 	return RunMessaged{RunMessaged: out}, retry(out.Result)
 }
 
+// InterruptRun can come again, because the run refuses it once an agent has the message.
+func (a *Activities) InterruptRun(ctx context.Context, c Call[chat.InterruptCall]) (chat.Result, error) {
+	out, ok := do(ctx, a, "interrupt run", c, (*chat.Client).InterruptRun)
+	if !ok {
+		out = noBridge
+	}
+	return out, retry(out)
+}
+
 // StartRun can come again, because one message gets one run.
 func (a *Activities) StartRun(ctx context.Context, c Call[chat.StartCall]) (chat.Started, error) {
 	out, ok := do(ctx, a, "start run", c, (*chat.Client).StartRun)

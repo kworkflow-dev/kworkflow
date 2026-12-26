@@ -1540,6 +1540,8 @@ is an object with the changed keys.
 `POST /v1/runs/{namespace}/{id}/interrupt` with `{"message": 3}` ends the turn of the agent that works, so
 that it gets message 3 now. `message` is the `number` that the inbox answered when the run took the
 message. Anyone who may send the run a message may do so, for anyone's message.
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the writer
+[gets a button for it](slack.md#interrupt-an-agent) in the run's Slack thread.
 
 The answer is 202 with the run's ID when the agent gets the message next. It is 409 when there is nothing to
 interrupt. That is so when an agent has the message already, no agent works, the agent works in a `parallel` or

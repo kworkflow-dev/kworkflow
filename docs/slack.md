@@ -174,7 +174,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 
 | What became of the reply | When |
 |---|---|
-| "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works) |
+| "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
 | "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. It says so too when the message [closed an approval and got no answer](stages.md#discuss-an-approval-with-an-agent). The run can end before another agent starts |
 | "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
 | "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message is about to close it |
@@ -198,6 +198,36 @@ it sees. The run doesn't get the word. When Slack refuses the note, the bridge a
 thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
 a mention of the bot, a period or a question mark. "What's the status?" goes to the run
 (`TestOnlyALoneWordIsForTheBridge`).
+
+### Interrupt an agent
+
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, which it isn't by default, whoever
+writes to an agent that is at work also gets a private note with a button:
+
+```text
+@alice     Use a channel instead of the mutex.
+kworkflow  The agent reads your message when it finishes what it's doing, which can take a while. If you
+           interrupt it, it reads your message now and then goes on with its work.
+           [Interrupt now]
+```
+
+**Interrupt now** cuts off what the agent does. The agent then gets every message that waits, in the same
+session, and goes on with its task. [Interrupt an agent](runtime.md#interrupt-an-agent) says what that
+means for a command that was running, and for a question that the agent has open.
+
+Whoever pressed gets one private answer:
+
+| The answer | When |
+|---|---|
+| "I'm interrupting the agent. It gets your message next, and then goes on with its work." | The run took the press. When the agent finishes in the same moment, its result counts, and it gets the message as well |
+| "The agent has your message." | The agent got the message first, by itself or because someone else pressed |
+| "I didn't interrupt anything." and where the message goes | No agent works that would get the message when it finishes, such as after a stop |
+| "I can't interrupt the agent for you." | The person may not send the run a message |
+| "I couldn't interrupt the agent right now. Try again in a minute." | The server didn't answer within a minute. A second press is safe |
+
+A message that waits for the next agent gets no button, because no agent works that could be interrupted for it.
+Tests: `TestAPersonInterruptsTheAgent`, `TestAPressThatInterruptsNothing` and
+`TestOnlyAMessageForTheTurnsEndGetsTheButton`.
 
 ### An agent that answers
 

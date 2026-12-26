@@ -172,6 +172,7 @@ func TestWhichEventsStartAThread(t *testing.T) {
 		{"a click that starts a run", r.clicked(chat.Start), ""},
 		{"a click that cancels a start", r.clicked(chat.Cancel), ""},
 		{"a click that passes a message on", r.clicked(chat.PassOn), ""},
+		{"a click that interrupts an agent", r.clicked(chat.Interrupt), ""},
 		{"a message at the top of a channel", r.written(alice, "100.0", false), "not_for_the_bot"},
 		{"a reply", r.written(alice, "101.0", false), "not_our_thread"},
 		{"an edit", change(r.written(alice, "100.0", false), func(e *chat.Event) { e.Kind, e.Message.Edited = chat.Edited, time.Now().UTC() }), "not_our_thread"},

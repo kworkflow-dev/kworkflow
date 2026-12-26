@@ -149,6 +149,8 @@ const (
 	Cancel Action = "cancel"
 	// PassOn sends the run the message with the ID Value.
 	PassOn Action = "pass_on"
+	// Interrupt ends the turn of the run's agent, so that it gets the message with the number Value now.
+	Interrupt Action = "interrupt"
 	// Open opens the page at Value. A bridge without such buttons writes the URL out.
 	Open Action = "open"
 )
@@ -318,6 +320,15 @@ type RunMessaged struct {
 	Sent inbox.AskedMessage `json:"sent"`
 }
 
+// InterruptCall ends the turn of the agent that works in Run, so that it gets the message with the number
+// Message now. Over means that there is nothing to interrupt. So a repeat does nothing more.
+type InterruptCall struct {
+	Place   Place  `json:"place"`
+	Person  string `json:"person"`
+	Run     string `json:"run"`
+	Message int    `json:"message"`
+}
+
 // AgentMessageCall sends a person's message to the agent that answers in the channel. A repeat with the
 // same Message gets the same turn while the conversation is open (TestAConversationOverHTTP in
 // internal/inbox). Requests are the phrases that the person can start a run with. The turn's Text is Text and
@@ -375,6 +386,7 @@ type Bridge interface {
 	Requests(ctx context.Context, call RequestsCall) Requests
 	StartRun(ctx context.Context, call StartCall) Started
 	MessageRun(ctx context.Context, call RunMessageCall) RunMessaged
+	InterruptRun(ctx context.Context, call InterruptCall) Result
 	MessageAgent(ctx context.Context, call AgentMessageCall) AgentMessaged
 	ReadTurns(ctx context.Context, call TurnsCall) Turns
 }

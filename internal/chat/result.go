@@ -166,6 +166,10 @@ func (c RunMessageCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message), attribute.String("kworkflow.run", c.Run))
 }
 
+func (c InterruptCall) attributes() []attribute.KeyValue {
+	return append(attributesOf(c.Place), attribute.String("kworkflow.run", c.Run))
+}
+
 func (c AgentMessageCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message))
 }

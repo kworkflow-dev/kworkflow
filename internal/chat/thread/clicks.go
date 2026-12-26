@@ -25,6 +25,8 @@ func (t *thread) clicked(ctx workflow.Context, q Queued) string {
 		return t.passOn(ctx, q)
 	case chat.Start, chat.Cancel:
 		return t.cardClicked(ctx, q)
+	case chat.Interrupt:
+		return t.interrupt(ctx, q)
 	default:
 		return "ignored"
 	}

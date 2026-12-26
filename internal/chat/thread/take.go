@@ -33,11 +33,11 @@ const (
 	notYet = "not_yet"
 )
 
-// urgent says that q needs nothing of what came before it. A status or a stop has to work also behind a
+// urgent says that q needs nothing of what came before it. A status, a stop or an interrupt has to work also behind a
 // message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait).
 func (t *thread) urgent(q Queued) bool {
 	if q.Kind == chat.Clicked {
-		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop
+		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop || q.Click.Action == chat.Interrupt
 	}
 	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != ""
 }

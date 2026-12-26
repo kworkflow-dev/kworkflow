@@ -117,7 +117,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_events_total{source=~\"$source\", outcome=\"accepted\"}[1h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_events_total{source=~\"$source\", outcome=\"accepted\"}[1h]) unless last_over_time(kw_events_total{source=~\"$source\", outcome=\"accepted\"}[1d] offset 1h)) or (kw_events_total{source=~\"$source\", outcome=\"accepted\"} unless kw_events_total{source=~\"$source\", outcome=\"accepted\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_events_total{source=~\"$source\", outcome=\"accepted\"}[1h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -151,7 +151,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_events_total{source=~\"$source\", outcome=\"unavailable\"}[1h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_events_total{source=~\"$source\", outcome=\"unavailable\"}[1h]) unless last_over_time(kw_events_total{source=~\"$source\", outcome=\"unavailable\"}[1d] offset 1h)) or (kw_events_total{source=~\"$source\", outcome=\"unavailable\"} unless kw_events_total{source=~\"$source\", outcome=\"unavailable\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_events_total{source=~\"$source\", outcome=\"unavailable\"}[1h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -186,7 +186,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_events_total{source=~\"$source\", outcome=\"rejected\"}[1h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_events_total{source=~\"$source\", outcome=\"rejected\"}[1h]) unless last_over_time(kw_events_total{source=~\"$source\", outcome=\"rejected\"}[1d] offset 1h)) or (kw_events_total{source=~\"$source\", outcome=\"rejected\"} unless kw_events_total{source=~\"$source\", outcome=\"rejected\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_events_total{source=~\"$source\", outcome=\"rejected\"}[1h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -221,7 +221,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_events_total{source=\"\"}[1h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_events_total{source=\"\"}[1h]) unless last_over_time(kw_events_total{source=\"\"}[1d] offset 1h)) or (kw_events_total{source=\"\"} unless kw_events_total{source=\"\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_events_total{source=\"\"}[1h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -288,18 +288,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, source, outcome) (rate(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"}[5m]))",
+          "expr": "sum by (namespace, source, outcome, reason) ((last_over_time(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"}[1h]) unless last_over_time(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"}[1d] offset 1h)) or (kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"} unless kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"}[1h])) > 0",
           "refId": "A",
-          "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
+          "legendFormat": "{{namespace}}/{{source}} {{outcome}} {{reason}}"
         }
       ],
-      "description": "rejected is a 4xx, or a 503 that callers alone can cause. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      }
+      "description": "Per hour. rejected is a 4xx, or a 503 that callers alone can cause. No alert fires on it, because anyone can post to a source. When a source goes quiet, look for unauthenticated here. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again."
     },
     {
       "type": "row",
@@ -417,18 +411,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, source, reason) (rate(kw_trigger_skips_total{source=~\"$source\"}[5m]))",
+          "expr": "sum by (namespace, source, reason) ((last_over_time(kw_trigger_skips_total{source=~\"$source\"}[1h]) unless last_over_time(kw_trigger_skips_total{source=~\"$source\"}[1d] offset 1h)) or (kw_trigger_skips_total{source=~\"$source\"} unless kw_trigger_skips_total{source=~\"$source\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_trigger_skips_total{source=~\"$source\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{namespace}}/{{source}} {{reason}}"
         }
       ],
-      "description": "Triggers an event started no run for, other than because their filter said no. deadline means the trigger's expressions ran past their share of 4 seconds. The gateway logs each skip at ERROR with the trigger's name.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      }
+      "description": "Per hour. Triggers an event started no run for, other than because their filter said no. deadline means the trigger's expressions ran past their share of 4 seconds. The gateway logs each skip at ERROR with the trigger's name."
     },
     {
       "type": "timeseries",
@@ -481,7 +469,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(rate(temporal_request_total{namespace=\"kworkflow\", operation=\"StartWorkflowExecution\", workflow_type=\"WorkflowRun_v1\"}[15m])) - sum(rate(temporal_request_failure_total{namespace=\"kworkflow\", operation=\"StartWorkflowExecution\", workflow_type=\"WorkflowRun_v1\"}[15m]))) / sum(rate(kw_events_total{outcome=\"accepted\"}[15m]))",
+          "expr": "(sum(rate(temporal_request_total{namespace=\"kworkflow\", operation=\"StartWorkflowExecution\", workflow_type=\"WorkflowRun_v1\"}[15m])) - (sum(rate(temporal_request_failure_total{namespace=\"kworkflow\", operation=\"StartWorkflowExecution\", workflow_type=\"WorkflowRun_v1\"}[15m])) or vector(0))) / sum(rate(kw_events_total{outcome=\"accepted\"}[15m]))",
           "refId": "A",
           "legendFormat": "runs started per event"
         }
@@ -569,18 +557,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, source, outcome) (rate(kw_correlated_events_total{source=~\"$source\"}[5m]))",
+          "expr": "sum by (namespace, source, outcome) ((last_over_time(kw_correlated_events_total{source=~\"$source\"}[1h]) unless last_over_time(kw_correlated_events_total{source=~\"$source\"}[1d] offset 1h)) or (kw_correlated_events_total{source=~\"$source\"} unless kw_correlated_events_total{source=~\"$source\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_correlated_events_total{source=~\"$source\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
         }
       ],
-      "description": "What mailboxes did with events. dropped means a full mailbox lost a buffered event.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      }
+      "description": "Per hour. What mailboxes did with events. dropped means a full mailbox lost a buffered event."
     },
     {
       "type": "row",
@@ -653,11 +635,37 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "Broker sources consumed",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min by (namespace, source) (kw_consumer_up{source=~\"$source\"})",
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{source}}"
+        }
+      ],
+      "description": "1 while every server consumes the NATS or Kafka source, and 0 while one can't."
+    },
+    {
       "type": "logs",
       "title": "Gateway warnings and errors",
       "gridPos": {
         "x": 0,
-        "y": 57,
+        "y": 63,
         "w": 24,
         "h": 10
       },

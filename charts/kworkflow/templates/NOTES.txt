@@ -22,4 +22,26 @@ lists the namespaces, then the run waits for admin to approve. To skip the agent
   curl -sS -H "Authorization: Bearer $TOKEN" -d '{"input": {}}' localhost:8080/v1/runs/{{ .Values.quickstart.namespace }}/{{ .Release.Name }}-quickstart
 
 4. Open http://localhost:8080, enter the token, and approve the task.
+{{- else }}
+{{- $off := list }}
+{{- if not .Values.podMonitor.enabled }}
+{{- $off = append $off "podMonitor.enabled=true      Prometheus scrapes kworkflow. Alerts and dashboards need it." }}
+{{- end }}
+{{- if not .Values.prometheusRule.enabled }}
+{{- $off = append $off "prometheusRule.enabled=true  Alerts for failed runs, lost events and processes that are down." }}
+{{- end }}
+{{- if not .Values.dashboards.enabled }}
+{{- $off = append $off "dashboards.enabled=true      Grafana dashboards." }}
+{{- end }}
+{{- if not .Values.otlpEndpoint }}
+{{- $off = append $off "otlpEndpoint=<url>           Traces of each event and run." }}
+{{- end }}
+{{- if $off }}
+These are off, so you may not hear of a failure. Set what your cluster supports:
+{{ range $off }}
+  {{ . }}
+{{- end }}
+{{ end }}
+"Alerts" and "Diagnose a failed run" in docs/operations.md say what to do when something fails:
+https://github.com/kworkflow-dev/kworkflow/blob/main/docs/operations.md
 {{- end }}

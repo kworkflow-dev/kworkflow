@@ -192,13 +192,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h]) unless last_over_time(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1d] offset 1h)) or (kw_kagent_calls_total{reason=\"SESSION_LOCKED\"} unless kw_kagent_calls_total{reason=\"SESSION_LOCKED\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_kagent_calls_total{reason=\"SESSION_LOCKED\"}[1h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "description": "kagent #3312: answers refused because a failed suspend locked the session.",
+      "description": "kagent #3312: openings and answers refused because a failed suspend locked the session.",
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -472,11 +472,223 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "kagent call time p95",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, method) (rate(kw_kagent_call_seconds_bucket[5m])))",
+          "refId": "A",
+          "legendFormat": "{{method}}"
+        }
+      ],
+      "description": "A rise means that kagent is slow. The Workflows dashboard has the time of whole steps.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Runs that can't go on",
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (workflow_type, failure_reason) ((last_over_time(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1h]) unless last_over_time(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1d] offset 1h)) or (temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"} unless temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(temporal_workflow_task_execution_failed_total{namespace=\"kworkflow\"}[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{workflow_type}} {{failure_reason}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (container) ((last_over_time(kw_payload_decrypt_failures_total[1h]) unless last_over_time(kw_payload_decrypt_failures_total[1d] offset 1h)) or (kw_payload_decrypt_failures_total unless kw_payload_decrypt_failures_total offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_payload_decrypt_failures_total[1h])) > 0",
+          "refId": "B",
+          "legendFormat": "{{container}} payload not decrypted"
+        }
+      ],
+      "description": "Failed workflow tasks per hour. Temporal tries each again, and its run waits until one works. NonDeterminismError means that this release can't replay a run from another one."
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed activities",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (activity_type) ((last_over_time(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1h]) unless last_over_time(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1d] offset 1h)) or (temporal_activity_execution_failed_total{namespace=\"kworkflow\"} unless temporal_activity_execution_failed_total{namespace=\"kworkflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(temporal_activity_execution_failed_total{namespace=\"kworkflow\"}[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{activity_type}}"
+        }
+      ],
+      "description": "Failed tries per hour. The worker tries most of them again. Notify is the notice of a new human task, and StartRuns and DeliverAll take an event to its runs."
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed calls to Temporal",
+      "gridPos": {
+        "x": 12,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (container, operation, status_code) (rate(temporal_long_request_failure_total{namespace=\"kworkflow\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{container}} {{operation}} {{status_code}}"
+        }
+      ],
+      "description": "Polls for work that failed. While they fail without a break, the worker can't reach Temporal and no run goes on.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Controller errors and missed schedules",
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (controller) (increase(controller_runtime_reconcile_errors_total{job=\"kworkflow\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{controller}} error"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by () ((last_over_time(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1h]) unless last_over_time(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1d] offset 1h)) or (schedule_missed_catchup_window{exported_namespace=\"kworkflow\"} unless schedule_missed_catchup_window{exported_namespace=\"kworkflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(schedule_missed_catchup_window{exported_namespace=\"kworkflow\"}[1h])) > 0",
+          "refId": "B",
+          "legendFormat": "missed schedule times"
+        }
+      ],
+      "description": "Per hour. The missed times come from Temporal's own metrics."
+    },
+    {
+      "type": "timeseries",
+      "title": "Authoring calls",
+      "gridPos": {
+        "x": 12,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (tool, outcome) ((last_over_time(kw_authoring_calls_total[1h]) unless last_over_time(kw_authoring_calls_total[1d] offset 1h)) or (kw_authoring_calls_total unless kw_authoring_calls_total offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_authoring_calls_total[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{tool}} {{outcome}}"
+        }
+      ],
+      "description": "Per hour. A request that the server refused before any tool ran has no tool."
+    },
+    {
+      "type": "timeseries",
+      "title": "Container restarts",
+      "gridPos": {
+        "x": 0,
+        "y": 60,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "changes(process_start_time_seconds{job=\"kworkflow\"}[1h])",
+          "refId": "A",
+          "legendFormat": "{{container}} {{pod}}"
+        }
+      ],
+      "description": "Restarts in the same pod, per hour. The end of the last container's log and the pod's last state have the cause."
+    },
+    {
       "type": "logs",
       "title": "Warnings and errors",
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 66,
         "w": 24,
         "h": 10
       },
@@ -490,10 +702,11 @@
             "type": "loki",
             "uid": "${loki}"
           },
-          "expr": "{namespace=\"$namespace\"} | json | level=~\"WARN|ERROR\"",
+          "expr": "{namespace=\"$namespace\", container!=\"slack\"} | json | level=~\"WARN|ERROR\"",
           "refId": "A"
         }
       ],
+      "description": "The Slack dashboard has the bridge's lines.",
       "options": {
         "showTime": true,
         "wrapLogMessage": true,

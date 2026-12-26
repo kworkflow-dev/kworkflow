@@ -22,8 +22,6 @@ const (
 	maxConfirmLabel = 30
 	maxContext      = 3000
 
-	// byAgent goes above an agent's Markdown.
-	byAgent  = "From the agent:"
 	notWhole = "Slack can't show all of this. Read the rest in the inbox, and answer it there."
 	// textStop goes with a Stop button that Slack doesn't take.
 	textStop = "To stop this run, write " + stopWord + " in this thread."
@@ -120,9 +118,8 @@ func (b *apis) line(pieces []chat.Piece) bits {
 	return out
 }
 
-// chunks are the parts of a post. whole is false when a part lost its end. Only kworkflow's lines are plain:
-// a quote bar marks a Typed, and byAgent an agent's Markdown, with which each line is small
-// (TestNothingLooksLikeALine).
+// chunks are the parts of a post. whole is false when a part lost its end. A quote bar marks a Typed, and
+// kworkflow's lines are small beside an agent's Markdown (TestNothingLooksLikeALine).
 func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whole bool) {
 	whole = true
 	agent := slices.ContainsFunc(parts, func(p chat.Part) bool { return strings.TrimSpace(p.Markdown) != "" })
@@ -260,9 +257,6 @@ func pack(chunks []chunk, one bool) (messages [][]chunk, whole bool) {
 // they would answer, it has no buttons (TestNobodyAnswersWhatTheyCannotSee).
 func (b *apis) message(post chat.Post, chunks []chunk, whole bool) threadPost {
 	m := &marks{kind: post.Kind, over: len(post.Note) > 0, lost: !whole}
-	if i := slices.IndexFunc(chunks, func(c chunk) bool { return c.words }); i >= 0 {
-		chunks = slices.Insert(chunks, i, smallLine(bits{raw(byAgent)}))
-	}
 	buttons, instead, shown := buttonsOf(post.Buttons)
 	if asks := slices.ContainsFunc(post.Buttons, func(b chat.Button) bool { return b.Action == chat.Answer }); asks && (!whole || !shown) {
 		buttons, instead, m.lost = nil, nil, true

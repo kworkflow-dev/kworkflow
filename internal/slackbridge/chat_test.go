@@ -314,7 +314,8 @@ func TestNothingLooksLikeALine(t *testing.T) {
 			line, hint := looks(e.posted()[0].blocks.BlockSet[0]), looks(e.posted()[1].blocks.BlockSet[0])
 			alone, beside := e.posted()[2].blocks.BlockSet, e.posted()[3].blocks.BlockSet
 			if part.Markdown != "" {
-				require.Contains(t, looks(alone[0]), byAgent)
+				require.Len(t, alone, 1, "an agent's reply has no line of kworkflow's")
+				require.NotEqual(t, hint, looks(alone[0]))
 				require.Equal(t, hint, looks(beside[len(beside)-1]), "kworkflow's line is small beside it")
 				return
 			}

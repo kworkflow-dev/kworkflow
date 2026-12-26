@@ -108,7 +108,8 @@ type Post struct {
 }
 
 // Part is a line in kworkflow's words, or an agent's text as Markdown, or a text that shows as typed.
-// It has one of the three. A bridge lets nothing in Markdown or Typed mention anyone or look like a Line.
+// It has one of the three. A bridge lets nothing in Markdown or Typed mention anyone, and shows a Line in a
+// post with Markdown in a way that the agent's text can't look like.
 type Part struct {
 	Line     []Piece `json:"line,omitempty"`
 	Markdown string  `json:"markdown,omitempty"`

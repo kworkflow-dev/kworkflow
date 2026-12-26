@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/sdk/converter"
 
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 const secret = "summarise the incident for the on-call channel"
@@ -55,7 +61,7 @@ func newKey() []byte {
 
 func load(t *testing.T, dir string) converter.DataConverter {
 	t.Helper()
-	codec, err := encryption.Load(dir)
+	codec, err := encryption.Load(dir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +121,7 @@ func TestUnencryptedPassesThrough(t *testing.T) {
 }
 
 func TestTamperedIsRefused(t *testing.T) {
-	codec, err := encryption.Load(ring(t, "k1", map[string][]byte{"k1": newKey(), "k2": newKey()}))
+	codec, err := encryption.Load(ring(t, "k1", map[string][]byte{"k1": newKey(), "k2": newKey()}), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +139,75 @@ func TestTamperedIsRefused(t *testing.T) {
 	}
 }
 
+func TestAPayloadItCannotDecryptIsLoggedAndCounted(t *testing.T) {
+	p, err := load(t, ring(t, "old", map[string][]byte{"old": newKey()})).ToPayload(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	codec, err := encryption.Load(ring(t, "new", map[string][]byte{"new": newKey()}), slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := metricstest.Value(t, "kw_payload_decrypt_failures_total", nil)
+	if _, err := codec.Decode([]*commonpb.Payload{p}); err == nil {
+		t.Fatal("decoded a payload whose key is not in the ring")
+	}
+	if got := metricstest.Value(t, "kw_payload_decrypt_failures_total", nil) - before; got != 1 {
+		t.Errorf("counted %v failures, want 1", got)
+	}
+	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), `\"old\"`) {
+		t.Errorf("log = %s, want an error that names the key", logs.String())
+	}
+}
+
+// Temporal retries a workflow task that meets such a payload, and a caller of /decode picks the key's ID.
+func TestAPayloadItCannotDecryptWritesFewShortLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		codec, err := encryption.Load(ring(t, "k1", map[string][]byte{"k1": newKey()}), slog.New(slog.NewTextHandler(&logs, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := codec.Encode([]*commonpb.Payload{{Data: []byte(secret)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p[0].Metadata["encryption-key-id"] = []byte(strings.Repeat("x", 5000))
+		for range 200 {
+			if _, err := codec.Decode(p); err == nil {
+				t.Fatal("decoded a payload whose key is not in the ring")
+			}
+		}
+		if lines, ids := strings.Count(logs.String(), "\n"), strings.Count(logs.String(), "x"); lines != 10 || ids != 10*100 {
+			t.Errorf("wrote %d lines with %d characters of the ID, want 10 with 100 each", lines, ids)
+		}
+	})
+}
+
+// The test runs itself again as a process that has decrypted nothing yet.
+func TestTheDecryptFailureCountStartsAtZero(t *testing.T) {
+	if os.Getenv("KW_TEST_COUNTS") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "KW_TEST_COUNTS=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return
+	}
+	load(t, ring(t, "k1", map[string][]byte{"k1": newKey()}))
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() == "kw_payload_decrypt_failures_total" && f.GetMetric()[0].GetCounter().GetValue() == 0 {
+			return
+		}
+	}
+	t.Error("the series doesn't exist before the first failure, so increase() misses it")
+}
+
 func TestLoadRefusesABadRing(t *testing.T) {
 	for name, dir := range map[string]string{
 		"current names no key": ring(t, "k2", map[string][]byte{"k1": newKey()}),
@@ -140,7 +215,7 @@ func TestLoadRefusesABadRing(t *testing.T) {
 		"no key":               ring(t, "", nil),
 		"an empty current":     ring(t, "\n", map[string][]byte{"k1": newKey()}),
 	} {
-		if _, err := encryption.Load(dir); err == nil {
+		if _, err := encryption.Load(dir, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
 	}

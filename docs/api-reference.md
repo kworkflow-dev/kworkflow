@@ -327,7 +327,7 @@ _Appears in:_
 | `groups` _string array_ | Groups whose members may respond. |  | Optional: \{\} <br /> |
 | `separationOfDuties` _[SeparationOfDuties](#separationofduties)_ | SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The<br />inbox matches the initiator by each responder's account in the initiator's system, and<br />a step whose run has an initiator it can't map fails when its task would open. |  | Enum: [none excludeInitiator] <br />Optional: \{\} <br /> |
 | `deadline` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Deadline for a response, as a Go duration. On an agent step it may not exceed the engine's session idle budget. |  | Optional: \{\} <br /> |
-| `onDeadline` _[OnDeadline](#ondeadline)_ | OnDeadline decides whether the deadline rejects the task or fails the step. |  | Enum: [reject fail] <br />Optional: \{\} <br /> |
+| `onDeadline` _[OnDeadline](#ondeadline)_ | OnDeadline says what a missed deadline does. With reject, it denies an agent's tool call and<br />rejects an approval with onReject set to continue. Any other task fails its step. With fail,<br />every task does. |  | Enum: [reject fail] <br />Optional: \{\} <br /> |
 | `remind` _[Remind](#remind)_ | Remind starts a notifier agent on an interval while the task is open. |  | Optional: \{\} <br /> |
 
 
@@ -460,7 +460,7 @@ _Appears in:_
 
 _Underlying type:_ _string_
 
-OnDeadline is what a missed deadline does to the task.
+OnDeadline is what a missed deadline does.
 
 _Validation:_
 - Enum: [reject fail]

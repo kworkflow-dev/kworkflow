@@ -40,12 +40,14 @@ type waits struct {
 // subscribed, and keeps it until until. readers counts the waits on it. subscribed is the
 // last Subscribe sent for it, and needs holds the Until each wait on it needs, by path.
 type feed struct {
-	key        MailboxKey
-	name       string
-	until      time.Time
-	readers    int
-	seen       map[string]bool
-	events     []map[string]any
+	key     MailboxKey
+	name    string
+	until   time.Time
+	readers int
+	seen    map[string]bool
+	events  []map[string]any
+	// traces holds the traceparent of each event by the event's id.
+	traces     map[string]string
 	subscribed workflow.Future
 	needs      map[string]time.Time
 }
@@ -77,7 +79,7 @@ func (w *waits) add(e WaitEvent) {
 	id, _ := e.Event["id"].(string)
 	for _, f := range w.feeds {
 		if f.name == e.Step && !f.seen[id] {
-			f.seen[id] = true
+			f.seen[id], f.traces[id] = true, e.Traceparent
 			f.events = append(f.events, e.Event)
 		}
 	}
@@ -299,7 +301,7 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value strin
 		// The event that started the run can carry the key the run waits on. It doesn't end
 		// the wait (TestWaitEventDoesNotMatchTheEventThatStartedTheRun).
 		self, _ := r.in.Event["id"].(string)
-		f = &feed{key: key, name: path, seen: map[string]bool{self: true}, needs: map[string]time.Time{}}
+		f = &feed{key: key, name: path, seen: map[string]bool{self: true}, traces: map[string]string{}, needs: map[string]time.Time{}}
 		r.feeds[key] = f
 	}
 	f.readers++
@@ -482,12 +484,13 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			return StepResult{}, err
 		}
 		if ev != nil {
+			id, _ := ev["id"].(string)
+			traceEvent(ctx, step.Name, c.feed.traces[id])
 			if r.consumed != nil {
 				site := sc.site(step.Name)
 				if r.consumed[site] == nil {
 					r.consumed[site] = map[string]bool{}
 				}
-				id, _ := ev["id"].(string)
 				r.consumed[site][id] = true
 			}
 			return StepResult{Status: StatusSucceeded, Output: map[string]any{"event": ev}}, nil

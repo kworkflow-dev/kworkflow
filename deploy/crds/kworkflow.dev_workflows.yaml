@@ -296,8 +296,10 @@ spec:
                         type: string
                       type: array
                     onDeadline:
-                      description: OnDeadline decides whether the deadline rejects
-                        the task or fails the step.
+                      description: |-
+                        OnDeadline says what a missed deadline does. With reject, it denies an agent's tool call and
+                        rejects an approval with onReject set to continue. Any other task fails its step. With fail,
+                        every task does.
                       enum:
                       - reject
                       - fail

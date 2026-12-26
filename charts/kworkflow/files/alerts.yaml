@@ -58,12 +58,14 @@ groups:
           summary: "Workflow {{ $labels.namespace }}/{{ $labels.workflow }} had a failed run in the last 15 minutes"
 
       - alert: KworkflowKagentErrors
-        expr: sum by (method) (increase(kw_kagent_calls_total{reason="unknown"}[10m])) > 3
+        expr: sum by (method) (increase(kw_kagent_calls_total{reason=~"unknown|UNAUTHORIZED"}[10m])) > 3
         labels:
           severity: warning
         annotations:
-          summary: "kagent {{ $labels.method }} calls failing with unclassified errors"
-          description: Usually the kagent controller is unreachable or restarting.
+          summary: "kagent {{ $labels.method }} calls failing"
+          description: >-
+            Usually the kagent controller is unreachable or restarting. When reason is UNAUTHORIZED
+            on kw_kagent_calls_total, kagent refuses the worker's token.
 
       - alert: KworkflowTaskQueueBacklog
         expr: max by (task_type) (approximate_backlog_age_seconds{exported_namespace="kworkflow", taskqueue="kagent_workflows"}) > 60

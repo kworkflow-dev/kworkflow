@@ -1299,6 +1299,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
 | `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
+| `kw_step_seconds` | histogram | `namespace`, `workflow`, `step`, `kind` | Time from a step's start to its end, retries and waits for people included. A skipped or canceled step counts nothing. The buckets go from a second to a week. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
 | `kw_agent_questions_total` | counter | `namespace`, `workflow`, `step`, `asked`, `outcome` | Questions of agents whose step has [`askFirst`](runtime.md#when-the-agent-asks-a-question). `asked` is the step whose agent got the question. `outcome` is `answered`, or why a person got it instead: `no_answer` for a reply that has none, `failed` for a turn that failed or needed a person itself, `timed_out`, `unavailable` when the step has no session to ask, or `over_limit` after three questions in one attempt. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. A scrape waits at most 3 seconds for this count and those of `kw_human_tasks_overdue`, `kw_event_waits_open` and `kw_event_waits_overdue`. A count that gets no answer is `NaN`. |
@@ -1308,7 +1309,9 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. A workflow task that counted a drop and then failed is retried, and the retry counts and logs the drop again, so the counter can read more than the drops. A retry never hides a drop. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
-| `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
+| `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED`, `MESSAGE_ID_REUSED`, `INVALID_SESSION`, or `UNAUTHORIZED` when kagent answers 401 or 403), or `unknown`. |
+| `kw_kagent_call_seconds` | histogram | `method` | Time each call in `kw_kagent_calls_total` took, whatever its result. |
+| `kw_payload_decrypt_failures_total` | counter | none | Payloads a process could not decrypt, because its [key ring](#payload-encryption) lacks the key or the data is damaged. A process with a key ring exports it at 0 from its start. The process logs `payload not decrypted` at ERROR with the key's ID. After ten lines it logs at most one a second. Temporal retries a workflow task that meets such a payload, so one payload can count many times. |
 | `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
@@ -1332,7 +1335,7 @@ a new series. So these start at 0: `unavailable` on each inbox route, and `refus
 
 The worker emits its series through Temporal's metrics handler, which adds the labels
 `workflow_type`, `task_queue`, `activity_type`, `worker_type` and `client_name`. On
-`kw_kagent_calls_total`, `namespace` is Temporal's namespace, not the Kubernetes one.
+`kw_kagent_calls_total` and `kw_kagent_call_seconds`, `namespace` is Temporal's namespace, not the Kubernetes one.
 A replayed history counts nothing. Temporal can refuse a workflow task when a signal or a
 cancel arrives while the worker runs it. The worker then runs the task again, and what the task
 counted or logged appears twice.
@@ -1870,6 +1873,12 @@ kagent      the agent's spans
   span above it has no error status. `TestALostReplyShowsInTheTrace` checks this.
 - `kagent.SendMessage` has error status when the send fails. An answer refused because the
   session is locked is an error there but not on `RunActivity:DeliverAnswer`, which retries it.
+- A `RunActivity:AwaitTask` span that ends because the agent is still working has no exception
+  event and no error status. `TestAPollOfAWorkingAgentIsNoException` checks this.
+- When an event ends a `waitEvent` step, the span `RunWorkflow:WorkflowRun_v1` links to the
+  `RunActivity:DeliverAll` span in the event's trace. The link carries `kworkflow.step`.
+  `TestAResumedWaitLinksToItsEvent` checks this for an event that comes before the wait and one
+  that comes after.
 - A workflow span ends when its workflow does, so a run waiting on a person keeps its span
   open until that person decides.
 - Each inbox request is a server span named by its route, in its own trace unless the caller
@@ -2193,6 +2202,23 @@ temporal workflow list --namespace <namespace> \
 ```
 
 `temporal workflow cancel` takes the same `--query`, with a `--reason`.
+
+### The agent's task failed
+
+A step fails with `AgentFailed` and `agent task ended in TASK_STATE_FAILED` when kagent ended the
+task without a reply. The worker logs `agent task ended without a reply` at WARN with `task`,
+`session` and `state`. What the agent said about why can quote a prompt, so it is in no log, span
+or metric. It is in the result of the last `AwaitTask` activity of the step's workflow, whose ID is
+the line's `WorkflowID`, cut to 4 KiB. That result is encrypted when payloads are. Read it as someone
+in [`server.codecAccess`](#temporals-ui-and-cli):
+
+```shell
+temporal workflow show --namespace <namespace> --workflow-id <WorkflowID> --output json \
+  --codec-endpoint https://kworkflow.example.com/codec --codec-auth "Bearer <inbox token>"
+```
+
+When kagent gave no reason, look up the session ID in kagent, or open the `kagent.SendMessage` trace
+that the step's span links to.
 
 ### Opening refused
 

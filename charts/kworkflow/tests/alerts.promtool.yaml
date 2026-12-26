@@ -893,3 +893,17 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "The inbox answered 503, so people can't see or answer their tasks"}
       - {eval_time: 40m, alertname: KworkflowInboxUnavailable, exp_alerts: []}
+  # kagent refuses the worker's token. A reason that kagent names itself fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'kw_kagent_calls_total{method="GetTask",reason="UNAUTHORIZED",job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '0x20 1+1x20'
+      - series: 'kw_kagent_calls_total{method="CancelTask",reason="TASK_NOT_FOUND",job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - eval_time: 30m
+        alertname: KworkflowKagentErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, method: GetTask}
+            exp_annotations: {summary: "kagent GetTask calls failing", description: "Usually the kagent controller is unreachable or restarting. When reason is UNAUTHORIZED on kw_kagent_calls_total, kagent refuses the worker's token."}

@@ -43,7 +43,24 @@ type traceSpanKey struct{}
 func NewTracingInterceptor(tracer trace.Tracer) (interceptor.Interceptor, error) {
 	return opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{
 		Tracer: tracer, SpanContextKey: traceSpanKey{}, DisableSignalTracing: true,
+		SpanStarter: func(ctx context.Context, t trace.Tracer, name string, opts ...trace.SpanStartOption) trace.Span {
+			_, span := t.Start(ctx, name, opts...)
+			if name == "RunActivity:AwaitTask" {
+				return pollSpan{span}
+			}
+			return span
+		},
 	})
+}
+
+// pollSpan is the span of one AwaitTask poll. It records no exception for a task that hasn't changed,
+// which is how a poll ends while an agent works (TestAPollOfAWorkingAgentIsNoException).
+type pollSpan struct{ trace.Span }
+
+func (s pollSpan) RecordError(err error, opts ...trace.EventOption) {
+	if ErrorType(err) != errNoChange {
+		s.Span.RecordError(err, opts...)
+	}
 }
 
 type starter interface {
@@ -111,6 +128,14 @@ func traceMessage(ctx workflow.Context, sent TaskRef) {
 	if sc := spanContext(sent.Traceparent); sc.IsValid() {
 		span.SetAttributes(agentAttr.String(sc.TraceID().String()))
 		span.AddLink(trace.Link{SpanContext: sc})
+	}
+}
+
+// traceEvent links the run's span to the event that ended step's wait. A mailbox's signals carry no
+// span, so the event brings its own.
+func traceEvent(ctx workflow.Context, step, traceparent string) {
+	if sc := spanContext(traceparent); sc.IsValid() {
+		workflowSpan(ctx).AddLink(trace.Link{SpanContext: sc, Attributes: []attribute.KeyValue{stepAttr.String(step)}})
 	}
 }
 

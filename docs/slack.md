@@ -1249,6 +1249,7 @@ arrive either.
     alone. A private note leaves no trace in Slack. So someone whose message the last bridge refused in those
     2 minutes gets the same note again (`TestARestartRepeatsOnlyARefusal`). The bridge can't tell such a
     message from one that nobody read, and without a note, that one's writer would think it had arrived.
+    The bridge also asks again whether to stop when someone wrote `stop` in those 2 minutes.
   - When someone deletes the newest reply in a thread, the bridge posts it again if it reads
     the thread within 24 hours of a restart, or at the thread's next message. It doesn't
     repost an older one.

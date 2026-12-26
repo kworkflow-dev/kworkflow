@@ -8,14 +8,8 @@ import (
 	"time"
 
 	"github.com/slack-go/slack"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
-
-	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
-
-var checklistUpdates, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_checklist_updates_total",
-	metric.WithDescription("Changes to the first message of a run's Slack thread, and to an agent's answers, by outcome."))
 
 const (
 	// updateSpacing keeps the bridge under the 50 changes a minute that Slack allows an app, with
@@ -165,14 +159,6 @@ func (u *updates) change(ctx context.Context, m postAt) {
 		return
 	}
 	limited, isLimited := errors.AsType[*slack.RateLimitedError](err)
-	outcome := "updated"
-	switch {
-	case isLimited:
-		outcome = "limited"
-	case err != nil:
-		outcome = failed
-	}
-	countOutcome(ctx, checklistUpdates, outcome)
 
 	u.mu.Lock()
 	defer u.mu.Unlock()

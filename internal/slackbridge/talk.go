@@ -217,8 +217,8 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	}
 	me, err := b.self(ctx)
 	if err != nil {
-		b.logger.ErrorContext(ctx, "ask Slack who the bot is", "channel", msg.Channel, "error", err)
 		conclude(ctx, failed, causeOf(err))
+		b.giveUp(ctx, lostEvent, causeOf(err), inThread(msg.Channel, threadOf(msg))...)
 		return
 	}
 	mentioned := direct(msg.Channel)
@@ -236,8 +236,8 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	if !mentioned {
 		reason, err := b.aside(ctx, team, msg, me.UserID)
 		if err != nil {
-			b.logger.ErrorContext(ctx, "read a thread's first message", "channel", msg.Channel, "thread", msg.ThreadTimeStamp, "error", err)
 			conclude(ctx, failed, causeOf(err))
+			b.giveUp(ctx, lostEvent, causeOf(err), inThread(msg.Channel, threadOf(msg))...)
 			return
 		}
 		if reason != "" {
@@ -490,6 +490,7 @@ func (b *Bridge) followOnce(ctx context.Context) {
 	g.SetLimit(maxFollows)
 	for _, t := range talks {
 		g.Go(func() error {
+			defer b.crashed(ctx)
 			b.follow(ctx, t)
 			return nil
 		})
@@ -522,7 +523,7 @@ func (b *Bridge) relist(ctx context.Context) {
 			sender, _, ok := b.config.named(item.From)
 			if !ok {
 				b.logger.WarnContext(ctx, "the bridge acts for nobody who may read a conversation's last turn", "channel", channel, "thread", ts, "sender", item.From)
-				mark(ctx, giveUp, "unmapped_sender", append(inThread(channel, ts), agent.attributes()...)...)
+				mark(ctx, giveUpSpan, "unmapped_sender", append(inThread(channel, ts), agent.attributes()...)...)
 				continue
 			}
 			b.mu.Lock()
@@ -573,6 +574,7 @@ func mayNot(err error) bool {
 // follow reads t's new turns, posts each finished one's reply, and shows the tasks of the
 // turn that runs. It forgets t when nothing is left to post.
 func (b *Bridge) follow(ctx context.Context, t *talk) {
+	defer progress(ctx, conversationsLoop)
 	b.mu.Lock()
 	// A reply waits for the send of its own message to end, so the reaction that says the
 	// agent has the message comes first.
@@ -637,12 +639,12 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 		b.statuses.want(ctx, t.thread, status)
 	}
 	if tasksKnown {
-		b.decidedElsewhere(t.thread, inbox.RunDetail{Tasks: detail.Tasks})
+		b.decidedElsewhere(ctx, t.thread, inbox.RunDetail{Tasks: detail.Tasks})
 	}
 	for task := range t.tasks {
 		// A finished turn has no open task.
 		if b.answering[task] == 0 && slices.ContainsFunc(finished, func(turn engine.Turn) bool { return ofTurn(task, turn) }) {
-			gone(t.thread, task, noLongerOpen)
+			b.taskGone(ctx, t.thread, task, noLongerOpen)
 		}
 	}
 	notes := slices.Collect(maps.Keys(t.notes))
@@ -763,16 +765,17 @@ func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 		mark(ctx, "slack retry", causeOf(err), tried...)
 		return
 	}
-	mark(ctx, giveUp, causeOf(err), tried...)
+	if len(asked) > 0 || !mayNot(err) {
+		b.giveUp(ctx, lostReply, causeOf(err), tried...)
+	} else {
+		mark(ctx, giveUpSpan, causeOf(err), tried...)
+	}
 	// The trace of each message that waits for a reply says why none comes.
 	for _, a := range asked {
-		mark(trace.ContextWithSpanContext(ctx, a.span), giveUp, causeOf(err), tried...)
+		mark(trace.ContextWithSpanContext(ctx, a.span), giveUpSpan, causeOf(err), tried...)
 	}
 	if mayNot(err) && len(asked) > 0 {
 		b.tell(ctx, t.channel, t.ts, slackUser, talkNoReply)
-	}
-	if len(asked) > 0 || !mayNot(err) {
-		countOutcome(ctx, talkReplies, "gave_up")
 	}
 }
 
@@ -801,6 +804,11 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		var span trace.Span
 		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
+		failed := func(err error) error {
+			fail(span, causeOf(err))
+			b.logger.ErrorContext(ctx, "post a reply", "channel", t.channel, "thread", t.ts, "turn", turn.N, "error", err)
+			return err
+		}
 		b.mu.Lock()
 		taken := b.runs[t.channel+"/"+t.ts] != ""
 		b.mu.Unlock()
@@ -809,8 +817,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		if !taken {
 			near, err := b.nearly(ctx, t, turn)
 			if err != nil {
-				fail(span, causeOf(err))
-				return err
+				return failed(err)
 			}
 			parts[len(parts)-1].hint(t, turn, near)
 		}
@@ -826,8 +833,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			p := linePost(key, part.text)
 			p.title, p.blocks = title, part.blocks
 			if _, err := b.send(ctx, t.thread, p); err != nil {
-				fail(span, causeOf(err))
-				return err
+				return failed(err)
 			}
 			t.last = key
 		}

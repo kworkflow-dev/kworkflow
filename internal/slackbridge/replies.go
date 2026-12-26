@@ -145,7 +145,7 @@ func (b *Bridge) titled(ctx context.Context, run string, f fit) bool {
 	}
 	ch, _ := b.config.channel(run)
 	var detail inbox.RunDetail
-	if err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail); err != nil {
+	if err := b.inbox.read(ctx, runPath(run), ch, &detail); err != nil {
 		b.logger.WarnContext(ctx, "read run", "run", run, "error", err)
 		return true
 	}
@@ -176,7 +176,7 @@ func (b *Bridge) unmentioned(text string) string {
 func (b *Bridge) status(ctx context.Context, run string) (line string, ends bool, err error) {
 	ch, _ := b.config.channel(run)
 	var detail inbox.RunDetail
-	if err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail); err != nil {
+	if err := b.inbox.read(ctx, runPath(run), ch, &detail); err != nil {
 		b.logger.ErrorContext(ctx, "read run", "run", run, "error", err)
 		return noStatus, false, err
 	}
@@ -594,7 +594,7 @@ func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 			b.mu.Lock()
 			if t.closeTries++; t.closeTries >= maxCloseTries {
 				delete(b.owed, t.run)
-				mark(ctx, giveUp, causeOf(err), t.attributes()...)
+				b.giveUp(ctx, lostReply, causeOf(err), t.attributes()...)
 			}
 			b.mu.Unlock()
 		}

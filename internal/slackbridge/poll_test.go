@@ -253,7 +253,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
 	fs := newFakeSlack(t)
 	var logs bytes.Buffer
-	b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/")),
+	b := New(fs.web(),
 		&Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
 		Config{People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
 			Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Person{User: "watcher"}}}},
@@ -420,7 +420,7 @@ func TestPollGivesUpOnTheClosedNote(t *testing.T) {
 	require.Equal(t, 1, b.tracked())
 	b.pollOnce(t.Context())
 	require.Equal(t, 0, b.tracked())
-	require.Contains(t, logs.String(), "gave up on the closed note")
+	require.Contains(t, logs.String(), "slack.gave_up=end")
 }
 
 // TestFailedNoteIsPostedLater posts a decision whose note Slack refused, on the next click

@@ -242,8 +242,14 @@ func TestALongTalkStaysSmall(t *testing.T) {
 	}
 	require.InDelta(t, sizes[2*maxHeard], sizes[5*maxHeard], 100)
 	require.Less(t, sizes[5*maxHeard], 256<<10)
-	require.True(t, th.talked())
 	require.True(t, th.Told[replyKey+th.Heard[0].ID])
+
+	for i := range maxHeard {
+		th.Heard = append(th.Heard, Heard{ID: fmt.Sprint("side talk ", i)})
+	}
+	th.trim()
+	require.Empty(t, th.Told)
+	require.True(t, th.talked())
 
 	// What can still change stays.
 	th.First = "first"

@@ -39,7 +39,7 @@ func (t *thread) urgent(q Queued) bool {
 	if q.Kind == chat.Clicked {
 		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop
 	}
-	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != "" && !t.full()
+	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != ""
 }
 
 // takeUrgent acts on each urgent event by itself, so that none holds up another. A thread that is about to continue
@@ -67,13 +67,13 @@ func (t *thread) took(ctx workflow.Context, q Queued, outcome string) {
 // takeAll acts on the other events one at a time and in the order of the chat.
 func (t *thread) takeAll(ctx workflow.Context) {
 	for t.begin(ctx, func() bool {
-		return !t.full() && (len(t.Queue) > 0 && !t.urgent(t.Queue[0]) || len(t.Queue) == 0 && t.Behind != nil)
+		return !t.full() && (len(t.Queue) > 0 && !t.urgent(t.Queue[0]) || len(t.Queue) == 0 && (t.Behind != nil || t.readThread))
 	}) {
-		if len(t.Queue) == 0 || !t.Queue[0].Read {
+		if t.readThread || !t.canGoOn() {
 			t.catchUp(ctx)
-			if len(t.Queue) == 0 && t.Behind != nil {
+			if t.Behind != nil && !t.UnreadSince.IsZero() && !t.canGoOn() {
 				t.busy--
-				if _, err := workflow.AwaitWithTimeout(ctx, tryEvery, func() bool { return len(t.Queue) > 0 }); err != nil {
+				if t.pauseFor(ctx, t.waitsLongest()) != nil {
 					return
 				}
 				continue
@@ -96,17 +96,32 @@ func (t *thread) takeAll(ctx workflow.Context) {
 	}
 }
 
+// canGoOn says that the thread can act on the first in its queue.
+func (t *thread) canGoOn() bool { return len(t.Queue) > 0 && t.ready(t.Queue[0]) }
+
+// waitsLongest is the first in the queue whose writer has to hear that it waits, or none. Nobody knows yet whom the
+// others are for.
+func (t *thread) waitsLongest() Queued {
+	i := slices.IndexFunc(t.Queue, func(q Queued) bool {
+		return q.Click != nil || q.Kind == chat.Written && q.Message.Person != nil && q.Message.Person.User != "" && (t.Run != "" || q.Direct || q.Message.Mention)
+	})
+	if i < 0 {
+		return Queued{}
+	}
+	return t.Queue[i]
+}
+
 // pauseFor waits until it is time to try q again. The first time, the writer then hears that q waits
-// (TestAMessageWhoseHandlingFailed).
+// (TestAMessageWhoseHandlingFailed, TestABacklogComesBeforeWhatIsNew).
 func (t *thread) pauseFor(ctx workflow.Context, q Queued) error {
-	if t.Told[lateKey+q.Message.ID] {
+	if q.Message.ID == "" || t.Told[lateKey+q.Message.ID] {
 		return workflow.Sleep(ctx, tryEvery)
 	}
 	if err := workflow.Sleep(ctx, q.Came.Add(lateAfter).Sub(workflow.Now(ctx))); err != nil {
 		return err
 	}
 	asked, _ := t.asks(q.Click)
-	if len(t.Queue) > 0 && t.Queue[0].Message.ID == q.Message.ID && t.Queue[0].Kind == q.Kind && !t.began(cmp.Or(asked, q.Message.ID)) {
+	if slices.ContainsFunc(t.Queue, func(w Queued) bool { return w.Message.ID == q.Message.ID && w.Kind == q.Kind }) && !t.began(cmp.Or(asked, q.Message.ID)) {
 		why := late
 		if q.Click != nil {
 			why = lateClick
@@ -129,45 +144,37 @@ func (t *thread) takeBack(q Queued) {
 		}
 		return true
 	})
-	if !gone {
+	if q.First = true; !gone {
 		t.Queue = slices.Insert(t.Queue, 0, q)
 	}
 }
 
 // catchUp reads the thread, because a message from before the first in the queue may come later or
-// never (TestAReplyThatNobodyDelivered). While the thread can't be read, new messages wait, but not
-// longer than holdFor (TestAThreadThatNobodyCanRead).
+// never (TestAReplyThatNobodyDelivered). When the thread can't be read, unreadable says what waits for how long.
 func (t *thread) catchUp(ctx workflow.Context) {
 	var a *Activities
 	began := workflow.Now(ctx)
-	came := began
-	var first Queued
+	t.readThread = false
+	first, came := Queued{Came: began}, began
 	if t.Behind != nil {
 		first, came = *t.Behind, t.Behind.Came
 	}
 	if len(t.Queue) > 0 {
-		t.Queue[0].Read = true
 		first = t.Queue[0]
 	}
-	if len(t.Queue) > 0 && first.Kind == chat.Written && first.Message.ID == t.in.Place.Thread {
+	if first.Kind == chat.Written && first.Message.ID == t.in.Place.Thread {
 		t.Rooted = true
 		m, came := first.Message, workflow.GetInfo(ctx).WorkflowStartTime
-		if came.Sub(m.At) < lateRoot || came.Sub(m.Edited) < lateRoot {
+		if len(t.Queue) > 0 && (came.Sub(m.At) < lateRoot || came.Sub(m.Edited) < lateRoot) {
+			t.Queue[0].First = true
 			return
 		}
 	}
-	for i := range t.Queue {
-		t.Queue[i].Read = true
-	}
 	call := ThreadCall{Cut: t.Cut, Asked: began}
 	if t.Rooted && !t.Read.IsZero() {
-		call.Since = t.Read
-		if t.Behind != nil && t.Behind.Message.At.Before(call.Since) {
-			call.Since = t.Behind.Message.At
-		}
-		call.Since = call.Since.Add(-lagFor)
+		call.Since = t.Read.Add(-lagFor)
 	}
-	if first.Direct {
+	if t.Direct {
 		call.Asked = time.Time{}
 	}
 	for _, q := range t.Queue {
@@ -187,12 +194,12 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			call.Known = append(call.Known, h)
 		}
 	}
-	left := max(first.Came.Add(holdFor).Sub(began), time.Second)
-	if t.Behind != nil {
-		left = holdFor
-	}
 	options := retried
-	options.ScheduleToCloseTimeout = left
+	if t.Behind != nil && t.waitsLongest().Message.ID != "" {
+		options = t.patience(t.waitsLongest().Message.ID)
+	} else if t.Behind == nil && (len(t.Queue) == 0 || t.canGoOn()) {
+		options.ScheduleToCloseTimeout = lateAfter // Nothing waits for this read, but for what comes meanwhile.
+	}
 	root := false
 	for {
 		var seen ThreadSeen
@@ -202,20 +209,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			if err != nil {
 				reason = chat.Unreadable
 			}
-			t.Unread = true
-			if t.Behind != nil && (seen.Outcome == chat.Refused || !began.Before(t.Behind.Came.Add(keepFor))) {
-				// (TestABacklogInAThreadThatNobodyCanRead)
-				giveUp(ctx, t.in.Place, lostEvents, reason, "", t.Behind.Cause)
-				t.queue(ctx, linePost(behindKey+t.Behind.Message.ID, words(lostTrack)), t.Behind.Cause)
-				t.Behind = nil
-			}
-			if len(t.Queue) == 0 {
-				return
-			}
-			giveUp(ctx, t.in.Place, unordered, reason, "", first.Cause)
-			// It stays so until a read works, or the opener tells the run (TestAThreadThatStaysUnread).
-			t.Blind = t.Blind || !t.Rooted
-			t.Rooted = true
+			t.unreadable(ctx, first, began, reason)
 			return
 		}
 		for _, m := range seen.New {
@@ -223,7 +217,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			if t.heard(m.ID) != nil {
 				kind = chat.Edited
 			}
-			t.hear(Queued{Kind: kind, Place: t.in.Place, Direct: first.Direct, Message: m, Came: came, Read: true})
+			t.hear(Queued{Kind: kind, Place: t.in.Place, Direct: t.Direct, Message: m, Came: came})
 		}
 		for _, id := range seen.Gone {
 			t.changed(ctx, Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
@@ -250,40 +244,63 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.Behind = nil
 			break
 		}
-		if last := len(seen.New) - 1; t.bounded && !call.Since.IsZero() && last >= 0 && !t.room() {
-			// The rest comes with a later read, before anything that was written after this.
-			at := seen.New[last].At
-			t.Behind = &Queued{Kind: chat.Written, Place: t.in.Place, Direct: first.Direct, Message: chat.Message{ID: seen.New[last].ID, At: at}, Came: came, Cause: first.Cause}
-			for i := range t.Queue {
-				t.Queue[i].Read = !t.Queue[i].when().After(at)
+		if last := len(seen.New) - 1; last >= 0 && !call.Since.IsZero() {
+			// The rest comes with a later read when there is no room for it or this one fails.
+			t.Behind = &Queued{Kind: chat.Written, Place: t.in.Place, Message: chat.Message{ID: seen.New[last].ID, At: seen.New[last].At}, Came: came, Cause: first.Cause}
+			if t.Ordered = began; t.bounded && !t.room() {
+				break
 			}
-			break
 		}
 	}
-	t.Read, t.Unread = began, false
+	if t.Read, t.UnreadSince = began, (time.Time{}); t.Behind != nil {
+		t.Read = t.Behind.Message.At
+	}
 	if root {
 		t.place()
 	}
-	slices.SortStableFunc(t.Queue, func(a, b Queued) int { return a.when().Compare(b.when()) })
-	if t.Run != "" || t.Rooted || root {
-		t.Rooted = true
+	switch {
+	case t.Run != "" || t.Rooted || root:
+		t.Rooted, t.Ordered = true, began
+	case began.After(first.Came.Add(holdFor)):
+		t.Rooted, t.Blind, t.Ordered = true, true, began
+	default:
+		// A thread that doesn't know its first message can't say what a reply is about
+		// (TestAReplyComesBeforeTheOpener).
+		_, _ = workflow.AwaitWithTimeout(ctx, rootEvery, func() bool { return t.Run != "" })
+	}
+}
+
+// unreadable notes that a read which began at began failed for why. While the thread knows of messages that it lacks,
+// what is newer waits for up to keepFor (TestABacklogComesBeforeWhatIsNew, TestABacklogInAThreadThatNobodyCanRead).
+// Without any, the read has gone on for holdFor or was refused, and what the queue has goes in the order of the chat
+// (TestAThreadThatNobodyCanRead).
+func (t *thread) unreadable(ctx workflow.Context, first Queued, began time.Time, why chat.Reason) {
+	if t.UnreadSince.IsZero() {
+		t.UnreadSince = began
+	}
+	if t.Behind != nil {
+		if workflow.Now(ctx).Before(t.UnreadSince.Add(keepFor)) {
+			return
+		}
+		giveUp(ctx, t.in.Place, lostEvents, why, "", t.Behind.Cause)
+		t.queue(ctx, linePost(behindKey+t.Behind.Message.ID, words(lostTrack)), t.Behind.Cause)
+		t.Behind = nil
+	}
+	if len(t.Queue) == 0 || t.canGoOn() {
 		return
 	}
-	// A thread that doesn't know its first message can't say what a reply is about
-	// (TestAReplyComesBeforeTheOpener).
-	if began.After(first.Came.Add(holdFor)) {
-		t.Rooted, t.Blind = true, true
-		return
-	}
-	for i := range t.Queue {
-		t.Queue[i].Read = false
-	}
-	_, _ = workflow.AwaitWithTimeout(ctx, rootEvery, func() bool { return t.Run != "" })
+	giveUp(ctx, t.in.Place, unordered, why, "", first.Cause)
+	// It stays so until a read works, or the opener tells the run (TestAThreadThatStaysUnread).
+	t.Blind = t.Blind || !t.Rooted
+	t.Rooted, t.Ordered = true, workflow.Now(ctx)
 }
 
 // place has the thread act on the messages that it couldn't place before.
 func (t *thread) place() {
-	t.Blind, t.Queue, t.Unplaced = false, append(t.Unplaced, t.Queue...), nil
+	for _, q := range t.Unplaced {
+		t.lineUp(q)
+	}
+	t.Blind, t.Unplaced = false, nil
 }
 
 // asks is the message that a click is for, and when it was written.
@@ -358,27 +375,32 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 	switch word := command(m.Text); {
 	case word == statusWord:
 		where, _ := t.where(ctx)
-		if !t.tellOne(ctx, r.Person, where, q.Cause) {
-			r.Refusal = words(noNote)
-			t.Owed = append(t.Owed, r)
-		}
+		return t.answerAlone(ctx, r, where, words(noNote))
 	case word == stopWord:
 		// A run that can't be read may still be stoppable.
 		if where, ends := t.where(ctx); ends {
-			if !t.tellOne(ctx, r.Person, where, q.Cause) {
-				r.Refusal = words(noNote)
-				t.Owed = append(t.Owed, r)
-			}
-		} else if !t.tellOne(ctx, r.Person, words(askStop), q.Cause, stopButton(t.Run)) {
-			r.Refusal = line{raw(noAsk), code(stopWord), raw(noAskEnd)}
-			t.Owed = append(t.Owed, r)
+			return t.answerAlone(ctx, r, where, words(noNote))
 		}
+		return t.answerAlone(ctx, r, words(askStop), line{raw(noAsk), code(stopWord), raw(noAskEnd)}, stopButton(t.Run))
 	case m.Text == "":
 		r.Refusal = words(noText)
 		t.Owed = append(t.Owed, r)
 		return "no_text"
+	}
+	return t.pass(ctx, r, q)
+}
+
+// answerAlone shows l to the writer of r alone, or posts refusal where they can't see that. A full thread takes no
+// more to post (TestAStopInAFullThread).
+func (t *thread) answerAlone(ctx workflow.Context, r Reply, l, refusal line, buttons ...chat.Button) string {
+	switch {
+	case t.tellOne(ctx, r.Person, l, r.Cause, buttons...):
+	case t.full():
+		giveUp(ctx, t.in.Place, lostPost, chat.Full, heardKey+r.ID, r.Cause)
+		return "unanswered"
 	default:
-		return t.pass(ctx, r, q)
+		r.Refusal = refusal
+		t.Owed = append(t.Owed, r)
 	}
 	return "taken"
 }

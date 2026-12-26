@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -20,13 +21,37 @@ type Heard struct {
 	Deleted bool      `json:",omitempty"`
 }
 
-// Queued is an event that waits for its turn. Read says that the thread was read after it came, so that
-// those before it are in the queue.
+// Queued is an event that waits for its turn. First says that it goes before all others, because the thread began to
+// act on it or it is the thread's first message.
 type Queued struct {
 	chat.Event
 	Came  time.Time
-	Read  bool   `json:",omitempty"`
+	First bool   `json:",omitempty"`
 	Cause string `json:",omitempty"`
+}
+
+// compare is the order in which a thread acts on a and b: that of the chat, where the ID decides between two of one
+// moment (TestMessagesOfOneMoment).
+func (a Queued) compare(b Queued) int {
+	switch {
+	case a.First == b.First:
+		return cmp.Or(a.when().Compare(b.when()), strings.Compare(a.Message.ID, b.Message.ID))
+	case a.First:
+		return -1
+	}
+	return 1
+}
+
+// lineUp puts q where it belongs in the queue.
+func (t *thread) lineUp(q Queued) {
+	i, _ := slices.BinarySearchFunc(t.Queue, q, func(w, q Queued) int { return cmp.Or(w.compare(q), -1) })
+	t.Queue = slices.Insert(t.Queue, i, q)
+}
+
+// ready says that the thread can act on q, because it has all that people wrote before q
+// (TestABacklogComesBeforeWhatIsNew).
+func (t *thread) ready(q Queued) bool {
+	return q.First || !q.Came.After(t.Ordered) && (t.Behind == nil || q.compare(*t.Behind) <= 0)
 }
 
 // Delivered is an event and the trace that it came in.
@@ -51,24 +76,32 @@ func (t *thread) room() bool {
 }
 
 // forget leaves in the queue what fits in room bytes. It forgets the messages after that, so that a read of the chat
-// finds them again, and has the thread read before it acts on anything later (TestALongBacklogIsReadAgain).
+// finds them again, and has the thread read before it acts on anything later (TestALongBacklogIsReadAgain). No read
+// finds a click or a deletion, so those stay, up to maxQueue of them.
 func (t *thread) forget(room int) {
 	var kept []Queued
-	size, forgot := 0, false
-	for i, q := range t.Queue {
+	size, messages, others := 0, 0, 0
+	for _, q := range t.Queue {
 		if q.Click != nil && slices.ContainsFunc(kept, func(w Queued) bool { return q.repeats(w) }) {
 			continue
 		}
-		size += sizeOf(q.Event)
-		if q.Kind != chat.Written && q.Kind != chat.Edited || i < maxQueue && size <= room {
-			q.Read = q.Read && !forgot
+		n := sizeOf(q.Event)
+		if q.Kind == chat.Clicked || q.Kind == chat.Deleted || t.urgent(q) && n < 1<<10 {
+			if others++; others > maxQueue {
+				t.dropped++
+			} else {
+				kept = append(kept, q)
+			}
+			continue
+		}
+		messages++
+		if size += n; messages <= maxQueue && size <= room {
 			kept = append(kept, q)
 			continue
 		}
-		forgot = true
 		t.unhear(q)
 		if t.Behind == nil {
-			t.Behind = &Queued{Kind: q.Kind, Place: q.Place, Direct: q.Direct, Message: chat.Message{ID: q.Message.ID, At: q.Message.At}, Came: q.Came, Cause: q.Cause}
+			t.Behind = &Queued{Kind: chat.Written, Place: q.Place, Message: chat.Message{ID: q.Message.ID, At: q.Message.At}, Came: q.Came, Cause: q.Cause}
 		} else if q.Message.At.Before(t.Behind.Message.At) {
 			t.Behind.Message.ID, t.Behind.Message.At = q.Message.ID, q.Message.At
 		}
@@ -83,6 +116,9 @@ func (q Queued) repeats(w Queued) bool {
 
 // unhear has the next read of the thread find q again.
 func (t *thread) unhear(q Queued) {
+	if q.Message.At.Before(t.Read) {
+		t.Read = q.Message.At
+	}
 	if q.Kind == chat.Edited {
 		if h := t.heard(q.Message.ID); h != nil {
 			h.Edited = time.Time{}
@@ -111,15 +147,9 @@ func (t *thread) hearAll(ctx workflow.Context) {
 	}
 }
 
-// clickID starts the ID of a click.
-const clickID = "click/"
-
-// idOf is what tells e from the other events of a thread, but for an edit's time.
-func idOf(e chat.Event) string {
-	if e.Click != nil {
-		return clickID + strings.Join([]string{e.Message.ID, e.Click.Person.ID, e.Click.At.UTC().Format(time.RFC3339Nano)}, "/")
-	}
-	return e.Message.ID
+// clickID is what tells a click from the others in a thread.
+func clickID(e chat.Event) string {
+	return strings.Join([]string{e.Message.ID, e.Click.Person.ID, e.Click.At.UTC().Format(time.RFC3339Nano)}, "/")
 }
 
 func (t *thread) heard(id string) *Heard {
@@ -133,11 +163,14 @@ func (t *thread) heard(id string) *Heard {
 // delivery, because a read of the thread finds messages that also came as events
 // (TestAMessageComesTwice).
 func (t *thread) knows(e chat.Event) bool {
-	h := t.heard(idOf(e))
+	if e.Click != nil {
+		return slices.Contains(t.Clicks, clickID(e))
+	}
+	h := t.heard(e.Message.ID)
 	switch {
 	case h == nil:
 		return e.Kind == chat.Written && e.Message.At.Before(t.Cut)
-	case h.Deleted, e.Kind == chat.Written, e.Kind == chat.Clicked:
+	case h.Deleted, e.Kind == chat.Written:
 		return true
 	}
 	return e.Kind == chat.Edited && !e.Message.Edited.After(h.Edited)
@@ -148,10 +181,14 @@ func (t *thread) hear(q Queued) bool {
 	if t.knows(q.Event) {
 		return false
 	}
-	id := idOf(q.Event)
+	t.Direct = t.Direct || q.Direct
+	id := q.Message.ID
 	if q.Click != nil {
+		t.Clicks = append(t.Clicks, clickID(q.Event))
 		// The message is the bot's own.
-		q.Message = chat.Message{ID: q.Message.ID, At: q.Message.At}
+		q.Message = chat.Message{ID: id, At: q.Message.At}
+		t.lineUp(q)
+		return true
 	}
 	h := t.heard(id)
 	if h == nil {
@@ -164,14 +201,17 @@ func (t *thread) hear(q Queued) bool {
 		}
 	}
 	h.Edited, h.Deleted = q.Message.Edited, q.Kind == chat.Deleted
-	i := slices.IndexFunc(t.Queue, func(w Queued) bool { return w.Click == nil && idOf(w.Event) == id })
+	i := slices.IndexFunc(t.Queue, func(w Queued) bool { return w.Click == nil && w.Message.ID == id })
 	switch {
 	case i >= 0 && q.Kind == chat.Edited:
-		t.Queue[i].Message = q.Message
+		w := t.Queue[i]
+		w.Message = q.Message
+		t.Queue = slices.Delete(t.Queue, i, i+1)
+		t.lineUp(w)
 	case i >= 0 && q.Kind == chat.Deleted && t.Queue[i].Kind == chat.Written:
 		t.Queue = slices.Delete(t.Queue, i, i+1)
 	default:
-		t.Queue = append(t.Queue, q)
+		t.lineUp(q)
 	}
 	return true
 }
@@ -196,34 +236,41 @@ func (t *thread) trim() {
 	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
 	t.Answers = t.Answers[max(0, len(t.Answers)-maxAnswers):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
+	t.Kept = t.Kept[max(0, len(t.Kept)-maxHeard):]
 	if t.Run == "" {
 		clear(t.Rejecters)
 		maps.DeleteFunc(t.Told, func(key string, _ bool) bool {
 			return (strings.HasPrefix(key, taskKey) || strings.HasPrefix(key, answerKey)) && !slices.ContainsFunc(t.Asked, func(a Ask) bool { return a.asks(key) })
 		})
 	}
+	t.Clicks = slices.Clone(t.Clicks[max(0, len(t.Clicks)-maxHeard):])
+	// These came while the thread was behind (TestAThreadThatIsBehindIsBounded).
+	most := max(0, len(t.Heard)-2*maxHeard)
+	old := t.Heard[:most]
+	t.Heard = slices.Clone(t.Heard[most:])
 	for room := maxTexts; ; room /= 2 {
 		t.shorten(room)
 		if room == 0 || sizeOf(t.State) <= maxCarried {
 			break
 		}
 	}
-	// A message from before the cut counts as taken, so the cut stays before those that the thread reads again.
 	extra := max(0, len(t.Heard)-maxHeard)
-	if t.Behind != nil {
-		if i := slices.IndexFunc(t.Heard[:extra], func(h Heard) bool { return !h.At.Before(t.Behind.Message.At) }); i >= 0 {
+	for i, h := range t.Heard[:extra] {
+		if t.Behind != nil && !h.At.Before(t.Behind.Message.At) {
 			extra = i
+			break
 		}
 	}
-	for _, h := range t.Heard[:extra] {
-		if !h.At.Before(t.Cut) {
+	for _, h := range slices.Concat(old, t.Heard[:extra]) {
+		// A message from before the cut counts as taken, so the cut stays before those that the thread reads again.
+		if !h.At.Before(t.Cut) && (t.Behind == nil || h.At.Before(t.Behind.Message.At)) {
 			t.Cut = h.At.Add(1)
 		}
 		for _, about := range []string{replyKey, heardKey, lateKey, cardKey, overKey} {
 			delete(t.Told, about+h.ID)
 		}
 	}
-	t.Heard = slices.Clone(t.Heard[extra:])
+	t.Heard = t.Heard[extra:]
 	// Nothing asks again what any other message shows.
 	changes := map[string]bool{t.First: true}
 	for _, c := range t.Changes {
@@ -258,7 +305,7 @@ func (t *thread) shorten(room int) {
 	}
 	for i := range over(t.Asked, room) {
 		// The writer doesn't hear that the agent got the text from before an edit.
-		t.Asked[i].Text = ""
+		t.Asked[i].Text, t.Asked[i].Near = "", nil
 	}
 	for _, tasks := range [][]Task{t.Tasks, t.Decided} {
 		for i := range over(tasks, room) {

@@ -144,7 +144,9 @@ func TestAMessageChangedWhileItWaits(t *testing.T) {
 	}
 	th := &thread{Queue: []Queued{written("b", "other"), later(chat.Edited, "new")}}
 	th.takeBack(written("a", "old"))
-	require.Equal(t, []Queued{written("a", "new"), written("b", "other")}, th.Queue)
+	first := written("a", "new")
+	first.First = true
+	require.Equal(t, []Queued{first, written("b", "other")}, th.Queue)
 	th = &thread{Queue: []Queued{later(chat.Edited, "new"), written("b", "other"), later(chat.Deleted, "")}}
 	th.takeBack(written("a", "old"))
 	require.Equal(t, []Queued{written("b", "other")}, th.Queue)

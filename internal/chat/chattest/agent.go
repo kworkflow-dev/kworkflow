@@ -2,6 +2,7 @@ package chattest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -165,7 +166,8 @@ func (f *Fake) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 	out.Conversation.Turns = slices.Clone(turns[min(call.After, len(turns)):])
 	size := 0
 	for i, turn := range out.Conversation.Turns {
-		if size += len(turn.Text) + len(turn.Reply); i > 0 && (f.agent.single || size > maxTurns) {
+		encoded, _ := json.Marshal(turn)
+		if size += len(encoded); i > 0 && (f.agent.single || size > maxTurns) {
 			out.Conversation.Turns = out.Conversation.Turns[:i]
 			break
 		}

@@ -6,7 +6,6 @@ package thread
 import (
 	"cmp"
 	"slices"
-	"strings"
 	"time"
 
 	"go.temporal.io/sdk/workflow"
@@ -58,8 +57,8 @@ const (
 	// more messages. Those wait in its queue.
 	maxOwed  = 200
 	maxPosts = 50
-	// maxHeard is how many messages a thread remembers, and maxAnswers how many posts that each answer one.
-	// maxCards is how many open cards it remembers, and maxUnplaced how many messages that it can't place.
+	// maxHeard is how many messages a thread remembers, and how many clicks, and maxAnswers how many posts that each
+	// answer one. maxCards is how many open cards it remembers, and maxUnplaced how many messages that it can't place.
 	maxHeard    = 1000
 	maxAnswers  = 300
 	maxCards    = 50
@@ -83,20 +82,24 @@ type Input struct {
 
 // State is what a thread knows. A thread that ends returns it, for the next execution with its ID.
 type State struct {
-	// Heard are the messages and clicks that the thread took, and those of before Cut count as taken.
-	Heard []Heard   `json:",omitempty"`
-	Cut   time.Time `json:",omitzero"`
-	// Queue are the events that the thread hasn't acted on.
-	Queue []Queued `json:",omitempty"`
-	// Behind is set when the thread forgot messages that it hadn't acted on, for lack of room. It reads them from
-	// the chat again. Behind has when the first was written and when it came, and no text. Unread says that the
-	// last read of the thread failed.
+	// Heard are the messages that the thread took, and those of before Cut count as taken. Clicks are the clicks.
+	Heard  []Heard   `json:",omitempty"`
+	Cut    time.Time `json:",omitzero"`
+	Clicks []string  `json:",omitempty"`
+	// Queue are the events that the thread hasn't acted on, in the order of Queued.compare. The thread has all that
+	// belongs before those that came by Ordered, or went on without it.
+	Queue   []Queued  `json:",omitempty"`
+	Ordered time.Time `json:",omitzero"`
+	// Behind is set while the thread lacks messages that it knows of, because it had no room for them or a read of the
+	// thread stopped halfway. It has when the first of them was written and when it came, and no text.
 	Behind *Queued `json:",omitempty"`
-	Unread bool    `json:",omitempty"`
-	// Read is when the last read of the thread began that worked, and Rooted says that the thread knows
-	// its first message, or gave up on it.
-	Read   time.Time `json:",omitzero"`
-	Rooted bool      `json:",omitempty"`
+	// The thread has what was written before Read. UnreadSince is when the reads of the thread began to fail, or zero
+	// when the last one worked. Rooted says that the thread knows its first message, or gave up on it.
+	Read        time.Time `json:",omitzero"`
+	UnreadSince time.Time `json:",omitzero"`
+	Rooted      bool      `json:",omitempty"`
+	// Direct is chat.Event.Direct.
+	Direct bool `json:",omitempty"`
 	// Blind says that it gave up, and Unplaced are the messages that came then. Nobody can say whom they
 	// are for until the thread knows its run or its first message.
 	Blind    bool     `json:",omitempty"`
@@ -172,9 +175,9 @@ type thread struct {
 	turns map[int]engine.Turn
 	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
-	// readRun, readTurns and readTalk ask for a read, and decide for a look at what to say. A read that a
+	// readRun, readTurns, readTalk and readThread ask for a read, and decide for a look at what to say. A read that a
 	// signal asked for sets runSignaled or talkSignaled.
-	readRun, readTurns, readTalk, decide, runSignaled, talkSignaled bool
+	readRun, readTurns, readTalk, readThread, decide, runSignaled, talkSignaled bool
 	// runAt and turnsAt are when the last read began that worked, and refusedAt is when the first of
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
@@ -189,6 +192,8 @@ type thread struct {
 	posting string
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
+	// dropped counts the clicks and deletions that the queue had no room for.
+	dropped int
 	// bounded says that this execution began with the bounds on what a thread owes. One from before goes on
 	// without them, or its history wouldn't replay, and gets them when it continues as new.
 	bounded bool
@@ -225,13 +230,15 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	err := workflow.Await(ctx, func() bool {
 		info := workflow.GetInfo(ctx)
 		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) &&
-			(t.room() || t.bounded && (!t.Unread || info.GetCurrentHistorySize() >= maxHistoryBytes))
+			(t.room() || t.bounded && (t.UnreadSince.IsZero() || t.Behind != nil || info.GetCurrentHistorySize() >= maxHistoryBytes))
 		return t.events.Len() == 0 && t.shown.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
 	})
 	if err != nil {
 		return State{}, err
 	}
-	t.trim()
+	if t.trim(); t.dropped > 0 {
+		giveUp(ctx, in.Place, lostEvents, chat.Full, "", "")
+	}
 	if t.finished() {
 		return t.State, nil
 	}
@@ -320,6 +327,7 @@ func (t *thread) readWhatIsOwed() {
 	t.readRun = true
 	t.readTurns = t.readTurns || t.firstTurn() != nil
 	t.readTalk = t.readTalk || len(t.Asked) > 0
+	t.readThread = !t.UnreadSince.IsZero()
 }
 
 // begin waits until due says that there is work, and counts it as busy. It returns false when the
@@ -348,7 +356,7 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
 		t.Run, t.readRun, t.stirred = s.Run, true, true
-		t.Shared = s.First == "" && slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread && !strings.HasPrefix(h.ID, clickID) })
+		t.Shared = s.First == "" && slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread })
 		t.place()
 		if t.Starting != nil {
 			t.About, t.Since = t.Starting.About, t.Starting.At

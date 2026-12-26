@@ -89,6 +89,9 @@ func (f *Fake) ask(place chat.Place, run, person, message, text string) int {
 	return n
 }
 
+// Again is what Calls counts the messages under that a run got when it had them.
+const Again = "MessageRun again"
+
 func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out chat.RunMessaged) {
 	fault, r, stop := f.begin(ctx, "MessageRun")
 	if stop {
@@ -102,6 +105,7 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	open := run.Current().Discussed()
 	switch {
 	case slices.Contains(f.sent[call.Run], call.Message):
+		f.calls[Again]++
 	case run.Close != nil || run.Stopping:
 		return chat.RunMessaged{Outcome: chat.Refused, Reason: chat.Over}
 	case call.Approval != "" && call.Approval != open:

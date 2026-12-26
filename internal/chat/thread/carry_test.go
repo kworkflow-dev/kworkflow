@@ -27,6 +27,9 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 	for i := range 3 * maxHeard {
 		th.hear(Queued{Kind: chat.Written, Message: chat.Message{ID: "old" + fmt.Sprint(i), At: at(i)}})
 	}
+	for _, h := range th.Heard {
+		th.Kept = append(th.Kept, h.ID)
+	}
 	th.Queue = nil
 	for i := range 2 * maxQueue {
 		m := chat.Message{ID: fmt.Sprint(i), At: at(3*maxHeard + i), Person: &alice, Text: wide(i, long)}
@@ -62,6 +65,7 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 	th.trim()
 	require.Less(t, sizeOf(Input{Carried: &th.State}), temporalTakes)
 	require.Len(t, th.Owed, maxOwed)
+	require.Len(t, th.Kept, maxHeard)
 	require.Len(t, th.Posts, posts)
 	require.Len(t, th.Asked, maxCards)
 	require.Len(t, th.Tasks, maxCards)
@@ -104,7 +108,7 @@ func TestABacklogInAThreadThatNobodyCanRead(t *testing.T) {
 	first := w.Say(w.place, alice, "first")
 	at := first.Message.At
 	w.Always("ReadThread", chattest.Refused)
-	last := State{Run: stubRun, First: w.place.Thread, Rooted: true, Read: at, Unread: true,
+	last := State{Run: stubRun, First: w.place.Thread, Rooted: true, Read: at, UnreadSince: at,
 		Behind: &Queued{Kind: chat.Written, Place: w.place, Message: chat.Message{ID: first.Message.ID, At: at}, Came: at}}
 	w.again(last, time.Second)
 	w.then(w.close)

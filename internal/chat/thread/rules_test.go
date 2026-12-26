@@ -343,3 +343,21 @@ func TestAnOlderReadComesLast(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 }
+
+// TestWhatTheInboxShowsLate, some seconds after the run's signal, doesn't wait for the slow read.
+func TestWhatTheInboxShowsLate(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	asking := moves(fixing(), "implement", fixed, "approve_plan")
+	w.then(func() { w.show(asking) })
+	w.after(3*time.Second, func() {
+		asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Go on?")}
+		w.SetRun(asking)
+	})
+	w.after(10*time.Second, func() { w.post(taskKey + gateTask(1)) })
+	var signaled time.Time
+	w.then(func() { signaled = w.env.Now(); w.env.SignalWorkflow(RunChangedSignal, nil) })
+	w.after(3*time.Second, func() { w.SetRun(leaves(asking, new(w.env.Now()), statusCompleted, ir.Result{})) })
+	w.lives()
+	require.Less(t, w.env.Now().Sub(signaled), time.Minute, "the thread has told the end")
+}

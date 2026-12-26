@@ -173,8 +173,8 @@ type thread struct {
 	// loaded says that the thread has what the execution before it knew.
 	loaded bool
 	// readRun, readTurns and readTalk ask for a read, and decide for a look at what to say. A read that a
-	// signal asked for sets talkSignaled.
-	readRun, readTurns, readTalk, decide, talkSignaled bool
+	// signal asked for sets runSignaled or talkSignaled.
+	readRun, readTurns, readTalk, decide, runSignaled, talkSignaled bool
 	// runAt and turnsAt are when the last read began that worked, and refusedAt is when the first of
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
@@ -281,7 +281,10 @@ func (t *thread) load(ctx workflow.Context) error {
 func (t *thread) listen(ctx workflow.Context) {
 	runs, turns := workflow.GetSignalChannel(ctx, RunChangedSignal), workflow.GetSignalChannel(ctx, TurnChangedSignal)
 	s := workflow.NewSelector(ctx)
-	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readRun, t.stirred = true, true })
+	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) {
+		c.Receive(ctx, nil)
+		t.readRun, t.runSignaled, t.stirred = true, true, true
+	})
 	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) {
 		c.Receive(ctx, nil)
 		t.readTurns, t.readTalk, t.talkSignaled, t.stirred = true, true, true, true
@@ -289,6 +292,15 @@ func (t *thread) listen(ctx workflow.Context) {
 	for ctx.Err() == nil {
 		s.Select(ctx)
 	}
+}
+
+// readSoon sets read after clickWait. The inbox can show what a signal is about a moment after the signal.
+func readSoon(ctx workflow.Context, read *bool) {
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		if workflow.Sleep(ctx, clickWait) == nil {
+			*read = true
+		}
+	})
 }
 
 // tick asks for the slow reads.

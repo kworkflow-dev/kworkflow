@@ -13,11 +13,16 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
-// followRun reads the run after each signal, and slowly without one.
+// followRun reads the run after each signal, and slowly without one. The run signals before it is over and before
+// the inbox lists a new task, so a second read follows (TestWhatTheInboxShowsLate).
 func (t *thread) followRun(ctx workflow.Context) {
 	for t.begin(ctx, func() bool { return t.readRun && t.Run != "" }) {
-		t.readRun = false
+		signaled := t.runSignaled
+		t.readRun, t.runSignaled = false, false
 		t.see(ctx, retried)
+		if signaled && t.Closed.IsZero() {
+			readSoon(ctx, &t.readRun)
+		}
 		t.busy--
 	}
 }
@@ -169,11 +174,7 @@ func (t *thread) comes(ctx workflow.Context, what string) bool {
 	now := workflow.Now(ctx)
 	if t.clicks[what].IsZero() {
 		t.clicks[what] = now.Add(clickWait)
-		workflow.Go(ctx, func(ctx workflow.Context) {
-			if workflow.Sleep(ctx, clickWait) == nil {
-				t.decide = true
-			}
-		})
+		readSoon(ctx, &t.decide)
 	}
 	return now.Before(t.clicks[what])
 }
@@ -199,11 +200,7 @@ func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 			// (TestHowATaskEnds).
 			if task.Missed.IsZero() {
 				task.Missed = t.runAt
-				workflow.Go(ctx, func(ctx workflow.Context) {
-					if workflow.Sleep(ctx, clickWait) == nil {
-						t.readRun = true
-					}
-				})
+				readSoon(ctx, &t.readRun)
 			}
 			continue
 		}

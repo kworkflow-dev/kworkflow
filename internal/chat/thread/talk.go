@@ -145,11 +145,7 @@ func (t *thread) followTalk(ctx workflow.Context) {
 		if signaled && len(t.Asked) > 0 && !ended(t.turn()) {
 			// The agent asks a person something, or got the answer. The inbox can list that late
 			// (TestATaskThatTheInboxListsLate).
-			workflow.Go(ctx, func(ctx workflow.Context) {
-				if workflow.Sleep(ctx, clickWait) == nil {
-					t.readTalk = true
-				}
-			})
+			readSoon(ctx, &t.readTalk)
 		}
 		t.busy--
 	}

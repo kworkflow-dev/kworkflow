@@ -44,7 +44,7 @@ func kagentClusterWith(t *testing.T, funcs interceptor.Funcs, docs ...string) cl
 
 type staticToken string
 
-func (s staticToken) Token(context.Context, string) (string, error) { return string(s), nil }
+func (s staticToken) Token(context.Context, string, string) (string, error) { return string(s), nil }
 
 // gateway counts the requests that reach it and completes every task.
 func gateway(t *testing.T) (string, *atomic.Int32) {

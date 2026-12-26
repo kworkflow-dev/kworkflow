@@ -376,8 +376,8 @@ func TestAMessageClosesOneApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, s := range []*engine.RunStatus{first, second} {
-				if now := s.Current(); now.Visit() != fmt.Sprintf("ok/%d", i+2) || now.DiscussWith != "plan" || len(s.Decisions) != i+1 || s.Unread != i+1 {
-					t.Errorf("after message %d the run is at %s, discussed with %q, with %d approvals closed and %d messages unread", i+1, now.Visit(), now.DiscussWith, len(s.Decisions), s.Unread)
+				if now := s.Current(); now.Visit() != fmt.Sprintf("ok/%d", i+2) || now.DiscussWith != "plan" || len(s.Decisions) != i+1 || len(s.Waiting) != i+1 {
+					t.Errorf("after message %d the run is at %s, discussed with %q, with %d approvals closed and %d messages unread", i+1, now.Visit(), now.DiscussWith, len(s.Decisions), len(s.Waiting))
 				}
 				if got := (engine.RunView{RunStatus: *s}).Fate(i+1, ""); got != engine.FateNextAgent {
 					t.Errorf("the fate of message %d is %d, want that the next agent gets it", i+1, got)

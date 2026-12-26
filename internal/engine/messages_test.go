@@ -117,7 +117,7 @@ func TestAFullQueueRefusesAMessage(t *testing.T) {
 			if got := len(openingData(t, fake.Opens()[0])["messages"].([]any)); got != tt.fit {
 				t.Errorf("a received %d messages, want %d", got, tt.fit)
 			}
-			if unread := queryStatus(t, env).Unread; later.rejected != nil || unread != 1 {
+			if unread := len(queryStatus(t, env).Waiting); later.rejected != nil || unread != 1 {
 				t.Errorf("after a started, a message got %v and %d are unread, want it taken and 1", later.rejected, unread)
 			}
 		})
@@ -143,10 +143,10 @@ func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
 			if _, err := run(t, env, def, map[string]any{"v": "1"}); (err == nil) != approved {
 				t.Errorf("the run ended with %v", err)
 			}
-			if got := queryStatus(t, env); got.Unread != 1 {
-				t.Errorf("the run ended with %d unread messages, want 1", got.Unread)
+			if got := queryStatus(t, env); len(got.Waiting) != 1 {
+				t.Errorf("the run ended with %d unread messages, want 1", len(got.Waiting))
 			}
-			seen := [][2]int{{before.Messages, before.Unread}, {after.Messages, after.Unread}, {end.Messages, end.Unread}}
+			seen := [][2]int{{before.Messages, len(before.Waiting)}, {after.Messages, len(after.Waiting)}, {end.Messages, len(end.Waiting)}}
 			if want := [][2]int{{1, 1}, {1, 0}, {2, 1}}; !slices.Equal(seen, want) {
 				t.Errorf("messages and unread ones = %v, want %v", seen, want)
 			}

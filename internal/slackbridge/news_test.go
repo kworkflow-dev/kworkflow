@@ -224,7 +224,7 @@ func TestAReplyAsTheRunMovesOn(t *testing.T) {
 	b.pollOnce(t.Context())
 	write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", "how is it going?")
 	next := moves(fixing, "implement", "", "review")
-	next.Messages, next.Unread = 1, 1
+	next.Messages, next.Waiting = 1, []int{1}
 	s.open(next)
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{

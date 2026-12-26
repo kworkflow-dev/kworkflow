@@ -392,7 +392,7 @@ func TestAWorkingAgentAnswersWhereARunStarted(t *testing.T) {
 	require.Len(t, runs.texts[run], 1, "the run doesn't get a request for other work")
 	runs.update(func() {
 		d := runs.details[run]
-		d.Unread = 0
+		d.Waiting = nil
 		d.MessageReports = []engine.MessageReport{{Step: "implement", Number: 1, At: time.Now().Add(time.Second), Report: "I use the old helper now."}}
 		runs.details[run] = d
 	})

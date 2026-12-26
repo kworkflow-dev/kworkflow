@@ -226,7 +226,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		}
 		if !has {
 			d.Messages++
-			d.Unread++
+			d.Waiting = append(d.Waiting, d.Messages)
 			s.texts[run][m.ID], s.details[run] = m.Text, d
 		}
 		if sent.Number = d.Messages; s.oldReceipts {

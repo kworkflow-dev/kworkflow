@@ -13,8 +13,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 )
 
-// Events takes what people do in Slack to the thread where they did it. The event is only delivered
-// when there is no error.
+// Events takes what people do in Slack to the thread where they did it. After an error, it has to be
+// delivered again.
 type Events interface {
 	Deliver(ctx context.Context, e chat.Event) error
 }

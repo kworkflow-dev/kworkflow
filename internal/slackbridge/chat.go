@@ -257,7 +257,10 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 // and the timestamp of the last message that the caller has.
 func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 	at := spotOf(call.Place, "")
-	cursor, last, _ := cutAround(call.Cursor, "|")
+	cursor, last := "", ""
+	if i := strings.LastIndex(call.Cursor, "|"); i >= 0 {
+		cursor, last = call.Cursor[:i], call.Cursor[i+1:]
+	}
 	oldest := ""
 	if !call.Since.IsZero() {
 		// Slack leaves out a message of just that time.
@@ -275,7 +278,7 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 	if next != "" {
 		out.Next = next + "|"
 	}
-	size, seen := pageRoom, false
+	size := pageRoom
 	for _, m := range msgs {
 		switch {
 		case at.ts == "" && m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp:
@@ -297,20 +300,12 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 			out.Next = cursor + "|" + out.Messages[len(out.Messages)-1].ID
 			return out
 		}
-		out.Messages, seen = append(out.Messages, message), true
+		out.Messages = append(out.Messages, message)
 	}
-	if at.ts != "" && !seen && call.Since.IsZero() && call.Cursor == "" && out.Next == "" {
+	if at.ts != "" && len(out.Messages) == 0 && call.Since.IsZero() && call.Cursor == "" && out.Next == "" {
 		return chat.Thread{Result: c.refuse(ctx, "read_thread", at, chat.Gone)}
 	}
 	return out
-}
-
-// cutAround cuts s around the last sep.
-func cutAround(s, sep string) (before, after string, found bool) {
-	if i := strings.LastIndex(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return s, "", false
 }
 
 func (c *Chat) ReadRun(ctx context.Context, call chat.RunCall) (out chat.RunRead) {

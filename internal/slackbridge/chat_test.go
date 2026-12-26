@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -289,6 +290,8 @@ func TestTheMarkOnAMessage(t *testing.T) {
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome, "the mark is a courtesy")
 	e.refuse()
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
+	answer.Run = stubRun
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
 	require.Equal(t, []string{working}, reactions(e.slack, "reactions.remove", place.Thread))
 }
 
@@ -514,4 +517,71 @@ func TestCallsShowNoText(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestACallThatIsOver sends nothing, so that the workflow can make it again at once.
+func TestACallThatIsOver(t *testing.T) {
+	e, c, place := chatting(t)
+	_, err := c.self(t.Context())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired := chat.Result{Outcome: chat.Later, Reason: chat.Expired}
+	require.Equal(t, expired, c.Post(ctx, chat.PostCall{Place: place, Post: card()}, nil).Result)
+	require.Equal(t, expired, c.Change(ctx, chat.ChangeCall{Place: place, Message: place.Thread, Post: card()}))
+	require.Equal(t, expired, c.Tell(ctx, chat.TellCall{Place: place, Person: "UALICE", Post: card()}))
+	require.Empty(t, e.posted())
+}
+
+// TestSlackCanBeLate has a post without an answer wait for longer than the bridge's client waits for Slack.
+func TestSlackCanBeLate(t *testing.T) {
+	_, c, _ := chatting(t)
+	require.Greater(t, c.Settle(), 30*time.Second)
+}
+
+// TestALongDecisionKeepsHowItEnded in the 4,000 characters that Slack takes in a change.
+func TestALongDecisionKeepsHowItEnded(t *testing.T) {
+	e, c, place := chatting(t)
+	p := approve("Merge it?")
+	out := c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil)
+	p.Buttons, p.Note = nil, []chat.Piece{{Text: strings.Repeat("Bob approved. ", 20)}}
+	p.Parts = append(p.Parts, chat.Part{Typed: strings.Repeat("a ", 1450)}, chat.Part{Typed: strings.Repeat("b ", 500)})
+	require.Equal(t, chat.Done, c.Change(t.Context(), chat.ChangeCall{Place: place, Message: out.Messages[0], Post: p}).Outcome)
+	text := e.posted()[0].text
+	require.LessOrEqual(t, utf8.RuneCountInString(text), maxUpdate)
+	require.Contains(t, text, strings.TrimSpace(p.Note[0].Text))
+}
+
+// TestWhatIsNewInAThread leaves out its first message, which Slack gives with every read.
+func TestWhatIsNewInAThread(t *testing.T) {
+	e, c, place := chatting(t)
+	first := when(place.Thread)
+	ts := func(after time.Duration) string {
+		at := first.Add(after)
+		return fmt.Sprintf("%d.%06d", at.Unix(), at.Nanosecond()/1000)
+	}
+	e.slack.add(post{channel: "C1", thread: place.Thread, user: "UBOB", ts: ts(time.Second), text: "old", bot: human})
+	want := []string{
+		e.slack.add(post{channel: "C1", thread: place.Thread, user: "UBOB", ts: ts(2 * time.Second), text: "new", bot: human}),
+		e.slack.add(post{channel: "C1", thread: place.Thread, user: "UBOB", ts: ts(3 * time.Second), text: "newer", bot: human}),
+	}
+	got := c.ReadThread(t.Context(), chat.ReadCall{Place: place, Since: first.Add(2 * time.Second)})
+	require.Equal(t, chat.Done, got.Outcome)
+	require.Equal(t, want, []string{got.Messages[0].ID, got.Messages[1].ID})
+	require.Empty(t, c.ReadThread(t.Context(), chat.ReadCall{Place: place, Since: first.Add(time.Minute)}).Messages)
+}
+
+// TestAThreadOfNothing has only the tombstone of its first message left.
+func TestAThreadOfNothing(t *testing.T) {
+	e, c, place := chatting(t)
+	e.slack.posts[0].more = map[string]any{"subtype": removed}
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Gone}, c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Result)
+}
+
+func TestAChannelWithoutAnAgent(t *testing.T) {
+	_, c, place := chatting(t)
+	place.Channel = "C2"
+	none := chat.Result{Outcome: chat.Refused, Reason: chat.NoAgent}
+	require.Equal(t, none, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: "1", Text: "hi"}).Result)
+	require.Equal(t, none, c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UALICE"}).Result)
 }

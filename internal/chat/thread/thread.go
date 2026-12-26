@@ -197,7 +197,7 @@ type thread struct {
 	// dropped counts the clicks and deletions that the queue had no room for.
 	dropped int
 	// bounded says that this execution began with the bounds on what a thread owes. One from before goes on
-	// without them, or its history wouldn't replay, and gets them when it continues as new.
+	// without them and without the read in hearAll, or its history wouldn't replay, and gets them when it continues as new.
 	bounded bool
 	// clicks are the clicks that the thread waits to hear of, by what they are about, and until when.
 	clicks map[string]time.Time

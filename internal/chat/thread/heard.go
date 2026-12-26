@@ -141,6 +141,12 @@ func (t *thread) hearAll(ctx workflow.Context) {
 		for t.shown.Len() > 0 {
 			var s Shows
 			if t.shown.ReceiveAsync(&s) {
+				if t.bounded && t.Run == "" && s.First != "" {
+					// The server drops a reply to the opener's post that comes before this workflow begins. The chat service
+					// can show it late, so this reads twice (TestAReplyBeforeTheThreadsWorkflow).
+					t.readThread = true
+					readSoon(ctx, &t.readThread)
+				}
 				t.shows(ctx, s)
 			}
 		}

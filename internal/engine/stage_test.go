@@ -354,6 +354,18 @@ func TestABusySessionFailsTheAttemptWithSessionBusy(t *testing.T) {
 				return []fakea2a.Stage{{State: completed, Text: "ok"}}
 			})
 			env := newEnv(t, fake)
+			sends := 0
+			env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+				if info.ActivityType.Name == "SendOpening" && strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+					sends++
+				}
+			})
+			// Each send of the wait adds 11 events to the step's own history, so 15 minutes add under 400.
+			defer func() {
+				if sends < 30 || sends > 35 {
+					t.Errorf("the step sent its message %d times in 15 minutes, want 30 to 35", sends)
+				}
+			}()
 			env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
 				if strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
 					c := &kagent.Client{BaseURL: fake.URL}
@@ -394,6 +406,22 @@ func TestACleanupAfterSessionBusyLandsNoTurn(t *testing.T) {
 	}
 }
 
+// onResend calls f before the same message goes out again at once. A step waits at least two seconds
+// for a busy session, and its cleanup doesn't.
+func onResend(env *testsuite.TestWorkflowEnvironment, f func()) {
+	last := map[string]time.Time{}
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, args converter.EncodedValues) {
+		var in engine.SendOpeningInput
+		if info.ActivityType.Name != "SendOpening" || args.Get(&in) != nil {
+			return
+		}
+		if env.Now().Sub(last[in.MessageID]) < time.Second {
+			f()
+		}
+		last[in.MessageID] = env.Now()
+	})
+}
+
 func cleanupAfterSessionBusyLandsNoTurn(t *testing.T, timeout time.Duration) {
 	fake := fakea2a.New(func(i int) []fakea2a.Stage {
 		if i == 1 {
@@ -413,14 +441,9 @@ func cleanupAfterSessionBusyLandsNoTurn(t *testing.T, timeout time.Duration) {
 			busy = task.ID
 		}
 	})
-	sends := 0
-	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
-		if info.ActivityType.Name == "SendOpening" && info.Attempt == 1 && strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
-			if sends++; sends == 2 {
-				if err := c.CancelTask(context.Background(), "ns", "agent", busy); err != nil {
-					t.Error(err)
-				}
-			}
+	onResend(env, func() {
+		if err := c.CancelTask(context.Background(), "ns", "agent", busy); err != nil {
+			t.Error(err)
 		}
 	})
 	a := agentStep("a", "turn ${{ steps.a.visits }}")

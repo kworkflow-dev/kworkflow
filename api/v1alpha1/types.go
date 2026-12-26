@@ -119,6 +119,27 @@ type AgentStep struct {
 	// the step with ConversationLost. Only a step with continueFrom may set it.
 	// +optional
 	OnMissing OnMissing `json:"onMissing,omitempty"`
+	// AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+	// with a question. Only a step with a policy may set it. A tool approval always goes to a
+	// person.
+	// +optional
+	AskFirst *AskFirst `json:"askFirst,omitempty"`
+}
+
+// AskFirst names the agent that a question goes to before a person.
+type AskFirst struct {
+	// Step names an agent step that can have finished before this one. The question goes to the
+	// session of that step's latest successful visit, and the step's result stays as it was. A
+	// person gets the question when the step has not succeeded in this run, when its agent
+	// fails, asks something itself or gives no answer, and after three questions in one attempt.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +required
+	Step string `json:"step"`
+	// Timeout is how long the question waits for that agent before a person gets it, as a Go
+	// duration. It ends earlier when half of the time that this step has left has passed.
+	// Defaults to 5m.
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitzero"`
 }
 
 // OnMissing is what a continueFrom step does when its session is gone.

@@ -1158,6 +1158,12 @@ messages to an agent step got no answer. A Workflow that reads a key of the last
 `steps.review.output.replies.last().value().data.verdict`, fails the run then. Read it as
 `steps.review.output.replies.last().?data.?verdict.orValue('')`.
 
+The same release adds `askFirst`. An older worker ignores the field, so people get the questions. Set
+it in a Workflow only once every worker runs the new release. Before you roll back, let the runs whose agent
+asked another agent finish or cancel them. The older release can't replay the open step, so it stays `Running`
+with `[TMPRL1100]`. The same goes for an open step that waited for [a busy session](runtime.md#stages), also
+in a Workflow without `askFirst`.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1294,6 +1300,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
 | `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
+| `kw_agent_questions_total` | counter | `namespace`, `workflow`, `step`, `asked`, `outcome` | Questions of agents whose step has [`askFirst`](runtime.md#when-the-agent-asks-a-question). `asked` is the step whose agent got the question. `outcome` is `answered`, or why a person got it instead: `no_answer` for a reply that has none, `failed` for a turn that failed or needed a person itself, `timed_out`, `unavailable` when the step has no session to ask, or `over_limit` after three questions in one attempt. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. A scrape waits at most 3 seconds for this count and those of `kw_human_tasks_overdue`, `kw_event_waits_open` and `kw_event_waits_overdue`. A count that gets no answer is `NaN`. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
@@ -1715,7 +1722,10 @@ kagent      the agent's spans
   `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
   `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. A turn that gives an
   agent [messages sent while it worked](runtime.md#a-message-while-an-agent-works) has a span of its
-  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). When the run
+  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). So does the turn in
+  which an agent answers [another agent's question](runtime.md#when-the-agent-asks-a-question). It is under the
+  attempt that asked, has the answering step as `kworkflow.step` and the asking one as `kworkflow.asked_by`, and
+  has no `kworkflow.attempt` (`TestACrashDuringAQuestionToAColleague`). When the run
   or the attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
   `kw_steps_total` can have.
 - `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left

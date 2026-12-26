@@ -357,6 +357,10 @@ a body that reads nothing that varies per item, meaning `item`, `index` or an ea
 step. An agent's question has a fixed title, so the item index in the inbox is what tells
 those apart.
 
+With [`askFirst`](runtime.md#when-the-agent-asks-a-question), an agent in a branch or a body can ask the
+agent of a step before the fan-out, or of an earlier step of its own branch or item (test
+`TestAnAgentAsksTheColleagueInItsOwnScope`).
+
 ## Waits inside a forEach
 
 A `waitEvent` inside a body works as in `wait-event.md`, with two changes.

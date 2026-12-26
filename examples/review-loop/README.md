@@ -36,6 +36,14 @@ Workflow's runs. `allowedStarters.requests` declares that phrase, and the run an
 are in the thread of the message. The phrase gives no title, so the Workflow does without one. See
 [ask for a run](../../docs/slack.md#ask-for-a-run).
 
+When `coder` pauses with a question, `askFirst` sends it to `reviewer` first, in the conversation in
+which it reviewed the last commit. So `coder` can ask what a finding means without a maintainer. The
+answer changes neither the review nor its verdict, and the run's Slack thread says that *Review the fix*
+answered a question from *Write the fix*. A maintainer gets the question in the first round, before
+any review, and when `reviewer` gives no answer in five minutes. The `maintainers` also decide each tool of
+`coder` that needs an approval. [When the agent asks a
+question](../../docs/runtime.md#when-the-agent-asks-a-question) has the rest.
+
 While a run is open, a maintainer can read which stage it is in, what is done and what is left, how
 its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
@@ -104,7 +112,8 @@ the following:
 - `reviewer` reads the commit and replies with JSON such as
   `{"verdict": "approve", "findings": []}` or
   `{"verdict": "changes", "findings": ["<what to change>"]}`, plus an `answer` string when
-  a maintainer sent it messages. When its last
+  a maintainer sent it messages. It answers `coder`'s questions in the JSON that the question asks for, with
+  its usual tools, so give it only tools that read. When its last
   reply is without one of those verdicts, the run asks it once more, and then goes to `stuck`. That
   holds after an approval too, so "X is broken" in answer to a message takes the approval back. The `pr-reviewer` agent in
   [`pr-review`](../pr-review/) can read a commit but replies with a different shape, so

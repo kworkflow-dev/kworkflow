@@ -1,7 +1,8 @@
 # A GitHub issue labelled kworkflow starts a loop. The coder agent pushes a fix, the
 # repository's CI workflow checks the commit, and the reviewer agent reviews it. A CI run that
 # fails or times out, a review that asks for changes or a maintainer's rejection send the run
-# back to the coder, which continues its conversation. A maintainer's message at the merge
+# back to the coder, which continues its conversation. The coder can ask the reviewer what a finding
+# means, and a maintainer gets the question when the reviewer can't say. A maintainer's message at the merge
 # approval goes to the reviewer, and the approval opens again with its answer. After five rounds, or a CI run that
 # ends any other way, a maintainer decides whether to take the issue over.
 #
@@ -103,6 +104,11 @@ spec:
             steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
+        # A question about the findings goes to the reviewer first. A maintainer gets it in the first
+        # round, when the reviewer has no answer, and for each tool that needs an approval.
+        policy: maintainers
+        askFirst:
+          step: review
       # What came out of the stage, for the run's Slack thread. Everyone in the channel reads it. A
       # maintainer who writes while the coder works sees the report on the coder's reply to them, so
       # it shows the answer, also one in prose. It never shows JSON

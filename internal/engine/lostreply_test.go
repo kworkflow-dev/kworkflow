@@ -13,8 +13,6 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	enumspb "go.temporal.io/api/enums/v1"
-	"go.temporal.io/sdk/activity"
-	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
@@ -446,11 +444,7 @@ func TestAFollowUpThatFailsLeavesNoTurnRunning(t *testing.T) {
 				return true
 			})
 			env := newEnv(t, fake)
-			env.SetOnActivityCompletedListener(func(info *activity.Info, _ converter.EncodedValue, err error) {
-				if info.ActivityType.Name == "SendOpening" && err != nil {
-					gaveUp.Store(true)
-				}
-			})
+			onResend(env, func() { gaveUp.Store(true) })
 			if _, err := run(t, env, definition(agentStep("a", "go")), nil); engine.ErrorType(err) != tt.errType {
 				t.Errorf("err = %v, want %s", err, tt.errType)
 			}

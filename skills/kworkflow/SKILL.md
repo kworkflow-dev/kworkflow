@@ -1291,6 +1291,14 @@ spec:
 - **Send a rejection back with `onReject: continue`.** Without it, a rejection fails the
   run. Branch on `steps.approve.output.approved`, and pass `output.reason` to the agent in
   `data`.
+- **Let an agent ask another agent before a person with `askFirst`.** Set it on an agent step that has a
+  `policy`, with the `step` whose agent is likely to know: the planner for a coder, or `review` for a
+  coder in a review loop. A person gets the question when that step hasn't succeeded yet, or when its
+  agent gives no answer in time. An attempt asks at most three times. The answer
+  begins with `The agent of the step "..." answered this, not a person:`, so don't tell the agent to match
+  a choice exactly. Leave `askFirst` off a step whose questions stand for a person's decision, and use an
+  `approval` step for those. Tool approvals always go to people. Name an agent whose tools
+  only read, because the question can quote untrusted text.
 - **Let people discuss an approval with `discussWith`.** Without it, a message sent while an
   approval waits stays queued for the next agent step to start, which is often the coder
   after the approval. With `discussWith: review`, the message closes the approval and sends

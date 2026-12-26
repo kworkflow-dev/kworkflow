@@ -220,6 +220,12 @@ spec:
         - name: AUTHORING_NAMESPACE
           value: {{ .Values.authoring.namespace | default .Release.Namespace | quote }}
         {{- end }}
+        {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+        - name: CHAT_BRIDGES
+          value: slack=http://{{ .Release.Name }}-slack:8080
+        - name: CHAT_TOKEN_FILE
+          value: /var/run/slack/token
+        {{- end }}
       ports:
         - name: metrics
           containerPort: 9090

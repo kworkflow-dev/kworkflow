@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -11,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,8 +27,11 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // TestTheBridgeServesOnlyTheWorker checks callers' tokens as the bridge's ServiceAccount, with the access that
@@ -112,4 +119,58 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	kube, err = ctrlclient.New(asAlice, ctrlclient.Options{Mapper: admin.RESTMapper()})
 	require.NoError(t, err)
 	require.ErrorContains(t, kube.Create(t.Context(), &authenticationv1.SelfSubjectReview{}), "cannot impersonate", "acting for a person holds for the inbox alone")
+}
+
+// TestAWorkerRunsChatThreadsOnlyWithABridge begins a run's thread with a worker that knows a bridge, and with
+// one that knows none.
+func TestAWorkerRunsChatThreadsOnlyWithABridge(t *testing.T) {
+	calls := make(chan string, 10)
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case calls <- r.Header.Get("Authorization"):
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer bridge.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("the-workers"), 0o600))
+	_, keys := inboxkey.Files(t)
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
+	for name, bridges := range map[string]string{"a bridge": "fake=" + bridge.URL, "no bridge": ""} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			stopped := make(chan error, 1)
+			go func() {
+				stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker", []string{"--temporal-namespace", testNamespace, "--metrics-addr", "127.0.0.1:0",
+					"--response-keys-dir", keys, "--chat-bridges", bridges, "--chat-token-file", token})
+			}()
+			defer func() { cancel(); require.NoError(t, <-stopped) }()
+			run := "run/team-a/t/" + uuid.NewString()
+			opener, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: thread.OpenerID(run), TaskQueue: engine.TaskQueue}, thread.OpenerName,
+				thread.Opening{Run: run, Place: chat.Place{Service: "fake", Workspace: "T1", Channel: "C1"}})
+			require.NoError(t, err)
+			defer func() { terminateTree(tc, opener.GetID()) }()
+			ctx, done := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
+			defer done()
+			if bridges != "" {
+				select {
+				case got := <-calls:
+					require.Equal(t, "Bearer the-workers", got)
+				case <-ctx.Done():
+					t.Fatal("the worker didn't call the bridge")
+				}
+				return
+			}
+			history := tc.GetWorkflowHistory(ctx, opener.GetID(), "", true, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+			for {
+				event, err := history.Next()
+				require.NoError(t, err)
+				if why := event.GetWorkflowTaskFailedEventAttributes(); why != nil {
+					require.Contains(t, why.GetFailure().GetMessage(), thread.OpenerName)
+					return
+				}
+			}
+		})
+	}
 }

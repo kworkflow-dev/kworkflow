@@ -909,14 +909,21 @@ SubjectAccessReviews whose answers it keeps for 10 seconds:
 
 - **The channel.** The bridge needs `create` on `chatevents` by the name `slack/<channel ID>`, or by
   `slack/direct` for direct messages. The chart grants the channels in `slack.channels` and
-  `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set.
+  `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set. The bridge says itself
+  whether a message is direct, and the server can't check that. So a bridge with `slack/direct` can speak
+  for every channel. Grant it only to a bridge that you would let do so.
 - **The person.** The bridge states who wrote or clicked. When it names a person of the inbox, it needs
   `impersonate` on them, as for a call that it makes for them. For anyone else it names nobody, and the
   thread tells them that it doesn't know them.
 
-One bridge can send 50 events a second, with bursts of 100, and an event of up to 128 KiB. People that the
-bridge doesn't know can start 10 threads a minute between them, with bursts of 20 (`TestStrangersStartAFewThreads`).
-Each server replica counts for itself. Past a limit on calls the server answers 429, and Slack sends the event again.
+One bridge can send 50 events a second, with bursts of 100, and an event of up to 256 KiB as JSON. The 40,000
+characters that Slack allows fit, whatever they are (`TestEachLongTextFits`). When an event for the bot is
+larger, the server answers 413, and the bridge tells the writer in Slack to send shorter messages
+(`TestAMessageThatNoThreadTakes`). People that the bridge doesn't know can start 10 threads a minute
+between them, with bursts of 20 (`TestStrangersStartAFewThreads`). Each server replica counts for itself.
+
+The server answers 429 past a limit on calls, and when a thread is too far behind to take more events
+(`TestAThreadThatIsFull`). Slack then sends the event again.
 
 What starts a thread's workflow, for every chat service (`TestWhichEventsStartAThread`):
 

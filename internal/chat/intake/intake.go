@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -31,12 +32,13 @@ const (
 	// EventsPath takes a chat.Event.
 	EventsPath = "/v1/chat/events"
 
-	// maxEvent is the most that a thread's workflow takes.
-	maxEvent = 128 << 10
 	// maxID is Temporal's limit on a workflow's ID.
 	maxID = 1000
 	// maxUser is the longest name that the inbox lets a bridge act for.
 	maxUser = 1024
+	// maxBody lets an event be read that is too large for its thread, so that the server can say whether anyone has
+	// to hear of it (TestOnlyWhoWritesToTheBotHearsThatItIsTooMuch).
+	maxBody = 4 * thread.MaxEvent
 	// storeFor is how long Temporal has to take an event. A bridge gives up sooner.
 	storeFor = 10 * time.Second
 
@@ -81,14 +83,19 @@ type grants interface {
 	MayActFor(ctx context.Context, bridge inbox.Identity, user string) (bool, error)
 }
 
-type limits struct{ calls, strangers *rate.Limiter }
+// limits are those of one bridge, so that nothing another ServiceAccount sends hides what this one did.
+type limits struct {
+	calls, strangers *rate.Limiter
+	lines            httpx.Lines
+}
 
 var (
 	errInvalid  = httpx.Error(http.StatusBadRequest, "the body must be an event of a person in a chat thread")
-	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 128 KiB")
+	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 256 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
 	errPerson   = httpx.Error(http.StatusForbidden, "not allowed to act for this person")
 	errTooMany  = httpx.Error(http.StatusTooManyRequests, "too many calls")
+	errFull     = httpx.Error(http.StatusTooManyRequests, "too many events wait for this thread")
 )
 
 // Routes registers the handlers.
@@ -102,7 +109,7 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request, v any) (inbox.Ide
 	if err != nil {
 		return bridge, err
 	}
-	body, err := httpx.ReadBody(w, r, maxEvent, errTooLarge)
+	body, err := httpx.ReadBody(w, r, maxBody, errTooLarge)
 	if err == nil && json.Unmarshal(body, v) != nil {
 		err = errInvalid
 	}
@@ -136,7 +143,7 @@ func (h *Handler) limitsOf(bridge inbox.Identity) *limits {
 	}
 	l := h.limits[bridge.User]
 	if l == nil {
-		l = &limits{rate.NewLimiter(callsPerSec, callBurst), rate.NewLimiter(rate.Every(strangerEvery), strangerBurst)}
+		l = &limits{calls: rate.NewLimiter(callsPerSec, callBurst), strangers: rate.NewLimiter(rate.Every(strangerEvery), strangerBurst)}
 		h.limits[bridge.User] = l
 	}
 	return l
@@ -158,30 +165,42 @@ func (h *Handler) takeEvent(w http.ResponseWriter, r *http.Request) error {
 		kind = "unknown"
 	}
 	if errors.Is(err, errInvalid) {
-		// Anyone's ServiceAccount can send this much to the log.
+		// Anyone's ServiceAccount can send this much to the trace.
 		e.Place, e.Message.ID = chat.Place{}, ""
 	}
+	level := slog.LevelInfo
 	refused, isRefused := errors.AsType[*httpx.StatusError](err)
 	switch {
+	case errors.Is(err, errFull):
+		outcome, reason, level = "failed", "full", slog.LevelWarn
 	case isRefused && refused.Status < http.StatusInternalServerError:
 		outcome, reason = "refused", reasons[refused.Status]
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		// The bridge hung up, which fails whatever waits on ctx.
+		outcome = "canceled"
 	case err != nil:
-		outcome, reason = "failed", "unavailable"
-		span.SetStatus(codes.Error, reason)
+		outcome, reason, level = "failed", "unavailable", slog.LevelError
 	case reason != "":
 		outcome = "ignored"
+	}
+	if outcome == "failed" {
+		span.SetStatus(codes.Error, reason)
 	}
 	events.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind), attribute.String("outcome", outcome), attribute.String("reason", reason)))
 	span.SetAttributes(attribute.String("chat.kind", kind), attribute.String("chat.outcome", outcome), attribute.String("chat.reason", reason),
 		attribute.String("chat.service", e.Place.Service), attribute.String("chat.channel", e.Place.Channel), attribute.String("chat.thread", e.Place.Thread), attribute.String("chat.message", e.Message.ID))
-	level := slog.LevelInfo
+	line := []any{"bridge", bridge.User, "kind", kind, "outcome", outcome, "reason", reason, "service", short(e.Place.Service),
+		"channel", short(e.Place.Channel), "thread", short(e.Place.Thread), "message", short(e.Message.ID)}
 	if err != nil {
-		level = slog.LevelWarn
-	}
-	h.Logger.Log(ctx, level, "chat event", "bridge", bridge.User, "kind", kind, "outcome", outcome, "reason", reason, "service", e.Place.Service, "channel", e.Place.Channel, "thread", e.Place.Thread, "message", e.Message.ID)
-	if err != nil {
+		h.limitsOf(bridge).lines.Do(outcome+"/"+reason, func() {
+			h.Logger.Log(ctx, level, "chat event", append(line, "error", err)...)
+		})
+		if !isRefused {
+			return httpx.ErrUnavailable
+		}
 		return err
 	}
+	h.Logger.InfoContext(ctx, "chat event", line...)
 	httpx.WriteJSON(w, http.StatusOK, Outcome{Stored: reason == "", Reason: reason})
 	return nil
 }
@@ -229,7 +248,7 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 		_, none := errors.AsType[*serviceerror.NotFound](err)
 		switch {
 		case err != nil && !none:
-			return "", h.failed(ctx, "look for a chat thread", err)
+			return "", fmt.Errorf("look for a chat thread: %w", err)
 		case none && !calls:
 			return "not_our_thread", nil
 		case stranger && (none || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) && !h.limitsOf(bridge).strangers.Allow():
@@ -239,11 +258,16 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 	switch err := h.Threads.Deliver(ctx, e); {
 	case errors.Is(err, thread.ErrTooLarge):
 		return "", errTooLarge
+	case errors.Is(err, thread.ErrFull):
+		return "", errFull
 	case err != nil:
-		return "", h.failed(ctx, "store a chat event", err)
+		return "", fmt.Errorf("store a chat event: %w", err)
 	}
 	return "", nil
 }
+
+// short cuts a name that a caller chose, for the log.
+func short(name string) string { return name[:min(len(name), 100)] }
 
 // callsTheBot says whether e asks something of the bot in any thread. An answer to a task and a stop are for
 // the inbox, which has them already.
@@ -255,10 +279,4 @@ func callsTheBot(e chat.Event) bool {
 		return e.Click.Action != chat.Answer && e.Click.Action != chat.Stop
 	}
 	return false
-}
-
-// failed logs err and has the bridge send again.
-func (h *Handler) failed(ctx context.Context, what string, err error) error {
-	h.Logger.ErrorContext(ctx, "temporal failed", "doing", what, "error", err)
-	return httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
 }

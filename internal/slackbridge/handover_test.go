@@ -84,6 +84,8 @@ type wholePath struct {
 	asked []string
 	// broken, when set, answers a request in the server's place, unless it returns false.
 	broken atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
+	// slow has the inbox take a click at once, and say so when it is too late to acknowledge it.
+	slow atomic.Bool
 	// issue makes each ask one for its own run.
 	issue int
 }
@@ -110,6 +112,9 @@ type onlyTheWorker struct{}
 func (onlyTheWorker) Review(_ context.Context, token string) (authenticationv1.UserInfo, error) {
 	return authenticationv1.UserInfo{Username: token}, nil
 }
+
+// wholePaths keeps apart the threads of tests that begin in the same second.
+var wholePaths atomic.Int64
 
 func newWholePath(t *testing.T) *wholePath {
 	p := &wholePath{t: t, queue: testutil.Queue(t), spans: tracetest.NewSpanRecorder()}
@@ -181,12 +186,21 @@ spec:
 		if broken := p.broken.Load(); broken != nil && (*broken)(w, r) {
 			return
 		}
+		if clicks := r.URL.Path == "/v1/tasks/respond" || strings.HasSuffix(r.URL.Path, "/cancel"); clicks && p.slow.Load() {
+			answer := httptest.NewRecorder()
+			mux.ServeHTTP(answer, r)
+			time.Sleep(ackWithin + time.Second)
+			w.WriteHeader(answer.Code)
+			_, _ = answer.Body.WriteTo(w)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}), "server")
 	p.token = filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(p.token, []byte("bridge-token"), 0o600))
 	p.address = "127.0.0.1:0"
 	p.fs = newFakeSlack(t)
+	p.fs.next = int(wholePaths.Add(1)) * 10_000
 	return p
 }
 
@@ -223,7 +237,7 @@ func (p *wholePath) serve() (stop func()) {
 func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
 	before := p.fs.connects()
-	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(time.Minute)}, Config{
+	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
 		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
@@ -431,30 +445,20 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.untilAcked(m)
 		raw, err := json.Marshal(pressed(t, p.shown(m), "UALICE", "Approve"))
 		require.NoError(t, err)
-		over := make(chan struct{})
-		var once sync.Once
 		p.broken.Store(new(func(_ http.ResponseWriter, r *http.Request) bool {
 			if r.URL.Path != "/v1/tasks/respond" {
 				return false
 			}
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
-			once.Do(func() { close(over) })
 			return true
 		}))
 		defer p.broken.Store(nil)
 		click := p.fs.send("interactive", json.RawMessage(raw))
-		p.eventually("the end of the bridge's wait", func() bool {
-			select {
-			case <-over:
-				return slices.ContainsFunc(p.spans.Ended(), func(s sdktrace.ReadOnlySpan) bool {
-					return s.Name() == "slack interaction" && s.EndTime().Sub(s.StartTime()) >= ackWithin
-				})
-			default:
-				return false
-			}
+		p.eventually("a note that nobody knows", func() bool {
+			return len(p.fs.sent(func(q post) bool { return q.thread == m.ts && q.user == "UALICE" && q.text == answerUnconfirmed })) == 1
 		})
-		require.Never(t, func() bool { return p.fs.acked(click) }, 200*time.Millisecond, 20*time.Millisecond)
+		p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
 	})
 
 	p.run("a click whose event comes late", func(t *testing.T) {
@@ -482,9 +486,6 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 			})
 			require.Never(t, func() bool { return p.fs.acked(click) }, ackWithin, 20*time.Millisecond)
 			p.broken.Store(nil)
-			p.fs.mu.Lock()
-			p.fs.push(p.fs.conn, click, "interactive", json.RawMessage(raw))
-			p.fs.mu.Unlock()
 			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
 			p.handled(m, 2, "the message and the click on "+label)
 		}
@@ -690,6 +691,65 @@ func TestTheBridgeSendsAnEventAgain(t *testing.T) {
 			require.Equal(t, c.status, statusOf(err))
 			require.Equal(t, c.status != 0, err != nil)
 			require.Equal(t, c.calls, calls)
+		})
+	}
+}
+
+// TestAMessageThatNoThreadTakes is longer than Slack lets one be. Slack's own 40,000 characters fit, whatever they are.
+func TestAMessageThatNoThreadTakes(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	gaveUp := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
+	bot := "<@" + fakeBotUser + "> "
+	told := func(text string) []post {
+		return p.fs.sent(func(q post) bool { return q.method == "chat.postEphemeral" && q.text == text })
+	}
+	for _, c := range []string{"&lt;", "&amp;", `"`, `\`, "\x01", "\U0001F600"} {
+		m := p.say("", "UALICE", bot+strings.Repeat(c, 39_980))
+		p.untilAcked(m)
+		p.handled(m, 1, "a message of "+c)
+	}
+	require.Empty(t, told(tooLong))
+
+	p.untilAcked(p.say("", "UALICE", strings.Repeat("\x01", 50_000)))
+	require.Empty(t, told(tooLong), "it isn't for the bot")
+	p.untilAcked(p.say("", "UALICE", bot+strings.Repeat("\x01", 50_000)))
+	require.Len(t, told(tooLong), 1)
+	require.Equal(t, "UALICE", told(tooLong)[0].user)
+	require.InDelta(t, gaveUp, series(t, "kw_slack_gave_up_total", "kind", lostEvent), 0)
+}
+
+// TestAClickThatTheInboxTakesSlowly has the inbox answer the bridge after Slack's three seconds. The thread names who
+// clicked.
+func TestAClickThatTheInboxTakesSlowly(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	defer stopServer()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	for _, label := range []string{"Approve", "Stop"} {
+		p.run(label, func(t *testing.T) {
+			m := p.ask()
+			p.untilAcked(m)
+			card := p.shown(m)
+			if label == "Stop" {
+				card = p.fs.sent(func(q post) bool { return q.thread == m.ts && strings.Contains(q.text, "Run ID: ") })[0]
+			}
+			raw, err := json.Marshal(pressed(t, card, "UALICE", label))
+			require.NoError(t, err)
+			p.slow.Store(true)
+			click := p.fs.send("interactive", json.RawMessage(raw))
+			p.soon("who clicked "+label, func() bool {
+				return len(p.fs.sent(func(q post) bool {
+					return q.thread == m.ts && strings.Contains(q.text, "<@UALICE>")
+				})) > 0
+			})
+			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			p.slow.Store(false)
 		})
 	}
 }

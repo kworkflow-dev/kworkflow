@@ -2,6 +2,7 @@ package intake
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
@@ -59,10 +63,13 @@ func newRoom(t *testing.T, threads thread.Threads) *room {
 }
 
 func (r *room) ServiceAccount(req *http.Request) (inbox.Identity, error) {
-	if httpx.BearerToken(req.Header) != "good" {
-		return inbox.Identity{}, httpx.Error(http.StatusUnauthorized, "unauthenticated")
+	switch httpx.BearerToken(req.Header) {
+	case "good":
+		return inbox.Identity{User: bridge}, nil
+	case "another":
+		return inbox.Identity{User: "system:serviceaccount:team-a:default"}, nil
 	}
-	return inbox.Identity{User: bridge}, nil
+	return inbox.Identity{}, httpx.Error(http.StatusUnauthorized, "unauthenticated")
 }
 
 func (r *room) MayReport(_ context.Context, b inbox.Identity, channel string) (bool, error) {
@@ -101,14 +108,21 @@ func (r *room) clicked(action chat.Action) chat.Event {
 	return chat.Event{Kind: chat.Clicked, Place: r.place, Message: chat.Message{ID: "100.0"}, Click: &chat.Click{Person: alice, At: time.Now().UTC(), Action: action}}
 }
 
-// temporalOnly answers DescribeWorkflow with err. Any other call of it panics.
+// temporalOnly answers DescribeWorkflow with a thread that has events in its history, or with err. Any other call of
+// it panics.
 type temporalOnly struct {
 	client.Client
-	err error
+	events int64
+	err    error
 }
 
-func (c temporalOnly) DescribeWorkflow(context.Context, string, string) (*client.WorkflowExecutionDescription, error) {
-	return nil, c.err
+func (c temporalOnly) DescribeWorkflow(ctx context.Context, _, _ string) (*client.WorkflowExecutionDescription, error) {
+	if err := cmp.Or(ctx.Err(), c.err); err != nil {
+		return nil, err
+	}
+	info := &workflowpb.WorkflowExecutionInfo{HistoryLength: c.events}
+	return &client.WorkflowExecutionDescription{Status: enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING,
+		RawResponse: &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: info}}, nil
 }
 
 func change(e chat.Event, f func(*chat.Event)) chat.Event {
@@ -283,7 +297,7 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 		{"no person", "good", EventsPath, event(func(e *chat.Event) { e.Message.Person = nil }), http.StatusBadRequest},
 		{"no click", "good", EventsPath, event(func(e *chat.Event) { e.Kind = chat.Clicked }), http.StatusBadRequest},
 		{"an ID that Temporal won't take", "good", EventsPath, event(func(e *chat.Event) { e.Place.Thread = strings.Repeat("%", 400) }), http.StatusBadRequest},
-		{"too much", "good", EventsPath, event(func(e *chat.Event) { e.Message.Text = strings.Repeat("x", maxEvent) }), http.StatusRequestEntityTooLarge},
+		{"too much", "good", EventsPath, event(func(e *chat.Event) { e.Message.Text = strings.Repeat("x", thread.MaxEvent) }), http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, _ := r.post(c.token, c.path, c.body)
@@ -361,6 +375,82 @@ func TestAnEventThatGrowsPastTheLimit(t *testing.T) {
 	require.NoError(t, err)
 	code, _ := r.post("good", EventsPath, strings.Replace(string(body), "TEXT", strings.Repeat("<", 60_000), 1))
 	require.Equal(t, http.StatusRequestEntityTooLarge, code, "the bridge gives up, where it would send again after a 503")
+}
+
+// TestOnlyWhoWritesToTheBotHearsThatItIsTooMuch has the bridge tell nobody about what they write to others.
+func TestOnlyWhoWritesToTheBotHearsThatItIsTooMuch(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{err: serviceerror.NewNotFound("none")}})
+	long := func(e *chat.Event) { e.Message.Text = strings.Repeat("x", thread.MaxEvent) }
+	code, out := r.send(EventsPath, change(r.written(alice, "100.0", false), long))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "not_for_the_bot", out.Reason)
+	code, _ = r.send(EventsPath, change(r.written(alice, "100.0", true), long))
+	require.Equal(t, http.StatusRequestEntityTooLarge, code)
+}
+
+// lines are the lines of the log about chat events.
+func (r *room) lines() (out []struct{ Level, Bridge, Outcome, Reason, Channel string }) {
+	r.t.Helper()
+	for line := range bytes.Lines(r.log.Bytes()) {
+		var l struct{ Msg, Level, Bridge, Outcome, Reason, Channel string }
+		require.NoError(r.t, json.Unmarshal(line, &l))
+		if l.Msg == "chat event" {
+			out = append(out, struct{ Level, Bridge, Outcome, Reason, Channel string }{l.Level, l.Bridge, l.Outcome, l.Reason, l.Channel})
+		}
+	}
+	return out
+}
+
+// TestAFloodOfRefusedEventsHidesNothing of what the bridge does, whatever a ServiceAccount without grants sends.
+func TestAFloodOfRefusedEventsHidesNothing(t *testing.T) {
+	r := newRoom(t, thread.Threads{})
+	body, err := json.Marshal(change(r.written(alice, "100.0", true), func(e *chat.Event) { e.Place.Channel = strings.Repeat("C", 900) }))
+	require.NoError(t, err)
+	for range 500 {
+		r.post("another", EventsPath, string(body))
+		r.post("another", EventsPath, "{")
+		r.post("no", EventsPath, "{")
+	}
+	before := len(r.lines())
+	require.Less(t, before, 60)
+	for _, l := range r.lines() {
+		require.Equal(t, "INFO", l.Level)
+		require.LessOrEqual(t, len(l.Channel), 100)
+	}
+	r.rights = nil
+	r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Len(t, r.lines(), before+1)
+	require.Equal(t, bridge, r.lines()[before].Bridge)
+}
+
+// TestAThreadThatIsFull is no fault of the server, and the bridge can send the event again later.
+func TestAThreadThatIsFull(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{events: 100_000}})
+	labels := map[string]string{"kind": "message", "outcome": "failed", "reason": "full"}
+	before := metricstest.Value(t, "kw_chat_events_total", labels)
+	for range 50 {
+		code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
+		require.Equal(t, http.StatusTooManyRequests, code)
+	}
+	require.InDelta(t, before+50, metricstest.Value(t, "kw_chat_events_total", labels), 0)
+	require.Less(t, len(r.lines()), 20)
+	require.NotContains(t, r.log.String(), `"ERROR"`)
+}
+
+// TestABridgeThatHangsUp isn't a failure of the server.
+func TestABridgeThatHangsUp(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
+	labels := map[string]string{"kind": "message", "outcome": "canceled", "reason": ""}
+	before := metricstest.Value(t, "kw_chat_events_total", labels)
+	body, err := json.Marshal(r.written(alice, "100.0", true))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, EventsPath, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer good")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	require.InDelta(t, before+1, metricstest.Value(t, "kw_chat_events_total", labels), 0)
+	require.NotContains(t, r.log.String(), `"ERROR"`)
 }
 
 func TestNoMessageTextInTheLog(t *testing.T) {

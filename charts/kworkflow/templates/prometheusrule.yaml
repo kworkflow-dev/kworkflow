@@ -1,4 +1,17 @@
 {{- if .Values.prometheusRule.enabled }}
+{{- $v := .Values }}
+{{- $runs := dict
+  "controller" $v.controller.enabled
+  "server" $v.server.enabled
+  "worker" (and $v.worker.enabled (ne (toString $v.worker.replicas) "0"))
+  "authoring" (or $v.authoring.enabled $v.authoring.gitops.enabled)
+  "slack" $v.slack.enabled }}
+{{- $absent := "" }}
+{{- range $process, $on := $runs }}
+{{- if $on }}
+{{- $absent = printf "%s\n          or absent(up{job=\"kworkflow\", namespace=%q, container=%q})" $absent $.Release.Namespace $process }}
+{{- end }}
+{{- end }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -7,5 +20,6 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
 spec:
   {{- $exported := regexReplaceAll "[^A-Za-z0-9_]" (include "kworkflow.temporalNamespace" .) "_" }}
-  {{- .Files.Get "files/alerts.yaml" | replace `exported_namespace="kworkflow"` (printf `exported_namespace="%s"` $exported) | nindent 2 }}
+  {{- $rules := .Files.Get "files/alerts.yaml" | replace `exported_namespace="kworkflow"` (printf `exported_namespace="%s"` $exported) }}
+  {{- regexReplaceAll `(\n +or absent\(up.*\))+` $rules $absent | nindent 2 }}
 {{- end }}

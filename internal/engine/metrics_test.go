@@ -73,6 +73,20 @@ func TestFailedAndTimedOutStepsAreCounted(t *testing.T) {
 	})
 }
 
+// KworkflowRunsFailing fires on the status failed, and a rejection isn't a failure.
+func TestARejectedRunIsNotCountedAsFailed(t *testing.T) {
+	env := newEnv(t, nil)
+	failed := growth(t, "kw_runs_total", map[string]string{"status": "failed"})
+	rejected := growth(t, "kw_runs_total", map[string]string{"status": "rejected"})
+	decide(env, engine.Decision{Responder: "alice"})
+	if _, err := run(t, env, definition(approvalStep(false)), map[string]any{"v": "1"}); engine.ErrorType(err) != engine.ErrRejected {
+		t.Fatalf("error = %v", err)
+	}
+	if failed() != 0 || rejected() != 1 {
+		t.Errorf("failed = %v, rejected = %v", failed(), rejected())
+	}
+}
+
 func TestHumanTaskDecisionsAreCounted(t *testing.T) {
 	t.Run("approved", func(t *testing.T) {
 		in := question()

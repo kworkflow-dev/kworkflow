@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +32,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -208,13 +208,7 @@ func TestAccessDropsExpiredAnswers(t *testing.T) {
 
 // The API server's own RBAC decides, for a user or for one of their groups.
 func TestAccessAsksTheAuthorizer(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	ctx := context.Background()
@@ -251,13 +245,7 @@ func TestAccessAsksTheAuthorizer(t *testing.T) {
 // A bridge may impersonate only the users and groups its ClusterRole names in
 // resourceNames, as docs/auth.md tells an operator to grant it.
 func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	ctx := context.Background()
@@ -298,13 +286,7 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 // TestServiceAccountTokensActOnlyForAPerson signs a bridge in with a ServiceAccount token,
 // which the inbox checks with a TokenReview for its own audience.
 func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	ctx := context.Background()

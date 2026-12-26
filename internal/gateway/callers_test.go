@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +28,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // callersAllow is a callerCheck: a token is allowed as the identity it names.
@@ -87,13 +87,7 @@ func TestDirectSourceTakesKubernetesIdentities(t *testing.T) {
 // The API server decides: a token for the right audience, from an identity bound to create
 // events on this source by name.
 func TestCallersAskTheAPIServer(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	ctx := context.Background()

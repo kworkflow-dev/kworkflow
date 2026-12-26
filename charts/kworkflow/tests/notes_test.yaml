@@ -1,0 +1,34 @@
+suite: notes
+templates:
+  - templates/NOTES.txt
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  responseSigning.publicKeys: [k]
+tests:
+  - it: names what is off by default
+    asserts:
+      - matchRegexRaw:
+          pattern: podMonitor.enabled=true[^$]*prometheusRule.enabled=true[^$]*dashboards.enabled=true[^$]*otlpEndpoint=
+
+  - it: names only what is off
+    set:
+      podMonitor.enabled: true
+      prometheusRule.enabled: true
+      dashboards.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: These are off[^$]*otlpEndpoint=
+      - notMatchRegexRaw:
+          pattern: enabled=true
+
+  - it: says nothing is off when nothing is
+    set:
+      podMonitor.enabled: true
+      prometheusRule.enabled: true
+      dashboards.enabled: true
+      otlpEndpoint: http://tempo:4317
+    asserts:
+      - notMatchRegexRaw:
+          pattern: These are off

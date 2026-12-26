@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -89,7 +90,8 @@ func (t *thread) pauseFor(ctx workflow.Context, q Queued) error {
 	if err := workflow.Sleep(ctx, q.Came.Add(lateAfter).Sub(workflow.Now(ctx))); err != nil {
 		return err
 	}
-	if len(t.Queue) > 0 && t.Queue[0].Message.ID == q.Message.ID && t.Queue[0].Kind == q.Kind {
+	asked, _ := t.asks(q.Click)
+	if len(t.Queue) > 0 && t.Queue[0].Message.ID == q.Message.ID && t.Queue[0].Kind == q.Kind && !t.began(cmp.Or(asked, q.Message.ID)) {
 		why := late
 		if q.Click != nil {
 			why = lateClick

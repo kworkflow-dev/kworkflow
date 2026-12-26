@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,13 @@ func carded(t *testing.T, d time.Duration) (*world, chattest.Message) {
 // lost, for one activity or for longer. She isn't told that nothing started, and the thread is the run's from
 // her message or click on.
 func TestARunThatShowsWhileItsStartWaits(t *testing.T) {
-	for name, shows := range map[string]time.Duration{"in the first tries": 10 * time.Second, "later": 90 * time.Second} {
+	for name, shows := range map[string]time.Duration{
+		"in the first tries": 10 * time.Second, "after them": 45 * time.Second, "in later tries": 90 * time.Second, "after those": 4 * time.Minute,
+	} {
+		told := 0
+		if shows > lateAfter {
+			told = 1
+		}
 		later := func(w *world) {
 			w.after(shows, func() {
 				require.Len(t, w.Started(), 1)
@@ -45,6 +52,7 @@ func TestARunThatShowsWhileItsStartWaits(t *testing.T) {
 			require.Equal(t, []string{"fix issue 78 with a channel"}, w.Sent(w.Started()[0]), "bob says it of the run's own work")
 			require.True(t, out.Since.Equal(e.Message.At))
 			require.Nil(t, out.Starting)
+			require.Equal(t, told, strings.Count(strings.Join(w.shown(), "\n"), late))
 		})
 		t.Run("a click, "+name, func(t *testing.T) {
 			w, card := carded(t, time.Minute)
@@ -54,6 +62,7 @@ func TestARunThatShowsWhileItsStartWaits(t *testing.T) {
 			require.Len(t, w.Started(), 1)
 			require.Empty(t, append(w.told(alice), w.told(bob)...))
 			require.Contains(t, w.shown()[0], "\n~ <@UALICE> started this.")
+			require.Equal(t, told, strings.Count(strings.Join(w.shown(), "\n"), lateClick))
 		})
 	}
 }
@@ -64,13 +73,13 @@ func TestAStartThatNobodyConfirms(t *testing.T) {
 	w, e := newAsk(t, bot+"fix issue 78")
 	w.after(0, func() { w.Always("StartRun", chattest.Unreadable); w.deliver(e) })
 	w.after(keepFor-time.Hour, func() { require.Empty(t, w.told(alice)) })
-	w.after(2*time.Hour, func() { require.Equal(t, []string{askUnsure}, w.told(alice)) })
 	w.lives()
+	require.Equal(t, []string{askUnsure}, w.told(alice))
 
 	w, card := carded(t, time.Minute)
 	w.after(0, func() { w.Always("StartRun", chattest.Unreadable); w.click(card, alice, "Start") })
-	w.after(keepFor+time.Hour, func() { require.Equal(t, []string{askUnsure}, w.told(alice)) })
 	w.lives()
+	require.Equal(t, []string{askUnsure}, w.told(alice))
 	require.Contains(t, w.shown()[0], "[Start]")
 	require.Equal(t, "<@UALICE>"+lateClick, w.shown()[1])
 }
@@ -98,9 +107,10 @@ func TestAClickOnStart(t *testing.T) {
 func TestAnOldCard(t *testing.T) {
 	w, _ := newAsk(t, "the build is red")
 	w.after(0, func() { w.say(alice, bot+"can you fix issue 78?") })
-	last := w.lives()
+	w.again(w.lives(), time.Hour)
+	w.after(0, func() { w.say(bob, "it is still red") })
 	card := w.Posts()[0]
-	w.again(last, time.Hour)
+	w.again(w.lives(), time.Hour)
 	w.after(0, func() {
 		w.Delete(w.place, card.Post.Buttons[0].Value)
 		w.click(card, alice, "Start")

@@ -193,8 +193,8 @@ func TestACardThatTheServiceRefuses(t *testing.T) {
 	w.Always("Post", chattest.Refused)
 	w.after(0, func() { w.deliver(e) })
 	w.after(23*time.Hour, func() { require.Empty(t, w.told(alice), "an operator can still let the bot in") })
-	w.after(2*time.Hour, func() { require.Equal(t, command, w.told(alice)) })
 	w.lives()
+	require.Equal(t, command, w.told(alice))
 }
 
 // TestWhatWasSaidBefore the bot was called isn't a request, and what was said before a run began isn't for

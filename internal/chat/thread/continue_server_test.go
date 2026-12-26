@@ -59,7 +59,7 @@ func TestAStartThatWaitsOnTheDevServer(t *testing.T) {
 	if os.Getenv("KW_E2E_RECORD_DIR") == "" {
 		t.Skip("it takes over two minutes, and only its history is of use")
 	}
-	s := newIdleService(t, 4)
+	s := newIdleService(t, 5)
 	s.Offer(offers...)
 	t.Cleanup(s.work())
 	// An activity doesn't wait for longer than it may take, so each try ends at once.

@@ -108,7 +108,6 @@ func TestAnAnswerThatNobodyCanRead(t *testing.T) {
 	w.Always("ReadTurns", chattest.Refused)
 	w.after(0, func() { w.deliver(e) })
 	w.after(keepFor-time.Hour, func() { require.Empty(t, w.posts()) })
-	w.after(2*time.Hour, func() { require.Len(t, w.posts(), 1) })
 	w.lives()
 	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled}, w.shown())
 }

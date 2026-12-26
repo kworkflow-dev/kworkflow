@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -576,6 +578,69 @@ func (c liveTemporal) turnDone(n int) {
 		turns, err := engine.ReadConversation(c.t.Context(), c, chat, n-1)
 		return err == nil && len(turns) > 0 && turns[0].State == engine.TurnDone
 	})
+}
+
+// lastLook has then run when an execution of a conversation has decided how it ends, and before Temporal hears so.
+type lastLook struct {
+	interceptor.WorkerInterceptorBase
+	interceptor.WorkflowInboundInterceptorBase
+	then func(err error)
+}
+
+func (l lastLook) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
+	l.Next = next
+	return &l
+}
+
+func (l *lastLook) ExecuteWorkflow(ctx workflow.Context, in *interceptor.ExecuteWorkflowInput) (any, error) {
+	out, err := l.Next.ExecuteWorkflow(ctx, in)
+	if workflow.GetInfo(ctx).WorkflowType.Name == engine.ConversationWorkflowName {
+		l.then(err)
+	}
+	return out, err
+}
+
+// TestAMessageAfterTheLastLook comes while the workflow task that ends the conversation, or continues it as new, is on
+// its way. The agent gets it once.
+func TestAMessageAfterTheLastLook(t *testing.T) {
+	for name, tt := range map[string]struct {
+		in engine.ConversationInput
+		as func(error) bool
+	}{
+		"continue as new": {engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Hour, TurnsPerRun: 1}, workflow.IsContinueAsNewError},
+		"the end":         {engine.ConversationInput{ConversationKey: chat, IdleTimeout: 2 * time.Second}, func(err error) bool { return err == nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c liveTemporal
+			var fake *fakea2a.Server
+			var once sync.Once
+			sent := make(chan error, 1)
+			c, fake = conversationWorker(t, worker.Options{Interceptors: []interceptor.WorkerInterceptor{&lastLook{then: func(err error) {
+				if tt.as(err) {
+					once.Do(func() {
+						go func() {
+							_, err := engine.SendConversationMessage(t.Context(), c, tt.in, chatMemo, from("and y"), "m2")
+							sent <- err
+						}()
+						time.Sleep(300 * time.Millisecond)
+					})
+				}
+			}}}}, replies)
+			c.send(tt.in, from("deploy x"), "m1")
+			select {
+			case err := <-sent:
+				require.NoError(t, err)
+			case <-time.After(testutil.Scale(time.Minute)):
+				t.Fatal("nobody took the message")
+			}
+			c.send(tt.in, from("and y"), "m2")
+			eventually(t, "the agent to get both", func() bool { return len(messages(fake)) >= 2 })
+			time.Sleep(time.Second)
+			got := messages(fake)
+			require.Len(t, got, 2)
+			require.Equal(t, "and y", heard(t, got[1]).Text)
+		})
+	}
 }
 
 func TestARetriedMessageRunsOnceAcrossContinueAsNew(t *testing.T) {

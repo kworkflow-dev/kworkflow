@@ -55,7 +55,10 @@ type callLab struct {
 	// stuck is a Workflow whose runs fail every workflow task, as after a release that can't
 	// replay them.
 	stuck string
-	spans *tracetest.SpanRecorder
+	// chat has the worker run chat threads, with opener as the opener's workflow, or without one.
+	chat   bool
+	opener func(workflow.Context, any) error
+	spans  *tracetest.SpanRecorder
 }
 
 func newCallLab(t *testing.T, plan func(n int) []fakea2a.Stage, defs ...ir.Definition) *callLab {
@@ -125,8 +128,11 @@ func (l *callLab) worker(edit ...func(*worker.Options)) (stop func()) {
 		if l.stuck != "" && in.Definition.Name == l.stuck {
 			panic("can't replay this run")
 		}
-		return engine.WorkflowRun(ctx, in, false)
+		return engine.WorkflowRun(ctx, in, false, l.chat)
 	}, workflow.RegisterOptions{Name: engine.RunWorkflowName})
+	if l.opener != nil {
+		w.RegisterWorkflowWithOptions(l.opener, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
+	}
 	if err := w.Start(); err != nil {
 		l.t.Fatal(err)
 	}

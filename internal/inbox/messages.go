@@ -151,6 +151,8 @@ type messageRequest struct {
 	Text string `json:"text"`
 	// Context is for the agent that answers the message, so a run without one ignores it.
 	Context *engine.MessageContext `json:"context"`
+	// Place is the chat thread that the message came from, which hears when the agent's turn changes.
+	Place *engine.ChatPlace `json:"place"`
 	// Answer asks the agent in the run's conversation.agent to answer the message. A run without
 	// one takes the message as any other.
 	Answer bool `json:"answer"`
@@ -213,16 +215,20 @@ func readMessage(w http.ResponseWriter, r *http.Request) (messageRequest, error)
 
 var errMessageTooBig = httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
 
-// checkContext refuses a context that no bridge sent or that is malformed.
-func checkContext(c *engine.MessageContext, via string) error {
-	if c == nil {
-		return nil
+// checkBridged refuses a context or a place that no bridge sent or that is malformed.
+func (r messageRequest) checkBridged(via string) error {
+	if (r.Context != nil || r.Place != nil) && via == "" {
+		return httpx.Error(http.StatusForbidden, "only a bridge may send a message's context or place")
 	}
-	if via == "" {
-		return httpx.Error(http.StatusForbidden, "only a bridge may send a message's context")
+	if r.Context != nil {
+		if err := r.Context.Check(); err != nil {
+			return httpx.Error(http.StatusUnprocessableEntity, err.Error())
+		}
 	}
-	if err := c.Check(); err != nil {
-		return httpx.Error(http.StatusUnprocessableEntity, err.Error())
+	if r.Place != nil {
+		if err := r.Place.Check(); err != nil {
+			return httpx.Error(http.StatusUnprocessableEntity, err.Error())
+		}
 	}
 	return nil
 }
@@ -270,7 +276,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 	if err != nil {
 		return err
 	}
-	if err := checkContext(req.Context, via); err != nil {
+	if err := req.checkBridged(via); err != nil {
 		return err
 	}
 	ctx, c, runID := r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+strings.TrimSuffix(r.PathValue("id"), messagesSuffix)
@@ -292,7 +298,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 		return err
 	}
 	if agent != "" && strings.TrimSpace(req.Text) != "" {
-		msg.KeepApproval, msg.Number, msg.Held, msg.System, msg.Context = false, out.Number, out.Held, engine.SystemInbox, req.Context
+		msg.KeepApproval, msg.Number, msg.Held, msg.System, msg.Context, msg.Place = false, out.Number, out.Held, engine.SystemInbox, req.Context, req.Place
 		out.Turn = b.startTurn(ctx, engine.RunConversationKey(r.PathValue("namespace"), agent, runID), runID, msg, key)
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, out)
@@ -308,7 +314,7 @@ type SentMessage struct {
 // openRun finds the open run runID in namespace ns and refuses a c who may not steer it. The run
 // decides from its own definition who may, as TestSendMessage and TestCancelRun show. It answers a
 // run that started before since as a run that doesn't exist, as testRunTools in
-// internal/authoring shows. may is what c wants to do.
+// internal/authoring shows. may is what c wants to do. A refusal names the run too, when there is one.
 func (b *Inbox) openRun(ctx context.Context, c Caller, ns, runID, may string, since time.Time) (workflow.Execution, error) {
 	if err := b.checkNamespace(ctx, c.person, ns, errNoRun); err != nil {
 		return workflow.Execution{}, err
@@ -322,7 +328,7 @@ func (b *Inbox) openRun(ctx context.Context, c Caller, ns, runID, may string, si
 		return workflow.Execution{}, errUnavailable
 	}
 	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-		return workflow.Execution{}, errRunOver
+		return d.WorkflowExecution, errRunOver
 	}
 	value, err := b.Temporal.QueryWorkflow(ctx, runID, d.WorkflowExecution.RunID, engine.MaySendQuery, c.sender())
 	var allowed bool
@@ -331,10 +337,10 @@ func (b *Inbox) openRun(ctx context.Context, c Caller, ns, runID, may string, si
 	}
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "ask the run who may steer it", "run", runID, "error", err)
-		return workflow.Execution{}, errUnavailable
+		return d.WorkflowExecution, errUnavailable
 	}
 	if !allowed {
-		return workflow.Execution{}, httpx.Error(http.StatusForbidden, c.name()+" may not "+may)
+		return d.WorkflowExecution, httpx.Error(http.StatusForbidden, c.name()+" may not "+may)
 	}
 	return d.WorkflowExecution, nil
 }

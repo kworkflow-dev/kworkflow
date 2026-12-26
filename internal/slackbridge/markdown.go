@@ -79,7 +79,7 @@ type piece struct {
 // pieces reads a reply's Markdown. The parser is another project's and the text is the
 // agent's, so a panic shows the text as typed and doesn't stop the bridge
 // (TestAParserPanicShowsTheText).
-func (b *Bridge) pieces(ctx context.Context, text string, read func(string) [][]piece) (nodes [][]piece) {
+func (b *apis) pieces(ctx context.Context, text string, read func(string) [][]piece) (nodes [][]piece) {
 	asTyped := [][]piece{{{spans: typed(text), first: true}}}
 	defer func() {
 		if p := recover(); p != nil {

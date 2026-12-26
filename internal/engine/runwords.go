@@ -192,7 +192,7 @@ func (s StepState) words(at time.Time) string {
 			add("waits for a person to approve or reject it, with its buttons or in the inbox")
 		case s.Kind == ir.KindWaitEvent:
 			add("waits for this to happen")
-		case s.Kind == ir.KindAgent && s.Retries != nil:
+		case s.TriesAgain():
 			add("its agent failed, and the step tries again in %s", span(s.Retries.Next.Sub(at)))
 		case s.Kind == ir.KindAgent && s.Agents == 0:
 			add("an agent asked a person something and waits for the answer")

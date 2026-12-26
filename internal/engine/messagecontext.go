@@ -7,14 +7,8 @@ import (
 	"time"
 )
 
-const (
-	// MaxContextSize is the most JSON a message's context may take.
-	MaxContextSize = 32 << 10
-	// maxWaitingContext bounds the context of the turns that wait in one conversation. With
-	// MaxWaiting messages of MaxMessageSize it stays under maxValueBytes
-	// (TestAFullConversationCarriesItsContext).
-	maxWaitingContext = 512 << 10
-)
+// MaxContextSize is the most JSON a message's context may take.
+const MaxContextSize = 32 << 10
 
 // The kinds of author in a message's context.
 const (
@@ -165,7 +159,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 
 // dropped is c without its content, which it says is missing.
 func (c *MessageContext) dropped() *MessageContext {
-	out := &MessageContext{At: c.At, Missing: []string{MissingThread}, Requests: c.Requests, HowToStop: c.HowToStop}
+	out := &MessageContext{At: c.At, Missing: []string{MissingThread}}
 	if slices.Contains(c.Missing, MissingLink) || slices.ContainsFunc(c.Messages, func(m ContextMessage) bool { return m.Linked != "" }) {
 		out.Missing = append(out.Missing, MissingLink)
 	}

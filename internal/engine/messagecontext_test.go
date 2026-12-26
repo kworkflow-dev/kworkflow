@@ -301,17 +301,12 @@ func biggest(s int) (m, over engine.Message) {
 	return m, over
 }
 
-// As many messages wait as may, each as big as may be, with a context as big as may be.
-func TestAFullConversationCarriesItsContext(t *testing.T) {
-	fake := fakea2a.New(always(fakea2a.Stage{State: working, Polls: 1}, fakea2a.Stage{State: completed, Text: "ok"}))
-	env := newEnv(t, fake)
+// nextRun is what a conversation that waits on its first turn continues with after it got ms.
+func nextRun(t *testing.T, ms []engine.Message) engine.ConversationInput {
+	t.Helper()
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: working, Polls: 1}, fakea2a.Stage{State: completed, Text: "ok"})))
 	say(env, time.Second, from("first"))
-	full := make([]engine.Message, engine.MaxWaiting)
-	for i := range full {
-		full[i], _ = biggest(i + 2)
-		full[i].Text = strings.Repeat("x", engine.MaxMessageSize-150)
-	}
-	outs := say(env, 2*time.Second, full...)
+	outs := say(env, 2*time.Second, ms...)
 	converse(t, env, engine.ConversationInput{TurnsPerRun: 1})
 	allTaken(t, outs)
 	can, ok := errors.AsType[*workflow.ContinueAsNewError](env.GetWorkflowError())
@@ -322,47 +317,99 @@ func TestAFullConversationCarriesItsContext(t *testing.T) {
 	if err := converter.GetDefaultDataConverter().FromPayloads(can.Input, &next); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := json.Marshal(next); len(b) > engine.MaxValueBytes {
-		t.Errorf("the next run's input takes %d bytes, over %d", len(b), engine.MaxValueBytes)
+	if size := can.Input.Size(); size > engine.MaxValueBytes+1<<10 {
+		t.Errorf("the next run's input takes %d bytes, over %d", size, engine.MaxValueBytes)
 	}
-	kept := 0
-	for i, turn := range next.Turns[len(next.Turns)-engine.MaxWaiting:] {
-		if turn.State != engine.TurnWaiting || turn.Text != full[i].Text {
-			t.Fatalf("turn %d is %s", turn.N, turn.State)
-		}
-		if len(turn.Context.Messages) > 0 {
-			kept++
-		} else if !slices.Equal(turn.Context.Missing, []string{engine.MissingThread}) || !turn.Context.At.Equal(full[i].Context.At) {
-			t.Errorf("turn %d lost its context, which says only %+v", turn.N, turn.Context)
+	if n := len(next.Turns); n < len(ms) {
+		t.Fatalf("the next run has %d turns, want %d", n, len(ms))
+	}
+	next.Turns = next.Turns[len(next.Turns)-len(ms):]
+	return next
+}
+
+// As many messages wait as may, each as big as may be, with a context as big as may be. The last to come lose theirs.
+func TestAFullConversationCarriesItsContext(t *testing.T) {
+	for name, around := range map[string]func(i int) *engine.MessageContext{
+		"messages": func(i int) *engine.MessageContext { m, _ := biggest(i + 2); return m.Context },
+		"requests": func(i int) *engine.MessageContext {
+			c := inThread("go", i+2).Context
+			c.Requests, c.HowToStop = []string{strings.Repeat("<", 2700)}, strings.Repeat("<", 2600)
+			return c
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			full := make([]engine.Message, engine.MaxWaiting)
+			for i := range full {
+				full[i], _ = biggest(i + 2)
+				full[i].Text, full[i].Context = strings.Repeat("x", engine.MaxMessageSize-150), around(i)
+			}
+			kept := 0
+			for i, turn := range nextRun(t, full).Turns {
+				if turn.State != engine.TurnWaiting || turn.Text != full[i].Text {
+					t.Fatalf("turn %d is %s", turn.N, turn.State)
+				}
+				if !slices.Contains(turn.Context.Missing, engine.MissingThread) {
+					if kept++; kept != i+1 {
+						t.Errorf("turn %d has its context, and one before it doesn't", turn.N)
+					}
+				} else if !slices.Equal(turn.Context.Missing, []string{engine.MissingThread}) || !turn.Context.At.Equal(full[i].Context.At) {
+					t.Errorf("turn %d lost its context, which says only %+v", turn.N, turn.Context)
+				}
+			}
+			if kept < 16 || kept == len(full) {
+				t.Errorf("%d turns keep their context, want at least 16 and not all", kept)
+			}
+		})
+	}
+}
+
+// TestAConversationCarriesMessagesOfAngleBrackets, which take six times as many bytes in Temporal as their writer sees.
+// The ones that it has no room for are refused.
+func TestAConversationCarriesMessagesOfAngleBrackets(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: working, Polls: 1}, fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	say(env, time.Second, from("first"))
+	full := make([]engine.Message, engine.MaxWaiting)
+	for i := range full {
+		full[i] = from(strings.Repeat("<>&", 1300))
+	}
+	outs := say(env, 2*time.Second, full...)
+	converse(t, env, engine.ConversationInput{TurnsPerRun: 1})
+	taken := 0
+	for _, out := range outs {
+		if out.rejected == nil {
+			taken++
+		} else if got := rejectionType(t, &outcome{rejected: out.rejected}); got != engine.ErrNoMoreMessages {
+			t.Fatalf("refused with %s", got)
 		}
 	}
-	if kept != 16 {
-		t.Errorf("%d turns keep their context, want the 16 that fit in 512 KiB", kept)
+	if taken < 30 || taken == len(full) {
+		t.Errorf("the conversation took %d of %d", taken, len(full))
+	}
+	can, ok := errors.AsType[*workflow.ContinueAsNewError](env.GetWorkflowError())
+	if !ok {
+		t.Fatalf("error = %v, want continue-as-new", env.GetWorkflowError())
+	}
+	if size := can.Input.Size(); size > engine.MaxValueBytes {
+		t.Errorf("the next run's input takes %d bytes, over %d", size, engine.MaxValueBytes)
 	}
 }
 
 func TestADroppedContextSaysWhatItHad(t *testing.T) {
-	fake := fakea2a.New(replies)
-	env := newEnv(t, fake)
 	var ms []engine.Message
-	for i := range 17 {
+	for i := range 60 {
 		m, _ := biggest(i + 2)
 		ms = append(ms, m)
 	}
-	linked := inThread("go", 30, person(1, "linked"))
+	linked := inThread("go", 80, person(1, "linked"))
 	linked.Context.Messages[0].Linked = engine.LinkedMessage
 	linked.Context.Files = []string{strings.Repeat("f", 1000)}
-	unread := inThread("go", 31)
+	unread := inThread("go", 81)
 	unread.Context.Missing, unread.Context.Files = []string{engine.MissingLink}, []string{strings.Repeat("f", 1000)}
-	// The first turn starts at once, so 16 contexts wait and fill the room.
-	say(env, time.Second, ms[0])
-	outs := say(env, time.Second+time.Millisecond, append(ms[1:], linked, unread)...)
-	converse(t, env, engine.ConversationInput{})
-	allTaken(t, outs)
-	got := messages(fake)
-	for i := len(got) - 2; i < len(got); i++ {
-		if c := around(t, got[i]); !slices.Equal(c.Missing, []string{"thread", "link", "file"}) || len(c.Messages) != 0 || len(c.Files) != 0 {
-			t.Errorf("message %d has %s", i, brief(c))
+	turns := nextRun(t, append(ms, linked, unread)).Turns
+	for _, turn := range turns[len(turns)-2:] {
+		if c := turn.Context; !slices.Equal(c.Missing, []string{"thread", "link", "file"}) || len(c.Messages) != 0 || len(c.Files) != 0 {
+			t.Errorf("turn %d has %+v", turn.N, c)
 		}
 	}
 }

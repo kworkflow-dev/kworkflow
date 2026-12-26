@@ -549,7 +549,9 @@ the work after that, send another `id`. Test: `TestStartRun`.
 `POST /v1/runs/{namespace}/{id}/cancel`, without a body, asks a run to stop, for
 [anyone who may send it a message](auth.md#who-may-stop-a-run). `id` is the run's workflow ID
 without `run/<namespace>/`. The answer is 202 with the run's ID in `id`, also when the run is
-already stopping, and 409 once it has closed. A cancelled run can't be resumed. Cancelling a run
+already stopping. Then `alreadyStopping` is true if someone else asked first. Once the run has closed,
+the answer is 409, but whoever stopped it gets the 202 again, so a client can repeat a request whose
+answer it lost. A cancelled run can't be resumed. Cancelling a run
 that [another run called](#calling-another-workflow) stops that run alone. The calling step fails, as
 it does when a called run is cancelled any other way. Test: `TestCancelRun`.
 
@@ -1258,6 +1260,37 @@ it has loaded its Workflow (test `TestACalledRunAnswersQueriesWhileItLoads`). Th
 minute for that and then opens a thread. A run that ends before it has loaded its Workflow gets a thread
 too, because nothing says its place.
 
+#### How a run tells its chat thread
+
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, a run tells its chat thread when
+something changes, and the thread then reads the run. The signal carries no text, only a trace ID.
+
+The run starts the workflow `chat-run/<run ID>`, its opener. The opener asks each chat bridge whether a
+channel shows the run, because only the bridge's config says so. When none does, it ends. Otherwise it
+opens the thread, or takes the one in which somebody asked for the run, and passes the run's signals on.
+This holds for every run, whoever or whatever started it. A called run has its own opener
+(`TestACalledRunHasAThreadOfItsOwn`).
+
+| What changes | When the signal goes out |
+|---|---|
+| A step starts or ends | At once after a quiet time, and else 3 seconds after the last signal. After each 20 signals that gap doubles, up to 6 minutes |
+| A person's task opens or closes, a message comes or gets its report, or somebody stops the run | At once, or 3 seconds after the last signal |
+| The run ends | As the run's last act, which waits until Temporal has the signal (`TestARunTellsItsThreadThatItEnded`) |
+
+So a run of 500 steps of a minute each sends about 200 signals (`TestALongRunSendsFewSignals`). A thread
+also reads its run now and then without a signal. It needs that when an operator terminates a run in
+Temporal, because the run then sends nothing.
+
+Nothing in the run depends on the chat. It goes on when the bridge or the opener doesn't work, and it
+stops sending to an opener that ended (`TestAChatOutageChangesNothingInARun`). A run keeps what the worker's
+setting was when it started. Runs that are open when you turn `slack.serveWorker` on send nothing, and
+turning it off breaks no open run (`TestTurningChatOnOrOffLeavesOpenRunsAlone`).
+
+While workers with the setting on and off share a task queue, as in a rolling update, threads lag. A worker
+with it off fails the tasks of threads that it takes, and Temporal tries them again after longer and longer
+waits. In a test with one worker of each kind, six threads showed everything once, and the slowest was 4
+minutes and 39 seconds late.
+
 ### A run's title
 
 `spec.conversation.title` on a Workflow says what a run is about, such as
@@ -1350,7 +1383,7 @@ body of the 202 then also has `turn`, the number of the agent's turn, or `held`,
   `TestARunsAgentAnswersAMessage`.
 - Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
   the message all the same, unless it is `held`.
-- A bridge can add the `context` that a conversation's message takes.
+- A bridge can add the `context` and the `place` that a conversation's message takes.
 
 A run has one conversation, and its turns run one at a time. An agent that works on a step
 doesn't hold them up, even when the worker runs one activity at a time
@@ -1390,7 +1423,8 @@ the run's queue empties:
   Test: `TestAMessageDoesNotReachACalledRun`.
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
-- A message is at most 4 KiB as the JSON in the example, with escapes counted.
+- A message is at most 4 KiB as the JSON in the example, with escapes counted. A `<`, `>` or `&` counts
+  one byte.
 - At most 50 messages and 32 KiB wait, measured the same way. The run refuses a message that
   doesn't fit, and the inbox answers 429. There is room again once an agent takes those that wait,
   and a retry with the same `id` then works. So each message that the run takes reaches an agent
@@ -1514,7 +1548,7 @@ does, with each message continuing the agent's session. The worker runs it as a
 `{"text": "...", "id": "..."}`. It starts the conversation when none is open, or sends the
 message to the open one, and answers 202 with the message's turn number, as `{"turn": 3}`.
 The reply comes later, through the read route. `id` is optional and makes a retry safe. A
-bridge can add [`context`](#context-from-a-bridge).
+bridge can add [`context`](#context-from-a-bridge) and [`place`](#the-thread-a-message-came-from).
 
 Give each message its own `id`. A second message from the same person with a used `id` counts
 as a retry, even when its text differs. The inbox answers 202 with the first message's turn,
@@ -1530,10 +1564,10 @@ person needs.
 | Status | Meaning |
 |---|---|
 | 400 | The body isn't JSON, or the key is over 256 bytes or isn't UTF-8. |
-| 403 | The person has no grant for this agent, or the caller may not act for them, or a caller that acts for nobody sent `context`. |
+| 403 | The person has no grant for this agent, or the caller may not act for them, or a caller that acts for nobody sent `context` or `place`. |
 | 404 | The agent doesn't exist, the server doesn't serve its namespace, or tenancy is on and the person may not read the namespace. |
 | 413 | The message is over 4 KiB as JSON. |
-| 422 | The message is blank, or its `context` is over 32 KiB as JSON or not in the form below. |
+| 422 | The message is blank, or its `context` is over 32 KiB as JSON or not in the form below, or its `place` lacks a part. |
 | 429 | 200 messages wait. Send the message again once a turn finishes. |
 | 503 | A retry may succeed. Send the same `id`, because the conversation may have taken the message. The inbox gives up after 20 seconds, such as when no worker runs. |
 
@@ -1574,11 +1608,27 @@ session can reach the chat after the bridge read the thread
 (`TestAReplyPostedLateReachesTheNewSession`).
 
 A retry with a used `id` keeps the first context, even when the thread has changed
-(`TestARetryWithAnotherContextChangesNothing`). The context of the waiting turns in one
-conversation takes at most 512 KiB, or 16 contexts of the largest size. A message past that
-still waits, but its context goes, and `missing` tells the agent so
+(`TestARetryWithAnotherContextChangesNothing`). When a conversation continues as new
+and would carry more than 1.5 MiB, the messages that came last lose their context, `requests` and
+`howToStop` included. They still wait, and `missing` tells the agent so
 (`TestAFullConversationCarriesItsContext`). The conversation drops a turn's context when the
 turn ends, and the read route never returns one (`TestContextEndsWithItsTurn`).
+
+### The thread a message came from
+
+`place` names the chat thread of a message, for a thread that Temporal keeps. Only a caller that acts for
+someone else may send it:
+
+```json
+{"text": "why?", "id": "C1/1700000003.000100",
+ "place": {"service": "slack", "workspace": "T1", "channel": "C1", "thread": "1700000000.000100"}}
+```
+
+All four parts are required. The conversation signals the workflow of that thread when the message's turn
+ends, and when a question of the agent to a person opens or closes. The signal carries no text. The thread
+reads the turn as the person who asked. A thread that has no workflow changes nothing for the
+conversation. Like `context`, `place` goes when the turn ends, and the read route never returns it
+(`TestAConversationTellsTheThreadOfAMessage`).
 
 ### Read the turns
 
@@ -1669,7 +1719,9 @@ arrived:
   [an agent step does](#when-the-last-reply-is-lost). Test: `TestATurnsLostReplyIsAskedForAgain`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
-- At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.
+- At most 200 messages wait, and at most 900 KiB of them in the JSON that Temporal stores, where a `<`, `>`
+  or `&` takes 6 bytes (`TestAConversationCarriesMessagesOfAngleBrackets`). The conversation refuses the
+  next one with `NoMoreMessages`.
   It still answers a retry of a message that already waits
   (`TestAFullConversationStillAnswersARetry`). The conversation also refuses a message with
   no sender, a blank one, and one over 4 KiB as JSON, as a run does. It refuses with

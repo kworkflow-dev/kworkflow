@@ -136,7 +136,7 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 	if err != nil {
 		return err
 	}
-	msg := engine.Message{From: person.User, Via: via, Text: req.Text, System: engine.SystemInbox, Context: req.Context}
+	msg := engine.Message{From: person.User, Via: via, Text: req.Text, System: engine.SystemInbox, Context: req.Context, Place: req.Place}
 	// The conversation refuses these too, but only after the send has started it
 	// (TestARefusedMessageStartsNoConversation).
 	if strings.TrimSpace(msg.Text) == "" {
@@ -145,7 +145,7 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 	if messageTooBig(msg) {
 		return errMessageTooBig
 	}
-	if err := checkContext(msg.Context, via); err != nil {
+	if err := req.checkBridged(via); err != nil {
 		return err
 	}
 	k, err := b.conversation(r, person, via, verbSend)

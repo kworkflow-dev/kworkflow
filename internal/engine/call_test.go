@@ -225,7 +225,7 @@ func newCallEnv() *callEnv {
 	engine.Register(env, &engine.Activities{}, inboxkey.Keys)
 	// The parent has its own type, because the mock would replace it too.
 	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
-		return engine.WorkflowRun(ctx, in, false)
+		return engine.WorkflowRun(ctx, in, false, false)
 	}, workflow.RegisterOptions{Name: "parent"})
 	env.OnActivity("CountTree", mock.Anything, mock.Anything).Return(1, nil)
 	env.OnWorkflow(engine.RunWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {

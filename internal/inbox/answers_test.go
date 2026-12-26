@@ -181,6 +181,7 @@ func TestWhoMayTalkToARunsAgent(t *testing.T) {
 	}
 	context := `{"text": "hi", "answer": true, "context": {"at": "2026-12-23T10:00:05Z"}}`
 	require.Equal(t, http.StatusForbidden, r.send("alice", context).Code, "only a bridge says what else was said")
+	require.Equal(t, http.StatusForbidden, r.send("alice", `{"text": "hi", "answer": true, "place": {"service": "slack", "workspace": "T1", "channel": "C1", "thread": "17.1"}}`).Code, "only a bridge says where")
 	require.Equal(t, http.StatusRequestEntityTooLarge, r.send("alice", fmt.Sprintf(`{"answer": true, "text": %q}`, strings.Repeat("x", engine.MaxMessageSize))).Code)
 	require.Zero(t, r.events())
 	require.Len(t, r.kagent.Opens(), 1, "the agent heard none of them")

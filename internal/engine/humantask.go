@@ -199,8 +199,12 @@ func remind(ctx workflow.Context, in TaskInput, decided func() bool) {
 
 // ExecuteHumanTask starts a human task and waits for its decision.
 func ExecuteHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
+	return executeHumanTask(ctx, opts, in, nil)
+}
+
+func executeHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput, changed func(workflow.Context)) (Decision, error) {
 	var d Decision
-	task, err := startHumanTask(ctx, opts, in)
+	task, err := startHumanTask(ctx, opts, in, changed)
 	if err == nil {
 		err = task.Get(ctx, &d)
 	}
@@ -208,8 +212,9 @@ func ExecuteHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, 
 }
 
 // startHumanTask starts a HumanTask child with its memo and search attributes. A policy that
-// excludes an initiator the inbox can't map fails instead.
-func startHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (workflow.ChildWorkflowFuture, error) {
+// excludes an initiator the inbox can't map fails instead. changed, unless it is nil, hears that the task has
+// started and that it is over.
+func startHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput, changed func(workflow.Context)) (workflow.ChildWorkflowFuture, error) {
 	if in.Policy.ExcludeInitiator && in.initiatorUnmapped() {
 		switch {
 		case in.InitiatorSystem != "":
@@ -224,7 +229,17 @@ func startHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in
 		in.DeadlineAt = now.Add(in.Deadline)
 	}
 	opts.Memo, opts.TypedSearchAttributes = humanTaskVisibility(in, now)
-	return workflow.ExecuteChildWorkflow(workflow.WithChildOptions(ctx, opts), HumanTaskWorkflowName, in), nil
+	task := workflow.ExecuteChildWorkflow(workflow.WithChildOptions(ctx, opts), HumanTaskWorkflowName, in)
+	if changed != nil {
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			if task.GetChildWorkflowExecution().Get(ctx, nil) == nil {
+				changed(ctx)
+			}
+			_ = task.Get(ctx, nil)
+			changed(ctx)
+		})
+	}
+	return task, nil
 }
 
 // humanTask holds one question or approval until it is decided or its deadline passes.

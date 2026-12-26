@@ -36,6 +36,13 @@ func Scale(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * f)
 }
 
+// Idle says whether the workflow id has no activity and no workflow task open. A test waits for this before it stops a
+// worker, because an activity of a stopped worker holds up its workflow until it times out.
+func Idle(ctx context.Context, c client.Client, id string) bool {
+	d, err := c.DescribeWorkflow(ctx, id, "")
+	return err == nil && len(d.RawResponse.PendingActivities) == 0 && d.RawResponse.PendingWorkflowTask == nil
+}
+
 // Temporal dials Temporal and closes the client when the test ends. An empty HostPort comes
 // from TEMPORAL_ADDRESS, and an empty Namespace from TEMPORAL_NAMESPACE or else kworkflow.
 // With no address, it skips the test. It registers the namespace only when DescribeNamespace

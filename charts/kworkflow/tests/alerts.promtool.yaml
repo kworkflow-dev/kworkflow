@@ -876,3 +876,17 @@ tests:
           - exp_labels: {severity: warning, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
             exp_annotations: {summary: "The Slack bridge's container restarted", description: "A message, a click or a command that it had just taken from Slack may have done nothing. In Tempo, search { name = \"slack panic\" }, and read the end of the last container's log. See \"Slack alerts\" in docs/operations.md."}
       - {eval_time: 50m, alertname: KworkflowSlackRestarted, exp_alerts: []}
+  # kagent refuses the worker's token. A reason that kagent names itself fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'kw_kagent_calls_total{method="GetTask",reason="UNAUTHORIZED",job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '0x20 1+1x20'
+      - series: 'kw_kagent_calls_total{method="CancelTask",reason="TASK_NOT_FOUND",job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: KworkflowKagentErrors, exp_alerts: []}
+      - eval_time: 30m
+        alertname: KworkflowKagentErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, method: GetTask}
+            exp_annotations: {summary: "kagent GetTask calls failing", description: "Usually the kagent controller is unreachable or restarting. When reason is UNAUTHORIZED on kw_kagent_calls_total, kagent refuses the worker's token."}

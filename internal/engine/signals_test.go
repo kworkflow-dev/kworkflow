@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -32,6 +36,7 @@ func TestAnApprovalNobodyAnsweredTimesOut(t *testing.T) {
 			require.Equal(t, engine.ErrHumanDeadline, engine.ErrorType(err))
 			require.NotContains(t, err.Error(), "rejected by")
 			require.EqualValues(t, 1, timedOut())
+			require.False(t, queryStatus(t, env).Declined, "it marks a run that completed")
 		})
 	}
 }
@@ -61,6 +66,33 @@ func TestStepsAndKagentCallsAreTimed(t *testing.T) {
 	_, err := run(t, env, definition(agentStep("timed", "go"), skipped), nil)
 	require.NoError(t, err)
 	require.Equal(t, [3]float64{1, 0, 1}, [3]float64{ran(), never(), call()})
+}
+
+// A person can take days to answer, which the buckets for calls would count as over a minute.
+func TestAStepsTimeIsInSecondsUpToAWeek(t *testing.T) {
+	env := newEnv(t, nil)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(2*time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	step := approvalStep(false)
+	step.Name, step.Timeout = "slow", 24*time.Hour
+	_, err := run(t, env, definition(step), map[string]any{"v": "1"})
+	require.NoError(t, err)
+	families, err := metrics.Registry.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			if f.GetName() != "kw_step_seconds" || !slices.ContainsFunc(m.GetLabel(), func(l *dto.LabelPair) bool { return l.GetName() == "step" && l.GetValue() == "slow" }) {
+				continue
+			}
+			require.InDelta(t, 7200*m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum(), 60)
+			var bounds []float64
+			for _, b := range m.GetHistogram().GetBucket() {
+				bounds = append(bounds, b.GetUpperBound())
+			}
+			require.Equal(t, []float64{1, 10, 30, 60, 300, 900, 1800, 3600, 14400, 86400, 604800}, bounds)
+			return
+		}
+	}
+	t.Fatal("no kw_step_seconds for the step")
 }
 
 func TestARefusedTokenHasItsOwnReason(t *testing.T) {

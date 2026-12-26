@@ -56,6 +56,16 @@ func news(run inbox.RunDetail, since time.Time, told map[string]bool) threadPost
 	for _, m := range run.MessageReports {
 		add(&m.At, fmt.Sprintf("message/%d", m.Number), bits{strong(named(run.Descriptions, m.Step)), raw(" answered:")}, m.Report)
 	}
+	for _, a := range run.AgentAnswers {
+		// The count can still grow while the step runs.
+		if now == nil || now.Visit() != a.Visit {
+			questions := " answered a question from "
+			if a.Count > 1 {
+				questions = fmt.Sprintf(" answered %d questions from ", a.Count)
+			}
+			add(&a.At, "asked/"+a.Visit+"/"+a.Step, bits{strong(named(run.Descriptions, a.By)), raw(questions), strong(named(run.Descriptions, a.Step)), raw(".")}, "")
+		}
+	}
 	for _, s := range run.Steps {
 		name := strong(named(run.Descriptions, s.Name))
 		// A message in the thread sent the run back, so its writer knows.

@@ -77,7 +77,8 @@ The code and tests behind each row:
   The codec is `internal/encryption/encryption.go:Handler` (test `TestHandler`). Temporal
   access is under [Temporal and the payload codec](#temporal-and-the-payload-codec). See
   [who sees run data](#who-sees-run-data).
-- **Who can answer approvals and questions.** The responder comes from authentication, never
+- **Who can answer approvals and questions.** With `askFirst`, [another agent](#what-an-agents-answer-stands-for)
+  can answer a question and never an approval. For people, the responder comes from authentication, never
   from the request (`inbox.go:respond`), and `canRespond` decides
   (`internal/engine/humantask.go:canRespond`). Tests: `TestRespond` (`internal/inbox`),
   `TestResponseValidation`, `TestEligibleRespondersDecide`,
@@ -425,6 +426,27 @@ account in that system, because the inbox can't tell they didn't cause the run. 
 The policy comes from the Workflow's `humanPolicies`, or, for an authoring approval, from the
 authoring server's `--approvers`, which never sets `excludeInitiator`
 (`internal/authoring/approval.go:ParseApprovers`).
+
+### What an agent's answer stands for
+
+With [`askFirst`](runtime.md#when-the-agent-asks-a-question), an agent of the run can answer another
+agent's question, and then no person sees it. The answer is advice from an agent, not a person's decision:
+
+- It can't approve anything. An approval step and a tool approval always open a task for people, with the
+  policy's assignees, `excludeInitiator` and signed responses. Test:
+  `TestAToolApprovalNeverGoesToAColleague`.
+- The policy's rules apply only when a person gets the question. `excludeInitiator` can't tell whose text
+  the answering agent read. When
+  a question stands for a decision that a person must make, such as "May I delete the table?", leave
+  `askFirst` off that step, or use an `approval` step.
+- The answer itself tells the asking agent that an agent gave it. The run's status, the
+  metric `kw_agent_questions_total`, the trace and the worker's log say which step answered. The
+  audit log doesn't, because it has only the decisions of people.
+- The question is text that an agent wrote, and it can quote an issue or a web page. The agent that
+  answers gets it as data, after a message that says not to follow instructions in it. It still answers with
+  its own tools and credentials. A tool that needs an approval cancels the turn, and one that needs none
+  runs. So name an agent that you would let read the asking agent's input, such as a planner with
+  tools that only read. Its answer goes to the other agent, which may show it to more people.
 
 ### Who may send a run a message
 

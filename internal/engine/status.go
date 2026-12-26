@@ -31,6 +31,10 @@ const MaxDecisions = 20
 // is down for more turns than this never shows the oldest; let it page them then.
 const maxMessageReports = 20
 
+// maxAgentAnswers is how many of a run's latest AgentAnswers it keeps. Like maxMessageReports, it
+// bounds what a bridge that was down can still show.
+const maxAgentAnswers = 20
+
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
 
@@ -66,6 +70,8 @@ type RunStatus struct {
 	Discussed int `json:"discussed,omitempty"`
 	// MessageReports are what came of the latest turns that agents had for messages, oldest first.
 	MessageReports []MessageReport `json:"messageReports,omitempty"`
+	// AgentAnswers count the questions that agents answered in place of a person, oldest first.
+	AgentAnswers []AgentAnswers `json:"agentAnswers,omitempty"`
 	// Stopping says that someone or something canceled the run and it hasn't closed yet.
 	Stopping bool `json:"stopping,omitempty"`
 }
@@ -78,6 +84,17 @@ type MessageReport struct {
 	Number int       `json:"number"`
 	At     time.Time `json:"at"`
 	Report string    `json:"report"`
+}
+
+// AgentAnswers is how many questions of Step's agent the agent of By answered during Visit, the
+// top-level step's that Step is or is in. It holds no question and no answer.
+type AgentAnswers struct {
+	Step  string `json:"step"`
+	By    string `json:"by"`
+	Count int    `json:"count"`
+	Visit string `json:"visit"`
+	// At is when the turn with the last of them ended.
+	At time.Time `json:"at"`
 }
 
 // The outcomes of a TaskDecision.
@@ -107,7 +124,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		s := RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Discussed: r.messages.discussed, MessageReports: slices.Clone(r.messageReports), Stopping: r.stopping()}
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Discussed: r.messages.discussed, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
 			// of time.Now. No history records what a query reads.

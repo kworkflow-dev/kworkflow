@@ -624,6 +624,67 @@ gave it. Test: `TestALostReplyIsAskedForAgain`.
 - The message has a fixed ID, so a worker that restarts while it sends gets the same task
   back. Test: `TestACrashDuringTheFollowUpSendsItOnce`.
 
+### When the agent asks a question
+
+An agent that pauses with a question or a tool approval opens a task for the people of the step's
+`policy`. With `askFirst`, the question goes to the agent of an earlier step first. A person gets it only
+when that agent gives no answer:
+
+```yaml
+plan:
+  description: Write the plan
+  agent:
+    agentRef: {name: planner}
+    message: Plan a fix for issue ${{ input.issue }}.
+implement:
+  description: Change the package
+  agent:
+    agentRef: {name: coder}
+    message: "Carry out this plan: ${{ steps.plan.output.text }}"
+    policy: maintainers
+    askFirst:
+      step: plan
+      timeout: 5m
+```
+
+The worker sends the question as a new turn in the kagent session of the latest success of `plan`. So
+the planner still has the context in which it wrote the plan. The turn doesn't change the `output` or
+report of `plan`, or its row in the run's checklist. The planner's session keeps the question, so a later
+step that continues the session sees it.
+
+The coder's answer starts with `The agent of the step "Write the plan" answered this, not a person:`.
+kagent has no field for who answered. So when a question has choices, the coder gets that sentence and
+then the choice, not the choice alone.
+
+A person gets the question in the inbox and in Slack, as without `askFirst`, when:
+
+- the named step hasn't succeeded in this run, because it was skipped, it failed, or the run took another
+  path;
+- the agent's reply isn't one JSON object with an `answer`, the answer is blank, or it isn't one of the question's
+  choices;
+- the agent fails, its session is gone, or it asks a question or needs a tool approval itself. The worker
+  cancels that turn, and nobody sees its question;
+- the answer takes longer than `timeout`, which is 5m by default. It is never longer than half of
+  the time that the step has left, so the person has the other half;
+- the attempt has asked three times, with its turns for [messages](#a-message-while-an-agent-works)
+  counted. A retry of the step has three more;
+- the agent that asks works in the same session, through `continueFrom`.
+
+A tool approval always goes to a person (`TestAToolApprovalNeverGoesToAColleague`). One session takes one turn at a
+time. When several items of a `forEach` ask the same agent, they take turns, and each waits up to its own
+`timeout`. A stop of the run cancels the turn, and a worker that restarts goes on with it, so the
+question is asked once. A message to the run waits until the agent has its answer and finishes its
+turn. Tests: `TestWhoAnswersAnAgentsQuestion`, `TestColleagueAnswers`,
+`TestAColleagueGetsThreeQuestionsAnAttempt`,
+`TestAgentsThatAskAtOnceTakeTurns`, `TestAStopDuringAQuestionToAColleague`,
+`TestACrashDuringAQuestionToAColleague` and `TestAMessageDuringAQuestionToAColleague`.
+
+The compiler rejects `askFirst` on a step without a `policy`, and a `step` that isn't an agent step
+that can finish before this one. It accepts an earlier step of the list, a stage with a path to this
+one, an earlier step of the same branch or `forEach` item, and a step inside an earlier `parallel`.
+A question adds nothing to the run's own history, so it doesn't count toward the [budget for stages](#stages). [What an agent's answer stands for](auth.md#what-an-agents-answer-stands-for) says
+what to trust.
+
 ## Parallel and forEach
 
 A `parallel` step runs 2 to 50 lists of steps at once. A `forEach` step runs one list of
@@ -1064,6 +1125,11 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
     agent's reply to them alone. A turn whose report comes out empty isn't listed (test
     `TestTheReportOnAReplyToAMessage`). An agent that calls `runStatus` doesn't get it.
+  - `agentAnswers` says which agents answered a question [in place of a
+    person](#when-the-agent-asks-a-question), for the latest 20 visits of steps that asked. Each has the
+    `step` that asked, the step whose agent answered as `by`, the `count` of questions, the `visit`, and
+    as `at` when the turn that asked ended. It has no question or answer text, and it leaves out attempts
+    that failed (test `TestWhatAColleagueIsTold`).
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
   and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
   /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`

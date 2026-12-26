@@ -342,3 +342,33 @@ func TestADecisionSlackRefusedOutlivesALostAnswer(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"One?", "Write the fix is done. I'm on to the next step: Review the fix.", ended("One?", "<@UALICE> approved.")}, threadTexts(fs))
 }
+
+// One line says which agent answered another, once the step that asked has ended. The first poll
+// after it can come late, and a restart doesn't post it again.
+func TestAnAgentThatAnsweredAnother(t *testing.T) {
+	answered := func(run inbox.RunDetail, n int) inbox.RunDetail {
+		run.AgentAnswers = []engine.AgentAnswers{{Step: "implement", By: "plan", Count: n, Visit: "implement/1", At: *clock(9, 0)}}
+		return run
+	}
+	for n, line := range map[int]string{
+		1: "text {b:Write a plan} answered a question from {b:Write the fix}.",
+		2: "text {b:Write a plan} answered 2 questions from {b:Write the fix}.",
+	} {
+		s, b, fs, _ := newStub(t)
+		fixing := runs(pushing(), "implement", clock(9, 0))
+		s.open(fixing)
+		b.pollOnce(t.Context())
+		s.open(answered(fixing, 1))
+		b.pollOnce(t.Context())
+		require.Empty(t, visible(fs), "the step can still ask more")
+		s.open(answered(moves(fixing, "implement", fixed, "pushed"), n))
+		for range 2 {
+			b.pollOnce(t.Context())
+			b = restart(b)
+		}
+		got := visible(fs)
+		require.Len(t, got, 1)
+		require.True(t, strings.HasPrefix(got[0], line), got[0])
+		require.Equal(t, 1, strings.Count(got[0], "answered"))
+	}
+}

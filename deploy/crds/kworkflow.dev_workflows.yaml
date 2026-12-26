@@ -358,6 +358,29 @@ spec:
                           required:
                           - name
                           type: object
+                        askFirst:
+                          description: |-
+                            AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+                            with a question. Only a step with a policy may set it. A tool approval always goes to a
+                            person.
+                          properties:
+                            step:
+                              description: |-
+                                Step names an agent step that can have finished before this one. The question goes to the
+                                session of that step's latest successful visit, and the step's result stays as it was. A
+                                person gets the question when the step has not succeeded in this run, when its agent
+                                fails, asks something itself or gives no answer, and after three questions in one attempt.
+                              pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                              type: string
+                            timeout:
+                              description: |-
+                                Timeout is how long the question waits for that agent before a person gets it, as a Go
+                                duration. It ends earlier when half of the time that this step has left has passed.
+                                Defaults to 5m.
+                              type: string
+                          required:
+                          - step
+                          type: object
                         continueFrom:
                           description: |-
                             ContinueFrom names an agent stage that runs before this one, whose kagent session
@@ -482,6 +505,29 @@ spec:
                                         type: string
                                     required:
                                     - name
+                                    type: object
+                                  askFirst:
+                                    description: |-
+                                      AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+                                      with a question. Only a step with a policy may set it. A tool approval always goes to a
+                                      person.
+                                    properties:
+                                      step:
+                                        description: |-
+                                          Step names an agent step that can have finished before this one. The question goes to the
+                                          session of that step's latest successful visit, and the step's result stays as it was. A
+                                          person gets the question when the step has not succeeded in this run, when its agent
+                                          fails, asks something itself or gives no answer, and after three questions in one attempt.
+                                        pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                                        type: string
+                                      timeout:
+                                        description: |-
+                                          Timeout is how long the question waits for that agent before a person gets it, as a Go
+                                          duration. It ends earlier when half of the time that this step has left has passed.
+                                          Defaults to 5m.
+                                        type: string
+                                    required:
+                                    - step
                                     type: object
                                   continueFrom:
                                     description: |-
@@ -749,6 +795,29 @@ spec:
                                               type: string
                                           required:
                                           - name
+                                          type: object
+                                        askFirst:
+                                          description: |-
+                                            AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+                                            with a question. Only a step with a policy may set it. A tool approval always goes to a
+                                            person.
+                                          properties:
+                                            step:
+                                              description: |-
+                                                Step names an agent step that can have finished before this one. The question goes to the
+                                                session of that step's latest successful visit, and the step's result stays as it was. A
+                                                person gets the question when the step has not succeeded in this run, when its agent
+                                                fails, asks something itself or gives no answer, and after three questions in one attempt.
+                                              pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                                              type: string
+                                            timeout:
+                                              description: |-
+                                                Timeout is how long the question waits for that agent before a person gets it, as a Go
+                                                duration. It ends earlier when half of the time that this step has left has passed.
+                                                Defaults to 5m.
+                                              type: string
+                                          required:
+                                          - step
                                           type: object
                                         continueFrom:
                                           description: |-
@@ -1112,6 +1181,29 @@ spec:
                           required:
                           - name
                           type: object
+                        askFirst:
+                          description: |-
+                            AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+                            with a question. Only a step with a policy may set it. A tool approval always goes to a
+                            person.
+                          properties:
+                            step:
+                              description: |-
+                                Step names an agent step that can have finished before this one. The question goes to the
+                                session of that step's latest successful visit, and the step's result stays as it was. A
+                                person gets the question when the step has not succeeded in this run, when its agent
+                                fails, asks something itself or gives no answer, and after three questions in one attempt.
+                              pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                              type: string
+                            timeout:
+                              description: |-
+                                Timeout is how long the question waits for that agent before a person gets it, as a Go
+                                duration. It ends earlier when half of the time that this step has left has passed.
+                                Defaults to 5m.
+                              type: string
+                          required:
+                          - step
+                          type: object
                         continueFrom:
                           description: |-
                             ContinueFrom names an agent stage that runs before this one, whose kagent session
@@ -1236,6 +1328,29 @@ spec:
                                         type: string
                                     required:
                                     - name
+                                    type: object
+                                  askFirst:
+                                    description: |-
+                                      AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+                                      with a question. Only a step with a policy may set it. A tool approval always goes to a
+                                      person.
+                                    properties:
+                                      step:
+                                        description: |-
+                                          Step names an agent step that can have finished before this one. The question goes to the
+                                          session of that step's latest successful visit, and the step's result stays as it was. A
+                                          person gets the question when the step has not succeeded in this run, when its agent
+                                          fails, asks something itself or gives no answer, and after three questions in one attempt.
+                                        pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                                        type: string
+                                      timeout:
+                                        description: |-
+                                          Timeout is how long the question waits for that agent before a person gets it, as a Go
+                                          duration. It ends earlier when half of the time that this step has left has passed.
+                                          Defaults to 5m.
+                                        type: string
+                                    required:
+                                    - step
                                     type: object
                                   continueFrom:
                                     description: |-
@@ -1473,6 +1588,29 @@ spec:
                                               type: string
                                           required:
                                           - name
+                                          type: object
+                                        askFirst:
+                                          description: |-
+                                            AskFirst asks the agent of an earlier step before a person when this step's agent pauses
+                                            with a question. Only a step with a policy may set it. A tool approval always goes to a
+                                            person.
+                                          properties:
+                                            step:
+                                              description: |-
+                                                Step names an agent step that can have finished before this one. The question goes to the
+                                                session of that step's latest successful visit, and the step's result stays as it was. A
+                                                person gets the question when the step has not succeeded in this run, when its agent
+                                                fails, asks something itself or gives no answer, and after three questions in one attempt.
+                                              pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                                              type: string
+                                            timeout:
+                                              description: |-
+                                                Timeout is how long the question waits for that agent before a person gets it, as a Go
+                                                duration. It ends earlier when half of the time that this step has left has passed.
+                                                Defaults to 5m.
+                                              type: string
+                                          required:
+                                          - step
                                           type: object
                                         continueFrom:
                                           description: |-

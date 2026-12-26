@@ -405,10 +405,6 @@ type runner struct {
 	limit int
 	sizes map[string]int
 	total int
-	// sessions holds each agent step's session from its latest success, for continueFrom. A
-	// skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
-	// TestARetriedContinuationOpensANewSession).
-	sessions map[string]session
 	// top is the run's own scope.
 	top *scope
 	// rows are the run's checklist for StatusQuery, and now the row that runs, or that ran last.
@@ -419,6 +415,7 @@ type runner struct {
 	// round has the steps that started or were skipped in the current round, in that order.
 	round          []string
 	messageReports []MessageReport
+	agentAnswers   []AgentAnswers
 	// result is the evaluated Result of the definition.
 	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
@@ -441,6 +438,7 @@ type runner struct {
 }
 
 type session struct {
+	agent     string
 	contextID string
 	tenant    bool
 }
@@ -452,7 +450,11 @@ var scheduledStartKey = temporal.NewSearchAttributeKeyTime("TemporalScheduledSta
 // item is set inside a forEach body, and deadline, when the fan-out times out, inside
 // either fan-out.
 type scope struct {
-	steps    map[string]StepResult
+	steps map[string]StepResult
+	// sessions holds each agent step's session from its latest success, for continueFrom and
+	// askFirst. A skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
+	// TestARetriedContinuationOpensANewSession).
+	sessions map[string]session
 	item     *item
 	deadline time.Time
 	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
@@ -462,7 +464,7 @@ type scope struct {
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
 	info := workflow.GetInfo(ctx)
-	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
+	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, waits: newWaits(ctx)}
 	if !externalStorage {
 		r.limit = maxValueBytes
 	}
@@ -471,7 +473,7 @@ func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner 
 	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
 		r.run["scheduledTime"] = at
 	}
-	r.top = &scope{steps: map[string]StepResult{}}
+	r.top = &scope{steps: map[string]StepResult{}, sessions: map[string]session{}}
 	r.stopping = func() bool { return ctx.Err() != nil }
 	return r
 }
@@ -856,8 +858,13 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Run:               r.id,
 		Visit:             sc.visit,
 	}
-	if s, ok := r.sessions[step.Agent.ContinueFrom]; ok {
+	if s, ok := sc.sessions[step.Agent.ContinueFrom]; ok {
 		input.ContextID, input.Tenant = s.contextID, s.tenant
+	}
+	if ask := step.Agent.AskFirst; ask != nil {
+		descriptions, s := r.in.Definition.Descriptions(), sc.sessions[ask.Step]
+		input.Description = descriptions[step.Name]
+		input.AskFirst = &Colleague{Step: ask.Step, Description: descriptions[ask.Step], Agent: s.agent, ContextID: s.contextID, Tenant: s.tenant, Timeout: ask.Timeout}
 	}
 	if step.MaxAttempts < 1 {
 		return StepResult{}, finalError(ErrExpression, "maxAttempts is %d, must be at least 1", step.MaxAttempts)
@@ -888,14 +895,14 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
-			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
+			sc.sessions[step.Name] = session{agent: input.Agent, contextID: res.ContextID, tenant: res.Tenant}
 			var stopped error
 			if input.Data[ir.MessagesKey] != nil && strings.TrimSpace(res.Text) == "" {
 				// An agent that only acts would act twice if it got its messages again
 				// (TestABlankFirstReplyLeavesTheMessagesForTheNextAgent).
 				r.returnMessages(input.Data)
 			} else if sc == r.top {
-				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
+				input.ContextID, input.Tenant, input.DeadlineAt, input.Asked = res.ContextID, res.Tenant, deadline, res.Asked
 				stopped = r.messageTurns(ctx, sc, step, id, input, output)
 			}
 			if sc.item != nil {
@@ -948,6 +955,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
+		in.Asked += res.Asked
 		text, alone := output["text"].(string), agentOutput(res)
 		reply := strings.TrimSpace(res.Text)
 		if err == nil && reply == "" {
@@ -1015,6 +1023,7 @@ func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res A
 	r.now.Agents++
 	err = workflow.ExecuteChildWorkflow(ctx, AgentStepWorkflowName, in).Get(ctx, &res)
 	r.now.Agents--
+	r.answered(ctx, in, res.Answered)
 	return res, err
 }
 

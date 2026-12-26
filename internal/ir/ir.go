@@ -262,6 +262,14 @@ type AgentStep struct {
 	// FailOnMissing fails the step when ContinueFrom's session is gone, instead of opening
 	// a new one.
 	FailOnMissing bool `json:",omitempty"`
+	// AskFirst is the step whose agent gets this one's questions before a person, or nil.
+	AskFirst *AskFirst `json:",omitempty"`
+}
+
+// AskFirst names the agent step Step and how long it has for an answer.
+type AskFirst struct {
+	Step    string
+	Timeout time.Duration
 }
 
 // ApprovalStep waits for a human decision.

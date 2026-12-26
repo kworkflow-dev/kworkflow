@@ -518,6 +518,10 @@ Test: `TestTheThreadOfAnIssueToPRRun`.
   [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). The inbox API has it in `messageReports`. When the next agent to start
   takes the message instead, its answer is part of that step's own result.
   Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
+- **An agent that answered another.** When a step's [`askFirst`](runtime.md#when-the-agent-asks-a-question) agent
+  answered in place of a person, the thread says so once the step that asked has ended: "*Write the plan* answered a question from *Change
+  the package*." It never shows the question or the answer. A question that the agent didn't answer is a
+  task, as below. Test: `TestAnAgentThatAnsweredAnother`.
 
 A skipped step makes no message. The thread shows no report of a step that
 [`conversation.checklist`](stages.md#choose-the-checklist) leaves out, and names it as the next one

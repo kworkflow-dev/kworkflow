@@ -303,6 +303,28 @@ implement:
 The [reference](runtime.md#stages) lists how kagent answers a continuation while another
 turn is running.
 
+## Ask another agent first
+
+An agent's questions go to the people in the step's `policy`. When an earlier stage's agent can know the
+answer, name that stage in `askFirst`, and a person gets the question only when the agent
+gives none:
+
+```yaml
+implement:
+  agent:
+    agentRef: {name: coder}
+    message: Fix issue ${{ input.issue }}. If the data below has feedback, address it.
+    continueFrom: implement
+    policy: maintainers
+    askFirst: {step: review}
+```
+
+On the first visit, `review` hasn't run, so a maintainer gets the question. In later rounds the
+reviewer explains its own findings. It answers in its session, and `steps.review` doesn't change. An agent
+can't ask the stage that its own `continueFrom` names, because it would ask itself. `askFirst` works in
+`steps`, in a `parallel` and in a `forEach` too. The
+[reference](runtime.md#when-the-agent-asks-a-question) lists when a person gets the question.
+
 ## Waits in loops
 
 A `waitEvent` stage subscribes when the stage starts, and waits for its `timeout`. Its
@@ -622,6 +644,23 @@ approve:
   approval: {policy: maintainers, title: "Merge?", discussWith: ci}
   next: [{to: end}]
 # stage "approve": discussWith "ci" is not an agent stage with a path to this one
+```
+
+`askFirst` on a stage that is no agent, or that has no path to this one, and `askFirst` on the
+conversation that the stage continues:
+
+```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Fix it., policy: maintainers, askFirst: {step: ci}}
+  next: [{to: ci}]
+# stage "implement": askFirst "ci" is not an agent step that can finish before this one
+```
+
+```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Fix it., policy: maintainers, continueFrom: implement, askFirst: {step: implement}}
+  next: [{to: ci}]
+# stage "implement": askFirst "implement" is the step whose conversation this one continues, so the agent would ask itself
 ```
 
 Stages that could add too many history events, such as five stages at `maxVisits: 50`, an

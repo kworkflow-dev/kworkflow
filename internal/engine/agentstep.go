@@ -82,7 +82,13 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	span := workflowSpan(ctx)
 	if in.Run != "" {
 		span.SetAttributes(namespaceAttr.String(in.Namespace), workflowAttr.String(in.Workflow), runAttr.String(in.Run),
-			stepAttr.String(in.Step), attemptAttr.Int(in.Attempt))
+			stepAttr.String(in.Step))
+	}
+	if in.Attempt > 0 {
+		span.SetAttributes(attemptAttr.Int(in.Attempt))
+	}
+	if in.AskedBy != "" {
+		span.SetAttributes(askedByAttr.String(in.AskedBy))
 	}
 	if in.Visit > 0 {
 		span.SetAttributes(visitAttr.Int(in.Visit))
@@ -219,6 +225,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	}
 
 	lastKey := ""
+	var asks asks
 	for {
 		remaining := deadline.Sub(workflow.Now(ctx))
 		if remaining <= 0 {
@@ -279,7 +286,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if askedAgain && snap.Text == "" {
 				return nil, finalError(ErrAgentFailed, "the agent sent a blank reply")
 			}
-			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant}, nil
+			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant, Asked: asks.asked, Answered: asks.answered}, nil
 		case OutcomeNeedsHuman:
 			if in.Policy == nil {
 				return nil, finalError(ErrNoPolicy, "agent asked for human input but the step has no policy")
@@ -289,7 +296,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 
 		key := snap.Request.Key()
-		answer, err := askHuman(ctx, id, in, snap.Request, key, deadline)
+		answer, err := asks.ask(ctx, id, in, snap.Request, key, opened.ContextID, deadline)
 		if err != nil {
 			return nil, err
 		}

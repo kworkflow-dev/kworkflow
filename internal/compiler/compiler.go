@@ -30,6 +30,9 @@ import (
 // defaultStepTimeout applies when a step doesn't set one. It has to outlast human waits.
 const defaultStepTimeout = 6 * 24 * time.Hour
 
+// defaultAskTimeout applies when askFirst doesn't set one.
+const defaultAskTimeout = 5 * time.Minute
+
 // minRemindEvery is the shortest interval between reminders.
 const minRemindEvery = time.Minute
 
@@ -74,6 +77,12 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	l := &lowerer{workflow: wf.Name, agentWritten: agentWritten(wf), policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
 	if wf.Spec.AllowedStarters != nil {
 		l.hidden = map[string]string{"event": "allowedStarters is set, and a run started through the inbox or by another Workflow has no event; read input instead, or read event only in a waitEvent filter"}
+	}
+	l.agents = map[string]bool{}
+	for _, s := range wf.Spec.AllSteps() {
+		for _, leaf := range s.Leaves() {
+			l.agents[leaf.Name] = leaf.Agent != nil
+		}
 	}
 	seen := map[string]bool{}
 	if len(wf.Spec.Steps) == 0 && len(wf.Spec.Stages) == 0 && wf.Spec.Start == "" {
@@ -522,6 +531,8 @@ type lowerer struct {
 	hidden map[string]string
 	// stages are the steps that are stages, whose results also have visits.
 	stages map[string]bool
+	// agents are the agent steps, also those inside a parallel or forEach.
+	agents map[string]bool
 }
 
 func (l *lowerer) hide(s expr.Scope) expr.Scope {
@@ -659,6 +670,11 @@ func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bo
 	case s.Agent != nil:
 		step.Kind = ir.KindAgent
 		step.Agent, err = lowerAgent(s.Agent, l.policies, scope, l.idleBudget)
+		if ask := s.Agent.AskFirst; ask != nil {
+			var aerr error
+			step.Agent.AskFirst, aerr = l.askFirst(s.Agent, scope.Steps)
+			err = errors.Join(err, aerr)
+		}
 	case s.Approval != nil:
 		step.Kind = ir.KindApproval
 		step.Approval, err = lowerApproval(s.Approval, l.policies, scope, body)
@@ -675,6 +691,29 @@ func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bo
 		err = errors.New("set exactly one of agent, approval, waitEvent or workflow")
 	}
 	return step, errors.Join(append(errs, err)...)
+}
+
+// askFirst lowers a's askFirst for a step that runs after the steps in before.
+func (l *lowerer) askFirst(a *v1alpha1.AgentStep, before map[string]bool) (*ir.AskFirst, error) {
+	ask := &ir.AskFirst{Step: a.AskFirst.Step, Timeout: cmp.Or(a.AskFirst.Timeout.Duration, defaultAskTimeout)}
+	var errs []error
+	switch {
+	case !before[ask.Step] || !l.agents[ask.Step]:
+		errs = append(errs, notBefore(ask.Step))
+	case ask.Step == a.ContinueFrom:
+		errs = append(errs, fmt.Errorf("askFirst %q is the step whose conversation this one continues, so the agent would ask itself", ask.Step))
+	}
+	if a.Policy == "" {
+		errs = append(errs, errors.New("askFirst needs a policy, because a person gets each question that the other agent doesn't answer"))
+	}
+	if ask.Timeout < 0 {
+		errs = append(errs, fmt.Errorf("askFirst.timeout is %s, must be positive", ask.Timeout))
+	}
+	return ask, errors.Join(errs...)
+}
+
+func notBefore(ask string) error {
+	return fmt.Errorf("askFirst %q is not an agent step that can finish before this one", ask)
 }
 
 // lowerCall doesn't read the called Workflow, which can change before the call. The called run

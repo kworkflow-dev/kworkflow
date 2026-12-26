@@ -314,7 +314,8 @@ slack = dashboard("kw-slack", "kworkflow / Slack", [
            ' | select(span.error.type, span.slack.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)',
            "A row's span ID opens the trace of the event, click, command or poll that the error is in."),
     logs("Warnings and errors", 0, 30, 24, 10,
-         '{namespace="$namespace", container="slack"} | json | level=~"WARN|ERROR"'),
+         '{namespace="$namespace", container="slack"} | json | level=~"WARN|ERROR"',
+         "A line's TraceID is the ID of the trace that it's about. docs/operations.md says how to make it a link."),
 ], [datasource_var("tempo", "Tempo", "tempo")])
 
 out = sys.argv[1]

@@ -1537,10 +1537,25 @@ kept.
 Watch `kw_events_total{outcome="unavailable"}`, and `kw_event_accept_seconds` as it nears
 8 seconds.
 
+### Load the alerts and dashboards
+
+| Value | What the chart adds |
+|---|---|
+| `podMonitor.enabled` | A PodMonitor for every process. The alerts and dashboards read its series |
+| `prometheusRule.enabled` | A PrometheusRule with the alerts |
+| `dashboards.enabled` | A ConfigMap with four dashboards for Grafana's sidecar: "kworkflow / Operations", "kworkflow / Workflows", [Gateway](#the-gateway-dashboard) and [Slack](#the-slack-dashboard) |
+
+The first two need the Prometheus Operator. Without it, list the chart's
+[`files/alerts.yaml`](../charts/kworkflow/files/alerts.yaml) under `rule_files` in Prometheus. Scrape each pod's
+`metrics` port with the job name `kworkflow` and `honor_labels: true`, and set the labels `namespace`, `pod` and
+`container` from the pod. Without Grafana's sidecar, import the JSON files in
+[`dashboards/`](../charts/kworkflow/dashboards), or provision them from a folder. They pick their data
+sources from variables. These files need no Helm. With another `temporal.namespace` than `kworkflow`, take them
+from `helm template` with your values instead, which writes that namespace into them.
+
 ### The gateway dashboard
 
-With `dashboards.enabled`, the chart also ships "kworkflow / Gateway". Its
-EventSource variable filters the panels that carry a source. It shows:
+The EventSource variable of "kworkflow / Gateway" filters the panels that carry a source. It shows:
 
 - Events by source and outcome, and the 503s and 4xx answers among them. Posts that failed
   before the gateway found their source carry no source and have their own panel.
@@ -1554,9 +1569,8 @@ EventSource variable filters the panels that carry a source. It shows:
   and the gateway's warnings and errors.
 
 The Temporal panels use the Temporal SDK's series, which an SDK upgrade can rename. Like
-the Operations dashboard and the `KworkflowTaskQueueBacklog` alert, they select Temporal
-namespace `kworkflow`, the default of `temporal.namespace`. They don't follow that value, so
-with another namespace they show nothing. The consumer panel needs Loki, because the
+the Operations dashboard and the `KworkflowTaskQueueBacklog` alert, they select the Temporal
+namespace in `temporal.namespace`. The consumer panel needs Loki, because the
 consumers have no metrics of their own.
 
 ### The Slack dashboard
@@ -1597,6 +1611,11 @@ What to change after an access error:
 | `is_archived` | Unarchive the channel, or take it out of the chart's values |
 | `access_denied`, `ekm_access_denied`, `org_login_required`, `restricted_action`, `team_access_not_granted` | Ask an admin of the Slack workspace |
 
+Each failure is in three places. The metric fires the alert, and has only the method and Slack's error.
+The bridge's log line has the detail and a `TraceID`. The trace has the failed span, with its cause, and
+everything around it. Start from the logs on the dashboard, or from the search in the alert's description.
+Test: `TestEverySlackCallShowsItsFailure`.
+
 The kinds of `kw_slack_gave_up_total`:
 
 | `kind` | What nobody saw |
@@ -1632,6 +1651,33 @@ need a receiver other than Slack. The rest are `warning`. Alertmanager routes th
 built-in receivers, such as email, Slack, Discord, Telegram and Pushover, or with its
 generic `webhook` receiver and a small bridge. One common split sends `critical` to a phone
 push that can wake someone, and `warning` to a chat channel or a daily email.
+
+This Alertmanager configuration sends every kworkflow alert by email, which works when Slack and
+kworkflow don't:
+
+```yaml
+global:
+  smtp_smarthost: smtp.example.com:587
+  smtp_from: alertmanager@example.com
+route:
+  receiver: chat
+  routes:
+    - matchers: ['alertname =~ "Kworkflow.*"']
+      receiver: kworkflow-operators
+      continue: true   # a critical alert also goes on to the next route
+    - matchers: ['severity = "critical"']
+      receiver: phone
+receivers:
+  - name: chat         # your own default receiver
+  - name: kworkflow-operators
+    email_configs:
+      - to: oncall@example.com
+  - name: phone
+    webhook_configs:
+      - url: https://push.example.com/alerts
+```
+
+A warning from kworkflow goes only to `kworkflow-operators`, and not to `chat`.
 
 Alertmanager's `webhook` receiver can also post to kworkflow itself. An
 `EventSource` with the `alertmanager` profile accepts its notifications, and a
@@ -1921,7 +1967,10 @@ span records the full URL. `RunActivity:Notify` and `slack command reply` time t
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,
-workflow and activity log lines carry `TraceID` and `SpanID`.
+each log line that a process writes within a span carries `TraceID` and `SpanID`. Lines from
+controller-runtime itself don't. To make the ID a link in Grafana, add a derived field to the Loki data
+source, with the regular expression `"TraceID":"(\w+)"`, the query `${__value.raw}` and an internal link to
+Tempo.
 
 To find a trace in Grafana, open Explore, pick the Tempo data source, and run a TraceQL
 query such as these:

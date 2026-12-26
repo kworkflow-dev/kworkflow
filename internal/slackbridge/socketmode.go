@@ -48,7 +48,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		// A refused token ends the client, which sends no event for most of the reasons.
 		err := sm.RunContext(ctx)
 		if !errors.Is(err, context.Canceled) {
-			mark(ctx, connectSpan, causeOf(err))
+			b.logger.ErrorContext(mark(ctx, connectSpan, causeOf(err)), "slack connection", "error", err)
 		}
 		return err
 	})
@@ -120,23 +120,24 @@ const envelopeSpan = "slack envelope"
 // unread records an envelope that the bridge can't read, so what someone did in Slack has no effect.
 func (c *connection) unread(ctx context.Context, reason string, err error, attrs ...attribute.KeyValue) {
 	attrs = append(attrs, attribute.String("slack.reason", reason))
-	mark(ctx, envelopeSpan, causeOf(err), attrs...)
+	ctx = mark(ctx, envelopeSpan, causeOf(err), attrs...)
 	giveUp(ctx, c.logger, lostEvent, causeOf(err), attrs...)
 }
 
 // notAcknowledged records an acknowledgement that Slack didn't get. Slack then sends the event again.
 func notAcknowledged(ctx context.Context, logger *slog.Logger, reason string, err error) {
+	ctx = mark(ctx, envelopeSpan, causeOf(err), attribute.String("slack.reason", reason))
 	logger.ErrorContext(ctx, "acknowledge a slack event", "error", err)
-	mark(ctx, envelopeSpan, causeOf(err), attribute.String("slack.reason", reason))
 	countCall(ctx, slackCalls, err, attribute.String("method", "socket.ack"))
 }
 
 // tried is the span of the try to connect that ends now.
 func (c *connection) tried(ctx context.Context, err error) {
-	_, span := otel.Tracer(scope).Start(ctx, connectSpan, trace.WithTimestamp(c.since))
+	ctx, span := otel.Tracer(scope).Start(ctx, connectSpan, trace.WithTimestamp(c.since))
 	defer span.End()
 	if err != nil {
 		fail(span, causeOf(err))
+		c.logger.ErrorContext(ctx, "slack connection", "error", err)
 	}
 }
 
@@ -152,9 +153,6 @@ func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socket
 	case slack.SlashCommand:
 		handle = func() { b.HandleCommand(ctx, data) }
 	default:
-		if evt.Type == socketmode.EventTypeConnectionError || evt.Type == socketmode.EventTypeInvalidAuth {
-			b.logger.ErrorContext(ctx, "slack connection", "event", evt.Type, "error", evt.Data)
-		}
 		return
 	}
 	if evt.Request != nil {

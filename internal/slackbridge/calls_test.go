@@ -2,21 +2,23 @@ package slackbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/slack-go/slack/socketmode"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -128,6 +131,29 @@ func (e *traced) has(facts ...string) bool {
 	})
 }
 
+// requireLogged wants a warning or an error in the trace of each failed span that is picks.
+func (e *traced) requireLogged(is func(sdktrace.ReadOnlySpan) bool) {
+	e.Helper()
+	logged := map[string]bool{}
+	for line := range strings.Lines(e.logs.String()) {
+		var l struct{ Level, TraceID string }
+		require.NoError(e, json.Unmarshal([]byte(line), &l), line)
+		logged[l.TraceID] = logged[l.TraceID] || l.Level == "WARN" || l.Level == "ERROR"
+	}
+	failures := 0
+	for _, span := range e.rec.Ended() {
+		if span.Status().Code == codes.Error && is(span) {
+			failures++
+			require.True(e, logged[span.SpanContext().TraceID().String()], "no log line leads to the failed %s in %s", span.Name(), e.logs)
+		}
+	}
+	require.Positive(e, failures)
+}
+
+func spanNamed(name string) func(sdktrace.ReadOnlySpan) bool {
+	return func(span sdktrace.ReadOnlySpan) bool { return span.Name() == name }
+}
+
 func series(t *testing.T, name string, labels ...string) float64 {
 	t.Helper()
 	want := map[string]string{}
@@ -207,6 +233,18 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 				require.Positive(t, counted, "%q", want)
 				require.InDelta(t, rest()-all, counted, 0, "%s counts nothing else", method)
 
+				require.Zero(t, series(t, "kw_slack_calls_total", "method", "12345"), "a redirect's path is no method")
+				switch method {
+				case "apps.connections.open":
+					// The client asks for a connection in a trace of its own.
+					e.requireLogged(spanNamed(connectSpan))
+				case "response_url":
+					e.requireLogged(spanNamed("slack command reply"))
+				default:
+					e.requireLogged(func(span sdktrace.ReadOnlySpan) bool {
+						return slices.Contains(span.Attributes(), attribute.String("url.full", e.slack.server.URL+"/api/"+method))
+					})
+				}
 				span := []string{"POST", "error", "url.full=" + e.slack.server.URL + "/api/" + method}
 				if method == "response_url" {
 					span = []string{"slack command reply", "error"}
@@ -256,8 +294,10 @@ func TestAnswersThatAreNotSlacks(t *testing.T) {
 			}
 		})
 	}
-	unread := &answerBody{ReadCloser: io.NopCloser(strings.NewReader("")), end: func(err error) { require.ErrorIs(t, err, errBadAnswer) }}
+	var end error
+	unread := &answerBody{ReadCloser: io.NopCloser(strings.NewReader("")), end: func(err error) { end = err }}
 	require.NoError(t, unread.Close())
+	require.ErrorIs(t, end, errBadAnswer)
 }
 
 // TestTheInboxsCallsAreNotSlacks counts the calls to the inbox on their own, with why they failed.
@@ -324,6 +364,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 			require.True(t, tc.cause == "" || e.has(connectSpan, tc.cause), "%q", e.facts())
 			cancel()
 			require.Error(t, <-done)
+			e.requireLogged(spanNamed(connectSpan))
 		})
 	}
 
@@ -361,6 +402,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 		require.NotContains(t, e.logs.String(), "hunter")
+		e.requireLogged(spanNamed(envelopeSpan))
 	})
 
 	t.Run("an acknowledgement", func(t *testing.T) {
@@ -369,6 +411,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		conn := connection{logger: e.logger}
 		conn.trace(t.Context(), socketmode.Event{Type: socketmode.EventTypeErrorWriteFailed, Data: &socketmode.ErrorWriteFailed{Cause: io.ErrUnexpectedEOF}})
 		require.True(t, e.has(envelopeSpan, "error", "slack.reason=write_error"), "%q", e.facts())
+		e.requireLogged(spanNamed(envelopeSpan))
 		require.InDelta(t, before+1, series(t, "kw_slack_calls_total", "method", "socket.ack", "outcome", "failed", "error", "connection"), 0)
 	})
 }
@@ -380,6 +423,12 @@ func (e *traced) spans(name string) [][]string {
 // TestWhatNobodySawIsCounted loses something in each way that no other try makes up for. The other kinds
 // are in TestEveryPathIsTracedWithoutItsText.
 func TestWhatNobodySawIsCounted(t *testing.T) {
+	gone := func(e *traced) {
+		e.runs.update(func() { e.runs.list, e.runs.details = nil, nil })
+		for range maxMisses {
+			e.pollOnce(e.Context())
+		}
+	}
 	for name, tc := range map[string]struct {
 		do   func(e *traced)
 		kind string
@@ -406,11 +455,28 @@ func TestWhatNobodySawIsCounted(t *testing.T) {
 		}, lostPrivate},
 		"a run that is gone": {func(e *traced) {
 			e.waiting()
-			e.runs.update(func() { e.runs.list, e.runs.details = nil, nil })
-			for range maxMisses {
+			gone(e)
+		}, lostRun},
+		"an answer that a run owes when it is gone": {func(e *traced) {
+			e.waiting()
+			e.owed[stubRun] = []reply{{ts: "1.1", user: "UALICE", number: 1}}
+			gone(e)
+		}, lostReply},
+		"a first message that is out of date when its run is gone": {func(e *traced) {
+			e.waiting()
+			e.runs.open(running("ship"))
+			e.pollOnce(e.Context())
+			gone(e)
+		}, staleChecklist},
+		"buttons, when another message has the end of the task": {func(e *traced) {
+			e.waiting()
+			e.threads[stubRun].tasks["task/1"].noted = true
+			e.refuse("chat.update")
+			e.runs.open(running("ship"))
+			for range maxUpdates + 1 {
 				e.pollOnce(e.Context())
 			}
-		}, lostRun},
+		}, staleButtons},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTraced(t)
@@ -419,6 +485,7 @@ func TestWhatNobodySawIsCounted(t *testing.T) {
 			require.InDelta(t, before+1, series(t, "kw_slack_gave_up_total", "kind", tc.kind), 0)
 			require.True(t, e.has(giveUpSpan, "error", "slack.gave_up="+tc.kind), "%q", e.facts())
 			require.Contains(t, e.logs.String(), `"slack.gave_up":"`+tc.kind+`"`)
+			e.requireLogged(spanNamed(giveUpSpan))
 			require.NotContains(t, e.logs.String(), "hunter")
 		})
 	}
@@ -451,22 +518,48 @@ func TestATaskSlackNeverTook(t *testing.T) {
 	}
 }
 
-// TestAPanicIsInTheTrace panics in a handler of a bridge whose spans wait for a batch. The span and the
-// stack get out before the panic ends the process.
+// TestAPanicIsInTheTrace panics in a handler of a bridge whose spans wait for a batch. The span, and a log
+// line with the stack that leads to it, get out before the panic ends the process.
 func TestAPanicIsInTheTrace(t *testing.T) {
+	e := newTraced(t)
 	spans := tracetest.NewInMemoryExporter()
-	tp := otel.GetTracerProvider()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithBatcher(spans)))
-	t.Cleanup(func() { otel.SetTracerProvider(tp) })
-	_, b, _, logs := newStub(t)
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(e.rec), sdktrace.WithBatcher(spans)))
 	require.PanicsWithValue(t, "a bug", func() {
-		defer b.crashed(t.Context())
+		defer e.crashed(t.Context())
 		panic("a bug")
 	})
 	require.Len(t, spans.GetSpans(), 1)
 	require.Equal(t, "slack panic", spans.GetSpans()[0].Name)
-	require.Equal(t, codes.Error, spans.GetSpans()[0].Status.Code)
-	require.Contains(t, logs.String(), "TestAPanicIsInTheTrace")
+	e.requireLogged(spanNamed("slack panic"))
+	require.Contains(t, e.logs.String(), "TestAPanicIsInTheTrace")
+}
+
+// TestAPanicOfAnyGoroutineIsLogged panics in goroutines of the bridge, which ends the process, so each
+// runs in a process of its own.
+func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
+	const where = "KWORKFLOW_TEST_PANIC"
+	switch os.Getenv(where) {
+	case "handler":
+		_, b, _, _ := newStub(t)
+		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
+		b.inbox = nil
+		b.dispatch(t.Context(), nil, socketmode.Event{Data: slack.SlashCommand{TeamID: "T1", UserID: "UALICE", Text: "runs"}})
+		select {}
+	case "loop":
+		_, b, fs, _ := newStub(t)
+		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
+		b.updates.now = func() time.Time { panic("a bug") }
+		_ = b.Run(t.Context(), fs.client())
+	}
+	for _, place := range []string{"handler", "loop"} {
+		t.Run(place, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()[:strings.Index(t.Name(), "/")]+"$", "-test.timeout=1m")
+			cmd.Env = append(os.Environ(), where+"="+place)
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "level=ERROR msg=panic")
+		})
+	}
 }
 
 // TestABridgeSaysThatItWorks finds the series that the alerts watch from the start, and the time of each
@@ -478,27 +571,30 @@ func TestABridgeSaysThatItWorks(t *testing.T) {
 		loopFinished.Record(t.Context(), 0, loopIs(loop))
 	}
 	began := float64(time.Now().Unix())
-	hang := make(chan struct{})
-	var hangs atomic.Bool
+	// The inbox answers nothing while hang is full.
+	hang := make(chan struct{}, 1)
 	e.status = func(*http.Request) int {
-		if hangs.Load() {
+		select {
+		case hang <- struct{}{}:
 			<-hang
+		case <-t.Context().Done():
 		}
 		return 0
 	}
+	hang <- struct{}{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- e.Bridge.Run(ctx, e.slack.client()) }()
+	require.Eventually(t, func() bool { return at(runsLoop) >= began && at(conversationsLoop) >= began }, testutil.Scale(10*time.Second), time.Millisecond, "a hang in the first round shows too")
+	<-hang
 	require.Eventually(t, func() bool { return series(t, "kw_slack_connected") == 1 }, testutil.Scale(10*time.Second), time.Millisecond)
-	require.GreaterOrEqual(t, at(runsLoop), began)
-	require.GreaterOrEqual(t, at(conversationsLoop), began)
 
-	hangs.Store(true)
+	hang <- struct{}{}
 	stopped := at(runsLoop)
 	require.Eventually(t, func() bool { return at(conversationsLoop) >= began+2 }, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	require.LessOrEqual(t, at(runsLoop), stopped+1)
-	close(hang)
+	<-hang
 	require.Eventually(t, func() bool { return at(runsLoop) >= began+2 }, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)

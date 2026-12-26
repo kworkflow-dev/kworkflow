@@ -105,7 +105,7 @@ func SlackClient(timeout time.Duration) *http.Client {
 
 // webhook answers /kw. It isn't a SlackClient, because otelhttp records the full URL and a
 // response URL is a credential, as TestCommandSpansHideTheResponseURL shows.
-var webhook = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect, Transport: toSlack{method: "response_url"}}
+var webhook = &http.Client{Timeout: 30 * time.Second, Transport: toSlack{method: "response_url"}}
 
 // noRedirect keeps a redirect's path out of the method label. The Web API sends none.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

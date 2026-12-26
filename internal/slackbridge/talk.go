@@ -803,6 +803,11 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		var span trace.Span
 		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
+		failed := func(err error) error {
+			fail(span, causeOf(err))
+			b.logger.ErrorContext(ctx, "post a reply", "channel", t.channel, "thread", t.ts, "turn", turn.N, "error", err)
+			return err
+		}
 		b.mu.Lock()
 		taken := b.runs[t.channel+"/"+t.ts] != ""
 		b.mu.Unlock()
@@ -811,8 +816,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		if !taken {
 			near, err := b.nearly(ctx, t, turn)
 			if err != nil {
-				fail(span, causeOf(err))
-				return err
+				return failed(err)
 			}
 			parts[len(parts)-1].hint(t, turn, near)
 		}
@@ -828,8 +832,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			p := linePost(key, part.text)
 			p.title, p.blocks = title, part.blocks
 			if _, err := b.send(ctx, t.thread, p); err != nil {
-				fail(span, causeOf(err))
-				return err
+				return failed(err)
 			}
 			t.last = key
 		}

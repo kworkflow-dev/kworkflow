@@ -100,7 +100,7 @@ func main() {
 // newLogger writes JSON lines to w and makes them the default for slog and controller-runtime,
 // which logs through logr and drops every line until it has a logger.
 func newLogger(w io.Writer) *slog.Logger {
-	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{AddSource: true, ReplaceAttr: logrAttrs}))
+	logger := slog.New(tracing.LogHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{AddSource: true, ReplaceAttr: logrAttrs})))
 	slog.SetDefault(logger)
 	ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
 	return logger

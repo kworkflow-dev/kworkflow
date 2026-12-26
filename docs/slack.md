@@ -1096,9 +1096,9 @@ trace of their own:
 ### Get an alert when the bridge fails
 
 The chart has alerts for a bridge that lost Slack or the inbox, that Slack refuses, that hangs, or that
-gave up on something a person needed. Turn on `podMonitor.enabled`, `prometheusRule.enabled` and
-`dashboards.enabled`. [Slack alerts](operations.md#slack-alerts) says what to do for each, and "kworkflow /
-Slack" is the dashboard.
+gave up on something a person needed. [Load the alerts and
+dashboards](operations.md#load-the-alerts-and-dashboards) says how to turn them on. [Slack
+alerts](operations.md#slack-alerts) says what to do for each. "kworkflow / Slack" is the dashboard.
 
 Don't deliver these alerts only through Slack. When the bridge can't reach Slack, an alert there may not
 arrive either.

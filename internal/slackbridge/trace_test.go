@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -32,6 +33,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
 // TestAClickIsOneTrace wires tracing as the binary does, with spans kept in memory, and
@@ -166,6 +168,8 @@ func newTraced(t *testing.T) *traced {
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	b.slack = fs.web()
 	b.statuses.slack = b.slack
+	b.logger = slog.New(tracing.LogHandler(b.logger.Handler()))
+	b.statuses.logger = b.logger
 	b.relisted = nil
 	return e
 }
@@ -300,7 +304,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				{"slack post", "in slack poll", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
 				{"slack poll", "error=inbox_404"},
 				{"slack give up", "in slack poll", "error=inbox_404", "kworkflow.run=" + stubRun},
-				{"slack give up", "in slack poll", "error=note_not_posted", "kworkflow.run=" + stubRun, "kworkflow.task=task/1"},
+				{"slack give up", "in slack poll", "error=note_not_posted", "slack.gave_up=note", "kworkflow.run=" + stubRun, "kworkflow.task=task/1"},
 			},
 		},
 		"the inbox lists no runs": {
@@ -399,7 +403,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			},
 			want: [][]string{
 				{"slack event", "slack.outcome=refused", "slack.reason=inbox_409"},
-				{"slack give up", "in slack poll", "error=internal_error", "kworkflow.run=" + stubRun},
+				{"slack give up", "in slack poll", "error=internal_error", "slack.gave_up=reply", "kworkflow.run=" + stubRun},
 			},
 		},
 		"a reply from a stranger": {
@@ -528,7 +532,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			want: [][]string{
 				{"slack reply", "in slack event", "error=internal_error"},
 				{"slack retry", "in slack conversations", "error=internal_error", "slack.channel=D1", "slack.try=63"},
-				{"slack give up", "in slack conversations", "error=internal_error", "slack.try=64"},
+				{"slack give up", "in slack conversations", "error=internal_error", "slack.gave_up=reply", "slack.try=64"},
 				{"slack give up", "in slack event", "error=internal_error", "slack.try=64"},
 			},
 		},

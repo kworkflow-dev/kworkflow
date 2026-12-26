@@ -198,13 +198,14 @@ func (s *statuses) call(ctx context.Context, st *threadStatus) {
 
 	var err error
 	if changed {
-		sctx, span := start(ctx, "slack status", attrs...)
-		if err = s.slack.SetAssistantThreadsStatusContext(sctx, params); err != nil {
+		var span trace.Span
+		ctx, span = start(ctx, "slack status", attrs...)
+		if err = s.slack.SetAssistantThreadsStatusContext(ctx, params); err != nil {
 			fail(span, causeOf(err))
 		}
 		span.End()
 	} else if err = s.slack.SetAssistantThreadsStatusContext(ctx, params); err != nil {
-		mark(ctx, "slack status", causeOf(err), attrs...)
+		ctx = mark(ctx, "slack status", causeOf(err), attrs...)
 	}
 
 	if ctx.Err() != nil {

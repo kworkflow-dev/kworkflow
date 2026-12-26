@@ -90,11 +90,13 @@ func called(span trace.Span, err error) error {
 
 var jsonPointer = regexp.MustCompile(`\[json-pointer:([\w/]+)\]`)
 
-// mark is a span for a failure that no other span covers.
-func mark(ctx context.Context, name, cause string, attrs ...attribute.KeyValue) {
-	_, span := start(ctx, name, attrs...)
+// mark is a span for a failure that no other span covers. A log line about the failure takes the
+// context it returns, to lead to the span.
+func mark(ctx context.Context, name, cause string, attrs ...attribute.KeyValue) context.Context {
+	ctx, span := start(ctx, name, attrs...)
 	fail(span, cause)
 	span.End()
+	return ctx
 }
 
 var gaveUp, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_gave_up_total",
@@ -130,7 +132,7 @@ const giveUpSpan = "slack give up"
 // kw_slack_gave_up_total.
 func giveUp(ctx context.Context, logger *slog.Logger, kind, cause string, attrs ...attribute.KeyValue) {
 	attrs = append(attrs, attribute.String("slack.gave_up", kind))
-	mark(ctx, giveUpSpan, cause, attrs...)
+	ctx = mark(ctx, giveUpSpan, cause, attrs...)
 	gaveUp.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind)))
 	args := []any{"cause", cause}
 	for _, a := range attrs {
@@ -150,8 +152,7 @@ func (b *Bridge) crashed(ctx context.Context) {
 	if p == nil {
 		return
 	}
-	b.logger.ErrorContext(ctx, "panic", "stack", string(debug.Stack()))
-	mark(ctx, "slack panic", "panic")
+	b.logger.ErrorContext(mark(ctx, "slack panic", "panic"), "panic", "stack", string(debug.Stack()))
 	if tp, ok := otel.GetTracerProvider().(interface{ ForceFlush(context.Context) error }); ok {
 		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

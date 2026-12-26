@@ -1496,6 +1496,9 @@ func (b *Bridge) update(ctx context.Context, t *thread, ts string, p threadPost)
 		b.updateWait = time.Now().Add(limited.RetryAfter)
 		b.mu.Unlock()
 	}
+	if err != nil {
+		b.logger.WarnContext(ctx, "change a message", "run", t.run, "channel", t.channel, "thread", t.ts, "key", p.key, "error", err)
+	}
 	return err
 }
 

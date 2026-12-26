@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -48,7 +49,7 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	codec, err := encryption.Load(keys)
+	codec, err := encryption.Load(keys, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

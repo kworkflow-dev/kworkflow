@@ -228,7 +228,7 @@ func TestAwaitTaskReportsOnlyOutcomesTheWorkflowCanAct(t *testing.T) {
 	}{
 		{"completed", fakea2a.Stage{State: completed, Text: "done"}, engine.OutcomeCompleted, ""},
 		{"new request", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, engine.OutcomeNeedsHuman, ""},
-		{"failed", fakea2a.Stage{State: failed}, "", engine.ErrAgentFailed},
+		{"failed", fakea2a.Stage{State: failed}, engine.OutcomeEnded, ""},
 		{"auth required", fakea2a.Stage{State: string(kagent.StateAuthRequired)}, "", engine.ErrUnanswerable},
 		{"prose pause", fakea2a.Stage{State: paused}, "", engine.ErrUnanswerable},
 		{"nested request", fakea2a.Stage{State: paused, Request: nested}, "", engine.ErrNested},

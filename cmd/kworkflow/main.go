@@ -329,7 +329,7 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 	logger.InfoContext(ctx, "temporal connection", "address", c.address, "tls", opts.ConnectionOptions.TLS != nil,
 		"client_certificate", c.tls.ClientCertPath != "", "api_key", profile.APIKey != "")
 	if c.payloadKeys != "" {
-		if c.codec, err = encryption.Load(c.payloadKeys); err != nil {
+		if c.codec, err = encryption.Load(c.payloadKeys, logger); err != nil {
 			return opts, err
 		}
 		logger.InfoContext(ctx, "payload key ring loaded", "encrypting_with", cmp.Or(c.codec.Current(), "none, decrypt only"))

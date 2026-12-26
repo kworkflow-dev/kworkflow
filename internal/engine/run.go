@@ -649,6 +649,11 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			sr.Visits = sc.visit
 		}
 		status := r.record(ctx, sc, step, began, sr, err)
+		if status != string(StatusSkipped) && status != string(StatusCanceled) {
+			workflow.GetMetricsHandler(ctx).WithTags(map[string]string{
+				"namespace": r.in.Definition.Namespace, "workflow": r.in.Definition.Name, "step": step.Name, "kind": string(step.Kind),
+			}).Timer("kw_step_seconds").Record(workflow.Now(ctx).Sub(began))
+		}
 		if err != nil {
 			if sr.Output == nil {
 				sr.Output = emptyOutput(step)
@@ -1062,7 +1067,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		return StepResult{}, err
 	}
 	r.decided(opts.WorkflowID, step.Name, d)
-	if d.TimedOut && policy.FailOnDeadline {
+	if d.TimedOut && (policy.FailOnDeadline || !step.Approval.ContinueOnReject) {
 		return StepResult{}, finalError(ErrHumanDeadline, "no decision before the deadline")
 	}
 	status := StatusSucceeded

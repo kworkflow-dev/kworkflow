@@ -184,6 +184,17 @@ func TestFinalTextIsTheWholeLastReply(t *testing.T) {
 	}
 }
 
+func TestAFailuresReasonIsCutTo4KiB(t *testing.T) {
+	var task Task
+	reason := strings.Repeat("x", 4095) + "é and more"
+	if err := json.Unmarshal([]byte(`{"status":{"state":"TASK_STATE_FAILED","message":{"parts":[{"text":"`+reason+`"}]}}}`), &task); err != nil {
+		t.Fatal(err)
+	}
+	if got := task.StatusText(); got != reason[:4095] {
+		t.Errorf("kept %d bytes, want 4095, which leave out the half of a character", len(got))
+	}
+}
+
 func TestFinalTextOfAChunkedJSONReplyParses(t *testing.T) {
 	var task Task
 	err := json.Unmarshal([]byte(`{"artifacts":[{"parts":[{"text":"{\"ri"},{"text":"sk\": \"hi"},{"text":"gh\", \"summ"},

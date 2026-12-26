@@ -33,7 +33,7 @@ const (
 	SeparationExcludeInitiator SeparationOfDuties = "excludeInitiator"
 )
 
-// OnDeadline is what a missed deadline does to the task.
+// OnDeadline is what a missed deadline does.
 // +kubebuilder:validation:Enum=reject;fail
 type OnDeadline string
 
@@ -68,7 +68,9 @@ type HumanPolicy struct {
 	// Deadline for a response, as a Go duration. On an agent step it may not exceed the engine's session idle budget.
 	// +optional
 	Deadline metav1.Duration `json:"deadline,omitzero"`
-	// OnDeadline decides whether the deadline rejects the task or fails the step.
+	// OnDeadline says what a missed deadline does. With reject, it denies an agent's tool call and
+	// rejects an approval with onReject set to continue. Any other task fails its step. With fail,
+	// every task does.
 	// +optional
 	OnDeadline OnDeadline `json:"onDeadline,omitempty"`
 	// Remind starts a notifier agent on an interval while the task is open.

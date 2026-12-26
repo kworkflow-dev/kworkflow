@@ -202,13 +202,14 @@ func (f *fakeSlack) connects() int {
 }
 
 func (f *fakeSlack) socket(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock() // Whoever sees the socket open finds it in f.conn.
 	conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
 	if err != nil {
+		f.mu.Unlock()
 		f.t.Errorf("upgrade: %v", err)
 		return
 	}
 	defer func() { _ = conn.Close() }()
-	f.mu.Lock()
 	f.conn = conn
 	err = conn.WriteJSON(map[string]any{"type": "hello"})
 	f.mu.Unlock()

@@ -130,6 +130,13 @@ func topicExists(ctx context.Context, client *kgo.Client, topic string) error {
 	return nil
 }
 
+// check reports whether a broker answers.
+func (c *kafkaConsumer) check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return c.client.Ping(ctx)
+}
+
 func (c *kafkaConsumer) wait() { <-c.done }
 
 func (c *kafkaConsumer) closed() bool {
@@ -181,22 +188,16 @@ func (c *kafkaConsumer) receive(r *kgo.Record) bool {
 	ctx, span := startMessage(c.ctx, "kafka")
 	defer span.End()
 	logger := c.logger.With("partition", r.Partition, "offset", r.Offset)
-	ev, err := kafkaEvent(r)
-	var result *Result
-	if err == nil {
-		dctx, cancel := context.WithTimeout(ctx, acceptTimeout)
-		result, err = c.gateway.dispatch(dctx, c.src, ev)
-		cancel()
-	}
-	outcome, settled := c.settle(r, result, err, logger)
-	record(ctx, c.src.Namespace, c.src.Name, outcome, start)
+	result, err := c.gateway.consume(ctx, logger, c.src, func() (Event, error) { return kafkaEvent(r) })
+	outcome, settled := c.settle(ctx, r, result, err, logger)
+	record(ctx, c.src.Namespace, c.src.Name, outcome, err, start)
 	return settled
 }
 
-func (c *kafkaConsumer) settle(r *kgo.Record, result *Result, err error, logger *slog.Logger) (Outcome, bool) {
+func (c *kafkaConsumer) settle(ctx context.Context, r *kgo.Record, result *Result, err error, logger *slog.Logger) (Outcome, bool) {
 	if err == nil {
 		delete(c.attempts, r.Partition)
-		c.commit(r, logger)
+		c.commit(ctx, r, logger)
 		return result.Outcome, true
 	}
 	a := c.attempts[r.Partition]
@@ -205,13 +206,13 @@ func (c *kafkaConsumer) settle(r *kgo.Record, result *Result, err error, logger 
 	}
 	a.n++
 	if deadLetterDue(err, a.n, c.src.Spec.Kafka.MaxDeliver, nil) {
-		if c.deadLetter(r, err) == nil {
-			logger.Warn("message dead-lettered", "error", err, "dead_letter_topic", c.src.Spec.Kafka.DeadLetterTopic)
-			c.commit(r, logger)
-			return OutcomeRejected, true
+		if c.deadLetter(ctx, r, err) == nil {
+			logger.WarnContext(ctx, "message dead-lettered", "error", err, "dead_letter_topic", c.src.Spec.Kafka.DeadLetterTopic)
+			c.commit(ctx, r, logger)
+			return settledAs(c.src.Spec.Kafka.DeadLetterTopic), true
 		}
 	}
-	logger.Warn("event not accepted, retrying", "error", err, "attempt", a.n)
+	logger.WarnContext(ctx, "event not accepted, retrying", "error", err, "attempt", a.n)
 	c.attempts[r.Partition] = a
 	// Rewind the partition to this message and fetch nothing from it until the delay is up.
 	// Its offset stays uncommitted, so a new owner after a rebalance starts here too.
@@ -224,17 +225,17 @@ func (c *kafkaConsumer) settle(r *kgo.Record, result *Result, err error, logger 
 
 // commit commits the offset after r. A failed commit is only logged. A later commit covers
 // r, and without one the partition's next owner fetches r again and handles it as new.
-func (c *kafkaConsumer) commit(r *kgo.Record, logger *slog.Logger) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acceptTimeout)
+func (c *kafkaConsumer) commit(ctx context.Context, r *kgo.Record, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), acceptTimeout)
 	defer cancel()
 	if err := c.client.CommitRecords(ctx, r); err != nil {
-		logger.Error("commit offset", "error", err)
+		logger.ErrorContext(ctx, "commit offset", "error", err)
 	}
 }
 
 // deadLetter produces the message to the dead-letter topic, if there is one, with headers
 // saying why and where it came from.
-func (c *kafkaConsumer) deadLetter(r *kgo.Record, cause error) error {
+func (c *kafkaConsumer) deadLetter(ctx context.Context, r *kgo.Record, cause error) error {
 	topic := c.src.Spec.Kafka.DeadLetterTopic
 	if topic == "" {
 		return nil
@@ -245,10 +246,10 @@ func (c *kafkaConsumer) deadLetter(r *kgo.Record, cause error) error {
 		kgo.RecordHeader{Key: "kw-partition", Value: []byte(strconv.FormatInt(int64(r.Partition), 10))},
 		kgo.RecordHeader{Key: "kw-offset", Value: []byte(strconv.FormatInt(r.Offset, 10))},
 	)}
-	ctx, cancel := context.WithTimeout(c.ctx, acceptTimeout)
+	ctx, cancel := context.WithTimeout(ctx, acceptTimeout)
 	defer cancel()
 	if err := c.client.ProduceSync(ctx, out).FirstErr(); err != nil {
-		c.logger.Error("dead-letter produce", "topic", topic, "error", err)
+		c.logger.ErrorContext(ctx, "dead-letter produce", "topic", topic, "error", err)
 		return err
 	}
 	return nil

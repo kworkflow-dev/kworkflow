@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -239,7 +238,7 @@ func TestWaitEventRace(t *testing.T) {
 		run := c.opened()
 		waitFor(t, 30*time.Second, "the run to subscribe", func() bool { return r.exists(c.mailbox()) })
 		ib := &inbox.Inbox{Temporal: r.tc, Logger: slog.New(slog.DiscardHandler)}
-		waitFor(t, 30*time.Second, "the wait to count as open", func() bool { return testutil.ToFloat64(ib.OpenWaits()) >= 1 })
+		waitFor(t, 30*time.Second, "the wait to count as open", func() bool { return waiting(t, ib, "kw_event_waits_open") >= 1 })
 		c.received(run, c.passed(2), 1)
 	})
 

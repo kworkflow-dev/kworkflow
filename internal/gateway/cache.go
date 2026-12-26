@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
@@ -31,7 +34,7 @@ var discoveryTimeout = 32 * time.Second
 // (TestWatchTriggersReturnsWithoutTheAPIServer). ready fails until all three are listed in
 // every namespace, with the last error from the API server (TestReadyNamesTheRefusal), and
 // reads only what the background loop recorded (TestReadyAnswersWhileDiscoveryHangs).
-func WatchTriggers(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespaces []string) (c ctrlcache.Cache, ready func(context.Context) error, err error) {
+func WatchTriggers(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespaces []string) (_ ctrlcache.Cache, ready func(context.Context) error, err error) {
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -62,7 +65,7 @@ func WatchTriggers(ctx context.Context, g *errgroup.Group, cfg *rest.Config, nam
 			opts.DefaultNamespaces[ns] = ctrlcache.Config{}
 		}
 	}
-	c, err = ctrlcache.New(cfg, opts)
+	c, err := ctrlcache.New(cfg, opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -89,7 +92,21 @@ func WatchTriggers(ctx context.Context, g *errgroup.Group, cfg *rest.Config, nam
 			}
 		}
 	}()
-	return c, s.ready, nil
+	return watched{c, namespaces}, s.ready, nil
+}
+
+// watched answers that an object in a namespace outside namespaces isn't found. The cache's own
+// error has no type, so a caller who made up a namespace looked like an outage.
+type watched struct {
+	ctrlcache.Cache
+	namespaces []string
+}
+
+func (w watched) Get(ctx context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+	if len(w.namespaces) > 0 && !slices.Contains(w.namespaces, key.Namespace) {
+		return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group}, key.String())
+	}
+	return w.Cache.Get(ctx, key, obj, opts...)
 }
 
 // syncState is what WatchTriggers' background loop and the informers' watch error handler

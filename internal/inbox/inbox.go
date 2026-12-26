@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
@@ -40,7 +42,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
-var responses, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_responses_total", metric.WithDescription("Responses by outcome."))
+var requests, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_requests_total", metric.WithDescription("Requests to the inbox, by route and outcome."))
 
 var (
 	openTasks = fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running'", engine.HumanTaskWorkflowName)
@@ -211,6 +213,9 @@ type Inbox struct {
 	// SigningKey signs each response. A task refuses a response without the signature.
 	SigningKey ed25519.PrivateKey
 	Logger     *slog.Logger
+
+	// strangers bounds the log lines about callers the inbox can't identify, once Routes sets it.
+	strangers *httpx.Lines
 }
 
 // tokenReview says who a Kubernetes token belongs to, or returns an *httpx.StatusError
@@ -226,103 +231,142 @@ type namespaceAccess interface {
 
 // Routes registers the inbox handlers.
 func (b *Inbox) Routes(mux *http.ServeMux) {
+	b.strangers = &httpx.Lines{}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(page)
 	})
-	mux.HandleFunc("GET /v1/tasks", b.actingFor(b.listTasks))
-	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor(b.getTask))
-	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
-	mux.HandleFunc("GET /v1/runs", b.actingFor(b.listRuns))
-	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
-	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor(b.listRequests))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.actOnRun))
-	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor(b.converse)))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", within(conversationTimeout, b.actingFor(b.listConversations)))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor(b.getConversation)))
+	mux.HandleFunc("GET /v1/tasks", b.actingFor("tasks", b.listTasks))
+	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor("task", b.getTask))
+	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor("respond", b.respond))
+	mux.HandleFunc("GET /v1/runs", b.actingFor("runs", b.listRuns))
+	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor("run", b.getRun))
+	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor("requests", b.listRequests))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor("start", b.startRun))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actOnRun())
+	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor("converse", b.converse)))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", within(conversationTimeout, b.actingFor("conversations", b.listConversations)))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor("conversation", b.getConversation)))
 }
 
-// OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.
-func (b *Inbox) OpenTasks() prometheus.Collector {
-	return b.countGauge("kw_human_tasks_open", "Human tasks waiting for a decision.", func() string { return openTasks })
+// waiting is a gauge of what waits in Temporal.
+type waiting struct {
+	desc  *prometheus.Desc
+	query func() string
 }
 
-// OverdueTasks is a gauge of open human tasks past their deadline. A task's deadline
-// timer closes it, so one that stays overdue means the worker is stuck or down.
-func (b *Inbox) OverdueTasks() prometheus.Collector {
-	return b.countGauge("kw_human_tasks_overdue", "Open human tasks past their deadline.", func() string {
-		return fmt.Sprintf("%s AND %s < '%s'", openTasks, engine.DeadlineKey.GetName(), time.Now().UTC().Format(time.RFC3339Nano))
-	})
+func overdue(open string) string {
+	return fmt.Sprintf("%s AND %s < '%s'", open, engine.DeadlineKey.GetName(), time.Now().UTC().Format(time.RFC3339Nano))
 }
 
-// OpenWaits is a gauge of runs waiting in a waitEvent step, counted on each scrape.
-func (b *Inbox) OpenWaits() prometheus.Collector {
-	return b.countGauge("kw_event_waits_open", "Runs waiting in a waitEvent step.", func() string { return openWaits })
+var waitingGauges = []waiting{
+	{prometheus.NewDesc("kw_human_tasks_open", "Human tasks waiting for a decision.", nil, nil), func() string { return openTasks }},
+	// A task's deadline timer closes it, so one that stays overdue means the worker is stuck or down.
+	{prometheus.NewDesc("kw_human_tasks_overdue", "Open human tasks past their deadline.", nil, nil), func() string { return overdue(openTasks) }},
+	{prometheus.NewDesc("kw_event_waits_open", "Runs waiting in a waitEvent step.", nil, nil), func() string { return openWaits }},
+	{prometheus.NewDesc("kw_event_waits_overdue", "Open waitEvent steps past their timeout.", nil, nil), func() string { return overdue(openWaits) }},
 }
 
-// OverdueWaits is a gauge of open waits past their timeout. A wait's timer ends it, so one
-// that stays overdue means the worker is stuck or down.
-func (b *Inbox) OverdueWaits() prometheus.Collector {
-	return b.countGauge("kw_event_waits_overdue", "Open waitEvent steps past their timeout.", func() string {
-		return fmt.Sprintf("%s AND %s < '%s'", openWaits, engine.DeadlineKey.GetName(), time.Now().UTC().Format(time.RFC3339Nano))
-	})
-}
+// countTimeout bounds the counts of one scrape. Prometheus gives up on a scrape after 10 seconds by
+// default, and would then lose every other series of the server too.
+const countTimeout = 3 * time.Second
 
-func (b *Inbox) countGauge(name, help string, query func() string) prometheus.Collector {
-	return prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, func() float64 {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		resp, err := b.Temporal.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{Query: query()})
-		if err != nil {
-			b.Logger.Warn("count tasks", "metric", name, "error", err)
-			return math.NaN()
-		}
-		return float64(resp.Count)
-	})
-}
+// Waiting collects the tasks and waits open in Temporal, counted on each scrape. Without an answer
+// from Temporal within countTimeout they are NaN (TestAScrapeOutlivesATemporalOutage).
+func (b *Inbox) Waiting() prometheus.Collector { return waitingCollector{b} }
 
-// outcomeOf names how a request ended for a counter. done is its name when err is nil.
-func outcomeOf(err error, done string) string {
-	status := http.StatusOK
-	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
-		status = se.Status
+type waitingCollector struct{ *Inbox }
+
+func (waitingCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, g := range waitingGauges {
+		ch <- g.desc
 	}
-	switch status {
-	case http.StatusOK:
-		return done
-	case http.StatusConflict:
-		return "conflict"
+}
+
+func (c waitingCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), countTimeout)
+	defer cancel()
+	var counts sync.WaitGroup
+	for _, g := range waitingGauges {
+		counts.Go(func() {
+			count := math.NaN()
+			resp, err := c.Temporal.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{Query: g.query()})
+			if err != nil {
+				c.Logger.WarnContext(ctx, "count what waits in Temporal", "query", g.desc.String(), "error", err)
+			} else {
+				count = float64(resp.Count)
+			}
+			ch <- prometheus.MustNewConstMetric(g.desc, prometheus.GaugeValue, count)
+		})
+	}
+	counts.Wait()
+}
+
+// outcomeOf names how a request ended for kw_inbox_requests_total.
+func outcomeOf(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case httpx.Unavailable(err):
+		return "unavailable"
+	}
+	se, _ := errors.AsType[*httpx.StatusError](err)
+	switch se.Status {
+	case http.StatusUnauthorized, http.StatusServiceUnavailable:
+		return "unauthenticated"
 	case http.StatusForbidden:
 		return "forbidden"
 	case http.StatusNotFound:
 		return "not_found"
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge:
-		return "invalid"
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		return "conflict"
+	case http.StatusTooManyRequests:
+		return "limited"
 	}
-	return "unavailable"
+	return "invalid"
 }
 
 var (
-	errUnavailable     = httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
+	errUnavailable     = httpx.ErrUnavailable
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
 )
 
 // actingFor passes next the person the caller acts for, and via, the caller when that is
-// someone else.
-func (b *Inbox) actingFor(next func(http.ResponseWriter, *http.Request, Identity, string) error) http.HandlerFunc {
+// someone else. It counts each request, those it refuses included, under route.
+func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Request, Identity, string) error) http.HandlerFunc {
+	count := func(ctx context.Context, n int64, outcome string) {
+		requests.Add(ctx, n, metric.WithAttributes(attribute.String("route", route), attribute.String("outcome", outcome)))
+	}
+	count(context.Background(), 0, "unavailable") // so that increase() sees the first one
 	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
-		caller, err := b.identify(r)
-		if err != nil {
-			return err
+		ctx := r.Context()
+		err := httpx.Recover(ctx, b.Logger, func() error {
+			caller, err := b.identify(r)
+			if err != nil {
+				return err
+			}
+			person, via, err := b.actAs(r, caller)
+			if err != nil {
+				as := r.Header.Get("Impersonate-User")
+				b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
+				return err
+			}
+			return next(w, r, person, via)
+		})
+		outcome := outcomeOf(err)
+		if outcome == "unavailable" && errors.Is(ctx.Err(), context.Canceled) {
+			outcome = "canceled" // the caller hung up, which fails whatever waits on ctx
 		}
-		person, via, err := b.actAs(r, caller)
-		if err != nil {
-			return err
-		}
-		return next(w, r, person, via)
+		count(ctx, 1, outcome)
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.outcome", outcome))
+		return err
 	})
+}
+
+// refused logs what c asked for and didn't get, and why. about says what it was about.
+func (b *Inbox) refused(ctx context.Context, msg string, c Caller, err error, about ...any) {
+	b.Logger.InfoContext(ctx, msg, append(about, "audit", true, "person", c.name(), "via", c.via, "error", err)...) //nolint:sloglint // each caller passes a literal
 }
 
 // person is the caller, refused when it is a ServiceAccount.
@@ -342,11 +386,41 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 			return id, nil
 		}
 	}
+	var oidcErr error
 	if b.OIDC != nil {
-		if id, ok := b.OIDC.identify(r); ok {
+		var id Identity
+		if id, oidcErr = b.OIDC.identify(r); oidcErr == nil {
 			return id, nil
 		}
 	}
+	id, err := b.serviceAccount(r)
+	if err == nil {
+		return id, nil
+	}
+	ctx := r.Context()
+	// A ServiceAccount's token fails the issuer's check first, so an issuer that is down counts only
+	// once the token isn't a ServiceAccount's either (TestAnIssuerOutageIsNotABadToken).
+	reason, level := err.Error(), slog.LevelInfo
+	switch {
+	case r.Header.Get("Authorization") == "":
+		reason = "no token"
+	case err == errUnauthenticated && httpx.IssuerDown(oidcErr) && !errors.Is(ctx.Err(), context.Canceled):
+		reason, level, err = "issuer", slog.LevelError, oidcErr
+	case httpx.Unavailable(err):
+		reason, level = "review", slog.LevelError
+	}
+	b.strangers.Do(reason, func() {
+		b.Logger.Log(ctx, level, "caller not identified", "route", r.Pattern, "error", err, "oidc", oidcErr)
+	})
+	if _, isStatus := errors.AsType[*httpx.StatusError](err); !isStatus {
+		trace.SpanFromContext(ctx).RecordError(err)
+		err = errUnavailable
+	}
+	return Identity{}, err
+}
+
+// serviceAccount is the ServiceAccount whose token r carries.
+func (b *Inbox) serviceAccount(r *http.Request) (Identity, error) {
 	token := httpx.BearerToken(r.Header)
 	// A ServiceAccount token is a JWT, so a token of any other shape costs no review
 	// (TestOnlyAJWTCostsATokenReview).
@@ -354,15 +428,11 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 		return Identity{}, errUnauthenticated
 	}
 	user, err := b.TokenReview.Review(r.Context(), token)
-	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
-		if se.Status == http.StatusUnauthorized {
-			return Identity{}, errUnauthenticated
-		}
-		return Identity{}, se
+	if se, ok := errors.AsType[*httpx.StatusError](err); ok && se.Status == http.StatusUnauthorized {
+		return Identity{}, errUnauthenticated
 	}
 	if err != nil {
-		b.Logger.ErrorContext(r.Context(), "review a Kubernetes token", "error", err)
-		return Identity{}, errUnavailable
+		return Identity{}, err
 	}
 	// A TokenReview can also pass a person's token from the API server's own OIDC issuer.
 	if !isServiceAccount(user.Username) {
@@ -485,6 +555,9 @@ func (b *Inbox) memo(ctx context.Context, exec *workflowpb.WorkflowExecutionInfo
 	return d.GetMemoValue(field, out)
 }
 
+// maxTaskID is Temporal's default limit on a workflow ID.
+const maxTaskID = 1000
+
 type respondRequest struct {
 	ID       string     `json:"id"`
 	Approved bool       `json:"approved"`
@@ -493,9 +566,6 @@ type respondRequest struct {
 }
 
 func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via string) (err error) {
-	defer func() {
-		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", outcomeOf(err, "decided"))))
-	}()
 	body, err := httpx.ReadBody(w, r, 1<<20, errResponseTooBig)
 	if err != nil {
 		return err
@@ -504,6 +574,15 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	if err := json.Unmarshal(body, &req); err != nil || req.ID == "" {
 		return httpx.Error(http.StatusBadRequest, "id is required")
 	}
+	if len(req.ID) > maxTaskID {
+		return errNoTask
+	}
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("kworkflow.task", req.ID))
+	defer func() {
+		if err != nil {
+			b.refused(r.Context(), "answer refused", Person(id, via), err, "task", req.ID)
+		}
+	}()
 	response := engine.Response{
 		Responder: id.User,
 		Via:       via,

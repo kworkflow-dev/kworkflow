@@ -266,5 +266,7 @@ can't read it. A step that needs it reads `run.scheduledTime`.
 | 503 | Temporal or Kubernetes is unavailable, or a Kubernetes token names a signing key the server hasn't loaded yet, or the source's Secret or all of its listed keys are missing, or the Secret's `kworkflow.dev/event-sources` annotation doesn't list the source, or a `genericHMAC` key is a `whsec_` value that does not decode, or the event didn't reach its durable start within the request's 8 seconds, or external storage is off and the event is itself near or over Temporal's 2 MB limit on a start, or matched too many triggers for it, about 700 when each has its own Workflow and 1.7 KB of inputs, and fewer with a larger event, or the runs of the triggers on one `concurrency` group and key would send that lane more than 2 MiB, such as two runs of a 1 MiB event. Slow reads of the matching triggers' Workflows can cause it. So can one expression call that no deadline stops, such as `matches` on a long string, when it runs far past the 4 seconds of expression time. Then no run starts. Retry after the `Retry-After` header. |
 
 A `noMatch` for an event you expected to start a run usually means the filter is wrong,
-the trigger is suspended, or an `input` expression failed. The server logs a failed
-`input` expression as `trigger skipped` and counts it in `kw_trigger_skips_total`.
+the trigger is suspended, or an `input` expression failed. The server's log line
+`event matched no trigger` names the triggers whose filter said no, those that failed and those
+that are suspended. The server logs a failed `input` expression as `trigger skipped` and counts
+it in `kw_trigger_skips_total`.

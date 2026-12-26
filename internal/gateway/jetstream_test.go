@@ -440,7 +440,7 @@ func TestJetStreamDeadLettersAFailureThatIsNotAnOutage(t *testing.T) {
 			c := &natsConsumer{ctx: t.Context(), src: &v1alpha1.EventSource{Spec: v1alpha1.EventSourceSpec{NATS: &v1alpha1.NATSSource{}}}}
 			msg := &settledMsg{}
 			meta := &jetstream.MsgMetadata{NumDelivered: tc.delivered, Timestamp: time.Now()}
-			if _, err := c.settle(msg, meta, nil, tc.err, slog.New(slog.DiscardHandler)); err != nil {
+			if _, err := c.settle(t.Context(), msg, meta, nil, tc.err, slog.New(slog.DiscardHandler)); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(msg.calls, []string{tc.want}) {
@@ -473,7 +473,7 @@ func TestJetStreamRedeliversAnOutageWhenStreamInfoFails(t *testing.T) {
 				src: &v1alpha1.EventSource{Spec: v1alpha1.EventSourceSpec{NATS: &v1alpha1.NATSSource{DeadLetterSubject: tc.subject}}}}
 			msg := &bodyMsg{}
 			meta := &jetstream.MsgMetadata{Stream: tc.stream, NumDelivered: tc.delivered, Timestamp: time.Now()}
-			if _, err := c.settle(msg, meta, nil, serviceerror.NewUnavailable("frontend down"), slog.New(slog.DiscardHandler)); err != nil {
+			if _, err := c.settle(ctx, msg, meta, nil, serviceerror.NewUnavailable("frontend down"), slog.New(slog.DiscardHandler)); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(msg.calls, []string{"NakWithDelay"}) {
@@ -547,13 +547,13 @@ func shortenOutageRetry(t *testing.T) {
 
 func TestJetStreamDeadLettersAndTerminates(t *testing.T) {
 	t.Run("malformed CloudEvent", func(t *testing.T) {
-		rejected := counted(t, busName(t), "rejected")
+		lettered := counted(t, busName(t), "dead_lettered")
 		starter := &fakeStarter{}
 		b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 		body := `{"specversion":"1.0","id":"x"}`
 		b.publish("events.bad", body, "Trace", "abc", "Nats-Msg-Id", "m1")
 		b.settled(1)
-		recorded(t, rejected, 1)
+		recorded(t, lettered, 1)
 		dead := b.deadLetters()
 		if len(dead) != 1 || string(dead[0].Data) != body {
 			t.Fatalf("dead letters = %+v", dead)
@@ -564,42 +564,42 @@ func TestJetStreamDeadLettersAndTerminates(t *testing.T) {
 			h.Get("Trace") != "abc" || h.Get("Nats-Msg-Id") != "" {
 			t.Errorf("headers = %v", h)
 		}
-		if rejected() != 1 || len(starter.snapshot()) != 0 || b.consumer().Delivered.Consumer != 1 {
-			t.Errorf("rejected = %v, starts = %d, deliveries = %d", rejected(), len(starter.snapshot()), b.consumer().Delivered.Consumer)
+		if lettered() != 1 || len(starter.snapshot()) != 0 || b.consumer().Delivered.Consumer != 1 {
+			t.Errorf("dead-lettered = %v, starts = %d, deliveries = %d", lettered(), len(starter.snapshot()), b.consumer().Delivered.Consumer)
 		}
 	})
 	t.Run("out of deliveries", func(t *testing.T) {
-		rejected := counted(t, busName(t), "rejected")
+		lettered := counted(t, busName(t), "dead_lettered")
 		b := newBus(t, &fakeStarter{err: errors.New("start refused")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
 		b.publish("events.created", `{}`)
 		b.settled(1)
-		recorded(t, rejected, 1)
+		recorded(t, lettered, 1)
 		dead := b.deadLetters()
 		if len(dead) != 1 || dead[0].Header.Get("Kw-Error") != "start refused" {
 			t.Fatalf("dead letters = %+v", dead)
 		}
-		if rejected() != 1 || b.consumer().Delivered.Consumer != 1 {
-			t.Errorf("rejected = %v, deliveries = %d", rejected(), b.consumer().Delivered.Consumer)
+		if lettered() != 1 || b.consumer().Delivered.Consumer != 1 {
+			t.Errorf("dead-lettered = %v, deliveries = %d", lettered(), b.consumer().Delivered.Consumer)
 		}
 	})
 	t.Run("terminated without a dead-letter subject", func(t *testing.T) {
-		rejected := counted(t, busName(t), "rejected")
+		dropped := counted(t, busName(t), "dropped")
 		b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) { s.DeadLetterSubject = "" }, trigger("on-bus", busName(t), "review"))
 		b.publish("events.bad", `{"specversion":"1.0"}`)
 		b.settled(1)
-		recorded(t, rejected, 1)
-		if dead := b.deadLetters(); rejected() != 1 || b.consumer().Delivered.Consumer != 1 || len(dead) != 0 {
-			t.Errorf("rejected = %v, deliveries = %d, dead letters = %+v", rejected(), b.consumer().Delivered.Consumer, dead)
+		recorded(t, dropped, 1)
+		if dead := b.deadLetters(); dropped() != 1 || b.consumer().Delivered.Consumer != 1 || len(dead) != 0 {
+			t.Errorf("dropped = %v, deliveries = %d, dead letters = %+v", dropped(), b.consumer().Delivered.Consumer, dead)
 		}
 	})
 	t.Run("kept when the dead letter can't be published", func(t *testing.T) {
 		unavailable := counted(t, busName(t), "unavailable")
-		rejected := counted(t, busName(t), "rejected")
+		lettered := counted(t, busName(t), "dead_lettered")
 		b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) { s.DeadLetterSubject = "nowhere.bus" }, trigger("on-bus", busName(t), "review"))
 		b.publish("events.bad", `{"specversion":"1.0"}`)
 		require.Eventually(t, func() bool { return unavailable() == 1 }, wait, tick, "a nak")
-		if info := b.consumer(); rejected() != 0 || info.AckFloor.Stream != 0 {
-			t.Errorf("rejected = %v, ack floor = %d", rejected(), info.AckFloor.Stream)
+		if info := b.consumer(); lettered() != 0 || info.AckFloor.Stream != 0 {
+			t.Errorf("dead-lettered = %v, ack floor = %d", lettered(), info.AckFloor.Stream)
 		}
 	})
 }
@@ -989,7 +989,7 @@ func TestJetStreamShutdownDuringAStartRedeliversTheMessage(t *testing.T) {
 	for _, subject := range []string{"", "dead.bus"} {
 		t.Run("dead-letter subject "+cmp.Or(subject, "none"), func(t *testing.T) {
 			temporal, front := hungTemporal(t)
-			unavailable, rejected := counted(t, busName(t), "unavailable"), counted(t, busName(t), "rejected")
+			unavailable, dropped, lettered := counted(t, busName(t), "unavailable"), counted(t, busName(t), "dropped"), counted(t, busName(t), "dead_lettered")
 			b := newBus(t, &fakeStarter{temporal: temporal}, func(s *v1alpha1.NATSSource) {
 				s.MaxDeliver = 1
 				s.DeadLetterSubject = subject
@@ -997,8 +997,8 @@ func TestJetStreamShutdownDuringAStartRedeliversTheMessage(t *testing.T) {
 			b.publish("events.created", `{}`)
 			require.Eventually(t, func() bool { return front.starts.Load() == 1 }, wait, tick, "the start reaches Temporal")
 			b.shutdown()
-			require.Eventually(t, func() bool { return unavailable()+rejected() == 1 }, wait, tick, "the message settled")
-			require.Zero(t, rejected(), "the message was terminated")
+			require.Eventually(t, func() bool { return unavailable()+dropped()+lettered() == 1 }, wait, tick, "the message settled")
+			require.Zero(t, dropped()+lettered(), "the message was terminated")
 			require.Empty(t, b.deadLetters())
 		})
 	}

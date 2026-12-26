@@ -295,8 +295,10 @@ The server refuses a request whose headers pass 64 KiB with 431, before any hand
 and 32 `Impersonate-Group` names of 1 KiB each.
 
 `kw_events_total` counts each 503 at a source as `unavailable`, except one for an unknown
-key ID. Anyone can cause that one, so it counts as `rejected` and doesn't fire
-`KworkflowGatewayUnavailable`.
+key ID or a spent budget. Callers alone can cause those, so they count as `rejected`, with the
+reason `unknown_key` or `limited`, and don't fire `KworkflowGatewayUnavailable`. In
+`kw_inbox_requests_total` they count as `unauthenticated` and don't fire
+`KworkflowInboxUnavailable`.
 
 Every ID the gateway and engine build starts with the source's namespace, which comes from
 the object, not the request. The IDs are `evt/{ns}/{source}/…` (`Gateway.dispatch`), `run/{ns}/{trigger}/…`
@@ -531,7 +533,7 @@ allow messages and forbid the stop.
 
 The inbox logs each request that passes check 2, with `audit`, the run, the person and `via`. The message is "run cancel requested" or, for a refusal, "run not cancelled". The run's
 history has a cancel request whose cause names the person and `via`.
-`kw_inbox_cancels_total` counts the requests by outcome.
+`kw_inbox_requests_total{route="cancel"}` counts the requests by outcome.
 
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its
 ServiceAccount, which the kubelet rotates. Turn on `server.inboxTokenReview.enabled`, and

@@ -240,20 +240,32 @@ func updateID(c Caller, key string) string {
 	return ids.Short(c.scope(key))
 }
 
+const (
+	messagesSuffix = "/messages"
+	cancelSuffix   = "/cancel"
+)
+
 // actOnRun sends an open run a message or cancels it. A run's ID has slashes, so the route takes
 // the action from the path's end.
-func (b *Inbox) actOnRun(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
-	if id, ok := strings.CutSuffix(r.PathValue("id"), "/messages"); ok {
-		return b.sendMessage(w, r, id, person, via)
+func (b *Inbox) actOnRun() http.HandlerFunc {
+	message, cancel := b.actingFor("message", b.sendMessage), b.actingFor("cancel", b.cancelRun)
+	neither := b.actingFor("none", func(http.ResponseWriter, *http.Request, Identity, string) error {
+		return httpx.Error(http.StatusNotFound, "not found")
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch id := r.PathValue("id"); {
+		case strings.HasSuffix(id, messagesSuffix):
+			message(w, r)
+		case strings.HasSuffix(id, cancelSuffix):
+			cancel(w, r)
+		default:
+			neither(w, r)
+		}
 	}
-	if id, ok := strings.CutSuffix(r.PathValue("id"), "/cancel"); ok {
-		return b.cancelRun(w, r, id, person, via)
-	}
-	return httpx.Error(http.StatusNotFound, "not found")
 }
 
 // sendMessage queues a message from person on an open run.
-func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, id string, person Identity, via string) error {
+func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	req, err := readMessage(w, r)
 	if err != nil {
 		return err
@@ -261,7 +273,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, id string, p
 	if err := checkContext(req.Context, via); err != nil {
 		return err
 	}
-	ctx, c, runID := r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+id
+	ctx, c, runID := r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+strings.TrimSuffix(r.PathValue("id"), messagesSuffix)
 	run, msg, err := b.admit(ctx, c, r.PathValue("namespace"), runID, req.Text, time.Time{})
 	if err != nil {
 		return err
@@ -345,6 +357,9 @@ func (b *Inbox) admit(ctx context.Context, c Caller, ns, runID, text string, sin
 		return workflow.Execution{}, msg, errMessageTooBig
 	}
 	run, err := b.openRun(ctx, c, ns, runID, "send messages here", since)
+	if err != nil {
+		b.refused(ctx, "message refused", c, err, "run", runID)
+	}
 	return run, msg, err
 }
 

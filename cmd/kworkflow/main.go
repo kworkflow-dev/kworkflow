@@ -711,7 +711,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		authorize := func(r *http.Request) (string, error) { return ib.Authorize(r, allow) }
 		mux.Handle("/codec/", encryption.Handler(f.codec, authorize, f.codecOrigin, logger))
 	}
-	metrics.Registry.MustRegister(ib.OpenTasks(), ib.OverdueTasks(), ib.OpenWaits(), ib.OverdueWaits())
+	metrics.Registry.MustRegister(ib.Waiting())
 
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, triggersListed) })
 	g.Go(func() error {

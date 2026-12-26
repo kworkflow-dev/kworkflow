@@ -35,8 +35,10 @@ const TurnsQuery = "turns"
 const (
 	DefaultTurnTimeout = time.Hour
 	DefaultIdleTimeout = ir.DefaultSessionIdleBudget
-	// MaxWaiting is how many messages may wait for their turn.
-	MaxWaiting = 200
+	// MaxWaiting is how many messages may wait for their turn, and maxWaitingSize how many bytes they take without
+	// their context, with room for who sent each and where.
+	MaxWaiting     = 200
+	maxWaitingSize = MaxWaiting * (MaxMessageSize + 512)
 	// RunTurnTimeout is how long after a message in a run's thread its answer is still wanted.
 	RunTurnTimeout = time.Minute
 	// DefaultTurnsPerRun is how many turns a conversation runs before it continues as new.
@@ -239,7 +241,7 @@ func (c *conversation) validate(ctx workflow.Context, m Message) error {
 	if c.sent(ctx) > 0 {
 		return nil
 	}
-	if n := c.waiting(); n >= MaxWaiting || c.waitingSize()+encodedSize(m.queued(ctx)) > MaxWaiting*MaxMessageSize {
+	if n := c.waiting(); n >= MaxWaiting || c.waitingSize()+c.turnOf(ctx, m).size() > maxWaitingSize {
 		return rejection(ErrNoMoreMessages, "the conversation has %d messages waiting", n)
 	}
 	return nil
@@ -252,15 +254,23 @@ func (c *conversation) accept(ctx workflow.Context, m Message) (int, error) {
 	if n := c.sent(ctx); n > 0 {
 		return n, nil
 	}
-	if m.Context != nil && c.waitingContext()+encodedSize(m.Context) > maxWaitingContext {
-		m.Context = m.Context.dropped()
-	}
+	c.Turns = append(c.Turns, c.turnOf(ctx, m))
 	c.Started++
-	c.Turns = append(c.Turns, Turn{N: c.Started, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Held: m.Held, Context: m.Context, Place: m.Place})
 	c.Sent = append(c.Sent, ids.Short(workflow.GetCurrentUpdateInfo(ctx).ID))
 	c.Sent = c.Sent[max(0, len(c.Sent)-sentWindow):]
 	c.spans[c.Started] = ctx.Value(traceSpanKey{})
 	return c.Started, nil
+}
+
+// turnOf is the turn that m becomes when the conversation takes it now.
+func (c *conversation) turnOf(ctx workflow.Context, m Message) Turn {
+	return Turn{N: c.Started + 1, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Held: m.Held, Context: m.Context, Place: m.Place}
+}
+
+// size is what t takes without its context.
+func (t Turn) size() int {
+	t.Context = nil
+	return encodedSize(t)
 }
 
 // sent is the turn that the update ctx handles already became, or 0.
@@ -293,17 +303,7 @@ func (c *conversation) waitingSize() int {
 	n := 0
 	for _, t := range c.Turns {
 		if t.State == TurnWaiting {
-			n += encodedSize(QueuedMessage{From: t.From, Via: t.Via, At: t.At, Text: t.Text})
-		}
-	}
-	return n
-}
-
-func (c *conversation) waitingContext() int {
-	n := 0
-	for _, t := range c.Turns {
-		if t.State == TurnWaiting && t.Context != nil {
-			n += encodedSize(t.Context)
+			n += t.size()
 		}
 	}
 	return n
@@ -482,11 +482,20 @@ func (c *conversation) after(n int) ([]Turn, error) {
 }
 
 // carry is the next run's input: the waiting turns and the last finished ones, as many as
-// fit in maxValueBytes (TestALargeConversationCarriesAndReturnsWhatFits).
+// fit in maxValueBytes (TestALargeConversationCarriesAndReturnsWhatFits). The last messages to
+// come lose their context first (TestAFullConversationCarriesItsContext).
 func (c *conversation) carry() ConversationInput {
 	next := c.ConversationInput
 	first := len(c.Turns) - c.waiting()
 	next.Turns = c.Turns[max(0, first-conversationTail):]
+	size := encodedSize(next)
+	for i := range slices.Backward(next.Turns) {
+		if t := &next.Turns[i]; size > maxValueBytes && t.Context != nil {
+			less := t.Context.dropped()
+			size += encodedSize(less) - encodedSize(t.Context)
+			t.Context = less
+		}
+	}
 	for encodedSize(next) > maxValueBytes && next.Turns[0].State != TurnWaiting {
 		next.Turns = next.Turns[1:]
 	}

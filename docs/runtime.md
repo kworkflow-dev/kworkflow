@@ -1570,9 +1570,9 @@ session can reach the chat after the bridge read the thread
 (`TestAReplyPostedLateReachesTheNewSession`).
 
 A retry with a used `id` keeps the first context, even when the thread has changed
-(`TestARetryWithAnotherContextChangesNothing`). The context of the waiting turns in one
-conversation takes at most 512 KiB, or 16 contexts of the largest size. A message past that
-still waits, but its context goes, and `missing` tells the agent so
+(`TestARetryWithAnotherContextChangesNothing`). When a conversation continues as new
+and would carry more than 1.5 MiB, the messages that came last lose their context, `requests` and
+`howToStop` included. They still wait, and `missing` tells the agent so
 (`TestAFullConversationCarriesItsContext`). The conversation drops a turn's context when the
 turn ends, and the read route never returns one (`TestContextEndsWithItsTurn`).
 
@@ -1681,7 +1681,7 @@ arrived:
   [an agent step does](#when-the-last-reply-is-lost). Test: `TestATurnsLostReplyIsAskedForAgain`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
-- At most 200 messages wait, and at most 800 KiB of them in the JSON that Temporal stores, where a `<`, `>`
+- At most 200 messages wait, and at most 900 KiB of them in the JSON that Temporal stores, where a `<`, `>`
   or `&` takes 6 bytes (`TestAConversationCarriesMessagesOfAngleBrackets`). The conversation refuses the
   next one with `NoMoreMessages`.
   It still answers a retry of a message that already waits

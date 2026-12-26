@@ -128,7 +128,7 @@ func TestAStopInAFullThread(t *testing.T) {
 // TestAThreadThatIsBehindIsBounded has people press buttons and write commands while the thread can't read its backlog.
 func TestAThreadThatIsBehindIsBounded(t *testing.T) {
 	at := func(i int) time.Time { return clock(8, 0).Add(time.Duration(i) * time.Second) }
-	th := &thread{bounded: true}
+	th := &thread{}
 	th.fill()
 	th.Run = stubRun
 	for i := range 20 {
@@ -154,7 +154,7 @@ func TestAThreadThatIsBehindIsBounded(t *testing.T) {
 // TestClicksTakeNoMessage has many clicks on a new post, and then a message from before that post.
 func TestClicksTakeNoMessage(t *testing.T) {
 	at := func(i int) time.Time { return clock(8, 0).Add(time.Duration(i) * time.Second) }
-	th := &thread{bounded: true}
+	th := &thread{}
 	th.fill()
 	th.Run = stubRun
 	th.hear(Queued{Kind: chat.Written, Message: chat.Message{ID: "m1", At: at(1), Person: &alice, Text: "one"}})

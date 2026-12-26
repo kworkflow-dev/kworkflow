@@ -1,0 +1,221 @@
+package engine_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+)
+
+// try is one attempt of an agent step, and at is how long after its run it started.
+type try struct {
+	engine.AgentStepInput
+	at time.Duration
+}
+
+// agentEnv runs the agent steps of a run as id with answer, which gets each attempt. It returns the
+// attempts so far.
+func agentEnv(t *testing.T, id string, answer func(try) error) (*testsuite.TestWorkflowEnvironment, *[]try) {
+	t.Helper()
+	env, tries := newEnv(t, nil), &[]try{}
+	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: id})
+	began := env.Now()
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+		this := try{in, workflow.Now(ctx).Sub(began)}
+		*tries = append(*tries, this)
+		if err := answer(this); err != nil {
+			return nil, err
+		}
+		return &engine.AgentStepResult{Text: "ok"}, nil
+	})
+	return env, tries
+}
+
+func failsWith(kind string) func(try) error {
+	return func(try) error { return temporal.NewNonRetryableApplicationError("no", kind, nil) }
+}
+
+// failsFirst fails the first attempt of every step.
+func failsFirst(in try) error {
+	if in.Attempt == 1 {
+		return failsWith(engine.ErrAgentFailed)(in)
+	}
+	return nil
+}
+
+func tried(attempts int, step ir.Step) ir.Step {
+	step.MaxAttempts = attempts
+	return step
+}
+
+// waits runs a step whose agent always fails with kind, and returns the time between its attempts.
+func waits(t *testing.T, id, kind string, attempts int) []time.Duration {
+	t.Helper()
+	env, tries := agentEnv(t, id, failsWith(kind))
+	if _, err := run(t, env, definition(tried(attempts, agentStep("a", "go"))), nil); engine.ErrorType(err) != kind {
+		t.Fatalf("err = %v, want %s", err, kind)
+	}
+	if len(*tries) != attempts {
+		t.Fatalf("%d attempts, want %d", len(*tries), attempts)
+	}
+	var out []time.Duration
+	for i, next := range (*tries)[1:] {
+		out = append(out, next.at-(*tries)[i].at)
+	}
+	return out
+}
+
+func TestEachAttemptWaitsLongerThanTheOneBefore(t *testing.T) {
+	longest := []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 5 * time.Minute}
+	for _, kind := range []string{engine.ErrAgentFailed, engine.ErrTimedOut, engine.ErrOpeningRefused, engine.ErrSessionLost} {
+		got := waits(t, "run/1", kind, 7)
+		for i, wait := range got {
+			if wait > longest[i] || wait < longest[i]*3/4 {
+				t.Errorf("%s: the wait after attempt %d is %s, want at most a quarter less than %s", kind, i+1, wait, longest[i])
+			}
+		}
+	}
+}
+
+func TestRunsThatFailTogetherComeBackApart(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for i := range 10 {
+		id := fmt.Sprintf("run/%d", i)
+		first := waits(t, id, engine.ErrAgentFailed, 2)
+		if again := waits(t, id, engine.ErrAgentFailed, 2); !slices.Equal(first, again) {
+			t.Errorf("%s waited %s, and then %s", id, first, again)
+		}
+		seen[first[0]] = true
+	}
+	if len(seen) < 9 {
+		t.Errorf("ten runs had only %d different waits", len(seen))
+	}
+}
+
+// The agent works. Only its answer was no good, so there is nothing to wait for.
+func TestAnAnswerThatIsTooLargeIsTriedAgainAtOnce(t *testing.T) {
+	if got := waits(t, "run/1", engine.ErrOutputTooLarge, 3); !slices.Equal(got, []time.Duration{0, 0}) {
+		t.Errorf("the attempts waited %s, want no wait", got)
+	}
+}
+
+func TestAWaitThatNoAttemptCanFollowEndsTheStep(t *testing.T) {
+	step := tried(3, agentStep("a", "go"))
+	// The first wait fits in 20 seconds, and the second doesn't.
+	for timeout, attempts := range map[time.Duration]int{5 * time.Second: 1, 20 * time.Second: 2, time.Hour: 3} {
+		t.Run("in a parallel of "+timeout.String(), func(t *testing.T) {
+			env, tries := agentEnv(t, "run/1", failsWith(engine.ErrAgentFailed))
+			both := parallelStep(true, []ir.Step{step})
+			both.Timeout = timeout
+			began := env.Now()
+			res, err := run(t, env, definition(both), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.Steps["a"].Status; got != engine.StatusFailed {
+				t.Errorf("a = %s, want failed", got)
+			}
+			if len(*tries) != attempts {
+				t.Errorf("%d attempts, want %d", len(*tries), attempts)
+			}
+			if took := env.Now().Sub(began); timeout < time.Hour && took >= timeout {
+				t.Errorf("the step ended after %s, want before its %s are over", took, timeout)
+			}
+		})
+		t.Run("in a run called for "+timeout.String(), func(t *testing.T) {
+			env, tries := agentEnv(t, "run/1", failsWith(engine.ErrAgentFailed))
+			def := definition(step)
+			env.OnActivity("LoadDefinition", mock.Anything, mock.Anything).Return(&def, nil)
+			env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Call: &engine.Call{Ancestors: []string{"above"}, Timeout: timeout, MaxOutput: 1000}})
+			if got := engine.ErrorType(env.GetWorkflowError()); got != engine.ErrAgentFailed {
+				t.Errorf("the run ended with %s, want %s", got, engine.ErrAgentFailed)
+			}
+			if len(*tries) != attempts {
+				t.Errorf("%d attempts, want %d", len(*tries), attempts)
+			}
+		})
+	}
+}
+
+func TestACancelEndsTheWaitForTheNextAttempt(t *testing.T) {
+	env, tries := agentEnv(t, "run/1", failsFirst)
+	began := env.Now()
+	env.RegisterDelayedCallback(env.CancelWorkflow, 2*time.Second)
+	if _, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil); !temporal.IsCanceledError(err) {
+		t.Errorf("err = %v, want a cancel", err)
+	}
+	if took := env.Now().Sub(began); took != 2*time.Second || len(*tries) != 1 {
+		t.Errorf("the run ended after %s and %d attempts, want 2s and 1", took, len(*tries))
+	}
+}
+
+func TestOnlyTheFailedItemWaits(t *testing.T) {
+	env, tries := agentEnv(t, "run/1", func(in try) error {
+		if *in.Item == 1 || in.Step == "after" {
+			return nil
+		}
+		return failsFirst(in)
+	})
+	var during engine.RunStatus
+	env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 2*time.Second)
+	res, err := run(t, env, definition(forEachStep(3, false, tried(2, agentStep("a", "go")), agentStep("after", "go"))), prs(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, it := range items(t, res) {
+		if it["status"] != "succeeded" {
+			t.Errorf("item %d = %v", i, it)
+		}
+	}
+	var next time.Duration
+	for _, this := range *tries {
+		if waited := this.at > 0; waited != (*this.Item != 1 && (this.Attempt == 2 || this.Step == "after")) {
+			t.Errorf("attempt %d of %s for item %d started after %s", this.Attempt, this.Step, *this.Item, this.at)
+		}
+		if this.Attempt == 2 && (next == 0 || this.at < next) {
+			next = this.at
+		}
+	}
+	now := during.Current()
+	if now == nil || now.Done != 1 || now.Agents != 0 || now.Retries == nil || now.Retries.Count != 2 {
+		t.Fatalf("the status during the waits is %+v, want one item done and two that try again", now)
+	}
+	if got := now.Retries.Next.Sub(*now.Since); got != next {
+		t.Errorf("the status says that the next attempt is in %s, want %s", got, next)
+	}
+}
+
+// A message that comes during the wait goes to the next attempt, and nobody hears that an agent works.
+func TestAMessageDuringTheWaitGoesToTheNextAttempt(t *testing.T) {
+	env, tries := agentEnv(t, "run/1", failsFirst)
+	var during, after engine.RunStatus
+	tell(env, time.Second, "use the helper")
+	env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 2*time.Second)
+	env.RegisterDelayedCallback(func() { after = queryStatus(t, env) }, time.Minute)
+	def := definition(tried(2, agentStep("a", "go")), approvalStep(false))
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if fate := (engine.RunView{RunStatus: during}).Fate(1, ""); fate != engine.FateNextAgent {
+		t.Errorf("the message's fate is %d, want %d", fate, engine.FateNextAgent)
+	}
+	if now := during.Current(); now == nil || now.Agents != 0 || now.Retries == nil || now.Retries.Count != 1 || now.Retries.Next.Sub(*now.Since) != (*tries)[1].at {
+		t.Errorf("the status during the wait is %+v, want one attempt at %s", now, (*tries)[1].at)
+	}
+	if done := after.Steps[0]; done.Status != engine.StatusSucceeded || done.Retries != nil || len(after.Waiting) != 0 {
+		t.Errorf("after the second attempt the step is %+v and %v wait", done, after.Waiting)
+	}
+	if first, second := (*tries)[0].Data[ir.MessagesKey], (*tries)[1].Data[ir.MessagesKey]; first != nil || second == nil {
+		t.Errorf("the attempts got the messages %v and %v, want only the second to have one", first, second)
+	}
+}

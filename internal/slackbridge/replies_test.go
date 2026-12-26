@@ -101,6 +101,8 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	paused := atStage("implement", ir.KindAgent, 1, question)
 	listens := atWork("implement", 1)
 	listens.Steps[0].TakesMessages = true
+	failed := atWork("implement", 1)
+	failed.Steps[0].Agents, failed.Steps[0].Retries = 0, &engine.Retries{Count: 1, Next: time.Now()}
 	between := running("implement")
 	between.Steps[0].Status = engine.StatusSucceeded
 	for name, tt := range map[string]struct {
@@ -111,6 +113,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"an agent takes messages":    {listens, "I'm on *implement*. The agent gets your message when it finishes what it's doing, if there's time."},
 		"it works again":             {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
 		"an agent waits for someone": {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
+		"it tries again":             {failed, "I'm on *implement*. That failed, and I'll try again soon." + waits},
 		"an approval":                {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
 		"an approval that takes replies": {discussed,
 			"I'm waiting for a decision: *approve_plan*. The agent for *plan* gets your message. After that, I'll ask for the decision again."},

@@ -50,6 +50,8 @@ func TestAThreadSaysWhatItWorksOn(t *testing.T) {
 	paused := atStage("implement", ir.KindAgent, 1, approval("task/1", "Which one?"))
 	hidden := atWork("implement", 1)
 	hidden.Steps[0].Agents = 0
+	failed := atWork("implement", 1)
+	failed.Steps[0].Agents, failed.Steps[0].Retries = 0, &engine.Retries{Count: 1, Next: time.Now()}
 	fanOut := atStage("checks", ir.KindParallel, 1)
 	fanOut.Steps[0].Agents = 2
 	for _, step := range []struct {
@@ -58,6 +60,7 @@ func TestAThreadSaysWhatItWorksOn(t *testing.T) {
 		want []string
 	}{
 		{"an agent works", atWork("implement", 1), []string{implementing}},
+		{"it waits to try again", failed, nil},
 		{"it asks a person", paused, nil},
 		{"it works on", atWork("implement", 1), []string{implementing}},
 		{"it asks someone the channel can't see", hidden, nil},

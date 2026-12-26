@@ -250,7 +250,8 @@ run cleanup
 
 kworkflow has `retry.maxAttempts` on agent steps only. Each attempt opens a new
 kagent session after named failures such as `SessionLost` or `StepTimedOut`, and a
-rejection is never retried. There is no backoff setting, no retry of a finished run, no
+rejection is never retried. The step [waits longer before each attempt](runtime.md#when-the-step-tries-again),
+and no setting changes the waits. There is no retry of a finished run, no
 memoization and no exit handler. Each step has a `timeout`, six days by default. Retrying
 an agent is riskier than retrying a container, because an agent's tools may have acted
 before it failed, so the skill tells authors to retry only agents whose work is safe to

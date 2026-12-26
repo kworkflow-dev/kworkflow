@@ -372,7 +372,7 @@ func (r *runner) sendSubscribe(ctx workflow.Context, f *feed, until time.Time) w
 }
 
 // waitBound is the longest the run can take from now to the end of the named step: each
-// step's timeout up to it, times its attempts for an agent step. The mailbox drops the
+// step's timeout up to it, times its attempts for an agent step, with the waits between them. The mailbox drops the
 // subscription after that, in case the run ends without unsubscribing.
 func (r *runner) waitBound(name string) time.Duration {
 	var d time.Duration
@@ -381,7 +381,7 @@ func (r *runner) waitBound(name string) time.Duration {
 		if s.Kind == ir.KindAgent {
 			attempts = max(s.MaxAttempts, 1)
 		}
-		d += s.Timeout * time.Duration(attempts)
+		d += s.Timeout*time.Duration(attempts) + maxRetryWaits(attempts)
 		if s.Name == name {
 			break
 		}

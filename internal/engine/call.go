@@ -311,8 +311,8 @@ func (r *runner) loading() bool { return r.in.Definition.Version == 0 }
 // counts from the run's start.
 func (r *runner) called(ctx workflow.Context) (*RunResult, error) {
 	call := r.in.Call
-	deadline := workflow.GetInfo(ctx).WorkflowStartTime.Add(call.Timeout)
-	left := func() time.Duration { return max(time.Millisecond, deadline.Sub(workflow.Now(ctx))) }
+	r.deadline = workflow.GetInfo(ctx).WorkflowStartTime.Add(call.Timeout)
+	left := func() time.Duration { return max(time.Millisecond, r.deadline.Sub(workflow.Now(ctx))) }
 	if err := r.load(ctx, min(loadBound, left())); err != nil {
 		return nil, err
 	}

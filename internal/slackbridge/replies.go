@@ -407,6 +407,8 @@ func standing(run inbox.RunDetail, stopper string) string {
 		return line + " A reply here doesn't decide it."
 	case step.Kind == ir.KindWaitEvent:
 		return "I'm waiting for an event: " + on + "."
+	case triesAgain(*step):
+		return "I'm on " + on + ". That failed, and I'll try again soon."
 	case asks(*step) || len(run.Tasks) > 0:
 		return "I'm on " + on + ", and I'm waiting for an answer. A reply here doesn't give it."
 	}

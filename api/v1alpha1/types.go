@@ -230,6 +230,8 @@ type WorkflowStep struct {
 
 // RetryPolicy retries a failed agent step in a new session.
 type RetryPolicy struct {
+	// MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+	// about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	MaxAttempts int `json:"maxAttempts,omitempty"`

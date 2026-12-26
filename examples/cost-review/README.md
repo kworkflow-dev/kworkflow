@@ -73,4 +73,4 @@ temporal schedule trigger --schedule-id "$id" \
 
 Vantage limits Cost Report endpoints to 5 requests every 5 seconds across the whole
 account, so a call can fail when other clients use the same account. If the agent fails,
-`retry.maxAttempts: 2` gives the step one more attempt.
+`retry.maxAttempts: 2` gives the step one more attempt, about 10 seconds later.

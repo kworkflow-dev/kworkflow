@@ -139,22 +139,22 @@ func traceEvent(ctx workflow.Context, step, traceparent string) {
 	}
 }
 
-// traceFailure adds a span for what failed in a step. Temporal gives a step none, and only an
-// agent's turns are workflows with a span of their own.
-func (r *runner) traceFailure(ctx workflow.Context, name, step string, visit int, began time.Time, failure string) {
+// traceStep adds a span, which ends now, for what failed in a step or for a wait after a failure.
+// Temporal gives a step none, and only an agent's turns are workflows with a span of their own.
+func (r *runner) traceStep(ctx workflow.Context, status codes.Code, name, step string, visit int, began time.Time, failure string, more ...attribute.KeyValue) {
 	if workflow.IsReplaying(ctx) {
 		return
 	}
 	run := workflowSpan(ctx)
-	attrs := []attribute.KeyValue{
+	attrs := append([]attribute.KeyValue{
 		namespaceAttr.String(r.in.Definition.Namespace), workflowAttr.String(r.in.Definition.Name), runAttr.String(r.id),
 		stepAttr.String(step), failureAttr.String(failure),
-	}
+	}, more...)
 	if visit > 0 {
 		attrs = append(attrs, visitAttr.Int(visit))
 	}
 	_, span := run.TracerProvider().Tracer(tracerName).Start(trace.ContextWithSpan(context.Background(), run), name,
 		trace.WithTimestamp(began), trace.WithAttributes(attrs...))
-	span.SetStatus(codes.Error, failure)
+	span.SetStatus(status, failure)
 	span.End(trace.WithTimestamp(workflow.Now(ctx)))
 }

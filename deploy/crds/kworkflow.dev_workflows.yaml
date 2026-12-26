@@ -637,6 +637,9 @@ spec:
                                   in a new session.
                                 properties:
                                   maxAttempts:
+                                    description: |-
+                                      MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+                                      about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
                                     minimum: 1
                                     type: integer
                                 type: object
@@ -927,6 +930,9 @@ spec:
                                         step in a new session.
                                       properties:
                                         maxAttempts:
+                                          description: |-
+                                            MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+                                            about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
                                           minimum: 1
                                           type: integer
                                       type: object
@@ -1068,6 +1074,9 @@ spec:
                         session.
                       properties:
                         maxAttempts:
+                          description: |-
+                            MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+                            about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
                           minimum: 1
                           type: integer
                       type: object
@@ -1460,6 +1469,9 @@ spec:
                                   in a new session.
                                 properties:
                                   maxAttempts:
+                                    description: |-
+                                      MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+                                      about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
                                     minimum: 1
                                     type: integer
                                 type: object
@@ -1720,6 +1732,9 @@ spec:
                                         step in a new session.
                                       properties:
                                         maxAttempts:
+                                          description: |-
+                                            MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+                                            about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
                                           minimum: 1
                                           type: integer
                                       type: object
@@ -1861,6 +1876,9 @@ spec:
                         session.
                       properties:
                         maxAttempts:
+                          description: |-
+                            MaxAttempts is how many attempts the step has in all. The step waits before each new one,
+                            about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1.
                           minimum: 1
                           type: integer
                       type: object

@@ -43,6 +43,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"an agent takes messages":        {on("implement", func(s *engine.StepState) { s.TakesMessages = true }), "I'm on Write the fix. The agent gets your message when it finishes what it's doing, if there's time."},
 		"it works again":                 {on("implement", func(s *engine.StepState) { s.Times = 2 }), "I'm on Write the fix (2nd time). " + passedOn},
 		"an agent waits for someone":     {paused, "I'm on Write the fix, and I'm waiting for an answer. A reply here doesn't give it. " + passedOn},
+		"it tries again":                 {on("implement", func(s *engine.StepState) { s.Agents, s.Retries = 0, &engine.Retries{Count: 1, Next: *clock(9, 30)} }), "I'm on Write the fix. That failed, and I'll try again soon. " + passedOn},
 		"an approval":                    {on("approve_plan", nothing), "I'm waiting for a decision: Approve the plan. A reply here doesn't decide it. " + passedOn},
 		"an approval that takes replies": {on("approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" }), "I'm waiting for a decision: Approve the plan. The agent for Write a plan gets your message. After that, I'll ask for the decision again."},
 		"the approval that it closed":    {taken, "I'm on Write a plan. The agent has your message. After that, I'll ask for the decision again."},

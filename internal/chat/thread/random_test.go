@@ -84,7 +84,7 @@ func (r *randomThread) step() {
 	case x < 74:
 		m.deleted = true
 		r.note("delete %s", m.event.Message.ID)
-		// Slack doesn't send a message again after its deletion.
+		// No service sends a message again after its deletion.
 		r.events = slices.DeleteFunc(r.events, func(e chat.Event) bool { return e.Message.ID == m.event.Message.ID })
 		r.maybe(r.Delete(r.place, m.event.Message.ID), 0.85)
 	case x < 84:

@@ -45,7 +45,7 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 		}
 		if i < maxCards {
 			th.Cards = append(th.Cards, Card{ID: m.ID, Input: map[string]any{"text": m.Text}})
-			th.Unplaced = append(th.Unplaced, Queued{Kind: chat.Written, Message: m})
+			th.Unplaced = append(th.Unplaced, Queued{Kind: chat.Written, Message: chat.Message{ID: "unplaced" + m.ID, At: m.At, Text: m.Text}})
 			th.Asked = append(th.Asked, Ask{ID: m.ID, Text: m.Text})
 			th.Tasks = append(th.Tasks, Task{ID: m.ID, Title: "Push?", Message: "t" + m.ID, Body: []chat.Part{{Typed: m.Text}}})
 			th.Changes = append(th.Changes, Sending{Message: "t" + m.ID, Post: chat.Post{Key: taskKey + m.ID, Parts: []chat.Part{{Typed: m.Text}}}})

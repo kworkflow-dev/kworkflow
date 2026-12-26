@@ -1092,6 +1092,7 @@ func (r *runner) showRetries(at []time.Time) {
 	if len(at) > 0 {
 		r.now.Retries = &Retries{Count: len(at), Next: slices.MinFunc(at, time.Time.Compare)}
 	}
+	r.changed(false)
 }
 
 // retryWaits are how long a step waits after its first failed attempt, its second, and so on. The

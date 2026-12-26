@@ -74,6 +74,14 @@ func (s *StepState) Discussed() string {
 	return s.Visit()
 }
 
+// AsksSomeone says whether s waits for a person: an approval, or an agent whose question is open.
+func (s *StepState) AsksSomeone() bool {
+	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Retries == nil
+}
+
+// TriesAgain says whether s waits after its agent failed, to start it again.
+func (s *StepState) TriesAgain() bool { return s.Kind == ir.KindAgent && s.Retries != nil }
+
 // Ordinal is n as in "2nd".
 func Ordinal(n int) string {
 	suffix := "th"

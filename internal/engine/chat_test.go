@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -310,6 +311,29 @@ func TestALongRunSendsFewSignals(t *testing.T) {
 			require.LessOrEqual(t, sent, tt.most)
 		})
 	}
+}
+
+// TestAThreadHearsThatAStepTriesAgain when the wait for the next attempt begins, and when it ends.
+func TestAThreadHearsThatAStepTriesAgain(t *testing.T) {
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{ChatThreads: true}, nil)
+	var at []time.Duration
+	began := env.Now()
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ any) error {
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			for signals := workflow.GetSignalChannel(ctx, engine.RunChangedSignal); signals.Receive(ctx, nil); {
+				at = append(at, workflow.Now(ctx).Sub(began))
+			}
+		})
+		return workflow.Sleep(ctx, time.Hour)
+	}, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(nil, temporal.NewApplicationError("", engine.ErrAgentFailed)).Once()
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(&engine.AgentStepResult{}, nil).Once()
+	_, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
+	require.NoError(t, err)
+	during := slices.DeleteFunc(at, func(d time.Duration) bool { return d < time.Minute || d > 90*time.Second })
+	require.Len(t, during, 2, "%v", at)
+	require.GreaterOrEqual(t, during[1]-during[0], 7*time.Second)
 }
 
 // TestAConversationTellsTheThreadOfAMessage when a turn ends and when it asks the sender, and also from a

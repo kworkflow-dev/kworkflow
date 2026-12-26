@@ -82,7 +82,8 @@ type Input struct {
 
 // State is what a thread knows. A thread that ends returns it, for the next execution with its ID.
 type State struct {
-	// Heard are the messages that the thread took, and those of before Cut count as taken. Clicks are the clicks.
+	// Heard are the messages that the thread took, and those of before Cut count as taken. Clicks has the clickID
+	// of each click that it took.
 	Heard  []Heard   `json:",omitempty"`
 	Cut    time.Time `json:",omitzero"`
 	Clicks []string  `json:",omitempty"`

@@ -84,11 +84,6 @@ func stopButton(run string) chat.Button {
 	return chat.Button{Action: chat.Stop, Label: "Stop", Value: run}
 }
 
-// asks says whether step waits for a person: an approval, or an agent whose question is open.
-func asks(step engine.StepState) bool {
-	return step.Kind == ir.KindApproval || step.Kind == ir.KindAgent && step.Agents == 0
-}
-
 // now is what run does, or how it ended.
 func now(run inbox.RunDetail) line {
 	if run.Close != nil {
@@ -111,10 +106,15 @@ func now(run inbox.RunDetail) line {
 		}
 	}
 	switch {
+	case step.TriesAgain():
+		out = append(out, raw(", "), when(step.Retries.Next))
 	case until != nil:
 		out = append(out, raw(", until "), when(*until))
 	case step.Since != nil:
 		out = append(out, raw(", since "), when(*step.Since))
+	}
+	if step.Kind != ir.KindAgent && step.Retries != nil {
+		out = append(out, chat.PartsTryAgain(*step.Retries)...)
 	}
 	return out
 }
@@ -138,8 +138,10 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 	switch {
 	case step.Kind == ir.KindApproval:
 		return "Waiting for a decision: "
-	case asks(step):
+	case step.AsksSomeone():
 		return "Waiting for an answer: "
+	case step.TriesAgain():
+		return chat.TriesAgain
 	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
 		return "Waiting for "
 	}
@@ -242,7 +244,10 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
 		}
-		if asks(step) || step.Kind == ir.KindWaitEvent {
+		if step.TriesAgain() {
+			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
+		}
+		if step.AsksSomeone() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
 			return waiting, note
 		}
 		return underWay, note

@@ -123,6 +123,27 @@ func ends(run inbox.RunDetail, name string, status engine.StepStatus) inbox.RunD
 	})
 }
 
+func TestAStepSaysWhenItTriesAgain(t *testing.T) {
+	const at = "Jan 2 09:30 UTC"
+	retries := func(n int) *engine.Retries { return &engine.Retries{Count: n, Next: *clock(9, 30)} }
+	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Retries: retries(1)}
+	second, fanOut := agent, engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Agents: 1, Of: 5, Done: 2, Retries: retries(2)}
+	second.Times = 2
+	for name, tt := range map[string]struct {
+		step      engine.StepState
+		now, line string
+	}{
+		"an agent step":      {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
+		"on its second time": {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
+		"several parts":      {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
+	} {
+		var run inbox.RunDetail
+		run.Steps = []engine.StepState{tt.step}
+		require.Equal(t, tt.now, typed(now(run)), name)
+		require.Equal(t, tt.line, typed(checklist(run)[0]), name)
+	}
+}
+
 // TestTheToolCallsOfTheAgentsAtWork has the line under what the run does now.
 func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
 	const latest = ", the latest Jan 2 09:30 UTC."

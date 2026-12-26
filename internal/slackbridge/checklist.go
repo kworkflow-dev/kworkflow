@@ -170,16 +170,6 @@ func again(step engine.StepState) string {
 	return " (" + engine.Ordinal(step.Times) + " time)"
 }
 
-// asks says whether step waits for a person: an approval, or an agent whose question is open.
-func asks(step engine.StepState) bool {
-	return step.Kind == ir.KindApproval || step.Kind == ir.KindAgent && step.Agents == 0 && step.Retries == nil
-}
-
-// triesAgain says whether step waits after its agent failed, to start it again.
-func triesAgain(step engine.StepState) bool {
-	return step.Kind == ir.KindAgent && step.Retries != nil
-}
-
 // now is what run does, or how it ended.
 func now(run inbox.RunDetail) bits {
 	if run.Close != nil {
@@ -202,15 +192,15 @@ func now(run inbox.RunDetail) bits {
 		}
 	}
 	switch {
-	case triesAgain(*step):
-		out = append(out, raw(", "), bit{at: step.Retries.Next})
+	case step.TriesAgain():
+		out = append(out, raw(", "), chat.Piece{At: step.Retries.Next})
 	case until != nil:
 		out = append(out, raw(", until "), chat.Piece{At: *until})
 	case step.Since != nil:
 		out = append(out, raw(", since "), chat.Piece{At: *step.Since})
 	}
 	if step.Kind != ir.KindAgent && step.Retries != nil {
-		out = append(out, raw(", trying "+countOf(step.Retries.Count, "part")+" again from "), bit{at: step.Retries.Next})
+		out = append(out, chat.PartsTryAgain(*step.Retries)...)
 	}
 	return out
 }
@@ -234,10 +224,10 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 	switch {
 	case step.Kind == ir.KindApproval:
 		return "Waiting for a decision: "
-	case asks(step):
+	case step.AsksSomeone():
 		return "Waiting for an answer: "
-	case triesAgain(step):
-		return "Trying again after a failure: "
+	case step.TriesAgain():
+		return chat.TriesAgain
 	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
 		return "Waiting for "
 	}
@@ -340,10 +330,10 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
 		}
-		if triesAgain(step) {
-			note = strings.TrimPrefix(note+", trying again", ", ")
+		if step.TriesAgain() {
+			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
 		}
-		if asks(step) || triesAgain(step) || step.Kind == ir.KindWaitEvent {
+		if step.AsksSomeone() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
 			return waiting, note
 		}
 		return underWay, note

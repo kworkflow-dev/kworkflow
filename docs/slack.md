@@ -1214,14 +1214,21 @@ arrive either.
 - **Replies without a connection.** Slack may send no event for a message that someone writes while the
   bridge has no connection. So at the first poll after each new connection, the first one included, the
   bridge reads the threads of open runs and of conversations with a turn in the last 24 hours. It takes
-  each reply that it hasn't heard and that is at most 2 minutes older than the moment it noticed the loss.
-  If Slack sends the event later, the bridge ignores it (`TestAReplyWithoutAConnection`).
+  each reply that it hasn't dealt with and that is at most 2 minutes older than the moment it noticed the
+  loss (`TestOldRepliesStayUntaken`). If Slack sends the event later, the bridge ignores it
+  (`TestAReplyWithoutAConnection`).
   - Slack asks for a new connection every few hours. Each one costs a call for each of these threads, or more
     for a thread of over 1,000 messages. Connections that follow each other within a poll cost one
     round (`TestManyReconnects`).
   - After a 429, the bridge reads none of these threads for as long as Slack asks, and then goes on with the
-    rest (`TestManyThreadsAfterAReconnect`). It also tries again at each poll after a read that failed
+    rest (`TestManyThreadsAfterAReconnect`). It also tries again after a read that failed
     (`TestAFailedReadAfterAReconnect`), but not after a refusal that would last, such as `not_in_channel`.
+    One failed read stops the others, and the wait grows with each failure, up to a minute unless Slack
+    asks for more (`TestAFailingRereadSlowsDown`).
+  - While the bridge still handles a message in one of these threads, it reads that thread at a later poll
+    (`TestAHangingSendHoldsUpNoPoll`).
+  - When the bridge couldn't handle a message and told nobody, such a read takes the message if it is recent
+    enough (`TestAMessageThatFailedIsTakenLater`). Nothing else tries that message again.
   - In a run that ended in the meantime, the reply gets the answer that the run is over
     (`TestARunEndsWithoutAConnection`). The bridge doesn't read the threads of runs that ended earlier.
   - The bridge doesn't look for messages outside these threads. A request for a run or a first message to an
@@ -1236,8 +1243,12 @@ arrive either.
     finishes after such a config change isn't posted.
   - A restarted bridge takes a reply in a conversation's thread that is at most 2 minutes older than its
     start. An older one that the last bridge didn't take is lost, and so is a new conversation's first
-    message. A lost message has no :eyes: reaction, so send it again. After a restart, the reaction stays on a message whose
-    reply came later.
+    message. A lost message has no :eyes: reaction, so send it again. After a restart, the reaction can stay
+    on a message whose reply came later.
+  - The metadata of each reply names the message that it answers, so a restarted bridge leaves that message
+    alone. A private note leaves no trace in Slack. So someone whose message the last bridge refused in those
+    2 minutes gets the same note again (`TestARestartRepeatsOnlyARefusal`). The bridge can't tell such a
+    message from one that nobody read, and without a note, that one's writer would think it had arrived.
   - When someone deletes the newest reply in a thread, the bridge posts it again if it reads
     the thread within 24 hours of a restart, or at the thread's next message. It doesn't
     repost an older one.

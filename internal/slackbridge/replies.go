@@ -305,26 +305,24 @@ func stopRefusal(err error) string {
 
 // catchUp takes the replies in t that no post answers. A note to one person leaves no trace in the
 // thread, so a word for the bridge counts as missed when the bridge has posted nothing since, and
-// its writer can get a second note (TestRepliesWhileNoBridgeRan, TestAWordWhileNoBridgeRan). from is
-// zero after a restart. When the bridge only lost its connection, it knows what it has heard, and takes
-// no reply from before from (TestAReplyWithoutAConnection).
-func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message, from time.Time) {
-	me, restarted := b.me.Load(), from.IsZero()
+// its writer can get a second note (TestRepliesWhileNoBridgeRan, TestAWordWhileNoBridgeRan).
+func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message) {
+	me := b.me.Load()
 	var last string
 	for _, msg := range thread {
-		if restarted && msg.BotID == me.BotID {
+		if msg.BotID == me.BotID {
 			last = msg.Timestamp
 		}
 	}
 	for _, msg := range thread {
 		person, mapped := b.config.person(cmp.Or(msg.Team, me.TeamID), msg.User)
-		if !mapped || !byPerson(msg.BotID, msg.User, msg.SubType) || msg.Timestamp <= t.after || when(msg.Timestamp).Before(from) || t.posted[heardKey+msg.Timestamp] ||
+		if !mapped || !byPerson(msg.BotID, msg.User, msg.SubType) || msg.Timestamp <= t.after || t.posted[heardKey+msg.Timestamp] ||
 			!b.firstHeard(t.channel+"/"+t.ts, t.channel+"/"+msg.Timestamp) || msg.Timestamp < last && b.command(msg.Text) != "" {
 			continue
 		}
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)
 		// A bridge from 0.35.0 or older, whose first message has no checklist, refused in private.
-		r := reply{ts: msg.Timestamp, user: msg.User, missed: restarted, old: restarted && (msg.Timestamp < last || t.shown == "")}
+		r := reply{ts: msg.Timestamp, user: msg.User, missed: true, old: msg.Timestamp < last || t.shown == ""}
 		b.hear(ctx, t.run, t.channel, t.ts, r, msg.Msg, person, func() ([]slack.Message, error) { return thread, nil })
 		span.End()
 	}

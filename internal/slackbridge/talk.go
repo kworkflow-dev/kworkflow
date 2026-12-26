@@ -215,21 +215,12 @@ func (b *Bridge) mayHaveCard(ctx context.Context, msg *slackevents.MessageEvent,
 // converse starts the run that msg asks for, or sends msg to the agent that answers in its
 // channel. In a channel that takes a mention of the bot, or a reply in a thread that a mention
 // started. The conversation is the message's thread, by the channel and timestamp in Slack's event.
-// readThread reads what it holds.
-func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func() (threadRead, error)) {
+// readThread is as in handleMessage.
+func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func(context bool) (threadRead, error)) {
 	agent, answers := b.config.agent(msg.Channel)
 	starts := len(b.config.namespaces(msg.Channel)) > 0
 	if !answers && !starts {
 		conclude(ctx, ignored, "no_agent")
-		return
-	}
-	message := msg.Channel + "/" + msg.TimeStamp
-	b.mu.Lock()
-	again := b.dealt[message]
-	b.dealt[message] = true
-	b.mu.Unlock()
-	if again {
-		conclude(ctx, ignored, "already_heard")
 		return
 	}
 	if answers {
@@ -265,6 +256,16 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 			return
 		}
 	}
+	// What fails above tells nobody, so a later read of the thread may take the message.
+	message := msg.Channel + "/" + msg.TimeStamp
+	b.mu.Lock()
+	again := b.dealt[message]
+	b.dealt[message] = true
+	b.mu.Unlock()
+	if again {
+		conclude(ctx, ignored, "already_heard")
+		return
+	}
 	refuse := func(outcome, reason, why string) {
 		conclude(ctx, outcome, reason)
 		countOutcome(ctx, talkMessages, outcome)
@@ -296,7 +297,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	if msg.ThreadTimeStamp != "" && !known {
 		// The bridge forgets a run's thread, and may not have found it since it started. What
 		// the thread holds still says whose it is.
-		read, err := readThread()
+		read, err := readThread(false)
 		if reason, why := b.notATalk(ctx, msg.Channel, ts, read, err); why != "" {
 			refuse(refused, reason, why)
 			return
@@ -311,7 +312,9 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		}
 	}
 	if msg.ThreadTimeStamp != "" && known && agent.Context != contextNone {
-		thread, unread = b.readAround(ctx, msg.Channel, ts)
+		var read threadRead
+		read, unread = readThread(true)
+		thread = read.all
 	}
 	var around *engine.MessageContext
 	var elsewhere bool
@@ -755,15 +758,22 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	return nil
 }
 
+// pause is how long to wait after the last of fails failures in a row, err. It is at least as long as
+// Slack asks.
+func (b *Bridge) pause(fails int, err error) time.Duration {
+	wait := min(b.interval<<min(fails-1, 10), time.Minute)
+	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+		wait = max(wait, limited.RetryAfter)
+	}
+	return wait
+}
+
 // fail waits longer before each next try at t, and as long as Slack asks. It gives up on a
 // conversation the last sender may not read or that is gone, and after maxTalkFails tries,
 // unless a message came since.
 func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 	t.fails++
-	wait := min(b.interval<<min(t.fails-1, 10), time.Minute)
-	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
-		wait = max(wait, limited.RetryAfter)
-	}
+	wait := b.pause(t.fails, err)
 	b.mu.Lock()
 	refused := mayNot(err) && t.reader.User == t.sender.User
 	if mayNot(err) {
@@ -852,6 +862,9 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			}
 			p := linePost(key, part.text)
 			p.title, p.blocks = title, part.blocks
+			if asked.ts != "" {
+				p.replies = []reply{{ts: asked.ts}}
+			}
 			if _, err := b.send(ctx, t.thread, p); err != nil {
 				return failed(err)
 			}

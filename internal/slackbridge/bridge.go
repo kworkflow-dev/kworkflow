@@ -71,7 +71,7 @@ type Bridge struct {
 	// thread's first message before slackWait, when Slack last asked it to wait.
 	asides    map[string]string
 	slackWait time.Time
-	// contextWait is the same for reading a thread as context, or for missed replies.
+	// contextWait is the same for reading a thread as context.
 	contextWait time.Time
 	// updateWait is the same for changing a message.
 	updateWait time.Time
@@ -79,7 +79,11 @@ type Bridge struct {
 	// agents whose conversations it asks for first. Each has the time to look back to.
 	unread   map[string]time.Time
 	unlisted map[Agent]time.Time
-	// dealt holds the messages, as channel/ts, that converse dealt with, from an hour before the last connection on.
+	// It reads none before rereadWait, after rereadFails rounds in a row that failed.
+	rereadWait  time.Time
+	rereadFails int
+	// dealt holds the messages, as channel/ts, that converse answered, refused or passed on, from an hour
+	// before the last connection on.
 	dealt map[string]bool
 
 	// me is the bridge's own bot, once Slack has named it.
@@ -969,7 +973,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	over := t.posted[closedKey]
 	b.mu.Unlock()
 	if fresh && !over {
-		b.catchUp(ctx, t, earlier, time.Time{})
+		b.catchUp(ctx, t, earlier)
 	}
 	b.revise(ctx, t, detail)
 	turns := b.turnsOf(ctx, t, detail)
@@ -1625,17 +1629,22 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 		defer span.End()
 		defer leave()
 		enter(ctx)
-		b.handleMessage(ctx, event.TeamID, msg, func() (threadRead, error) { return b.readThread(ctx, msg.Channel, ts) })
+		b.handleMessage(ctx, event.TeamID, msg, func(context bool) (threadRead, error) {
+			if context {
+				all, err := b.readAround(ctx, msg.Channel, ts)
+				return threadRead{all: all}, err
+			}
+			return b.readThread(ctx, msg.Channel, ts)
+		})
 	}
 }
 
 // line takes the next place in a thread's line. enter waits for those before it, and leave lets
 // the next one in.
 func (b *Bridge) line(key string) (enter func(context.Context), leave func()) {
-	done := make(chan struct{})
 	b.mu.Lock()
 	before := b.lines[key]
-	b.lines[key] = done
+	leave = b.join(key)
 	b.mu.Unlock()
 	enter = func(ctx context.Context) {
 		if before != nil {
@@ -1644,7 +1653,14 @@ func (b *Bridge) line(key string) (enter func(context.Context), leave func()) {
 			wait.End()
 		}
 	}
-	return enter, func() {
+	return enter, leave
+}
+
+// join takes the place at the end of a thread's line, and returns what leaves it. The caller holds b.mu.
+func (b *Bridge) join(key string) (leave func()) {
+	done := make(chan struct{})
+	b.lines[key] = done
+	return func() {
 		b.mu.Lock()
 		if b.lines[key] == done {
 			delete(b.lines, key)
@@ -1676,8 +1692,8 @@ func byPerson(botID, user, subtype string) bool {
 	return botID == "" && user != "" && slices.Contains([]string{"", slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, subtype)
 }
 
-// handleMessage acts on msg. readThread reads its thread.
-func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func() (threadRead, error)) {
+// handleMessage acts on msg. readThread reads its thread, and context says that it is only for context.
+func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func(context bool) (threadRead, error)) {
 	if !byPerson(msg.BotID, msg.User, msg.SubType) {
 		b.reconsider(ctx, msg)
 		conclude(ctx, ignored, "not_a_persons_message")
@@ -1696,17 +1712,18 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", run))
 	// A Slack Connect user's own workspace is user_team.
 	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
+	if !b.firstHeard(msg.Channel+"/"+msg.ThreadTimeStamp, msg.Channel+"/"+msg.TimeStamp) {
+		conclude(ctx, ignored, "already_heard")
+		return
+	}
 	if !ok {
 		conclude(ctx, unmapped, "")
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
 		return
 	}
-	if !b.firstHeard(msg.Channel+"/"+msg.ThreadTimeStamp, msg.Channel+"/"+msg.TimeStamp) {
-		conclude(ctx, ignored, "already_heard")
-		return
-	}
 	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, *msg.Message, person, func() ([]slack.Message, error) {
-		return b.readAround(ctx, msg.Channel, msg.ThreadTimeStamp)
+		read, err := readThread(true)
+		return read.all, err
 	})
 }
 

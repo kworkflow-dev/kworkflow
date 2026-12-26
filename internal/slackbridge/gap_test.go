@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -123,6 +124,32 @@ func (c *connects) taken(root string) []string {
 }
 
 func nothing() {}
+
+// refuseBob has the inbox refuse what Bob says to the agent.
+func (c *connects) refuseBob() {
+	c.talks.update(func() {
+		c.talks.status = func(method, as string) int {
+			if method == http.MethodPost && as == "bob" {
+				return http.StatusForbidden
+			}
+			return 0
+		}
+	})
+}
+
+// idle begins a conversation whose agent has replied, and returns its thread.
+func (c *connects) idle() string {
+	c.Helper()
+	root := write(c.T, c.Bridge, c.slack, "C1", "", "UALICE", mention+"hello")
+	c.talks.end(says("Hi."))
+	settle(c.T, c.Bridge)
+	return root
+}
+
+// old is user having written text in the thread at root of C1 that long ago. Slack sent no event.
+func (c *connects) old(root, user, text string, ago time.Duration) {
+	c.slack.add(post{channel: "C1", thread: root, user: user, text: text, bot: human, ts: fmt.Sprintf("%d.000000", time.Now().Add(-ago).Unix())})
+}
 
 const missedText = "skip the docs"
 
@@ -257,15 +284,8 @@ func TestManyReconnects(t *testing.T) {
 	c.talks.end(says("Hi."))
 	c.eventually("the agent's reply", func() bool { return len(textsIn(c.slack, talk)) == 1 })
 	heard := write(t, c.Bridge, c.slack, "C1", root, "UALICE", missedText)
-	word := write(t, c.Bridge, c.slack, "C1", root, "UALICE", "status")
-	c.talks.update(func() {
-		c.talks.status = func(method, as string) int {
-			if method == http.MethodPost && as == "bob" {
-				return http.StatusForbidden
-			}
-			return 0
-		}
-	})
+	write(t, c.Bridge, c.slack, "C1", root, "UALICE", "status")
+	c.refuseBob()
 	write(t, c.Bridge, c.slack, "C1", talk, "UBOB", mention+"let me in")
 	c.polled(3)
 	texts, notes, sent := threadTexts(c.slack), len(c.slack.sent(func(p post) bool { return p.method == "chat.postEphemeral" })), len(c.talks.got())
@@ -281,10 +301,9 @@ func TestManyReconnects(t *testing.T) {
 	c.polled(5)
 	require.Equal(t, reads, c.slack.reads()-before, "a poll without a new connection reads no thread")
 	require.Equal(t, texts, threadTexts(c.slack))
-	require.Equal(t, []string{heard}, answered(c.slack))
+	require.Equal(t, []string{talk, heard}, answered(c.slack))
 	require.Len(t, c.slack.sent(func(p post) bool { return p.method == "chat.postEphemeral" }), notes)
 	require.Len(t, c.talks.got(), sent)
-	require.False(t, c.has("slack missed reply", "slack.message="+word))
 }
 
 // TestAFailedReadAfterAReconnect has Slack or the inbox fail the first tries to find what the bridge
@@ -336,4 +355,269 @@ func TestAMissedReplyNeedsOneRead(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Contains(t, c.taken(root), missedText)
 	require.Empty(t, toldTo(c.slack, "UALICE"))
+}
+
+// TestAMessageThatFailedIsTakenLater has Slack fail the read that a message needs. The next read of the
+// thread for missed replies takes the message, and a second event for it does nothing.
+func TestAMessageThatFailedIsTakenLater(t *testing.T) {
+	c := newConnects(t)
+	root := c.idle()
+	c.Bridge = restart(c.Bridge)
+	c.refuse("conversations.replies")
+	ts := write(t, c.Bridge, c.slack, "C1", root, "UALICE", missedText)
+	c.refuse()
+	require.NotContains(t, c.taken(root), missedText)
+	c.reconnected(time.Now())
+	c.pollOnce(t.Context())
+	c.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": missedText, "ts": ts, "thread_ts": root}))
+	c.reconnected(time.Now())
+	c.pollOnce(t.Context())
+	require.Equal(t, 1, count(c.taken(root), missedText))
+	require.Len(t, reactions(c.slack, "reactions.add", ts), 1)
+}
+
+// TestTheEventDuringTheRead has Slack send the event for a missed reply while the bridge reads the
+// thread.
+func TestTheEventDuringTheRead(t *testing.T) {
+	c := newConnects(t)
+	root := c.idle()
+	c.run(nothing)
+	c.polled(2)
+	var ts string
+	c.reconnect(func() {
+		ts = c.unheard(root, "UALICE", missedText)
+		var once sync.Once
+		c.slack.mu.Lock()
+		defer c.slack.mu.Unlock()
+		c.slack.limited = func(p post) bool {
+			if p.method == "conversations.replies" {
+				once.Do(func() { go c.late(root, ts, "UALICE", missedText) })
+			}
+			return false
+		}
+	})
+	c.eventually("both", func() bool {
+		return c.has("slack event", "slack.message="+ts) && c.has("slack missed reply", "slack.message="+ts)
+	})
+	require.Equal(t, 1, count(c.taken(root), missedText))
+	require.Len(t, reactions(c.slack, "reactions.add", ts), 1)
+}
+
+// TestARestartRepeatsOnlyARefusal restarts the bridge right after it answered one reply and refused
+// another. A reply from while no bridge ran gets through.
+func TestARestartRepeatsOnlyARefusal(t *testing.T) {
+	c := newConnects(t)
+	root := c.idle()
+	reply := write(t, c.Bridge, c.slack, "C1", root, "UALICE", "more please")
+	c.talks.end(says("Sure."))
+	settle(t, c.Bridge)
+	c.refuseBob()
+	write(t, c.Bridge, c.slack, "C1", root, "UBOB", mention+"let me in")
+	c.unheard(root, "UALICE", missedText)
+	texts := textsIn(c.slack, root)
+	b := restart(c.Bridge)
+	b.reconnected(b.started)
+	for range 3 {
+		b.pollOnce(t.Context())
+	}
+	require.Equal(t, []string{"hello", "more please", missedText}, c.taken(root))
+	require.Len(t, reactions(c.slack, "reactions.add", reply), 1)
+	require.Equal(t, texts, textsIn(c.slack, root))
+	require.Len(t, toldTo(c.slack, "UBOB"), 2, "a private note leaves no trace, so it comes again")
+}
+
+// TestAWordFromBeforeARestart restarts the bridge after it answered a word in private and then posted in
+// the thread. The first connection repeats no note.
+func TestAWordFromBeforeARestart(t *testing.T) {
+	c := newConnects(t)
+	c.runs.open(atWork("implement", 1))
+	c.pollOnce(t.Context())
+	root := bridgeThreads(c.slack)[0].ts
+	write(t, c.Bridge, c.slack, "C1", root, "UALICE", "status")
+	write(t, c.Bridge, c.slack, "C1", root, "UALICE", missedText)
+	c.pollOnce(t.Context())
+	require.Len(t, answered(c.slack), 1)
+	b := restart(c.Bridge)
+	b.pollOnce(t.Context())
+	b.reconnected(b.started)
+	b.pollOnce(t.Context())
+	require.Len(t, toldTo(c.slack, "UALICE"), 1)
+	require.Len(t, answered(c.slack), 1)
+}
+
+// TestOldRepliesStayUntaken has replies from long before the bridge started. Its first connection takes
+// only the recent ones.
+func TestOldRepliesStayUntaken(t *testing.T) {
+	c := newConnects(t)
+	root := c.idle()
+	c.runs.open(atWork("implement", 1))
+	c.pollOnce(t.Context())
+	run := bridgeThreads(c.slack)[0].ts
+	c.old(root, "UALICE", "an old one", 10*time.Minute)
+	c.old(root, "UALICE", "a recent one", time.Minute)
+	c.old(run, "UOLD", "an old one", 10*time.Minute)
+	c.old(run, "UNEW", "a recent one", time.Minute)
+	c.run(nothing)
+	c.eventually("the recent replies", func() bool {
+		return slices.Contains(c.taken(root), "a recent one") && len(toldTo(c.slack, "UNEW")) == 1
+	})
+	c.polled(3)
+	require.NotContains(t, c.taken(root), "an old one")
+	require.Empty(t, toldTo(c.slack, "UOLD"))
+}
+
+// TestAStrangerWithoutAConnection has someone whom the bridge doesn't know reply in a run's thread. They
+// get one note, also when the event comes late.
+func TestAStrangerWithoutAConnection(t *testing.T) {
+	c := newConnects(t)
+	c.runs.open(atWork("implement", 1))
+	c.run(nothing)
+	c.polled(2)
+	root := bridgeThreads(c.slack)[0].ts
+	var ts string
+	c.reconnect(func() { ts = c.unheard(root, "UNOBODY", missedText) })
+	c.eventually("a note", func() bool { return len(toldTo(c.slack, "UNOBODY")) == 1 })
+	c.late(root, ts, "UNOBODY", missedText)
+	c.eventually("the late event", func() bool { return c.has("slack event", "slack.message="+ts, "slack.reason=already_heard") })
+	require.Equal(t, runUnmapped, toldTo(c.slack, "UNOBODY")[0].text)
+	require.Len(t, toldTo(c.slack, "UNOBODY"), 1)
+	require.Empty(t, c.taken(root))
+}
+
+// TestAFailedReadKeepsItsTime loses the connection again long after a read that failed. The bridge still
+// takes the replies from before the first loss.
+func TestAFailedReadKeepsItsTime(t *testing.T) {
+	for name, fails := range map[string]func(c *connects, on bool){
+		"slack": func(c *connects, on bool) {
+			if c.refuse(); on {
+				c.refuse("conversations.replies")
+			}
+		},
+		"the inbox": func(c *connects, on bool) {
+			c.talks.update(func() {
+				c.talks.status = func(method, _ string) int {
+					if on && method == http.MethodGet {
+						return http.StatusServiceUnavailable
+					}
+					return 0
+				}
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newConnects(t)
+			root := c.idle()
+			c.old(root, "UALICE", missedText, 10*time.Minute)
+			fails(c, true)
+			c.reconnected(time.Now().Add(-9 * time.Minute))
+			c.pollOnce(t.Context())
+			fails(c, false)
+			c.reconnected(time.Now())
+			c.eventually("the reply is taken", func() bool {
+				c.pollOnce(t.Context())
+				return slices.Contains(c.taken(root), missedText)
+			})
+		})
+	}
+}
+
+// TestAFailingRereadSlowsDown fails the reads for missed replies in many threads. The bridge makes one
+// call, waits before the next, and gives a new message its context meanwhile.
+func TestAFailingRereadSlowsDown(t *testing.T) {
+	for name, limited := range map[string]bool{"a failure": false, "a 429": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newConnects(t)
+			c.interval = time.Hour
+			root := write(t, c.Bridge, c.slack, "C1", "", "UALICE", mention+"hello")
+			for range 5 {
+				write(t, c.Bridge, c.slack, "C1", "", "UALICE", mention+"hello")
+			}
+			c.slack.limited = func(p post) bool { return limited && p.method == "conversations.replies" }
+			if !limited {
+				c.refuse("conversations.replies")
+			}
+			before := c.slack.reads()
+			c.reconnected(time.Now())
+			for range 3 {
+				c.pollOnce(t.Context())
+			}
+			require.Equal(t, 1, c.slack.reads()-before)
+			c.slack.limited = nil
+			c.refuse()
+			write(t, c.Bridge, c.slack, "C1", root, "UALICE", "and?")
+			c.talks.update(func() {
+				around := c.talks.around[len(c.talks.around)-1]
+				require.Empty(t, around.Missing)
+				require.Len(t, around.Messages, 1)
+			})
+		})
+	}
+}
+
+// TestAHangingSendHoldsUpNoPoll reconnects while the inbox hangs on a message. The polls go on, other
+// threads get their replies, and the message arrives once.
+func TestAHangingSendHoldsUpNoPoll(t *testing.T) {
+	c := newConnects(t)
+	other, root := c.idle(), c.idle()
+	hung, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	var once sync.Once
+	c.status = func(r *http.Request) int {
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, root) {
+			once.Do(func() { close(hung) })
+			<-held
+		}
+		return 0
+	}
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		write(t, c.Bridge, c.slack, "C1", root, "UALICE", "a slow one")
+	}()
+	<-hung
+	c.unheard(other, "UALICE", missedText)
+	c.reconnected(time.Now())
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		c.pollOnce(t.Context())
+	}()
+	c.eventually("a poll", func() bool {
+		select {
+		case <-polled:
+			return true
+		default:
+			return false
+		}
+	})
+	require.Contains(t, c.taken(other), missedText)
+	missed := c.unheard(root, "UALICE", missedText)
+	release()
+	<-handled
+	c.pollOnce(t.Context())
+	require.Equal(t, []string{"hello", "a slow one", missedText}, c.taken(root))
+	require.Len(t, reactions(c.slack, "reactions.add", missed), 1)
+}
+
+// TestARunStartsBeforeTheRead starts a run in a conversation's thread right before the bridge reads that
+// for missed replies. The run gets none from before its request.
+func TestARunStartsBeforeTheRead(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"hello")
+	write(t, b, fs, "C1", root, "UALICE", "<@UBOB> lunch?")
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 78")
+	require.Len(t, runs.began(), 1)
+	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: missedText, bot: human})
+	b.reconnected(time.Now())
+	for range 3 {
+		b.pollOnce(t.Context())
+	}
+	runs.update(func() {
+		var got []string
+		for _, texts := range runs.texts {
+			got = slices.AppendSeq(got, maps.Values(texts))
+		}
+		require.Equal(t, []string{missedText}, got)
+	})
 }

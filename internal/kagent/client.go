@@ -468,8 +468,8 @@ func (c *Client) endpoint(namespace, agent string) string {
 }
 
 // call sends one JSON-RPC request. When kagent refuses the token, it sends the request once
-// more if there is another token. That can't start a second task, because kagent refuses a
-// token before it creates one (TestRefusedOnlyForErrorsKagentSendsBeforeATask).
+// more if there is another token. After any other failure it doesn't, because an agent may have
+// the call (TestACallThatAnAgentMayHaveIsNotSentAgain).
 func (c *Client) call(ctx context.Context, namespace, agent, id, method string, params, out any) error {
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {

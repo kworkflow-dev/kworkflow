@@ -235,6 +235,49 @@ func TestARefusedInvokerTokenIsReplaced(t *testing.T) {
 
 		require.NoError(t, get("team-b"))
 		require.Equal(t, 1, minted["team-b"], "team-a's refusals leave team-b's token alone")
+		live[1] = "team-b-2"
+		require.NoError(t, get("team-b"), "team-b's token is replaced in the same minute as team-a's")
+	})
+}
+
+// A 502 or a JSON-RPC error can come after an agent got the call, so a second send could start a
+// second task.
+func TestACallThatAnAgentMayHaveIsNotSentAgain(t *testing.T) {
+	for name, answer := range map[string]func(http.ResponseWriter){
+		"bad gateway":    func(w http.ResponseWriter) { http.Error(w, "Bad Gateway", http.StatusBadGateway) },
+		"JSON-RPC error": func(w http.ResponseWriter) { fmt.Fprint(w, `{"error":{"code":-32603,"message":"internal error"}}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			minted, sent := 0, 0
+			c := invokerClient(nil, &sent, func(string) (string, error) {
+				minted++
+				return fmt.Sprint("token-", minted), nil
+			})
+			c.HTTP.Transport = roundTrip(func(*http.Request) *http.Response {
+				sent++
+				w := httptest.NewRecorder()
+				answer(w)
+				return w.Result()
+			})
+			_, err := c.GetTask(t.Context(), "team-a", "coder", "t")
+			require.Error(t, err)
+			require.Equal(t, []int{1, 1}, []int{minted, sent})
+		})
+	}
+}
+
+// A mint goes on without its callers, so it needs an end of its own when the API server never
+// answers.
+func TestAMintThatGetsNoAnswerEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tokens := &kagent.InvokerTokens{Kube: interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{
+			SubResourceCreate: func(ctx context.Context, _ ctrlclient.Client, _ string, _, _ ctrlclient.Object, _ ...ctrlclient.SubResourceCreateOption) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}), ServiceAccount: "invoker", Audience: "kagent-invocation"}
+		_, err := tokens.Token(t.Context(), "team-a", "")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
 

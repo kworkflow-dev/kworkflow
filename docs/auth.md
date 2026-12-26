@@ -531,8 +531,17 @@ Stopping can't be undone, and it ends the run's open approvals without a decisio
 must not end that way, list in `allowedSenders` only the people who may do so. The workflow can't
 allow messages and forbid the stop.
 
-The inbox logs each request that passes check 2, with `audit`, the run, the person and `via`. The message is "run cancel requested" or, for a refusal, "run not cancelled". The run's
-history has a cancel request whose cause names the person and `via`.
+The inbox logs each request that passes check 2, with `audit`, the run, its `workflow_run_id`, the person and
+`via`. The ID is empty when no such run exists or the person may not read it. The message says what happened:
+
+| Message | The request |
+|---|---|
+| `run cancel requested` | Stops the run |
+| `run was stopping already` | Changed nothing, because this person or someone else had asked before |
+| `run was over already` | Changed nothing, because the run had ended after the same person asked to stop it |
+| `run not cancelled` | Was refused, for the logged reason |
+
+The run's history has a cancel request whose cause names the person and `via`.
 `kw_inbox_requests_total{route="cancel"}` counts the requests by outcome.
 
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its

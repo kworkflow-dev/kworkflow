@@ -45,27 +45,30 @@ func (b *Inbox) CancelRun(ctx context.Context, c Caller, ns, runID string) (Canc
 	if c.via != "" {
 		reason += " via " + c.via
 	}
-	out := Canceled{ID: runID}
+	out, did := Canceled{ID: runID}, "run cancel requested"
 	run, err := b.openRun(ctx, c, ns, runID, "stop this", time.Time{})
 	if err == nil || errors.Is(err, errRunOver) {
-		first, asked, readErr := b.whyCanceled(ctx, runID)
+		first, asked, readErr := b.whyCanceled(ctx, run)
 		switch {
 		case readErr != nil:
 			b.Logger.ErrorContext(ctx, "read who stopped a run", "run", runID, "error", readErr)
 			err = errUnavailable
 		case asked && first == reason:
-			err = nil
+			did = "run was stopping already"
+			if err != nil {
+				did, err = "run was over already", nil
+			}
 		case asked:
-			out.AlreadyStopping = true
+			did, out.AlreadyStopping = "run was stopping already", true
 		case err == nil:
 			err = b.cancel(ctx, run, reason)
 		}
 	}
 	if err != nil {
-		b.refused(ctx, "run not cancelled", c, err, "run", runID)
+		b.refused(ctx, "run not cancelled", c, err, "run", runID, "workflow_run_id", run.RunID)
 		return Canceled{}, err
 	}
-	b.Logger.InfoContext(ctx, "run cancel requested", "audit", true, "run", runID, "person", c.name(), "via", c.via, "workflow_run_id", run.RunID)
+	b.Logger.InfoContext(ctx, did, "audit", true, "run", runID, "person", c.name(), "via", c.via, "workflow_run_id", run.RunID) //nolint:sloglint // each case sets a literal
 	return out, nil
 }
 
@@ -81,15 +84,15 @@ func (b *Inbox) cancel(ctx context.Context, run workflow.Execution, reason strin
 	return nil
 }
 
-// whyCanceled is the reason of the first request to cancel runID, if there was one.
+// whyCanceled is the reason of the first request to cancel run, if there was one.
 // shortcut: it reads the history from the start, which is slow for a long run. Read it backwards if people
 // wait for this.
-func (b *Inbox) whyCanceled(ctx context.Context, runID string) (reason string, asked bool, err error) {
-	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
+func (b *Inbox) whyCanceled(ctx context.Context, run workflow.Execution) (reason string, asked bool, err error) {
+	d, err := b.Temporal.DescribeWorkflow(ctx, run.ID, run.RunID)
 	if err != nil || !d.RawResponse.GetWorkflowExtendedInfo().GetCancelRequested() {
 		return "", false, err
 	}
-	events := b.Temporal.GetWorkflowHistory(ctx, runID, d.WorkflowExecution.RunID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	events := b.Temporal.GetWorkflowHistory(ctx, run.ID, run.RunID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	for events.HasNext() {
 		e, err := events.Next()
 		if err != nil {

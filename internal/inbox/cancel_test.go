@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -58,6 +59,8 @@ allowedStarters: {workflows: [outer]}
 conversation: {allowedSenders: {starter: true, users: [eve]}}
 steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 `))
+	var log bytes.Buffer
+	r.ib.Logger = slog.New(slog.NewJSONHandler(&log, nil))
 	outer := r.start(t, "team-a", "outer", `{}`)
 	inner := r.called(t, outer)
 	path := func(run, action string) string { return "/v1/runs/" + strings.TrimPrefix(run, "run/") + action }
@@ -112,4 +115,20 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	require.Equal(t, http.StatusConflict, cancel(outer, "alice-token"), "nobody stopped this one")
 	require.Equal(t, requested+4, count("ok"))
 	require.Equal(t, conflict+2, count("conflict"))
+
+	var said []string
+	for line := range strings.Lines(log.String()) {
+		var l struct {
+			Msg, Person, Run string
+			ID               string `json:"workflow_run_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &l))
+		if l.Run != inner || !strings.HasPrefix(l.Msg, "run ") || l.Person == "carol" {
+			continue
+		}
+		require.NotEmpty(t, l.ID, line)
+		said = append(said, l.Person+": "+l.Msg)
+	}
+	require.Equal(t, []string{"bob: run not cancelled", "alice: run cancel requested", "alice: run was stopping already", "eve: run was stopping already",
+		"alice: run was over already", "eve: run not cancelled"}, said)
 }

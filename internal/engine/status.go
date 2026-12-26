@@ -64,10 +64,11 @@ type RunStatus struct {
 	Descriptions map[string]string `json:"descriptions,omitempty"`
 	// Result is what the Workflow's author says the run leaves, once its last step ended.
 	Result *ir.Result `json:"result,omitempty"`
-	// Messages is how many messages the run has accepted, and Unread how many of those wait
-	// for an agent.
-	Messages int `json:"messages,omitempty"`
-	Unread   int `json:"unread,omitempty"`
+	// Messages is how many messages the run has accepted. Waiting has the numbers of those that
+	// wait for an agent, or did when the run closed, lowest first. They needn't be the last ones
+	// (TestTheStatusNamesTheMessagesThatWait).
+	Messages int   `json:"messages,omitempty"`
+	Waiting  []int `json:"waiting,omitempty"`
 	// Discussed is the number of the last message that the run had when a message last closed an
 	// approval. Those up to it close no other.
 	Discussed int `json:"discussed,omitempty"`
@@ -127,7 +128,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		s := RunStatus{Workflow: def.Name, Title: r.title, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Discussed: r.messages.discussed, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Stopping: r.stopping()}
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
 			// of time.Now. No history records what a query reads.

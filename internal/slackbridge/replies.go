@@ -515,7 +515,7 @@ func countOf(n int, what string) string {
 // lost says how many messages to a run that ended reached no agent of a step, and how many got no
 // answer, which can be the same ones (TestTheLastLineCountsAMessageOnce).
 func lost(run inbox.RunDetail, t *thread, replies []reply) string {
-	unread, unanswered, both := run.Unread, 0, 0
+	unread, unanswered, both := len(run.Waiting), 0, 0
 	for ts := range t.kept {
 		if t.changed[ts] != deleted {
 			unread++

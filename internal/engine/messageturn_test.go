@@ -75,11 +75,11 @@ func TestAMessageReachesTheAgentThatWorks(t *testing.T) {
 	if out := res.Steps["code"].Output; out["taskId"] != "task-1" || out["contextId"] != "ctx-0" {
 		t.Errorf("output = %v, want the second turn's", out)
 	}
-	if now := before.Current(); before.Unread != 2 || now == nil || !now.TakesMessages || now.Agents != 1 {
-		t.Errorf("in the first turn the run says %d unread and %+v, want 2 and a step that takes messages", before.Unread, now)
+	if now := before.Current(); len(before.Waiting) != 2 || now == nil || !now.TakesMessages || now.Agents != 1 {
+		t.Errorf("in the first turn the run says %d unread and %+v, want 2 and a step that takes messages", len(before.Waiting), now)
 	}
-	if now := after.Current(); after.Unread != 0 || now == nil || now.Name != "code" || now.Times != 1 || now.Agents != 1 {
-		t.Errorf("in the second turn the run says %d unread and %+v, want none and the same visit", after.Unread, now)
+	if now := after.Current(); len(after.Waiting) != 0 || now == nil || now.Name != "code" || now.Times != 1 || now.Agents != 1 {
+		t.Errorf("in the second turn the run says %d unread and %+v, want none and the same visit", len(after.Waiting), now)
 	}
 	if last := queryStatus(t, env); slices.ContainsFunc(last.Steps, func(s engine.StepState) bool { return s.TakesMessages }) {
 		t.Errorf("after the run its steps are %+v, want none that takes messages", last.Steps)
@@ -302,8 +302,8 @@ func TestAFailedTurnForMessagesKeepsTheResult(t *testing.T) {
 				want, unread = []string{"", "use the helper"}, 1
 			}
 			wantOpenings(t, fake, want...)
-			if before.Unread != unread {
-				t.Errorf("before the review %d messages are unread, want %d", before.Unread, unread)
+			if len(before.Waiting) != unread {
+				t.Errorf("before the review %d messages are unread, want %d", len(before.Waiting), unread)
 			}
 			if got := logs.String(); !strings.Contains(got, "a turn for messages failed") || !strings.Contains(got, tt.failure) {
 				t.Errorf("the log doesn't say that a turn for messages failed with %s:\n%s", tt.failure, got)
@@ -354,7 +354,7 @@ func TestAnApprovalDoesNotOutliveAnUnansweredMessage(t *testing.T) {
 				t.Error("the run merged with an approval from before the message")
 			}
 			wantOpenings(t, fake, tt.opens...)
-			if got := queryStatus(t, env).Unread; got != 0 {
+			if got := len(queryStatus(t, env).Waiting); got != 0 {
 				t.Errorf("%d messages are unread, want none", got)
 			}
 		})
@@ -488,10 +488,57 @@ func TestAMessageOutlivesTheItemThatHadIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantOpenings(t, fake, tt.opens...)
-			if got := queryStatus(t, env).Unread; got != 0 {
+			if got := len(queryStatus(t, env).Waiting); got != 0 {
 				t.Errorf("%d messages are unread, want none", got)
 			}
 		})
+	}
+}
+
+// The second item's agent takes the first message, the third's takes the second message, and then the
+// second item's agent fails. So the first message waits while an agent has the second.
+func TestTheStatusNamesTheMessagesThatWait(t *testing.T) {
+	fake := fakea2a.New(nil)
+	env := newEnv(t, fake)
+	tell(env, 3*time.Second, "first")
+	var seen [][]int
+	var during engine.RunStatus
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i == 2 {
+			tell(env, time.Millisecond, "second")
+		}
+		if i == 3 {
+			for d := time.Second; d < time.Minute; d += time.Second {
+				env.RegisterDelayedCallback(func() {
+					s := queryStatus(t, env)
+					if len(seen) == 0 || !slices.Equal(seen[len(seen)-1], s.Waiting) {
+						seen = append(seen, s.Waiting)
+					}
+					if len(s.Waiting) > 0 {
+						during = s
+					}
+				}, d)
+			}
+		}
+		return [][]fakea2a.Stage{
+			busy(reply("ok")),
+			{{State: working, Polls: 6}, reply("ok")},
+			{{State: working, Polls: 5}, {State: failed}},
+			{{State: working, Polls: 8}, reply("ok")},
+			{reply("ok")},
+		}[i]
+	}
+	if _, err := run(t, env, definition(forEachStep(2, true, agentStep("x", "go")), agentStep("b", "go")), prs(4)); err != nil {
+		t.Fatal(err)
+	}
+	seen = append(seen, queryStatus(t, env).Waiting)
+	wantOpenings(t, fake, "", "", "first", "second", "first")
+	if want := [][]int{nil, {1}, nil}; !reflect.DeepEqual(seen, want) {
+		t.Errorf("the messages that waited = %v, want %v", seen, want)
+	}
+	v := engine.RunView{RunStatus: during}
+	if got, want := []engine.Fate{v.Fate(1, ""), v.Fate(2, "")}, []engine.Fate{engine.FateNextAgent, engine.FateTaken}; !slices.Equal(got, want) {
+		t.Errorf("the fates of the two messages = %v, want %v", got, want)
 	}
 }
 
@@ -521,7 +568,7 @@ func TestAMessageToAnAgentThatDidNotFinish(t *testing.T) {
 				t.Fatal("the run completed")
 			}
 			wantOpenings(t, fake, "use the helper")
-			if got := queryStatus(t, env).Unread; got != tt.unread {
+			if got := len(queryStatus(t, env).Waiting); got != tt.unread {
 				t.Errorf("%d messages are unread, want %d", got, tt.unread)
 			}
 		})
@@ -573,7 +620,7 @@ func TestACanceledTurnForMessages(t *testing.T) {
 				t.Fatal("the run completed")
 			}
 			wantOpenings(t, fake, tt.opens...)
-			if got := queryStatus(t, env).Unread; got != tt.unread {
+			if got := len(queryStatus(t, env).Waiting); got != tt.unread {
 				t.Errorf("%d messages are unread, want %d", got, tt.unread)
 			}
 			if got := fake.Cancels(); !slices.Equal(got, []string{tt.stops}) {

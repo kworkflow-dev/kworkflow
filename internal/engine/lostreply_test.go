@@ -290,7 +290,7 @@ func TestABlankFirstReplyLeavesTheMessagesForTheNextAgent(t *testing.T) {
 			if want := map[string]any{"text": "", "data": map[string]any{}}; !reflect.DeepEqual(res.Output["last"], want) {
 				t.Errorf("deploy's last reply reads %v, want %v", res.Output["last"], want)
 			}
-			if got := queryStatus(t, env).Unread; got != tt.unread {
+			if got := len(queryStatus(t, env).Waiting); got != tt.unread {
 				t.Errorf("%d messages are unread, want %d", got, tt.unread)
 			}
 		})

@@ -92,8 +92,8 @@ func (m Message) queued(ctx workflow.Context) QueuedMessage {
 
 // MessageReceipt is what a run says of a message it accepted.
 type MessageReceipt struct {
-	// Number counts the messages the run has accepted, this one included. RunStatus says how
-	// many of them still wait for an agent step.
+	// Number counts the messages the run has accepted, this one included. RunStatus's Waiting has
+	// it while the message waits for an agent step.
 	Number int `json:"number"`
 }
 
@@ -153,8 +153,12 @@ func (v RunView) Fate(number int, held string) Fate {
 	return FateNextAgent
 }
 
-// Waits says that the message with number waits for an agent, or did when the run closed.
-func (s RunStatus) Waits(number int) bool { return number > s.Messages-s.Unread }
+// Waits says that the message with number waits for an agent, or did when the run closed. So does
+// one that s doesn't count, because s is older than the message or its run couldn't be replayed
+// (TestAnAnswerThatLosesTheRaceWithTheEnd).
+func (s RunStatus) Waits(number int) bool {
+	return number > s.Messages || slices.Contains(s.Waiting, number)
+}
 
 // queue holds a run's messages until an agent takes them.
 type queue struct {
@@ -163,6 +167,15 @@ type queue struct {
 	// discussed is the number of the last message that the run had when a message closed an approval.
 	// Those up to it close no other (TestAMessageClosesOneApproval).
 	discussed int
+}
+
+// numbers are those of the waiting messages, in the order the run accepted them.
+func (q queue) numbers() []int {
+	var out []int
+	for _, m := range q.queued {
+		out = append(out, m.number)
+	}
+	return out
 }
 
 // undiscussed is the first waiting message that may still close an approval, or nil.

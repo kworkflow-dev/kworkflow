@@ -886,9 +886,10 @@ func TestWaitGaugesCountRunsInAWaitEventStep(t *testing.T) {
 func TestListRuns(t *testing.T) {
 	older := execution("run/team-a/t/old")
 	older.StartTime = timestamppb.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	older.Status, older.CloseTime = enumspb.WORKFLOW_EXECUTION_STATUS_FAILED, timestamppb.New(time.Date(2026, 1, 1, 0, 0, 9, 0, time.UTC))
 	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{older, execution("run/team-a/t/abc")}}
 	w := call(newMux(f), http.MethodGet, "/v1/runs", "alice-token", "")
-	const want = `{"runs":[{"id":"run/team-a/t/abc","status":"Running","start":"2026-01-02 03:04:05Z"},{"id":"run/team-a/t/old","status":"Running","start":"2026-01-01 00:00:00Z"}],"truncated":false}`
+	const want = `{"runs":[{"id":"run/team-a/t/abc","status":"Running","start":"2026-01-02 03:04:05Z"},{"id":"run/team-a/t/old","status":"Failed","start":"2026-01-01 00:00:00Z","close":"2026-01-01 00:00:09Z"}],"truncated":false}`
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
 		t.Errorf("status = %d, body = %s", w.Code, w.Body)
 	}

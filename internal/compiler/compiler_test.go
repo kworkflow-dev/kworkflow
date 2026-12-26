@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -182,6 +183,17 @@ func TestCompileChecklist(t *testing.T) {
 	if empty.Digest != plain.Digest || listed.Digest == plain.Digest {
 		t.Errorf("digests %s, %s and %s: only a checklist changes a definition", plain.Digest, empty.Digest, listed.Digest)
 	}
+}
+
+func TestCompilePlace(t *testing.T) {
+	wf := valid()
+	plain, err := Compile(wf, 0)
+	require.NoError(t, err)
+	wf.Spec.Conversation = &v1alpha1.Conversation{Place: v1alpha1.PlaceWhenNeeded}
+	quiet, err := Compile(wf, 0)
+	require.NoError(t, err)
+	require.Equal(t, [2]ir.Place{"", ir.PlaceWhenNeeded}, [2]ir.Place{plain.Place, quiet.Place})
+	require.NotEqual(t, plain.Digest, quiet.Digest)
 }
 
 func TestCompileReportsAndResult(t *testing.T) {
@@ -922,6 +934,10 @@ func TestCompileErrors(t *testing.T) {
 		{"a concurrency key that reads the event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}, ConcurrencyKey: "${{ event.id }}"}
 		}, "allowedStarters.concurrencyKey: "},
+		{"requests for a run without a thread", func(wf *v1alpha1.Workflow) {
+			requested(nil, v1alpha1.StartRequest{Text: "fix <issue>"})(wf)
+			wf.Spec.Conversation = &v1alpha1.Conversation{Place: v1alpha1.PlaceNone}
+		}, "conversation.place: none can't go with allowedStarters.requests"},
 		{"requests for agents only", requested(&v1alpha1.Starters{Agents: []string{"factory"}}, v1alpha1.StartRequest{Text: "fix <issue>"}), "allowedStarters.requests: only a person asks this way"},
 		{"allowedStarters with a step that reads event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}

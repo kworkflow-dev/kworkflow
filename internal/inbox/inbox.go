@@ -593,6 +593,7 @@ type RunItem struct {
 	ID     string                 `json:"id"`
 	Status engine.ExecutionStatus `json:"status"`
 	Start  string                 `json:"start"`
+	Close  string                 `json:"close,omitempty"`
 	// Parent is the ID of the run that called this one.
 	Parent string `json:"parent,omitempty"`
 	// Thread is where a bridge's person asked for the run, as the bridge named it.
@@ -600,6 +601,8 @@ type RunItem struct {
 }
 
 const maxPrefixes = 50
+
+const listTime = "2006-01-02 15:04:05Z"
 
 // ClosedRunsListed is how long GET /v1/runs lists a run after it closes, as
 // TestListRunsReadsRunningAndRecentlyClosedRuns shows.
@@ -669,13 +672,17 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 				b.Logger.WarnContext(r.Context(), "decode run", "run", e.Execution.WorkflowId, "error", err)
 			}
 		}
-		runs = append(runs, RunItem{
+		item := RunItem{
 			ID:     e.Execution.WorkflowId,
 			Status: engine.StatusOf(e.Status),
-			Start:  e.StartTime.AsTime().Format("2006-01-02 15:04:05Z"),
+			Start:  e.StartTime.AsTime().Format(listTime),
 			Parent: e.GetParentExecution().GetWorkflowId(),
 			Thread: by.Thread,
-		})
+		}
+		if e.CloseTime != nil {
+			item.Close = e.CloseTime.AsTime().Format(listTime)
+		}
+		runs = append(runs, item)
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})
 	return nil

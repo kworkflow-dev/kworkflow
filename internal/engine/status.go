@@ -44,6 +44,9 @@ type RunStatus struct {
 	Workflow string `json:"workflow,omitempty"`
 	// Title says what the run is about, from its Workflow's conversation.title.
 	Title string `json:"title,omitempty"`
+	// Place says when the run gets a thread, from its Workflow's conversation.place. A called run
+	// lacks it, and Steps, until it has loaded its Workflow.
+	Place ir.Place `json:"place,omitempty"`
 	// Agent answers people in the run's thread, or "" when its Workflow names none.
 	Agent string `json:"agent,omitempty"`
 	// Steps are the run's top-level steps or stages, in the order a reader sees them.
@@ -106,7 +109,7 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+		s := RunStatus{Workflow: def.Name, Title: r.title, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
 			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Discussed: r.messages.discussed, MessageReports: slices.Clone(r.messageReports), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead

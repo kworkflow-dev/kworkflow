@@ -106,7 +106,9 @@ type Started struct {
 	// AlreadyOpen says that nothing started, because the run ID was open with the same
 	// concurrencyKey. Someone else may have started it.
 	AlreadyOpen bool `json:"alreadyOpen,omitempty"`
-	created     bool
+	// Place is the run's conversation.place. A retry of a start leaves it out.
+	Place   ir.Place `json:"place,omitempty"`
+	created bool
 }
 
 // startWait bounds the wait for a lane's decision. A bridge gives up on a call after 30 seconds.
@@ -177,7 +179,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (Started, error
 		Memo:       &engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system(), Thread: s.Thread},
 	}
 	logger := b.Logger.With("run", t.WorkflowID, "initiator", c.name(), "system", c.system(), "via", c.via)
-	out := Started{ID: t.WorkflowID, created: true}
+	out := Started{ID: t.WorkflowID, Place: def.Place, created: true}
 	if tpl := wf.Spec.AllowedStarters.ConcurrencyKey; tpl == "" {
 		out.created, err = engine.StartRun(ctx, b.Temporal, engine.TaskQueue, t)
 	} else {

@@ -113,6 +113,10 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		}
 	}
 	if c := wf.Spec.Conversation; c != nil {
+		def.Place = ir.Place(c.Place)
+		if s := wf.Spec.AllowedStarters; c.Place == v1alpha1.PlaceNone && s != nil && len(s.Requests) > 0 {
+			errs = append(errs, errors.New("conversation.place: none can't go with allowedStarters.requests, because the person who asks sees the run in their thread; use whenNeeded"))
+		}
 		def.Checklist = slices.Clone(c.Checklist)
 		if c.Agent != nil {
 			def.Agent = c.Agent.Name

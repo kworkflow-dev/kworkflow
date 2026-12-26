@@ -28,6 +28,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // stubInbox answers GET /v1/runs from list, GET /v1/runs/{ns}/{id} from details, with 404
@@ -55,6 +56,8 @@ type stubInbox struct {
 	// start a run, by the run's ID.
 	requests map[string][]inbox.RequestItem
 	starts   map[string]startBody
+	// place is the conversation.place of the runs it starts.
+	place ir.Place
 	// keyed makes the input the concurrency key.
 	keyed bool
 	// unreadable makes each read of a run fail.
@@ -95,9 +98,9 @@ func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	s.starts[run] = body
-	s.details[run] = running("review")
+	s.details[run] = placed(s.place, running("review"))
 	s.list = append([]inbox.RunItem{{ID: run, Status: engine.ExecutionRunning, Start: time.Now().UTC().Format(startLayout), Thread: body.Thread}}, s.list...)
-	writeJSON(w, inbox.Started{ID: run})
+	writeJSON(w, inbox.Started{ID: run, Place: s.place})
 }
 
 type stubAsked struct {

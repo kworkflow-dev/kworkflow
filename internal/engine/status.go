@@ -133,6 +133,10 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
 			// of time.Now. No history records what a query reads.
 			now.TakesMessages = workflow.Now(ctx).Before(now.messagesUntil) && time.Now().Before(now.messagesUntil)
+			if len(r.retries) > 0 {
+				first := slices.MinFunc(r.retries, func(a, b *wait) int { return a.next.Compare(b.next) })
+				now.Retries = &Retries{Count: len(r.retries), Next: first.next}
+			}
 		}
 		return s, nil
 	})

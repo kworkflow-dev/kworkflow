@@ -215,6 +215,37 @@ func TestOnlyTheFailedItemWaits(t *testing.T) {
 	}
 }
 
+func TestTheStatusFollowsEachWaitThatEnds(t *testing.T) {
+	env, tries := agentEnv(t, "run/1", failsFirst)
+	began, status := env.Now(), map[time.Duration]engine.RunStatus{}
+	for at := 2 * time.Second; at < 10*time.Second; at += 100 * time.Millisecond {
+		env.RegisterDelayedCallback(func() { status[at] = queryStatus(t, env) }, at)
+	}
+	if _, err := run(t, env, definition(forEachStep(5, false, tried(2, agentStep("a", "go")))), prs(5)); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[int]bool{}
+	for at, during := range status {
+		var next []time.Duration
+		for _, this := range *tries {
+			if this.at > at {
+				next = append(next, this.at)
+			}
+		}
+		if len(next) == 0 {
+			continue
+		}
+		counts[len(next)] = true
+		now := during.Current()
+		if now == nil || now.Retries == nil || now.Retries.Count != len(next) || now.Retries.Next.Sub(began) != slices.Min(next) {
+			t.Errorf("after %s the status is %+v, want %d attempts, the first at %s", at, now, len(next), slices.Min(next))
+		}
+	}
+	if len(counts) != 5 {
+		t.Errorf("saw %v attempts wait, want 5, then one less each time", counts)
+	}
+}
+
 // During the wait, the message that the failed attempt had waits for an agent, and so does a new one.
 func TestAMessageDuringTheWaitGoesToTheNextAttempt(t *testing.T) {
 	env, tries := agentEnv(t, "run/1", failsFirst)

@@ -192,6 +192,7 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 		next.Until = new(now.Add(step.Timeout))
 	}
 	*row, r.now = next, row
+	r.changed(false)
 }
 
 // end marks a top-level step with how it ended.
@@ -202,6 +203,7 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	row := r.row(step)
 	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
 	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
+	r.changed(false)
 	endedWell := status == StatusSucceeded && row.Failed == 0
 	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {
 		r.last = &Return{From: step, Visit: row.Visit(), Status: status, Failed: row.Failed, Of: row.Of, Report: row.Report}
@@ -219,6 +221,7 @@ func (sc *scope) broke(steps []ir.Step, err error) bool {
 
 // bodyEnded counts a branch or an item of the fan-out that runs, unless its cancel ended it.
 func (r *runner) bodyEnded(sc *scope, steps []ir.Step, err error) {
+	r.changed(false)
 	switch {
 	case temporal.IsCanceledError(err):
 	case sc.broke(steps, err):

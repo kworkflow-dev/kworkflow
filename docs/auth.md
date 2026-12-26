@@ -854,8 +854,8 @@ starts new ones.
 
 `slack.serveWorker` is off by default. It isn't finished, so leave it off. With it on, Temporal keeps
 the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
-Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. A run that
-nobody asked for in Slack gets no thread yet. The bridge answers calls on port 8080 for the worker's
+Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
+changes. The bridge answers calls on port 8080 for the worker's
 ServiceAccount alone:
 
 - The caller needs a token for the audience `kworkflow-chat`, which the chart projects into the
@@ -889,8 +889,7 @@ Threads that began before you turn it on change in two ways:
 
 The bridge has no access to Temporal. With `slack.serveWorker` on, it sends each message, edit, deletion
 and click to `POST /v1/chat/events`, and acknowledges it to Slack only once the server says that Temporal
-has it or that no thread needs it. `POST /v1/chat/runs` begins the thread of a run. Both routes take
-only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
+has it or that no thread needs it. The route takes only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
 token gets 401, and any other identity 403 (`internal/chat/intake`, tests `TestOnlyAServiceAccountIsAChatBridge` and `TestWhatABridgeMayNotSay`).
 
 The server checks what the bridge says against RBAC grants in `inbox.kworkflow.dev`, with
@@ -919,7 +918,7 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | Before these routes, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. They can open a run's thread before the bridge does, in another thread of a channel that they may name, and the run gets no other thread. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
+| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### What a conversation keeps of a thread
 

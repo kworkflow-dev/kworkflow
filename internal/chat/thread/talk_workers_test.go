@@ -32,9 +32,9 @@ func (s *service) replays(place chat.Place) (continued int) {
 	replayer := worker.NewWorkflowReplayer()
 	registerWorkflows(replayer)
 	for run := s.runID(place); run != ""; {
-		h := s.history(ID(place), run)
+		h := s.history(place.ThreadID(), run)
 		require.NoError(s.t, replayer.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{
-			OriginalExecution: workflow.Execution{ID: ID(place), RunID: run}}))
+			OriginalExecution: workflow.Execution{ID: place.ThreadID(), RunID: run}}))
 		started := h.Events[0].GetWorkflowExecutionStartedEventAttributes()
 		if run = started.ContinuedExecutionRunId; run != "" {
 			continued++

@@ -12,6 +12,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
@@ -21,7 +22,7 @@ func newAskService(t *testing.T) *service {
 	s.Offer(offers...)
 	t.Cleanup(func() {
 		for _, run := range s.Started() {
-			_ = s.Client.TerminateWorkflow(context.Background(), OpenerID(run), "", "the test is over")
+			_ = s.Client.TerminateWorkflow(context.Background(), engine.OpenerID(run), "", "the test is over")
 		}
 	})
 	return s
@@ -31,7 +32,9 @@ func newAskService(t *testing.T) *service {
 func (s *service) write(place chat.Place, who chat.Person, text string) chat.Event {
 	s.t.Helper()
 	e := s.Say(place, who, text)
-	s.t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), ID(e.Place), "", "the test is over") })
+	s.t.Cleanup(func() {
+		_ = s.Client.TerminateWorkflow(context.Background(), e.Place.ThreadID(), "", "the test is over")
+	})
 	require.NoError(s.t, s.Deliver(s.t.Context(), e))
 	return e
 }
@@ -60,7 +63,7 @@ func (s *service) drawn(place chat.Place, to string) []string {
 func (s *service) stop(place chat.Place, run string) {
 	s.t.Helper()
 	s.SetRun(leaves(s.Run(run), new(time.Now()), statusCompleted, ir.Result{}))
-	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), OpenerID(run), "", RunChangedSignal, nil), "a run knows its opener by its own ID")
+	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), engine.OpenerID(run), "", engine.RunChangedSignal, nil), "a run knows its opener by its own ID")
 	s.ends(place)
 }
 
@@ -96,8 +99,8 @@ func TestAnAskedRunHasOneThread(t *testing.T) {
 	require.Equal(t, "I'm done. 1 message still waited for an agent.", shown[2])
 	require.Equal(t, []string{"use a channel"}, s.Sent(run))
 	require.Len(t, s.Posts(), 3, "and nothing in the channel, for alice or for bob")
-	s.record(ID(e.Place), "chat_asked_thread_v1")
-	s.record(OpenerID(run), "chat_asked_opener_v1")
+	s.record(e.Place.ThreadID(), "chat_asked_thread_v1")
+	s.record(engine.OpenerID(run), "chat_asked_opener_v1")
 
 	s.write(e.Place, alice, "fix issue 79")
 	s.eventually(func() bool { return len(s.told(alice)) == 1 })
@@ -136,7 +139,7 @@ func TestACardStartsWhatItShows(t *testing.T) {
 	s.stop(e.Place, s.Started()[0])
 	require.Len(t, s.Started(), 1)
 	require.NotContains(t, s.shown(e.Place), joined, "nobody else used the thread")
-	s.record(ID(e.Place), "chat_card_thread_v1")
+	s.record(e.Place.ThreadID(), "chat_card_thread_v1")
 }
 
 // TestACancelledCard starts nothing any more.

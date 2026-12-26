@@ -322,6 +322,9 @@ type AgentStepInput struct {
 	AskFirst    *Colleague `json:",omitempty"`
 	Asked       int        `json:",omitempty"`
 	Description string     `json:",omitempty"`
+	// Watcher is the workflow that hears when a person's task of this turn opens or closes: the opener of
+	// Run, or the chat thread that a conversation's message came from. It is empty without a chat thread.
+	Watcher string `json:",omitempty"`
 	// AskedBy is the step whose question this turn answers, on a colleague's turn.
 	AskedBy string `json:",omitempty"`
 }

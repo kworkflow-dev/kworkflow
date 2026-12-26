@@ -73,15 +73,15 @@ func (s *service) begin(run inbox.RunDetail) chat.Place {
 	s.SetRun(run)
 	require.NoError(s.t, s.Open(s.t.Context(), s.id, s.channel))
 	s.t.Cleanup(func() {
-		_ = s.Client.TerminateWorkflow(context.Background(), OpenerID(s.id), "", "the test is over")
+		_ = s.Client.TerminateWorkflow(context.Background(), engine.OpenerID(s.id), "", "the test is over")
 	})
 	s.eventually(func() bool { return len(s.Posts()) == 1 })
 	place := s.Posts()[0].Place
 	s.eventually(func() bool {
-		_, err := s.Client.DescribeWorkflow(s.t.Context(), ID(place), "")
+		_, err := s.Client.DescribeWorkflow(s.t.Context(), place.ThreadID(), "")
 		return err == nil
 	})
-	s.t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), ID(place), "", "the test is over") })
+	s.t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), place.ThreadID(), "", "the test is over") })
 	return place
 }
 
@@ -102,7 +102,7 @@ func (s *service) show(place chat.Place, run inbox.RunDetail) {
 	s.t.Helper()
 	run.ID = s.id
 	s.SetRun(run)
-	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), ID(place), "", RunChangedSignal, nil))
+	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), place.ThreadID(), "", engine.RunChangedSignal, nil))
 }
 
 func (s *service) close(place chat.Place) {
@@ -113,7 +113,7 @@ func (s *service) close(place chat.Place) {
 // ends waits for the thread at place to end.
 func (s *service) ends(place chat.Place) (out State) {
 	s.t.Helper()
-	require.NoError(s.t, s.Client.GetWorkflow(s.t.Context(), ID(place), "").Get(s.t.Context(), &out))
+	require.NoError(s.t, s.Client.GetWorkflow(s.t.Context(), place.ThreadID(), "").Get(s.t.Context(), &out))
 	return out
 }
 
@@ -161,7 +161,7 @@ func TestAContinuedThreadKnowsItsMessages(t *testing.T) {
 
 func (s *service) runID(place chat.Place) string {
 	s.t.Helper()
-	d, err := s.Client.DescribeWorkflow(s.t.Context(), ID(place), "")
+	d, err := s.Client.DescribeWorkflow(s.t.Context(), place.ThreadID(), "")
 	require.NoError(s.t, err)
 	return d.WorkflowExecution.RunID
 }
@@ -211,9 +211,9 @@ func TestTwoOpenersOfOneRun(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	_ = s.Client.TerminateWorkflow(t.Context(), OpenerID(s.id), "", "the test is over")
+	_ = s.Client.TerminateWorkflow(t.Context(), engine.OpenerID(s.id), "", "the test is over")
 	require.NoError(t, s.Open(t.Context(), s.id, s.channel))
-	d, err := s.Client.DescribeWorkflow(t.Context(), OpenerID(s.id), "")
+	d, err := s.Client.DescribeWorkflow(t.Context(), engine.OpenerID(s.id), "")
 	require.NoError(t, err)
 	require.NotEqual(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status, "a run gets no second opener")
 }
@@ -245,7 +245,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
 		s.Reply(place, s.id, i+1, "Nearly there.")
-		require.NoError(t, s.Client.SignalWorkflow(t.Context(), OpenerID(s.id), "", TurnChangedSignal, nil))
+		s.signals(place)
 		s.eventually(func() bool { return len(s.Posts()) == 5+i })
 	}
 	onCI := moves(writing, "implement", fixed, "ci")
@@ -255,8 +255,8 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	s.ends(place)
 	s.eventually(func() bool { return strings.Contains(drawn(s.Posts()[0].Post), "\nDone, ") })
 	require.Equal(t, "I'm done. 2 messages still waited for an agent.", drawn(s.Posts()[8].Post))
-	s.record(ID(place), "chat_thread_v1")
-	s.record(OpenerID(s.id), "chat_opener_v1")
+	s.record(place.ThreadID(), "chat_thread_v1")
+	s.record(engine.OpenerID(s.id), "chat_opener_v1")
 }
 
 // record logs what the history of id costs, and writes it down when KW_E2E_RECORD_DIR is set.
@@ -351,7 +351,7 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 	s.eventually(func() bool { return s.Calls("Change") == 1 })
 	s.close(place)
 	s.eventually(func() bool {
-		d, err := s.Client.DescribeWorkflow(t.Context(), ID(place), "")
+		d, err := s.Client.DescribeWorkflow(t.Context(), place.ThreadID(), "")
 		return err == nil && len(s.Posts()) == 3 && len(d.RawResponse.PendingActivities) == 1 && d.RawResponse.PendingWorkflowTask == nil
 	})
 	close(hold)
@@ -368,7 +368,7 @@ func TestAnEditThatStartsTheThread(t *testing.T) {
 	s.say(place, "hm")
 	s.eventually(func() bool { return len(s.Sent(s.id)) == 2 })
 	s.Reply(place, s.id, 1, "I got it.")
-	require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnChangedSignal, nil))
+	require.NoError(t, s.Client.SignalWorkflow(t.Context(), place.ThreadID(), "", engine.TurnChangedSignal, nil))
 	answer := func() string {
 		for _, m := range s.Posts() {
 			if m.Key == heardKey+e.Message.ID {
@@ -414,7 +414,7 @@ func TestAReplyThatNobodyCanPlace(t *testing.T) {
 	s.SetRun(run)
 	place := s.channel
 	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil)}, nil).Messages[0]
-	t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), ID(place), "", "the test is over") })
+	t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), place.ThreadID(), "", "the test is over") })
 	s.Always("ReadThread", chattest.Refused)
 	e := s.say(place, "yes, go on, the token is hunter2")
 	gone := s.say(place, "wait")

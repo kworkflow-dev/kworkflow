@@ -354,7 +354,7 @@ func TestWhatTheInboxShowsLate(t *testing.T) {
 	})
 	w.after(10*time.Second, func() { w.post(taskKey + gateTask(1)) })
 	var signaled time.Time
-	w.then(func() { signaled = w.env.Now(); w.env.SignalWorkflow(RunChangedSignal, nil) })
+	w.then(func() { signaled = w.env.Now(); w.env.SignalWorkflow(engine.RunChangedSignal, nil) })
 	w.after(3*time.Second, func() { w.SetRun(leaves(asking, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	w.lives()
 	require.Less(t, w.env.Now().Sub(signaled), time.Minute, "the thread has told the end")

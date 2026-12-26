@@ -50,7 +50,7 @@ func TestATurnThatIsNoLongerThere(t *testing.T) {
 	w.after(5*time.Second, func() {
 		w.ForgetTalk(w.place)
 		w.MessageAgent(t.Context(), chat.AgentMessageCall{Place: w.place, Person: bob.ID, Message: "elsewhere", Text: "three"})
-		w.env.SignalWorkflow(TurnChangedSignal, nil)
+		w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 	})
 	w.after(5*time.Second, func() { require.Len(t, w.posts(), 2) })
 	w.lives()
@@ -96,7 +96,7 @@ func TestAReadLeavesOutTexts(t *testing.T) {
 		w.Turn(w.place, "", 1, func(turn *engine.Turn) {
 			turn.State, turn.Error, turn.ErrorType = engine.TurnFailed, "http://agent.internal", engine.ErrTimedOut
 		})
-		w.env.SignalWorkflow(TurnChangedSignal, nil)
+		w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 	})
 	w.lives()
 	require.Equal(t, []engine.Turn{{N: 1, State: engine.TurnFailed, ErrorType: engine.ErrTimedOut}}, read)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -50,22 +51,23 @@ func TestWhenARunGetsAThread(t *testing.T) {
 }
 
 // opens runs an opener for the run at place, and returns what it told threads. forward gets the
-// signals that it passes on, unless it is nil.
-func (w *world) opens(place chat.Place, forward func(signal string) error) []Call[Shows] {
+// traces of the signals that it passes on, unless it is nil.
+func (w *world) opens(place chat.Place, forward func(cause string) error) []Call[Shows] {
 	w.t.Helper()
 	told := w.runs(Opening{Run: stubRun, Place: place}, forward)
 	require.NoError(w.t, w.env.GetWorkflowError())
 	return told
 }
 
-func (w *world) runs(in Opening, forward func(signal string) error) []Call[Shows] {
+func (w *world) runs(in Opening, forward func(cause string) error) []Call[Shows] {
 	w.t.Helper()
-	w.env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", mock.Anything, mock.Anything).Return(func(_, id, _, signal string, _ any) error {
+	w.env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", mock.Anything, mock.Anything).Return(func(_, id, _, signal string, cause any) error {
+		require.Equal(w.t, engine.RunChangedSignal, signal)
 		require.Contains(w.t, id, "chat/fake/T1/C1/")
 		if forward == nil {
 			return nil
 		}
-		return forward(signal)
+		return forward(cause.(string))
 	})
 	var told []Call[Shows]
 	w.env.OnActivity(w.activities.ShowRun, mock.Anything, mock.Anything).Return(func(_ context.Context, c Call[Shows]) error {
@@ -106,24 +108,67 @@ func TestARunThatNeedsNobody(t *testing.T) {
 	require.Equal(t, digestOf(firstMessage(run, nil)), w.opens(channel, nil)[0].Call.Digest)
 }
 
-// TestTheOpenerForwardsSignals passes on each kind, and tells a thread that doesn't run of its run again.
+// TestTheOpenerForwardsSignals joins those that come close together, keeps the trace of the last one, and
+// tells a thread that doesn't run of its run again.
 func TestTheOpenerForwardsSignals(t *testing.T) {
 	run := fixing()
 	w := newWorld(t, run)
 	var got []string
-	w.then(func() { w.env.SignalWorkflow(RunChangedSignal, nil) })
-	w.then(func() { w.env.SignalWorkflow(TurnChangedSignal, nil) })
-	w.then(func() { w.env.SignalWorkflow(TurnChangedSignal, nil) })
+	var at []time.Time
+	w.then(func() {
+		for _, cause := range []string{"a", "b", "c"} {
+			w.env.SignalWorkflow(engine.RunChangedSignal, cause)
+		}
+	})
 	w.then(func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	show := Call[Shows]{Place: w.place, Call: Shows{Run: stubRun}}
-	require.Equal(t, []Call[Shows]{show, show}, w.opens(w.place, func(name string) error {
-		if got = append(got, name); len(got) == 2 {
+	require.Equal(t, []Call[Shows]{show, show}, w.opens(w.place, func(cause string) error {
+		at = append(at, w.env.Now())
+		if got = append(got, cause); len(got) == 2 {
 			return errors.New("the thread isn't there")
 		}
 		return nil
 	}), "at the start, and when the second signal found nobody")
-	require.Equal(t, []string{RunChangedSignal, TurnChangedSignal, TurnChangedSignal, RunChangedSignal}, got, "the last one once the run is over")
+	require.Equal(t, []string{"a", "c", "c"}, got, "the last one once the run is over")
+	require.Equal(t, 3*time.Second, at[1].Sub(at[0]))
 	require.Len(t, w.Posts(), 1, "somebody asked for the run in the thread, so the opener posts nothing")
+}
+
+// TestAnOpenerFindsWhereItsRunShows has the run start its opener, which knows no place until a bridge says
+// one.
+func TestAnOpenerFindsWhereItsRunShows(t *testing.T) {
+	later := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
+	for name, tt := range map[string]struct {
+		thread       string
+		faults       []chattest.Fault
+		posts, shown int
+	}{
+		"in a channel":                    {posts: 1, shown: 1},
+		"in the thread that asked":        {thread: "17.1", shown: 1},
+		"once the bridge is back":         {faults: []chattest.Fault{{Result: later}, {Result: later}}, posts: 1, shown: 1},
+		"nowhere":                         {faults: []chattest.Fault{{Result: chat.Result{Outcome: chat.Refused, Reason: chat.NotShown}}}},
+		"nowhere, and the bridge is late": {faults: []chattest.Fault{{Result: later}, {Result: chat.Result{Outcome: chat.Refused, Reason: chat.NotShown}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := fixing()
+			run.Thread = tt.thread
+			w := newWorld(t, run)
+			w.Delete(w.place, w.place.Thread)
+			w.Fail("ReadRun", tt.faults...)
+			began := w.env.Now()
+			w.after(5*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
+			told := w.runs(Opening{Run: stubRun}, nil)
+			require.NoError(t, w.env.GetWorkflowError())
+			require.Len(t, w.Posts(), tt.posts)
+			require.Len(t, told, tt.shown)
+			if tt.thread != "" {
+				require.Equal(t, tt.thread, told[0].Place.Thread)
+			}
+			if tt.shown == 0 {
+				require.Less(t, w.env.Now().Sub(began), loseAfter, "it ends quietly")
+			}
+		})
+	}
 }
 
 // TestTwoRunsInOneChannel has the second run lose the answer to its first post, or the post.

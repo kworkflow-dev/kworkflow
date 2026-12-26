@@ -27,9 +27,9 @@ import (
 // Register adds every workflow and activity to a worker. Human tasks accept responses
 // signed with any of keys.
 func Register(w Registry, a *Activities, keys ResponseKeys) {
-	external := a != nil && a.ExternalStorage
+	external, chat := a != nil && a.ExternalStorage, a != nil && a.ChatThreads
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in RunInput) (*RunResult, error) {
-		return WorkflowRun(ctx, in, external)
+		return WorkflowRun(ctx, in, external, chat)
 	}, workflow.RegisterOptions{Name: RunWorkflowName})
 	w.RegisterWorkflowWithOptions(AgentStep, workflow.RegisterOptions{Name: AgentStepWorkflowName})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in TaskInput) (*Decision, error) {
@@ -350,11 +350,15 @@ func NewRun(b *expr.Budget, trig *ir.Trigger, def *ir.Definition, event map[stri
 // RunClosedSignal carries the workflow ID of a run that closed to its lane.
 const RunClosedSignal = "run-closed"
 
-// WorkflowRun interprets a compiled definition. externalStorage turns off its size checks.
-func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
+// WorkflowRun interprets a compiled definition. externalStorage turns off its size checks, and chat says
+// that this worker runs chat threads.
+func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool) (*RunResult, error) {
 	r := newRunner(ctx, in, externalStorage)
 	span := workflowSpan(ctx)
 	span.SetAttributes(namespaceAttr.String(in.Definition.Namespace), workflowAttr.String(in.Definition.Name), runAttr.String(r.id))
+	if hasThread(ctx, chat) {
+		r.openThread(ctx)
+	}
 	result, err := r.start(ctx)
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
@@ -366,6 +370,9 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		}
 		cancel()
 	}
+	// Last, because the thread reads the run a few seconds later and has to find it closed
+	// (TestARunTellsItsThreadThatItEnded).
+	r.tellOpener(ctx)
 	// A step can end without seeing the cancel (TestACancelledRunEndsCanceled). The check comes
 	// after the signal, because a cancel can arrive during it (TestRunTellsItsLaneWhenItCloses).
 	if cerr := ctx.Err(); cerr != nil {
@@ -434,6 +441,7 @@ type runner struct {
 	replies int
 	visited map[string]bool
 	free    map[string]int
+	news    news
 	waits
 }
 
@@ -857,6 +865,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		FailOnMissing:     step.Agent.FailOnMissing,
 		Run:               r.id,
 		Visit:             sc.visit,
+		Watcher:           r.opener(),
 	}
 	if s, ok := sc.sessions[step.Agent.ContinueFrom]; ok {
 		input.ContextID, input.Tenant = s.contextID, s.tenant
@@ -974,6 +983,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			break
 		}
 		if report := r.answer(ctx, sc, step, output, res); report != "" {
+			r.changed(true)
 			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
 		}
 		changed := alone["data"].(map[string]any)
@@ -1053,11 +1063,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		Item:              sc.index(),
 		DiscussWith:       r.discussWith(step),
 	}
-	execute := ExecuteHumanTask
+	execute := executeHumanTask
 	if task.DiscussWith != "" {
 		execute = r.discuss
 	}
-	d, err := execute(ctx, opts, task)
+	d, err := execute(ctx, opts, task, r.taskChanged())
 	if err != nil {
 		return StepResult{}, err
 	}
@@ -1087,11 +1097,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 // message that already waits, and ended no other, ends it before a task opens, because no agent has
 // read it. The task picks between a decision and a message that arrive together, and its answer stands
 // (TestAMessageRacesADecision).
-func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
+func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput, changed func(workflow.Context)) (Decision, error) {
 	if m := r.messages.undiscussed(); m != nil {
 		return Decision{Responder: m.From, Replied: true}, nil
 	}
-	task, err := startHumanTask(ctx, opts, in)
+	task, err := startHumanTask(ctx, opts, in, changed)
 	if err != nil {
 		return Decision{}, err
 	}

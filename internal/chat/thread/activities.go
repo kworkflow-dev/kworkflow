@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -126,11 +127,28 @@ type RunCall struct {
 // RunSeen is what a read of a run found.
 type RunSeen struct {
 	chat.Result
+	// Place is where the run shows, for a call without one.
+	Place  chat.Place       `json:"place,omitzero"`
 	Run    *inbox.RunDetail `json:"run,omitempty"`
 	Digest string           `json:"digest,omitempty"`
 }
 
+// ReadRun reads a run through the bridge of c.Place. Without a place, it asks each bridge whether it shows
+// the run, because only a bridge's config says so.
 func (a *Activities) ReadRun(ctx context.Context, c Call[RunCall]) (RunSeen, error) {
+	if c.Place.Service != "" {
+		return a.readRun(ctx, c)
+	}
+	none := RunSeen{Outcome: chat.Refused, Reason: chat.NotShown}
+	for _, c.Place.Service = range slices.Sorted(maps.Keys(a.Bridges)) {
+		if seen, err := a.readRun(ctx, c); err != nil || seen.Reason != chat.NotShown {
+			return seen, err
+		}
+	}
+	return none, nil
+}
+
+func (a *Activities) readRun(ctx context.Context, c Call[RunCall]) (RunSeen, error) {
 	out, ok := do(ctx, a, "read run", c, func(b *chat.Client, ctx context.Context, call RunCall) chat.RunRead {
 		return b.ReadRun(ctx, chat.RunCall{Run: call.Run})
 	})
@@ -141,6 +159,9 @@ func (a *Activities) ReadRun(ctx context.Context, c Call[RunCall]) (RunSeen, err
 		return RunSeen{Result: out.Result}, retry(out.Result)
 	}
 	seen := RunSeen{Result: out.Result, Digest: digestOf(out.Run)}
+	if c.Place.Channel == "" {
+		seen.Place = out.Place
+	}
 	if seen.Digest != c.Call.Digest {
 		seen.Run = &out.Run
 	}

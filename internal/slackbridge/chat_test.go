@@ -548,6 +548,13 @@ func TestARunInAThread(t *testing.T) {
 	require.Equal(t, "review", c.ReadRun(t.Context(), chat.RunCall{Run: stubRun}).Run.Steps[0].Name)
 	require.Equal(t, []string{"watcher"}, readers, "the channel's reader reads a run, and no person does")
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.NotShown}, c.ReadRun(t.Context(), chat.RunCall{Run: "run/team-b/w/1"}).Result)
+	for asked, thread := range map[string]string{"": "", "C1:" + place.Thread + ":1:a": place.Thread, "COTHER:17.1:1:a": "", "junk": ""} {
+		run.Thread = asked
+		e.runs.open(run)
+		shown := place
+		shown.Thread = thread
+		require.Equal(t, shown, c.ReadRun(t.Context(), chat.RunCall{Run: stubRun}).Place, "asked for in %q", asked)
+	}
 
 	call := chat.RunMessageCall{Place: place, Person: "UALICE", Message: place.Thread, Text: "why?", Run: stubRun, Answer: true, Context: true}
 	got := c.MessageRun(t.Context(), call)

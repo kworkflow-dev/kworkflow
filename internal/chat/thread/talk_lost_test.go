@@ -193,7 +193,7 @@ func TestAReadOfTheConversationBefore(t *testing.T) {
 			w.env.OnActivity(w.activities.ReadTalk, mock.Anything, mock.Anything).Return(old, nil).After(20 * time.Second).Once()
 			w.env.OnActivity(w.activities.ReadTalk, mock.Anything, mock.Anything).Return(w.activities.ReadTalk)
 			w.after(0, func() { w.deliver(e) })
-			w.after(5*time.Second, func() { w.env.SignalWorkflow(TurnChangedSignal, nil) })
+			w.after(5*time.Second, func() { w.env.SignalWorkflow(engine.TurnChangedSignal, nil) })
 			w.after(5*time.Second, func() { w.EndTalk(w.place); w.say(bob, "two") })
 			w.after(20*time.Second, func() { w.answers(1, "B.") })
 			w.lives()

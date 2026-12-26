@@ -344,11 +344,20 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 
 func (c *Chat) ReadRun(ctx context.Context, call chat.RunCall) (out chat.RunRead) {
 	at := spot{run: call.Run}
-	if _, ok := c.config.channel(call.Run); !ok {
+	ch, ok := c.config.channel(call.Run)
+	if !ok {
 		return chat.RunRead{Result: c.refuse(ctx, "read_run", at, chat.NotShown)}
 	}
-	var err error
-	out.Run, err = c.readRun(ctx, call.Run)
+	me, err := c.self(ctx)
+	if err == nil {
+		out.Run, err = c.readRun(ctx, call.Run)
+	}
+	if err == nil {
+		out.Place = chat.Place{Service: service, Workspace: me.TeamID, Channel: ch.Channel}
+		if asked, ok := placeOf(out.Run.Thread); ok && asked.channel == ch.Channel {
+			out.Place.Thread = asked.ts
+		}
+	}
 	out.Result = c.ended(ctx, "read_run", at, err, false)
 	return out
 }

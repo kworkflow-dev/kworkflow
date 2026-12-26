@@ -36,6 +36,8 @@ import (
 	"google.golang.org/grpc/status"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -45,10 +47,14 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	chatthread "github.com/kworkflow-dev/kworkflow/internal/chat/thread"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -61,9 +67,14 @@ type wholePath struct {
 	queue  string
 	// workflow is the name of the Workflow whose runs people ask for with "ship <issue>".
 	workflow string
-	server   http.Handler
-	address  string
-	token    string
+	// working is the Workflow whose agent works before somebody ships, and agent the agent of both the
+	// Workflow and the channel CTALK. It ends its work once ready says so.
+	working ir.Definition
+	agent   *fakea2a.Server
+	ready   atomic.Bool
+	server  http.Handler
+	address string
+	token   string
 	// noTemporal has Temporal answer nobody.
 	noTemporal atomic.Bool
 	spans      *tracetest.SpanRecorder
@@ -118,6 +129,10 @@ func newWholePath(t *testing.T) *wholePath {
 			})}}})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), p.client.OperatorService(), testNamespace))
 
+	p.agent = fakea2a.New(func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: p.ready.Load}, {State: string(kagent.StateCompleted), Text: "The budget test fails."}}
+	})
+	t.Cleanup(p.agent.Close)
 	p.workflow = strings.ToLower(p.queue)
 	wf := &v1alpha1.Workflow{}
 	require.NoError(t, yaml.Unmarshal([]byte(`
@@ -132,16 +147,30 @@ spec:
       approval: {policy: reviewers, title: "Ship ${{ input.issue }}?"}
 `), wf))
 	wf.Namespace, wf.Name = "team-a", p.workflow
+	working := wf.DeepCopy()
+	working.Name += "-works"
+	working.Spec.AllowedStarters = nil
+	working.Spec.Steps[0].Approval.Title = "Ship it?"
+	working.Spec.Steps = append([]v1alpha1.Step{{Name: "work", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "coder"}, Message: "Work."}}}, working.Spec.Steps...)
+	def, err := compiler.Compile(working, 0)
+	require.NoError(t, err)
+	p.working = *def
+	agent := &unstructured.Unstructured{}
+	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
+	agent.SetNamespace("team-a")
+	agent.SetName(p.workflow)
 	grants := &inbox.Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
-			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW"}}[review.Spec.ResourceAttributes.Resource]
-			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name)
+			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK"}}[review.Spec.ResourceAttributes.Resource]
+			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
+				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
 		},
 	}).Build()}
 	ib := &inbox.Inbox{Temporal: onQueue{p.client, p.queue}, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}}, Impersonation: grants,
-		Workflows: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(), SigningKey: inboxkey.Key, Logger: p.logger()}
+		Workflows: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(), SigningKey: inboxkey.Key, Logger: p.logger(),
+		Conversations: &inbox.Conversations{Temporal: onQueue{p.client, p.queue}, Agents: fake.NewClientBuilder().WithObjects(agent).Build(), Access: grants}}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
 	(&intake.Handler{Callers: ib, Grants: grants, Threads: p.threads(), Logger: p.logger()}).Routes(mux)
@@ -195,8 +224,10 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
 	before := p.fs.connects()
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(time.Minute)}, Config{
-		People:   map[string]Person{"slack:T1/UALICE": {User: "alice"}},
-		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
+		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
+		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
+			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
+		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}},
 	}, 100*time.Millisecond, p.logger())
 	b.ServerThreads = true
 	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())
@@ -210,7 +241,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
 	p.t.Helper()
 	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
-	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{ChatThreads: true, Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys)
 	chatthread.Register(w, &chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
 	require.NoError(p.t, w.Start())
 	return sync.OnceFunc(w.Stop)
@@ -221,6 +252,14 @@ func (p *wholePath) eventually(what string, is func() bool) {
 	require.Eventually(p.t, is, testutil.Scale(2*time.Minute), 20*time.Millisecond, what)
 }
 
+// soon is for what a signal brings. Without one, a thread looks in minutes.
+func (p *wholePath) soon(what string, is func() bool) {
+	p.t.Helper()
+	began := time.Now()
+	require.Eventually(p.t, is, testutil.Scale(20*time.Second), 20*time.Millisecond, what)
+	p.t.Logf("%s came after %s", what, time.Since(began).Round(100*time.Millisecond))
+}
+
 // humanSaid is something that a person wrote, with the envelope that Slack sends it in.
 type humanSaid struct {
 	ts, envelope string
@@ -229,9 +268,14 @@ type humanSaid struct {
 
 func (p *wholePath) say(thread, user, text string) humanSaid {
 	p.t.Helper()
-	m := humanSaid{ts: p.fs.add(post{channel: "CREVIEW", thread: thread, user: user, text: text, bot: human})}
+	return p.sayIn("CREVIEW", thread, user, text)
+}
+
+func (p *wholePath) sayIn(channel, thread, user, text string) humanSaid {
+	p.t.Helper()
+	m := humanSaid{ts: p.fs.add(post{channel: channel, thread: thread, user: user, text: text, bot: human})}
 	msg := message(p.fs.sent(func(q post) bool { return q.ts == m.ts })[0], false)
-	msg["channel"] = "CREVIEW"
+	msg["channel"] = channel
 	m.payload = map[string]any{"type": "event_callback", "team_id": "T1", "event": msg}
 	m.envelope = p.fs.send("events_api", m.payload)
 	return m
@@ -280,7 +324,7 @@ func (p *wholePath) shown(m humanSaid) post {
 	require.Len(p.t, runs, 1)
 	require.Len(p.t, tasks, 1)
 	p.t.Cleanup(func() {
-		_ = p.client.TerminateWorkflow(context.Background(), chatthread.ID(p.place(m.ts)), "", "the test is over")
+		_ = p.client.TerminateWorkflow(context.Background(), p.place(m.ts).ThreadID(), "", "the test is over")
 	})
 	return tasks[0]
 }
@@ -290,7 +334,7 @@ func (p *wholePath) handled(m humanSaid, n int, what string) {
 	p.t.Helper()
 	p.eventually(what, func() bool {
 		got, done := 0, false
-		history := p.client.GetWorkflowHistory(p.t.Context(), chatthread.ID(p.place(m.ts)), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		history := p.client.GetWorkflowHistory(p.t.Context(), p.place(m.ts).ThreadID(), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 		for history.HasNext() {
 			e, err := history.Next()
 			require.NoError(p.t, err)
@@ -331,7 +375,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	p.run("nothing for the bot", func(t *testing.T) {
 		m := p.say("", "UALICE", "hunter lunch?")
 		p.untilAcked(m)
-		_, err := p.client.DescribeWorkflow(t.Context(), chatthread.ID(p.place(m.ts)), "")
+		_, err := p.client.DescribeWorkflow(t.Context(), p.place(m.ts).ThreadID(), "")
 		require.ErrorContains(t, err, "not found")
 	})
 
@@ -470,6 +514,34 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		}
 	})
 
+	p.run("a run that nobody asked for in Slack", func(t *testing.T) {
+		p.ready.Store(false)
+		id := "run/team-a/" + p.working.Name + "/nightly"
+		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: p.working, Input: map[string]any{}})
+		require.NoError(t, err)
+		var first []post
+		p.soon("the run's thread", func() bool {
+			first = p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) })
+			return len(first) > 0 && len(p.agent.Opens()) > 0
+		})
+		require.Empty(t, first[0].thread)
+		in := func(says string) []post {
+			return p.fs.sent(func(q post) bool {
+				return q.method == "chat.postMessage" && q.thread == first[0].ts && strings.Contains(q.text, says)
+			})
+		}
+		p.ready.Store(true)
+		p.soon("the task after the agent's step", func() bool { return len(in("Ship it?")) > 0 })
+		raw, err := json.Marshal(pressed(t, in("Ship it?")[0], "UALICE", "Approve"))
+		require.NoError(t, err)
+		p.fs.send("interactive", json.RawMessage(raw))
+		require.NoError(t, run.Get(t.Context(), nil))
+		p.soon("the end", func() bool { return len(in("done")) > 0 })
+		require.Len(t, first, 1)
+		require.Len(t, in("Ship it?"), 1)
+		p.followsTheRun(t, id, first[0].ts)
+	})
+
 	p.run("two bridges", func(t *testing.T) {
 		first := p.conn()
 		_, stop := p.connect()
@@ -548,6 +620,27 @@ func (p *wholePath) oneTrace(t *testing.T, m humanSaid) {
 	require.True(t, slices.ContainsFunc(strings.Split(p.logs.String(), "\n"), func(line string) bool {
 		return strings.Contains(line, `"msg":"chat event"`) && strings.Contains(line, m.ts) && strings.Contains(line, trace)
 	}), "no log line leads to the trace")
+}
+
+// followsTheRun wants the trace to lead from the run id to a post in the thread at ts.
+func (p *wholePath) followsTheRun(t *testing.T, id, ts string) {
+	t.Helper()
+	spans := map[string]sdktrace.ReadOnlySpan{}
+	var posts []sdktrace.ReadOnlySpan
+	for _, s := range p.spans.Ended() {
+		spans[s.SpanContext().SpanID().String()] = s
+		if s.Name() == "chat post" && attrsOf(s)["chat.thread"] == ts {
+			posts = append(posts, s)
+		}
+	}
+	require.True(t, slices.ContainsFunc(posts, func(s sdktrace.ReadOnlySpan) bool {
+		call := spans[s.Parent().SpanID().String()]
+		if call == nil || call.Name() != "chat thread post" {
+			return false
+		}
+		from := spans[call.Parent().SpanID().String()]
+		return from != nil && from.Name() == "RunWorkflow:"+engine.RunWorkflowName && attrsOf(from)["temporalWorkflowID"] == id
+	}), "no post among %d comes from the run", len(posts))
 }
 
 // TestTheBridgeSendsAnEventAgain has a server that fails, refuses and takes an event.

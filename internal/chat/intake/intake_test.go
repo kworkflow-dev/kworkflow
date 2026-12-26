@@ -175,7 +175,7 @@ func TestWhichEventsStartAThread(t *testing.T) {
 			code, out := r.send(EventsPath, e)
 			require.Equal(t, http.StatusOK, code)
 			require.Equal(t, Outcome{Stored: c.reason == "", Reason: c.reason}, out)
-			require.Equal(t, out.Stored, has(t, threads.Client, thread.ID(e.Place)))
+			require.Equal(t, out.Stored, has(t, threads.Client, e.Place.ThreadID()))
 		})
 	}
 }
@@ -187,7 +187,7 @@ func TestAThreadGetsWhatHappensInIt(t *testing.T) {
 	code, out := r.send(EventsPath, r.written(alice, "100.0", true))
 	require.Equal(t, http.StatusOK, code)
 	require.True(t, out.Stored)
-	id := thread.ID(r.place)
+	id := r.place.ThreadID()
 	require.True(t, has(t, threads.Client, id))
 	more := func() {
 		for _, e := range []chat.Event{
@@ -226,10 +226,10 @@ func TestAConversationGoesOnWithoutAMention(t *testing.T) {
 	first, out := say(top, chattest.Bot+" hi")
 	require.True(t, out.Stored)
 	asked(1)
-	id := thread.ID(first.Place)
+	id := first.Place.ThreadID()
 	require.True(t, has(t, threads.Client, id))
 	fake.Reply(first.Place, "", 1, "Hello.")
-	require.NoError(t, threads.Client.SignalWorkflow(t.Context(), id, "", thread.TurnChangedSignal, nil))
+	require.NoError(t, threads.Client.SignalWorkflow(t.Context(), id, "", engine.TurnChangedSignal, nil))
 	require.NoError(t, threads.Client.GetWorkflow(t.Context(), id, "").Get(t.Context(), nil))
 
 	_, out = say(first.Place, "and then?")
@@ -265,17 +265,14 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 	event := func(f func(*chat.Event)) string { return marshal(change(mention, f)) }
 	elsewhere := r.place
 	elsewhere.Channel = "C2"
-	run := Opening{Run: "run/team-a/t/1", Place: elsewhere}
 	for _, c := range []struct {
 		name, token, path, body string
 		code                    int
 	}{
 		{"no token", "", EventsPath, marshal(mention), http.StatusUnauthorized},
-		{"no token for a run", "", RunsPath, marshal(run), http.StatusUnauthorized},
 		{"another channel", "good", EventsPath, event(func(e *chat.Event) { e.Place = elsewhere }), http.StatusForbidden},
 		{"another service", "good", EventsPath, event(func(e *chat.Event) { e.Place.Service = "other" }), http.StatusForbidden},
 		{"a direct message to a bridge that takes none", "good", EventsPath, event(func(e *chat.Event) { e.Place, e.Direct = elsewhere, true }), http.StatusForbidden},
-		{"a run in another channel", "good", RunsPath, marshal(run), http.StatusForbidden},
 		{"another person", "good", EventsPath, event(func(e *chat.Event) { e.Message.Person = &chat.Person{ID: "U2", User: "bob"} }), http.StatusForbidden},
 		{"a click of another person", "good", EventsPath, marshal(change(r.clicked(chat.Start), func(e *chat.Event) { e.Click.Person.User = "bob" })), http.StatusForbidden},
 		{"a click on another person's message", "good", EventsPath, marshal(change(r.clicked(chat.PassOn), func(e *chat.Event) { e.Message.Person = &chat.Person{ID: "U2", User: "bob"} })), http.StatusForbidden},
@@ -286,7 +283,6 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 		{"no person", "good", EventsPath, event(func(e *chat.Event) { e.Message.Person = nil }), http.StatusBadRequest},
 		{"no click", "good", EventsPath, event(func(e *chat.Event) { e.Kind = chat.Clicked }), http.StatusBadRequest},
 		{"an ID that Temporal won't take", "good", EventsPath, event(func(e *chat.Event) { e.Place.Thread = strings.Repeat("%", 400) }), http.StatusBadRequest},
-		{"no run", "good", RunsPath, marshal(Opening{Run: "chat/x", Place: r.place}), http.StatusBadRequest},
 		{"too much", "good", EventsPath, event(func(e *chat.Event) { e.Message.Text = strings.Repeat("x", maxEvent) }), http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -323,12 +319,12 @@ func TestStrangersStartAFewThreads(t *testing.T) {
 	busy := r.place
 	_, out := r.send(EventsPath, r.written(alice, "100.0", true))
 	require.True(t, out.Stored)
-	require.True(t, has(t, threads.Client, thread.ID(busy)))
+	require.True(t, has(t, threads.Client, busy.ThreadID()))
 	started := 0
 	for i := range strangerBurst + 5 {
 		r.place.Thread = strings.Repeat("2", i+1)
 		_, out = r.send(EventsPath, r.written(stranger, r.place.Thread, true))
-		if has(t, threads.Client, thread.ID(r.place)) {
+		if has(t, threads.Client, r.place.ThreadID()) {
 			started++
 		}
 	}
@@ -342,7 +338,7 @@ func TestStrangersStartAFewThreads(t *testing.T) {
 	r.place.Thread = "4"
 	_, out = r.send(EventsPath, r.written(alice, "4", true))
 	require.True(t, out.Stored, "a mapped person starts threads")
-	require.True(t, has(t, threads.Client, thread.ID(r.place)))
+	require.True(t, has(t, threads.Client, r.place.ThreadID()))
 }
 
 // TestAnEventThatTemporalLacksIsNotStored has the server say so, because the bridge acknowledges the rest.
@@ -377,29 +373,4 @@ func TestNoMessageTextInTheLog(t *testing.T) {
 	log := r.log.String()
 	require.Equal(t, 2, strings.Count(log, `"msg":"chat event"`), log)
 	require.NotContains(t, log, secret)
-}
-
-// TestOpenARunsThread opens the thread of a run, and of what isn't one.
-func TestOpenARunsThread(t *testing.T) {
-	r, _, threads := serve(t)
-	begin := func(name string) string {
-		id := "run/team-a/t/" + strings.ToLower(name+r.place.Channel)
-		_, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: threads.Queue}, name)
-		require.NoError(t, err)
-		require.True(t, has(t, threads.Client, id))
-		return id
-	}
-	at := r.place
-	at.Thread = ""
-	run := begin(engine.RunWorkflowName)
-	for range 2 {
-		code, _ := r.send(RunsPath, Opening{Run: run, Place: at})
-		require.Equal(t, http.StatusNoContent, code)
-	}
-	require.True(t, has(t, threads.Client, thread.OpenerID(run)))
-	for _, id := range []string{"run/team-a/t/none", begin("Other")} {
-		code, _ := r.send(RunsPath, Opening{Run: id, Place: at})
-		require.Equal(t, http.StatusNotFound, code)
-		require.False(t, has(t, threads.Client, thread.OpenerID(id)))
-	}
 }

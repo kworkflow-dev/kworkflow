@@ -3,7 +3,6 @@ package thread
 import (
 	"context"
 	"errors"
-	"net/url"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -19,7 +18,7 @@ import (
 
 const (
 	// OpenerName is the workflow type that begins a run's thread.
-	OpenerName = "ChatOpener_v1"
+	OpenerName = engine.OpenerWorkflowName
 	// loadFor is how long an open run may go without steps, which it lacks until it has loaded its
 	// Workflow, and loadEvery how often the opener looks for them.
 	loadFor   = time.Minute
@@ -27,14 +26,15 @@ const (
 	// overEvery is how often an opener whose thread has begun looks whether the run is over, for when it
 	// got no signal. Nothing waits for that.
 	overEvery = 24 * time.Hour
+	// joinFor is how far apart the signals to a thread are at least, so that it reads its run once for what
+	// comes together.
+	joinFor = 3 * time.Second
 	// threadMemo is the memo with the place of the run's thread.
 	threadMemo = "thread"
 )
 
-// OpenerID is the workflow ID of the opener of run.
-func OpenerID(run string) string { return "chat-run/" + url.PathEscape(run) }
-
-// Opening is a run and where it shows: a channel, or the thread in which somebody asked for it.
+// Opening is a run and where it shows: a channel, or the thread in which somebody asked for it. The run
+// itself starts its opener without a place, because only a bridge knows it.
 type Opening struct {
 	Run   string
 	Place chat.Place
@@ -48,12 +48,11 @@ type Opening struct {
 	Post *Sending `json:",omitempty"`
 }
 
-// Open begins the thread of run at place, once. A second call for the same run does nothing. When
-// somebody asked for the run in a thread, place is that thread, whoever calls this: the thread itself, or
-// a bridge that lists the run. So a run has one thread, also when the answer to its start got lost
-// (TestAnAskedRunHasOneThread).
+// Open shows run in the thread at place, where somebody asked for it. It does nothing when the run has an
+// opener. The run starts one itself, which finds the same thread. So a run has one thread, also when the
+// answer to its start got lost (TestAnAskedRunHasOneThread).
 func (s Threads) Open(ctx context.Context, run string, place chat.Place) error {
-	_, err := s.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: OpenerID(run), TaskQueue: s.Queue,
+	_, err := s.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: engine.OpenerID(run), TaskQueue: s.Queue,
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, WorkflowExecutionErrorWhenAlreadyStarted: true}, OpenerName, Opening{Run: run, Place: place})
 	if _, begun := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); begun {
 		return nil
@@ -63,7 +62,7 @@ func (s Threads) Open(ctx context.Context, run string, place chat.Place) error {
 
 // threadOf is the thread of run, or no place when it has none.
 func (s Threads) threadOf(ctx context.Context, run string) (at chat.Place, err error) {
-	d, err := s.Client.DescribeWorkflow(ctx, OpenerID(run), "")
+	d, err := s.Client.DescribeWorkflow(ctx, engine.OpenerID(run), "")
 	if _, none := errors.AsType[*serviceerror.NotFound](err); none {
 		return at, nil
 	}
@@ -75,12 +74,12 @@ func (s Threads) threadOf(ctx context.Context, run string) (at chat.Place, err e
 	return at, nil
 }
 
-// Open is the workflow between a run and its thread. The run finds it by the run's own ID, and signals it.
+// Open is the workflow between a run and its thread. The run starts it and signals it by the run's own ID.
 // It posts the first message when the run has no thread yet and its Workflow wants one, gives the thread
 // its run, and passes the run's signals on. It stays until the run is over, so that no other opener has its
 // ID meanwhile (TestTwoOpenersOfOneRun).
 func Open(ctx workflow.Context, in Opening) error {
-	o := &opener{in: in, signals: workflow.GetSignalChannel(ctx, RunChangedSignal), turns: workflow.GetSignalChannel(ctx, TurnChangedSignal)}
+	o := &opener{in: in, signals: workflow.GetSignalChannel(ctx, engine.RunChangedSignal)}
 	if o.in.Place.Thread == "" {
 		if err := o.begin(ctx); err != nil || o.in.Place.Thread == "" {
 			return err
@@ -97,7 +96,7 @@ func Open(ctx workflow.Context, in Opening) error {
 		}
 		if run != nil && run.Close != nil {
 			// The signal can have come before the thread began to listen. A thread that ended knows it.
-			_ = o.pass(ctx, RunChangedSignal)
+			_ = o.pass(ctx)
 			return nil
 		}
 		if err := o.forward(ctx, overEvery); err != nil {
@@ -124,39 +123,45 @@ func (o *opener) tell(ctx workflow.Context) error {
 func (o *opener) forward(ctx workflow.Context, d time.Duration) error {
 	over := workflow.NewTimer(ctx, d)
 	for !over.IsReady() && !workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
-		if err := workflow.Await(ctx, func() bool { return over.IsReady() || o.signals.Len() > 0 || o.turns.Len() > 0 }); err != nil {
+		if err := workflow.Await(ctx, func() bool { return over.IsReady() || o.signals.Len() > 0 }); err != nil {
 			return err
 		}
-		for _, c := range []workflow.ReceiveChannel{o.signals, o.turns} {
-			if c.Len() == 0 {
-				continue
-			}
-			drain(c)
-			if o.pass(ctx, c.Name()) != nil {
-				if err := o.tell(ctx); err != nil {
-					return err
-				}
+		if o.signals.Len() == 0 {
+			continue
+		}
+		// The agents of a run signal too, and many can ask at once.
+		if err := workflow.Sleep(ctx, o.passed.Add(joinFor).Sub(workflow.Now(ctx))); err != nil {
+			return err
+		}
+		o.drain()
+		if o.passed = workflow.Now(ctx); o.pass(ctx) != nil {
+			if err := o.tell(ctx); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
 }
 
-func (o *opener) pass(ctx workflow.Context, signal string) error {
-	return workflow.SignalExternalWorkflow(ctx, ID(o.in.Place), "", signal, nil).Get(ctx, nil)
+func (o *opener) pass(ctx workflow.Context) error {
+	return workflow.SignalExternalWorkflow(ctx, o.in.Place.ThreadID(), "", engine.RunChangedSignal, o.cause).Get(ctx, nil)
 }
 
-func drain(c workflow.ReceiveChannel) {
-	for c.ReceiveAsync(nil) {
+// drain takes the signals that came, and keeps the trace of the last one.
+func (o *opener) drain() {
+	for o.signals.ReceiveAsync(&o.cause) {
 		continue
 	}
 }
 
 type opener struct {
-	in             Opening
-	signals, turns workflow.ReceiveChannel
+	in      Opening
+	signals workflow.ReceiveChannel
+	cause   string
+	// passed is when the opener last passed signals on.
+	passed time.Time
 	// refusedAt is when the first read in a row was refused, and lost says that they went on for
-	// loseAfter.
+	// loseAfter, or that no channel shows the run.
 	refusedAt time.Time
 	lost      bool
 }
@@ -177,7 +182,7 @@ func (o *opener) begin(ctx workflow.Context) error {
 		}
 		reads := workflow.Now(ctx)
 		run, err := o.read(ctx)
-		if err != nil || o.lost {
+		if err != nil || o.lost || o.in.Place.Thread != "" {
 			return err
 		}
 		if run == nil {
@@ -242,7 +247,12 @@ func (o *opener) read(ctx workflow.Context) (*inbox.RunDetail, error) {
 		return nil, nil
 	case seen.Outcome == chat.Done:
 		o.refusedAt = time.Time{}
+		if o.in.Place.Service == "" {
+			o.in.Place = seen.Place
+		}
 		return seen.Run, nil
+	case o.in.Place.Service == "" && seen.Reason == chat.NotShown:
+		o.lost = true
 	case !final(seen.Reason):
 		workflow.GetLogger(ctx).Warn("an opener can't read its run", "run", o.in.Run, "reason", seen.Reason)
 	case o.refusedAt.IsZero():
@@ -258,7 +268,7 @@ func (o *opener) read(ctx workflow.Context) (*inbox.RunDetail, error) {
 // how long to wait after it: as a thread does, an opener reads less often while nothing changes.
 func (o *opener) wait(ctx workflow.Context, d time.Duration) (next time.Duration, err error) {
 	changed, err := workflow.AwaitWithTimeout(ctx, d, func() bool { return o.signals.Len() > 0 })
-	if drain(o.signals); changed {
+	if o.drain(); changed {
 		return slowRead, err
 	}
 	return min(2*d, slowestRead), err

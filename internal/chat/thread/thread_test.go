@@ -81,13 +81,13 @@ func (w *world) say(who chat.Person, text string) chat.Event {
 // show has the inbox show run, and the run signal it.
 func (w *world) show(run inbox.RunDetail) {
 	w.SetRun(run)
-	w.env.SignalWorkflow(RunChangedSignal, nil)
+	w.env.SignalWorkflow(engine.RunChangedSignal, nil)
 }
 
 // reply has the run's agent answer its turn n, and signal it.
 func (w *world) reply(n int, text string) {
 	w.Reply(w.place, stubRun, n, text)
-	w.env.SignalWorkflow(TurnChangedSignal, nil)
+	w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 }
 
 func (w *world) click(on chattest.Message, who chat.Person, label string) {

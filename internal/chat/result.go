@@ -138,38 +138,38 @@ func conclude(ctx context.Context, c metric.Int64Counter, name string, r *Result
 }
 
 // attributes name the place that a call is about, and what it posts, for a span.
-func (p Place) attributes() []attribute.KeyValue {
+func attributesOf(p Place) []attribute.KeyValue {
 	return []attribute.KeyValue{attribute.String("chat.service", p.Service), attribute.String("chat.channel", p.Channel), attribute.String("chat.thread", p.Thread)}
 }
 
 func (c PostCall) attributes() []attribute.KeyValue {
-	return append(c.Place.attributes(), attribute.String("chat.post", c.Post.Key))
+	return append(attributesOf(c.Place), attribute.String("chat.post", c.Post.Key))
 }
 
 func (c ChangeCall) attributes() []attribute.KeyValue {
-	return append(c.Place.attributes(), attribute.String("chat.post", c.Post.Key), attribute.String("chat.message", c.Message))
+	return append(attributesOf(c.Place), attribute.String("chat.post", c.Post.Key), attribute.String("chat.message", c.Message))
 }
 
-func (c TellCall) attributes() []attribute.KeyValue     { return c.Place.attributes() }
-func (c ReadCall) attributes() []attribute.KeyValue     { return c.Place.attributes() }
-func (c RequestsCall) attributes() []attribute.KeyValue { return c.Place.attributes() }
+func (c TellCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
+func (c ReadCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
+func (c RequestsCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
 
 func (c RunCall) attributes() []attribute.KeyValue {
 	return []attribute.KeyValue{attribute.String("kworkflow.run", c.Run)}
 }
 
 func (c StartCall) attributes() []attribute.KeyValue {
-	return append(c.Place.attributes(), attribute.String("chat.message", c.Message))
+	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message))
 }
 
 func (c RunMessageCall) attributes() []attribute.KeyValue {
-	return append(c.Place.attributes(), attribute.String("chat.message", c.Message), attribute.String("kworkflow.run", c.Run))
+	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message), attribute.String("kworkflow.run", c.Run))
 }
 
 func (c AgentMessageCall) attributes() []attribute.KeyValue {
-	return append(c.Place.attributes(), attribute.String("chat.message", c.Message))
+	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message))
 }
 
 func (c TurnsCall) attributes() []attribute.KeyValue {
-	return append(c.Place.attributes(), attribute.String("kworkflow.run", c.Run))
+	return append(attributesOf(c.Place), attribute.String("kworkflow.run", c.Run))
 }

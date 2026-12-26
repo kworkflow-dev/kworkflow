@@ -29,7 +29,7 @@ func newTalk(t *testing.T, text string) (*world, chat.Event) {
 // answers has the channel's agent answer its turn n, and signal it.
 func (w *world) answers(n int, text string) {
 	w.Reply(w.place, "", n, text)
-	w.env.SignalWorkflow(TurnChangedSignal, nil)
+	w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 }
 
 // asked are the texts that the channel's agent got.
@@ -253,7 +253,7 @@ func TestATurnWithoutAReply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w, e := newTalk(t, bot+"one")
 			w.after(0, func() { w.deliver(e) })
-			w.then(func() { w.Turn(w.place, "", 1, tt.change); w.env.SignalWorkflow(TurnChangedSignal, nil) })
+			w.then(func() { w.Turn(w.place, "", 1, tt.change); w.env.SignalWorkflow(engine.TurnChangedSignal, nil) })
 			w.lives()
 			require.Equal(t, []string{tt.want + "\n~ " + hintCalled}, w.shown())
 			require.Empty(t, w.posts()[0].Post.Kind)

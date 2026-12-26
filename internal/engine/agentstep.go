@@ -355,12 +355,12 @@ func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Re
 	default:
 		return kagent.Answer{}, finalError(ErrUnanswerable, "unknown human request type %q", req.Type)
 	}
-	d, err := ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
+	d, err := executeHumanTask(ctx, workflow.ChildWorkflowOptions{
 		// Open runs' task IDs use the first 16 hex digits.
 		WorkflowID:          fmt.Sprintf("%s/h/%s", id, ids.Short(key)[:16]),
 		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		WaitForCancellation: true,
-	}, task)
+	}, task, in.taskChanged())
 	if err != nil {
 		return kagent.Answer{}, err
 	}

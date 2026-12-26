@@ -15,7 +15,7 @@ import (
 // asks has the agent ask the sender of its turn n for a yes or no, and signal it.
 func (w *world) asks(n int) string {
 	id := w.AskPerson(w.place, n, inbox.TaskItem{Kind: engine.KindToolApproval, Title: "Delete the branch?", Tools: []kagent.Tool{{Name: "git", Args: map[string]any{"branch": "old"}}}})
-	w.env.SignalWorkflow(TurnChangedSignal, nil)
+	w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 	return id
 }
 
@@ -33,7 +33,7 @@ func TestTheAgentAsksAPerson(t *testing.T) {
 	w.after(5*time.Second, func() { id = w.asks(1) })
 	w.after(5*time.Second, func() {
 		require.Equal(t, []string{deleting + forAlice}, w.shown())
-		w.env.SignalWorkflow(TurnChangedSignal, nil)
+		w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 	})
 	w.then(func() { require.Len(t, w.posts(), 1); w.click(w.post(taskKey+id), alice, "Reject") })
 	w.after(5*time.Second, func() {
@@ -58,7 +58,7 @@ func TestATaskAnsweredElsewhere(t *testing.T) {
 					w.answers(1, "Done.")
 				} else {
 					w.Answered(w.place, id)
-					w.env.SignalWorkflow(TurnChangedSignal, nil)
+					w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 				}
 			})
 			w.then(func() {
@@ -78,7 +78,7 @@ func TestATaskThatAReadLeavesOut(t *testing.T) {
 	w, e := newTalk(t, bot+"clean up")
 	w.after(0, func() { w.deliver(e); w.say(bob, "and then?") })
 	w.after(5*time.Second, func() { w.asks(1) })
-	w.then(func() { w.HideTasks(); w.env.SignalWorkflow(TurnChangedSignal, nil) })
+	w.then(func() { w.HideTasks(); w.env.SignalWorkflow(engine.TurnChangedSignal, nil) })
 	w.then(func() {
 		require.Equal(t, []string{deleting + forAlice}, w.shown())
 		w.answers(1, "Done.")
@@ -134,7 +134,7 @@ func TestATaskThatTheInboxListsLate(t *testing.T) {
 	w, e := newTalk(t, bot+"clean up")
 	w.after(0, func() { w.deliver(e) })
 	w.after(5*time.Second, func() {
-		w.env.SignalWorkflow(TurnChangedSignal, nil)
+		w.env.SignalWorkflow(engine.TurnChangedSignal, nil)
 		w.env.RegisterDelayedCallback(func() { w.AskPerson(w.place, 1, approval("", "Go on?")) }, 3*time.Second)
 	})
 	w.after(20*time.Second, func() { require.Len(t, w.posts(), 1); w.answers(1, "Done.") })

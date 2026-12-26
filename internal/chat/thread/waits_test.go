@@ -11,6 +11,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // TestAMessageWhoseHandlingFailed stays owed while the inbox is down, and those after it wait for it. A
@@ -67,7 +68,7 @@ func TestASlowReadHoldsUpNobody(t *testing.T) {
 	})
 	w.then(func() {
 		w.Fail("ReadRun", chattest.Limited(4*time.Minute))
-		w.env.SignalWorkflow(RunChangedSignal, nil)
+		w.env.SignalWorkflow(engine.RunChangedSignal, nil)
 	})
 	reads := 0
 	w.after(10*time.Second, func() {

@@ -12,6 +12,7 @@ import (
 	"go.temporal.io/sdk/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // TestTheOpenerRepeatsTheRunOnTheDevServer to a thread that has heard of it, which reads the run again. An
@@ -24,7 +25,7 @@ func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
 	run.ID = s.id
 	s.SetRun(run)
 	// The first ID is taken, and nobody waits a day for that opener to continue.
-	again, err := s.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: OpenerID(s.id) + "-again", TaskQueue: s.Queue}, OpenerName, Opening{Run: s.id, Place: place})
+	again, err := s.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.OpenerID(s.id) + "-again", TaskQueue: s.Queue}, OpenerName, Opening{Run: s.id, Place: place})
 	require.NoError(t, err)
 	s.eventually(func() bool { return len(s.Posts()) == 2 })
 	s.close(place)
@@ -87,5 +88,5 @@ func TestAStartThatWaitsOnTheDevServer(t *testing.T) {
 	waits("the next execution", func() bool { return s.runID(e.Place) != first && len(s.Sent(run)) == 1 })
 	s.stop(e.Place, run)
 	require.Equal(t, 1, strings.Count(strings.Join(s.shown(e.Place), "\n"), late))
-	s.recordRun(ID(e.Place), first, "chat_waiting_thread_v1")
+	s.recordRun(e.Place.ThreadID(), first, "chat_waiting_thread_v1")
 }

@@ -116,7 +116,7 @@ func TestMoreThanAThreadCarries(t *testing.T) {
 	full := s.runID(place)
 	t.Cleanup(s.work())
 	s.eventually(func() bool { return s.answered() == len(want) && s.runID(place) != full })
-	h := s.history(ID(place), full)
+	h := s.history(place.ThreadID(), full)
 	t.Logf("%d events of people made a history of %d events and %d bytes", len(want), len(h.Events), h.Size())
 	want = append(want, s.say(place, "and now?").Message.Text)
 	s.eventually(func() bool { return s.answered() == len(want) })
@@ -145,7 +145,7 @@ func TestManySmallEvents(t *testing.T) {
 	s := newIdleService(t, 0)
 	e := s.write(s.channel, alice, bot+"why is it red?")
 	require.InDelta(t, maxHistory, len(s.fill(e.Place, "a")), 10)
-	require.NoError(t, s.Client.TerminateWorkflow(t.Context(), ID(e.Place), "", "an operator gave up on it"))
+	require.NoError(t, s.Client.TerminateWorkflow(t.Context(), e.Place.ThreadID(), "", "an operator gave up on it"))
 	s.write(e.Place, alice, bot+"and now?")
 }
 
@@ -216,7 +216,7 @@ func TestAnEventAfterTheLastLook(t *testing.T) {
 			s.ends(place)
 			require.Equal(t, len(want), s.answered())
 			refused := 0
-			for _, e := range s.history(ID(place), run).Events {
+			for _, e := range s.history(place.ThreadID(), run).Events {
 				if e.GetWorkflowTaskFailedEventAttributes().GetCause() == enumspb.WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND {
 					refused++
 				}
@@ -250,7 +250,7 @@ func TestAWorkerKilledBeforeItTakesAnEvent(t *testing.T) {
 	t.Cleanup(kill)
 	e := s.write(s.channel, alice, bot+"why is it red?")
 	s.eventually(func() bool {
-		d, err := s.Client.DescribeWorkflow(t.Context(), ID(e.Place), "")
+		d, err := s.Client.DescribeWorkflow(t.Context(), e.Place.ThreadID(), "")
 		return err == nil && d.RawResponse.GetPendingWorkflowTask().GetState() == enumspb.PENDING_WORKFLOW_TASK_STATE_STARTED
 	})
 	kill()
@@ -283,7 +283,7 @@ func TestAnEventOlderThanTheRetention(t *testing.T) {
 	s.answers(first.Place, 1, "Nobody.")
 	s.ends(first.Place)
 	stop()
-	before := &commonpb.WorkflowExecution{WorkflowId: ID(first.Place), RunId: s.runID(first.Place)}
+	before := &commonpb.WorkflowExecution{WorkflowId: first.Place.ThreadID(), RunId: s.runID(first.Place)}
 	second := s.write(first.Place, alice, bot+"since when?")
 	s.deliverTwice(first)
 	_, err := s.Client.WorkflowService().DeleteWorkflowExecution(t.Context(), &workflowservice.DeleteWorkflowExecutionRequest{Namespace: "kworkflow-test-chat", WorkflowExecution: before})

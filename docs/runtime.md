@@ -1221,6 +1221,32 @@ it has loaded its Workflow (test `TestACalledRunAnswersQueriesWhileItLoads`). Th
 minute for that and then opens a thread. A run that ends before it has loaded its Workflow gets a thread
 too, because nothing says its place.
 
+#### How a run tells its chat thread
+
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, a run tells its chat thread when
+something changes, and the thread then reads the run. The signal carries no text, only a trace ID.
+
+The run starts the workflow `chat-run/<run ID>`, its opener. The opener asks each chat bridge whether a
+channel shows the run, because only the bridge's config says so. When none does, it ends. Otherwise it
+opens the thread, or takes the one in which somebody asked for the run, and passes the run's signals on.
+This holds for every run, whoever or whatever started it. A called run has its own opener
+(`TestACalledRunHasAThreadOfItsOwn`).
+
+| What changes | When the signal goes out |
+|---|---|
+| A step starts or ends | At once after a quiet time, and else 3 seconds after the last signal. After each 20 signals that gap doubles, up to 6 minutes |
+| A person's task opens or closes, a message comes or gets its report, or somebody stops the run | At once, or 3 seconds after the last signal |
+| The run ends | As the run's last act, which waits until Temporal has the signal (`TestARunTellsItsThreadThatItEnded`) |
+
+So a run of 500 steps of a minute each sends about 200 signals (`TestALongRunSendsFewSignals`). A thread
+also reads its run now and then without a signal. It needs that when an operator terminates a run in
+Temporal, because the run then sends nothing.
+
+Nothing in the run depends on the chat. It goes on when the bridge or the opener doesn't work, and it
+stops sending to an opener that ended (`TestAChatOutageChangesNothingInARun`). A run keeps what the worker's
+setting was when it started. Runs that are open when you turn `slack.serveWorker` on send nothing, and
+turning it off breaks no open run (`TestTurningChatOnOrOffLeavesOpenRunsAlone`).
+
 ### A run's title
 
 `spec.conversation.title` on a Workflow says what a run is about, such as

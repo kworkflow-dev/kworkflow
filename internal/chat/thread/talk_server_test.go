@@ -34,7 +34,7 @@ func (s *service) answers(place chat.Place, n int, text string) {
 
 func (s *service) signals(place chat.Place) {
 	// The thread can have read the answer and ended before.
-	_ = s.Client.SignalWorkflow(s.t.Context(), ID(place), "", TurnChangedSignal, nil)
+	_ = s.Client.SignalWorkflow(s.t.Context(), place.ThreadID(), "", engine.TurnChangedSignal, nil)
 }
 
 // TestATalkOnTheDevServer has two people talk with an agent that asks one of them something. Then the thread
@@ -52,12 +52,12 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	s.answers(e.Place, 2, "Done.")
 	s.ends(e.Place)
 	require.Equal(t, []string{"{b:Delete the branch?}\n~ <@UALICE> approved.", "The budget test fails.\n~ " + hintCalled, "Done."}, s.shown(e.Place))
-	s.record(ID(e.Place), "chat_talk_thread_v1")
+	s.record(e.Place.ThreadID(), "chat_talk_thread_v1")
 	for n := 3; n <= 5; n++ {
 		s.write(e.Place, bob, fmt.Sprint("and ", n))
 		s.answers(e.Place, n, fmt.Sprint("It is ", n))
 		s.ends(e.Place)
-		s.record(ID(e.Place), "chat_talk_again_v1")
+		s.record(e.Place.ThreadID(), "chat_talk_again_v1")
 	}
 	require.Len(t, s.shown(e.Place), 6)
 }

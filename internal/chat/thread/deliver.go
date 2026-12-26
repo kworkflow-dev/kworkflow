@@ -55,7 +55,7 @@ func (s Threads) signal(ctx context.Context, place chat.Place, name string, arg 
 	// shortcut: a thread that starts and ends between this and the start isn't seen, so its messages can
 	// be taken again. The writer then hears twice that the run is over. The run gets no message twice,
 	// because it takes each ID once. Compare with the visibility store if that ever happens.
-	d, err := s.Client.DescribeWorkflow(ctx, ID(place), "")
+	d, err := s.Client.DescribeWorkflow(ctx, place.ThreadID(), "")
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); err != nil && !gone {
 		return err
 	}
@@ -69,6 +69,6 @@ func (s Threads) signal(ctx context.Context, place chat.Place, name string, arg 
 			in.Ended = *d.WorkflowCloseTime
 		}
 	}
-	_, err = s.Client.SignalWithStartWorkflow(ctx, ID(place), name, arg, client.StartWorkflowOptions{TaskQueue: s.Queue}, WorkflowName, in)
+	_, err = s.Client.SignalWithStartWorkflow(ctx, place.ThreadID(), name, arg, client.StartWorkflowOptions{TaskQueue: s.Queue}, WorkflowName, in)
 	return err
 }

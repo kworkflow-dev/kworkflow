@@ -543,6 +543,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		NotifyURL:       f.notifyURL,
 		InboxURL:        f.inboxURL,
 		ExternalStorage: f.bucket != "",
+		ChatThreads:     len(bridges) > 0,
 	}
 	if kube != nil {
 		activities.LoadWorkflow = func(ctx context.Context, ns, name string, idleBudget time.Duration) (*ir.Definition, error) {

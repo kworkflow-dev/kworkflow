@@ -486,8 +486,7 @@ slack:
   # See docs/slack.md.
   agents: {}
   # -- Keeps the threads in Temporal. The bridge then hands the server what people do in Slack, and
-  # the worker posts through the bridge on port 8080. It isn't finished, so leave it off: a run that
-  # nobody asked for in Slack gets no thread. It gives the bridge's ServiceAccount create on
+  # the worker posts through the bridge on port 8080. It isn't finished, so leave it off. It gives the bridge's ServiceAccount create on
   # tokenreviews, get on /openid/v1/jwks, and create on chatevents in inbox.kworkflow.dev for the
   # channels that this config names. A NetworkPolicy lets only the worker's pods reach the port. In a
   # conversation with an agent that began before you turn it on, people mention the bot again. See

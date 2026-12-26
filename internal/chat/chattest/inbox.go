@@ -11,6 +11,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
+// ReadRun shows every run in Channel, or in the thread there whose ID the run has as its Thread.
 func (f *Fake) ReadRun(ctx context.Context, call chat.RunCall) chat.RunRead {
 	fault, r, stop := f.begin(ctx, "ReadRun")
 	if stop {
@@ -22,7 +23,9 @@ func (f *Fake) ReadRun(ctx context.Context, call chat.RunCall) chat.RunRead {
 	if !ok {
 		return chat.RunRead{Outcome: chat.Refused, Reason: chat.Gone}
 	}
-	return chat.RunRead{Result: fault.end(), Run: run}
+	place := f.Channel()
+	place.Thread = run.Thread
+	return chat.RunRead{Result: fault.end(), Place: place, Run: run}
 }
 
 func (f *Fake) Requests(ctx context.Context, _ chat.RequestsCall) chat.Requests {

@@ -1,13 +1,10 @@
 // Package thread has the workflow of one chat thread. It takes what people do in the thread one at a
 // time and in order, follows the run that the thread shows, and decides, remembers and retries what the
 // thread says. A bridge does what the chat service needs, as package chat describes.
-//
-// Until runs signal their threads and a bridge delivers events, nothing starts these workflows.
 package thread
 
 import (
 	"cmp"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -25,11 +22,6 @@ const (
 	// eventSignal gives a thread something that a person did, and showSignal the run it shows.
 	eventSignal = "event"
 	showSignal  = "show"
-	// RunChangedSignal says that the thread's run changed. TurnChangedSignal says that an agent ended a
-	// turn, or asked a person something in it, or got the answer. They carry nothing, because the thread
-	// reads what is new.
-	RunChangedSignal  = "run-changed"
-	TurnChangedSignal = "turn-changed"
 )
 
 const (
@@ -65,15 +57,6 @@ const (
 	maxDecided  = 10
 	maxWords    = 512 << 10
 )
-
-// ID is the workflow ID of the thread at p.
-func ID(p chat.Place) string {
-	parts := []string{"chat"}
-	for _, s := range []string{p.Service, p.Workspace, p.Channel, p.Thread} {
-		parts = append(parts, url.PathEscape(s))
-	}
-	return strings.Join(parts, "/")
-}
 
 // Input starts a thread's workflow.
 type Input struct {
@@ -182,6 +165,8 @@ type thread struct {
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
 	digest                    string
+	// cause is the trace of what the last signal of the run was about.
+	cause string
 	// stirred says that something happened since the last slow read.
 	stirred bool
 	// busy counts what is under way and can't be carried to another run. posting is the key of
@@ -260,10 +245,10 @@ func (t *thread) over() bool { return t.Told[closedKey] }
 // listen notes each signal at once. A read forgets the signal before it begins, so one that comes
 // meanwhile makes another read (TestASignalDuringARead).
 func (t *thread) listen(ctx workflow.Context) {
-	runs, turns := workflow.GetSignalChannel(ctx, RunChangedSignal), workflow.GetSignalChannel(ctx, TurnChangedSignal)
+	runs, turns := workflow.GetSignalChannel(ctx, engine.RunChangedSignal), workflow.GetSignalChannel(ctx, engine.TurnChangedSignal)
 	s := workflow.NewSelector(ctx)
 	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) {
-		c.Receive(ctx, nil)
+		c.Receive(ctx, &t.cause)
 		t.readRun, t.runSignaled, t.stirred = true, true, true
 	})
 	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) {

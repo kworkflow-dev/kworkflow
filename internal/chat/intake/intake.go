@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,16 +22,14 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 const (
-	// EventsPath takes a chat.Event, and RunsPath an Opening.
+	// EventsPath takes a chat.Event.
 	EventsPath = "/v1/chat/events"
-	RunsPath   = "/v1/chat/runs"
 
 	// maxEvent is the most that a thread's workflow takes.
 	maxEvent = 128 << 10
@@ -55,13 +52,6 @@ const (
 var events, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_chat_events_total",
 	metric.WithDescription("What chat bridges told the server, by kind, outcome and reason."))
 
-// Opening asks for the thread of a run in the channel at Place, or in the thread there where somebody asked
-// for the run.
-type Opening struct {
-	Run   string     `json:"run"`
-	Place chat.Place `json:"place"`
-}
-
 // Outcome is what became of an event that the server took. Stored false means that the event is for
 // nobody, for Reason, and that the bridge needn't send it again.
 type Outcome struct {
@@ -69,7 +59,7 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// Handler takes events and openings.
+// Handler takes events.
 type Handler struct {
 	Callers callers
 	Grants  grants
@@ -94,18 +84,16 @@ type grants interface {
 type limits struct{ calls, strangers *rate.Limiter }
 
 var (
-	errInvalid  = httpx.Error(http.StatusBadRequest, "the body must be an event of a person in a chat thread, or a run and its place")
+	errInvalid  = httpx.Error(http.StatusBadRequest, "the body must be an event of a person in a chat thread")
 	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 128 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
 	errPerson   = httpx.Error(http.StatusForbidden, "not allowed to act for this person")
-	errNoRun    = httpx.Error(http.StatusNotFound, "no such run")
 	errTooMany  = httpx.Error(http.StatusTooManyRequests, "too many calls")
 )
 
 // Routes registers the handlers.
 func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+EventsPath, httpx.Handler(h.Logger, h.takeEvent))
-	mux.HandleFunc("POST "+RunsPath, httpx.Handler(h.Logger, h.openRun))
 }
 
 // read decodes r's body into v, which a ServiceAccount sent.
@@ -123,7 +111,7 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request, v any) (inbox.Ide
 
 // admit refuses a bridge that calls too often, and one that doesn't serve the channel of p.
 func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) error {
-	if p.Service == "" || p.Workspace == "" || p.Channel == "" || len(thread.ID(p)) > maxID {
+	if p.Service == "" || p.Workspace == "" || p.Channel == "" || len(p.ThreadID()) > maxID {
 		return errInvalid
 	}
 	if !h.limitsOf(bridge).calls.Allow() {
@@ -237,7 +225,7 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 		return "not_for_the_bot", nil
 	}
 	if !calls || stranger {
-		d, err := h.Threads.Client.DescribeWorkflow(ctx, thread.ID(e.Place), "")
+		d, err := h.Threads.Client.DescribeWorkflow(ctx, e.Place.ThreadID(), "")
 		_, none := errors.AsType[*serviceerror.NotFound](err)
 		switch {
 		case err != nil && !none:
@@ -273,35 +261,4 @@ func callsTheBot(e chat.Event) bool {
 func (h *Handler) failed(ctx context.Context, what string, err error) error {
 	h.Logger.ErrorContext(ctx, "temporal failed", "doing", what, "error", err)
 	return httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
-}
-
-// openRun begins the thread of a run, once.
-func (h *Handler) openRun(w http.ResponseWriter, r *http.Request) error {
-	ctx, cancel := context.WithTimeout(r.Context(), storeFor)
-	defer cancel()
-	var in Opening
-	bridge, err := h.read(w, r, &in)
-	if err != nil {
-		return err
-	}
-	if !strings.HasPrefix(in.Run, "run/") || len(thread.OpenerID(in.Run)) > maxID {
-		return errInvalid
-	}
-	if err := h.admit(ctx, bridge, in.Place, false); err != nil {
-		return err
-	}
-	// An opener for a run that doesn't exist yet would give up, and the run would never get another.
-	d, err := h.Threads.Client.DescribeWorkflow(ctx, in.Run, "")
-	if _, none := errors.AsType[*serviceerror.NotFound](err); none || err == nil && d.WorkflowType.Name != engine.RunWorkflowName {
-		return errNoRun
-	}
-	if err != nil {
-		return h.failed(ctx, "look for a run", err)
-	}
-	if err := h.Threads.Open(ctx, in.Run, in.Place); err != nil {
-		return h.failed(ctx, "open a run's thread", err)
-	}
-	h.Logger.InfoContext(ctx, "opened a run's thread", "bridge", bridge.User, "run", in.Run, "service", in.Place.Service, "channel", in.Place.Channel, "thread", in.Place.Thread)
-	w.WriteHeader(http.StatusNoContent)
-	return nil
 }

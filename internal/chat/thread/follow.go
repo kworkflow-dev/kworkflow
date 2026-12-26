@@ -32,7 +32,7 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	var a *Activities
 	var seen RunSeen
 	began := workflow.Now(ctx)
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}}).Get(ctx, &seen); err != nil {
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}, Cause: t.cause}).Get(ctx, &seen); err != nil {
 		return false
 	}
 	if seen.Outcome != chat.Done {
@@ -142,7 +142,7 @@ func (t *thread) say(ctx workflow.Context) {
 			t.tell(ctx, run)
 		}
 		if t.First != "" && t.digest != "" {
-			t.want(ctx, t.First, firstMessage(run, t.askedAt(run)), "")
+			t.want(ctx, t.First, firstMessage(run, t.askedAt(run)), t.cause)
 		}
 	}
 }
@@ -289,7 +289,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 		posts = append(posts, t.answers(run, did, together)...)
 	}
 	for _, p := range append(did, posts...) {
-		t.queue(ctx, p, causeAmong(replies, p.Answers))
+		t.queue(ctx, p, cmp.Or(causeAmong(replies, p.Answers), t.cause))
 	}
 	for _, r := range own {
 		// A post that goes out before this one comes between.

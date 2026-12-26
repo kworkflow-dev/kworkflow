@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -30,9 +29,9 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
-	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -169,8 +168,8 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// TestAWorkerRunsChatThreadsOnlyWithABridge begins a run's thread with a worker that knows a bridge, and with
-// one that knows none.
+// TestAWorkerRunsChatThreadsOnlyWithABridge has a run ask for its thread on a worker that knows a bridge, and
+// not on one that knows none.
 func TestAWorkerRunsChatThreadsOnlyWithABridge(t *testing.T) {
 	calls := make(chan string, 10)
 	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,31 +193,30 @@ func TestAWorkerRunsChatThreadsOnlyWithABridge(t *testing.T) {
 					"--response-keys-dir", keys, "--chat-bridges", bridges, "--chat-token-file", token})
 			}()
 			defer func() { cancel(); require.NoError(t, <-stopped) }()
-			run := "run/team-a/t/" + uuid.NewString()
-			opener, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: thread.OpenerID(run), TaskQueue: engine.TaskQueue}, thread.OpenerName,
-				thread.Opening{Run: run, Place: chat.Place{Service: "fake", Workspace: "T1", Channel: "C1"}})
+			id := "run/team-a/t/" + uuid.NewString()
+			def := ir.Definition{Version: ir.Version, Namespace: "team-a", Name: "t", Steps: []ir.Step{{Name: "ok", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
+				Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "Ship?"}}}}
+			_, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 			require.NoError(t, err)
-			defer func() { terminateTree(tc, opener.GetID()) }()
-			ctx, done := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
-			defer done()
+			defer func() {
+				terminateTree(tc, id)
+				_ = tc.TerminateWorkflow(context.Background(), engine.OpenerID(id), "", "the test is over")
+			}()
 			if bridges != "" {
 				select {
 				case got := <-calls:
 					require.Equal(t, "Bearer the-workers", got)
-				case <-ctx.Done():
+				case <-time.After(testutil.Scale(30 * time.Second)):
 					t.Fatal("the worker didn't call the bridge")
 				}
 				return
 			}
-			history := tc.GetWorkflowHistory(ctx, opener.GetID(), "", true, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-			for {
-				event, err := history.Next()
-				require.NoError(t, err)
-				if why := event.GetWorkflowTaskFailedEventAttributes(); why != nil {
-					require.Contains(t, why.GetFailure().GetMessage(), thread.OpenerName)
-					return
-				}
-			}
+			require.Eventually(t, func() bool {
+				d, err := tc.DescribeWorkflow(t.Context(), id, "")
+				return err == nil && len(d.RawResponse.GetPendingChildren()) == 1
+			}, testutil.Scale(30*time.Second), 20*time.Millisecond, "the run's task")
+			_, err = tc.DescribeWorkflow(t.Context(), engine.OpenerID(id), "")
+			require.ErrorContains(t, err, "not found")
 		})
 	}
 }

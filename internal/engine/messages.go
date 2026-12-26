@@ -214,6 +214,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			queued := m.queued(ctx)
 			queued.number = r.messages.accepted
 			r.messages.queued = append(r.messages.queued, queued)
+			r.changed(true)
 			return MessageReceipt{Number: r.messages.accepted}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
@@ -298,6 +299,7 @@ func (r *runner) takeMessages(ctx workflow.Context, data map[string]any) map[str
 	earlier, _ := data[ir.MessagesKey].([]QueuedMessage)
 	out[ir.MessagesKey] = slices.Concat(earlier, r.messages.queued)
 	r.messages.queued = nil
+	r.changed(true)
 	return out
 }
 

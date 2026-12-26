@@ -7,17 +7,12 @@ import (
 	"context"
 	"time"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
-// Place is a thread in a chat service. Thread is the ID of its first message, or "" for the channel
-// itself, where a post begins a thread.
-type Place struct {
-	Service   string `json:"service"`
-	Workspace string `json:"workspace"`
-	Channel   string `json:"channel"`
-	Thread    string `json:"thread,omitempty"`
-}
+// Place is a thread in a chat service, or a channel, where a post begins a thread.
+type Place = engine.ChatPlace
 
 // Person is who wrote a message. ID is theirs in the chat service, and User their name in the inbox,
 // or "" for someone the bridge can't match.
@@ -253,10 +248,12 @@ type RunCall struct {
 	Run string `json:"run"`
 }
 
-// RunRead is a run as its channel's reader sees it.
+// RunRead is a run as its channel's reader sees it. Place is the channel that shows it, or the thread there
+// in which somebody asked for it.
 type RunRead struct {
 	Result
-	Run inbox.RunDetail `json:"run"`
+	Place Place           `json:"place,omitzero"`
+	Run   inbox.RunDetail `json:"run"`
 }
 
 // RequestsCall asks what a person can start in a channel. A channel that shows no runs and has no agent is

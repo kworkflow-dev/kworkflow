@@ -48,7 +48,7 @@ func (l *logBuffer) line(t *testing.T, msg string) (found map[string]any) {
 	t.Helper()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, text := range strings.Split(strings.TrimSpace(l.b.String()), "\n") {
+	for text := range strings.SplitSeq(strings.TrimSpace(l.b.String()), "\n") {
 		var line map[string]any
 		require.NoError(t, json.Unmarshal([]byte(text), &line))
 		if line["msg"] == msg {

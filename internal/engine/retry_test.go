@@ -1,9 +1,16 @@
 package engine_test
 
 import (
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -276,5 +283,88 @@ func TestAMessageDuringTheWaitGoesToTheNextAttempt(t *testing.T) {
 		if got, _ := (*tries)[i].Data[ir.MessagesKey].([]any); len(got) != want {
 			t.Errorf("attempt %d got the messages %v, want %d", i+1, (*tries)[i].Data[ir.MessagesKey], want)
 		}
+	}
+}
+
+// An outage of kagent fails an attempt with a type that the engine doesn't raise, such as a
+// wrapped Go error or a transport error's.
+func TestAnUnlistedFailureTriesAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err      error
+		attempts int
+	}{
+		"a wrapped Go error":                      {fmt.Errorf("gateway: %w", errors.New("connection refused")), 3},
+		"an unlisted type":                        {temporal.NewApplicationError("down", "OpError"), 3},
+		"an application error without a type":     {temporal.NewNonRetryableApplicationError("no", "", nil), 3},
+		"an unlisted type marked non-retryable":   {temporal.NewNonRetryableApplicationError("no", "OpError", nil), 1},
+		"a type that ends the step":               {temporal.NewNonRetryableApplicationError("no", engine.ErrExpression, nil), 1},
+		"a type that ends the step, as retryable": {temporal.NewApplicationError("no", engine.ErrStepFailed), 1},
+		"a cancel": {temporal.NewCanceledError(), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, tries := agentEnv(t, "run/1", func(try) error { return tc.err })
+			_, err := run(t, env, definition(tried(3, agentStep("a", "go"))), nil)
+			if err == nil {
+				t.Fatal("the run succeeded")
+			}
+			if len(*tries) != tc.attempts {
+				t.Errorf("%d attempts, want %d", len(*tries), tc.attempts)
+			}
+		})
+	}
+}
+
+// A type that the engine raises and that failures lacks would try again, whatever it means. Two
+// have no entry: NoChange, AwaitTask's retry signal, and "Failed", a dispatch's.
+func TestEveryFailureTheEngineRaisesIsListed(t *testing.T) {
+	files, err := parser.ParseDir(token.NewFileSet(), ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := map[string]string{}
+	ast.Inspect(files["engine"], func(n ast.Node) bool {
+		if v, ok := n.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
+			if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				consts[v.Names[0].Name], _ = strconv.Unquote(lit.Value)
+			}
+		}
+		return true
+	})
+	typeArg := map[string]int{"finalError": 0, "rejection": 0, "NewApplicationError": 1, "NewNonRetryableApplicationError": 1, "NewApplicationErrorWithCause": 1, "NewApplicationErrorWithOptions": 1}
+	unlisted := append([]string{"NoChange", "Failed"}, refusalTypes...)
+	checked := 0
+	ast.Inspect(files["engine"], func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var name string
+		switch f := call.Fun.(type) {
+		case *ast.Ident:
+			name = f.Name
+		case *ast.SelectorExpr:
+			name = f.Sel.Name
+		}
+		i, ok := typeArg[name]
+		if !ok || len(call.Args) <= i {
+			return true
+		}
+		var kind string
+		switch a := call.Args[i].(type) {
+		case *ast.BasicLit:
+			kind, _ = strconv.Unquote(a.Value)
+		case *ast.Ident:
+			kind = consts[a.Name]
+		}
+		if kind == "" {
+			return true
+		}
+		if checked++; engine.KnownFailure(kind) != kind && !slices.Contains(unlisted, kind) {
+			t.Errorf("the engine raises %s, which failures lacks, so a step would try again after it", kind)
+		}
+		return true
+	})
+	if checked < 40 {
+		t.Errorf("found %d failures raised, want at least 40", checked)
 	}
 }

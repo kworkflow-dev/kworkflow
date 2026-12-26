@@ -654,6 +654,12 @@ not for a long outage.
 - A failure that every attempt would repeat uses no other attempt: a wrong expression, a step that
   has no policy for its agent's question, a rejection, or a person's missed deadline. Test:
   `TestConfigurationFailuresDoNotBurnAttempts`.
+- A failure with no type, or a type the engine never raises, takes the next attempt too. That
+  is how a kagent that can't be reached fails an attempt: with a Go error that the engine
+  doesn't name, such as a refused connection. The attempt ends the step only when its error is
+  marked non-retryable, or when it is a cancel. Tests: `TestAnUnlistedFailureTriesAgain`,
+  `TestEveryFailureTheEngineRaisesIsListed`, which fails when the engine raises a type that
+  is missing from the list that says which failures end a step.
 - Each attempt has the step's whole `timeout`, and a wait doesn't count toward it. The `timeout` of a
   `parallel`, a `forEach` or a `workflow` step does include the waits of the steps in it. When the
   next attempt couldn't start before that `timeout`, the step fails at once with the agent's error.

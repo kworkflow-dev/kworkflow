@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,7 +16,7 @@ import (
 
 func TestOnlyAServiceAccountIsAChatBridge(t *testing.T) {
 	const bridge = "system:serviceaccount:kw:slack"
-	b := &Inbox{Tokens: Tokens{"alice": {User: "alice"}, "bridge": {User: bridge}}}
+	b := &Inbox{Tokens: Tokens{"alice": {User: "alice"}, "bridge": {User: bridge}}, Logger: slog.New(slog.DiscardHandler)}
 	for token, want := range map[string]error{"alice": errNoBridge, "": errUnauthenticated, "bridge": nil} {
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		r.Header.Set("Authorization", "Bearer "+token)

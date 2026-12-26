@@ -1248,6 +1248,11 @@ stops sending to an opener that ended (`TestAChatOutageChangesNothingInARun`). A
 setting was when it started. Runs that are open when you turn `slack.serveWorker` on send nothing, and
 turning it off breaks no open run (`TestTurningChatOnOrOffLeavesOpenRunsAlone`).
 
+While workers with the setting on and off share a task queue, as in a rolling update, threads lag. A worker
+with it off fails the tasks of threads that it takes, and Temporal tries them again after longer and longer
+waits. In a test with one worker of each kind, six threads showed everything once, and the slowest was 4
+minutes and 39 seconds late.
+
 ### A run's title
 
 `spec.conversation.title` on a Workflow says what a run is about, such as
@@ -1380,7 +1385,8 @@ the run's queue empties:
   Test: `TestAMessageDoesNotReachACalledRun`.
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
-- A message is at most 4 KiB as the JSON in the example, with escapes counted.
+- A message is at most 4 KiB as the JSON in the example, with escapes counted. A `<`, `>` or `&` counts
+  one byte.
 - At most 50 messages and 32 KiB wait, measured the same way. The run refuses a message that
   doesn't fit, and the inbox answers 429. There is room again once an agent takes those that wait,
   and a retry with the same `id` then works. So each message that the run takes reaches an agent
@@ -1675,7 +1681,9 @@ arrived:
   [an agent step does](#when-the-last-reply-is-lost). Test: `TestATurnsLostReplyIsAskedForAgain`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
-- At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.
+- At most 200 messages wait, and at most 800 KiB of them in the JSON that Temporal stores, where a `<`, `>`
+  or `&` takes 6 bytes (`TestAConversationCarriesMessagesOfAngleBrackets`). The conversation refuses the
+  next one with `NoMoreMessages`.
   It still answers a retry of a message that already waits
   (`TestAFullConversationStillAnswersARetry`). The conversation also refuses a message with
   no sender, a blank one, and one over 4 KiB as JSON, as a run does. It refuses with

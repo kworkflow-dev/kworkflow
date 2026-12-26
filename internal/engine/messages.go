@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -100,10 +101,14 @@ type MessageReceipt struct {
 	Number int `json:"number"`
 }
 
-// Size is the length of m's JSON, which MaxMessageSize limits.
+// Size is the length of m's JSON, which MaxMessageSize limits. A <, a > and an & count as one byte each,
+// though Temporal stores six.
 func (m QueuedMessage) Size() int {
-	b, _ := json.Marshal(m)
-	return len(b)
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(m)
+	return b.Len() - len("\n")
 }
 
 // OpenApproval is the Visit of the approval for which a run refused a message with KeepApproval, or

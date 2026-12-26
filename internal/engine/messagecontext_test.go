@@ -341,6 +341,38 @@ func TestAFullConversationCarriesItsContext(t *testing.T) {
 	}
 }
 
+// TestAConversationCarriesMessagesOfAngleBrackets, which take six times as many bytes in Temporal as their writer sees.
+// The ones that it has no room for are refused.
+func TestAConversationCarriesMessagesOfAngleBrackets(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: working, Polls: 1}, fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	say(env, time.Second, from("first"))
+	full := make([]engine.Message, engine.MaxWaiting)
+	for i := range full {
+		full[i] = from(strings.Repeat("<>&", 1300))
+	}
+	outs := say(env, 2*time.Second, full...)
+	converse(t, env, engine.ConversationInput{TurnsPerRun: 1})
+	taken := 0
+	for _, out := range outs {
+		if out.rejected == nil {
+			taken++
+		} else if got := rejectionType(t, &outcome{rejected: out.rejected}); got != engine.ErrNoMoreMessages {
+			t.Fatalf("refused with %s", got)
+		}
+	}
+	if taken < 30 || taken == len(full) {
+		t.Errorf("the conversation took %d of %d", taken, len(full))
+	}
+	can, ok := errors.AsType[*workflow.ContinueAsNewError](env.GetWorkflowError())
+	if !ok {
+		t.Fatalf("error = %v, want continue-as-new", env.GetWorkflowError())
+	}
+	if size := can.Input.Size(); size > engine.MaxValueBytes {
+		t.Errorf("the next run's input takes %d bytes, over %d", size, engine.MaxValueBytes)
+	}
+}
+
 func TestADroppedContextSaysWhatItHad(t *testing.T) {
 	fake := fakea2a.New(replies)
 	env := newEnv(t, fake)

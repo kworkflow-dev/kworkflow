@@ -236,8 +236,11 @@ func (c *conversation) validate(ctx workflow.Context, m Message) error {
 			return rejection(ErrInvalidResponse, "%s", err)
 		}
 	}
-	if c.sent(ctx) == 0 && c.waiting() >= MaxWaiting {
-		return rejection(ErrNoMoreMessages, "the conversation has %d messages waiting", MaxWaiting)
+	if c.sent(ctx) > 0 {
+		return nil
+	}
+	if n := c.waiting(); n >= MaxWaiting || c.waitingSize()+encodedSize(m.queued(ctx)) > MaxWaiting*MaxMessageSize {
+		return rejection(ErrNoMoreMessages, "the conversation has %d messages waiting", n)
 	}
 	return nil
 }
@@ -279,6 +282,18 @@ func (c *conversation) waiting() int {
 	for _, t := range c.Turns {
 		if t.State == TurnWaiting {
 			n++
+		}
+	}
+	return n
+}
+
+// waitingSize is what the messages that wait take when the conversation continues as new, where a <, a > and an &
+// take six bytes each (TestAConversationCarriesMessagesOfAngleBrackets).
+func (c *conversation) waitingSize() int {
+	n := 0
+	for _, t := range c.Turns {
+		if t.State == TurnWaiting {
+			n += encodedSize(QueuedMessage{From: t.From, Via: t.Via, At: t.At, Text: t.Text})
 		}
 	}
 	return n

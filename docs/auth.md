@@ -485,8 +485,8 @@ run in this order. Test: `TestSendMessage`.
    a ServiceAccount gets 403 there with them too.
    Tests: `TestServiceAccountTokensActOnlyForAPerson`, `TestListRunsAsAnImpersonatedPerson`.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
-   time and the text as the run stores them, with JSON's escapes, so a control character
-   counts six bytes.
+   time and the text, with JSON's escapes, so a control character counts six bytes. A `<`, `>` or `&`
+   counts one byte, though Temporal stores six.
 4. **Namespace read.** A person who may not read the run's namespace, by the rule `GET
    /v1/runs` applies, gets 404, as does a run that doesn't exist. A closed run gets 409.
 5. **Who may send.** The inbox asks the run with the `maySend` query, which checks the
@@ -611,7 +611,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A sender stops a run that others need | The run ends, and nobody can resume it | `allowedSenders` says who may. The audit line and the run's history name who did. Test: `TestCancelRun` |
 | A sender floods a run's queue | The run refuses everyone's messages until an agent takes those that wait | At most 50 messages and 32 KiB wait. The sender of a refused message gets 429. `allowedSenders` says who may send. Test: `TestAFullQueueRefusesAMessage` |
-| A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
+| A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. Messages of only `<`, `>` and `&` take six times that. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
 
 ### Who may talk to a run's agent

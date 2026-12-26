@@ -71,10 +71,16 @@ type Bridge struct {
 	// thread's first message before slackWait, when Slack last asked it to wait.
 	asides    map[string]string
 	slackWait time.Time
-	// contextWait is the same for reading a thread as context.
+	// contextWait is the same for reading a thread as context, or for missed replies.
 	contextWait time.Time
 	// updateWait is the same for changing a message.
 	updateWait time.Time
+	// unread holds the threads that the bridge reads for missed replies, by channel/ts, and unlisted the
+	// agents whose conversations it asks for first. Each has the time to look back to.
+	unread   map[string]time.Time
+	unlisted map[Agent]time.Time
+	// dealt holds the messages, as channel/ts, that converse dealt with, from an hour before the last connection on.
+	dealt map[string]bool
 
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
@@ -178,7 +184,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, unread: map[string]time.Time{}, unlisted: map[Agent]time.Time{}, dealt: map[string]bool{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1)}
 	b.updates = newUpdates(b.update)
 	return b
 }
@@ -243,6 +249,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 	}
 	clear(b.begun)
 	b.mu.Unlock()
+	b.hearMissed(ctx)
 	listed := map[string]bool{}
 	var failed []Channel
 	for _, ch := range b.config.Channels {
@@ -957,7 +964,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	over := t.posted[closedKey]
 	b.mu.Unlock()
 	if fresh && !over {
-		b.catchUp(ctx, t, earlier)
+		b.catchUp(ctx, t, earlier, time.Time{})
 	}
 	b.revise(ctx, t, detail)
 	turns := b.turnsOf(ctx, t, detail)
@@ -1613,7 +1620,7 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 		defer span.End()
 		defer leave()
 		enter(ctx)
-		b.handleMessage(ctx, event.TeamID, msg)
+		b.handleMessage(ctx, event.TeamID, msg, func() (threadRead, error) { return b.readThread(ctx, msg.Channel, ts) })
 	}
 }
 
@@ -1664,7 +1671,8 @@ func byPerson(botID, user, subtype string) bool {
 	return botID == "" && user != "" && slices.Contains([]string{"", slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, subtype)
 }
 
-func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent) {
+// handleMessage acts on msg. readThread reads its thread.
+func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func() (threadRead, error)) {
 	if !byPerson(msg.BotID, msg.User, msg.SubType) {
 		b.reconsider(ctx, msg)
 		conclude(ctx, ignored, "not_a_persons_message")
@@ -1677,7 +1685,7 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	b.mu.Unlock()
 	if run == "" {
-		b.converse(ctx, team, msg)
+		b.converse(ctx, team, msg, readThread)
 		return
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", run))

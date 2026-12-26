@@ -380,7 +380,7 @@ func TestASlackRetryAsksOnce(t *testing.T) {
 	settle(t, b)
 	require.Len(t, s.turns["team-a/helper/D1:"+root], 1)
 	require.Equal(t, []string{"Hi." + directHint}, textsIn(fs, root))
-	require.Len(t, reactions(fs, "reactions.remove", root), 2, "the retry's reaction goes too")
+	require.Len(t, reactions(fs, "reactions.add", root), 1, "a retry does nothing")
 
 	write(t, b, fs, "D1", root, "UALICE", "and more")
 	b.followOnce(t.Context())
@@ -389,7 +389,7 @@ func TestASlackRetryAsksOnce(t *testing.T) {
 	s.end(says("More."))
 	settle(t, b)
 	require.Equal(t, []string{"Hi." + directHint, "More."}, textsIn(fs, root))
-	require.Len(t, reactions(fs, "reactions.remove", root), 3, "a retry of a finished turn while the next one runs")
+	require.Len(t, reactions(fs, "reactions.add", root), 1, "a retry of a finished turn while the next one runs")
 }
 
 // afterRead runs f once, when the bridge has the answer to a read that has as in its URL.

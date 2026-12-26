@@ -496,7 +496,7 @@ func TestBridgeRestart(t *testing.T) {
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	require.Equal(t, map[string]int{"/api/conversations.history": 1, "/api/conversations.replies": 1}, fs.calls, "a restart reads Slack once per channel and once per thread")
+	require.Equal(t, map[string]int{"/api/conversations.history": 1, "/api/conversations.replies": 2}, fs.calls, "a restart reads Slack once per channel, and each thread once before and once after it connects")
 }
 
 // TestADiscussionInTheThread asks about a plan in the run's thread and approves the plan

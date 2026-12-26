@@ -145,10 +145,20 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 		}
 		return "", err
 	}
-	reason = "no_first_message"
+	var root *slack.Message
 	if len(msgs) > 0 && msgs[0].Timestamp == msg.ThreadTimeStamp && msgs[0].SubType != "tombstone" {
+		root = &msgs[0]
+	}
+	return b.judge(key, root, bot), nil
+}
+
+// judge keeps in asides, and returns, what root says of its thread. root is nil when it is gone. The
+// caller holds b.mu.
+func (b *Bridge) judge(key string, root *slack.Message, bot string) string {
+	reason := "no_first_message"
+	if root != nil {
 		reason = "not_mentioned"
-		if calls(msgs[0], bot) {
+		if calls(*root, bot) {
 			reason = ""
 		}
 	}
@@ -159,7 +169,7 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 		}
 	}
 	b.asides[key] = reason
-	return reason, nil
+	return reason
 }
 
 // reconsider takes in that someone changed the text of a message or deleted it. aside judges a thread
@@ -205,11 +215,21 @@ func (b *Bridge) mayHaveCard(ctx context.Context, msg *slackevents.MessageEvent,
 // converse starts the run that msg asks for, or sends msg to the agent that answers in its
 // channel. In a channel that takes a mention of the bot, or a reply in a thread that a mention
 // started. The conversation is the message's thread, by the channel and timestamp in Slack's event.
-func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent) {
+// readThread reads what it holds.
+func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func() (threadRead, error)) {
 	agent, answers := b.config.agent(msg.Channel)
 	starts := len(b.config.namespaces(msg.Channel)) > 0
 	if !answers && !starts {
 		conclude(ctx, ignored, "no_agent")
+		return
+	}
+	message := msg.Channel + "/" + msg.TimeStamp
+	b.mu.Lock()
+	again := b.dealt[message]
+	b.dealt[message] = true
+	b.mu.Unlock()
+	if again {
+		conclude(ctx, ignored, "already_heard")
 		return
 	}
 	if answers {
@@ -276,7 +296,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	if msg.ThreadTimeStamp != "" && !known {
 		// The bridge forgets a run's thread, and may not have found it since it started. What
 		// the thread holds still says whose it is.
-		read, err := b.readThread(ctx, msg.Channel, ts)
+		read, err := readThread()
 		if reason, why := b.notATalk(ctx, msg.Channel, ts, read, err); why != "" {
 			refuse(refused, reason, why)
 			return

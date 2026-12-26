@@ -220,11 +220,18 @@ func byWorth(msgs []*engine.ContextMessage) []*engine.ContextMessage {
 
 // readAround reads a thread for context, unless Slack asked the bridge to wait with that.
 func (b *Bridge) readAround(ctx context.Context, channel, ts string) ([]slack.Message, error) {
+	read, err := b.readPaced(ctx, channel, ts)
+	return read.all, err
+}
+
+// readPaced is readThread for what can wait. It makes no call while Slack asks the bridge to wait with
+// such reads.
+func (b *Bridge) readPaced(ctx context.Context, channel, ts string) (threadRead, error) {
 	b.mu.Lock()
 	wait := time.Until(b.contextWait)
 	b.mu.Unlock()
 	if wait > 0 {
-		return nil, &slack.RateLimitedError{RetryAfter: wait}
+		return threadRead{}, &slack.RateLimitedError{RetryAfter: wait}
 	}
 	read, err := b.readThread(ctx, channel, ts)
 	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
@@ -232,7 +239,7 @@ func (b *Bridge) readAround(ctx context.Context, channel, ts string) ([]slack.Me
 		b.contextWait = time.Now().Add(limited.RetryAfter)
 		b.mu.Unlock()
 	}
-	return read.all, err
+	return read, err
 }
 
 const kworkflow = "kworkflow"

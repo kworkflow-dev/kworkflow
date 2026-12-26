@@ -189,7 +189,8 @@ and one whose agent failed, because the next agent would have got it.
 
 A reply also sent to the channel counts, and so does the text of a reply with a file. After a
 restart, the bridge takes and answers the replies written while it was down
-(`TestRepliesWhileNoBridgeRan`).
+(`TestRepliesWhileNoBridgeRan`). After it [loses its connection to Slack](#limits) and gets a new one, it
+does the same for the replies written in between.
 
 **The word `status`.** It gets where the run is at once, in a note that only the person who wrote
 it sees. The run doesn't get the word. When Slack refuses the note, the bridge answers in the
@@ -1062,7 +1063,7 @@ timestamp.
 | Any message, yours or the bridge's: what happened to it, or why it was posted | `{ span.slack.message = "<timestamp>" }` |
 | Everything in a thread | `{ span.slack.thread = "<timestamp>" }` |
 | The agent didn't answer a reply that doesn't mention the bot | `{ span.slack.message = "<timestamp>" }`. `slack.reason` is one of those in [Traces](operations.md#traces) |
-| What became of a reply that was written while the bridge was down | `{ name = "slack missed reply" && span.slack.thread = "<timestamp>" }` |
+| What became of a reply that was written while the bridge was down or had no connection | `{ name = "slack missed reply" && span.slack.thread = "<timestamp>" }` |
 | No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
 | Why the thread did or didn't say something of a run | `{ span.kworkflow.run = "<run ID>" && span.slack.says != nil }`. [Traces](operations.md#traces) says how to read `slack.says` |
 | A run's first message is out of date, or its thread lacks a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
@@ -1204,6 +1205,22 @@ arrive either.
     minute and 15 messages a call, and the bridge starts a read again from its first page
     after a refused call. Such an app finds no thread in a window of more than 15 messages,
     so the bridge needs the manifest's app for one workspace.
+- **Replies without a connection.** Slack may send no event for a message that someone writes while the
+  bridge has no connection. So at the first poll after each new connection, the first one included, the
+  bridge reads the threads of open runs and of conversations with a turn in the last 24 hours. It takes
+  each reply that it hasn't heard and that is at most 2 minutes older than the moment it noticed the loss.
+  If Slack sends the event later, the bridge ignores it (`TestAReplyWithoutAConnection`).
+  - Slack asks for a new connection every few hours. Each one costs a call for each of these threads, or more
+    for a thread of over 1,000 messages. Connections that follow each other within a poll cost one
+    round (`TestManyReconnects`).
+  - After a 429, the bridge reads none of these threads for as long as Slack asks, and then goes on with the
+    rest (`TestManyThreadsAfterAReconnect`). It also tries again at each poll after a read that failed
+    (`TestAFailedReadAfterAReconnect`), but not after a refusal that would last, such as `not_in_channel`.
+  - In a run that ended in the meantime, the reply gets the answer that the run is over
+    (`TestARunEndsWithoutAConnection`). The bridge doesn't read the threads of runs that ended earlier.
+  - The bridge doesn't look for messages outside these threads. A request for a run or a first message to an
+    agent that gets no answer has to be sent again. A click, an edit or a deletion that Slack
+    doesn't send has no effect either.
 - **Conversations and restarts.** The bridge stores nothing. Each part of a reply carries
   metadata that names its turn, so the bridge reads the thread to see what it already posted.
   When it starts, it asks the inbox for the conversations that had a turn in the last 24 hours
@@ -1211,8 +1228,9 @@ arrive either.
   `TestATalkOnTheDevServer`.
   - It can't find a conversation whose channel now has another agent or none. A reply that
     finishes after such a config change isn't posted.
-  - A message that Slack delivered just before the bridge stopped may be lost. It has no
-    :eyes: reaction, so send it again. After a restart, the reaction stays on a message whose
+  - A restarted bridge takes a reply in a conversation's thread that is at most 2 minutes older than its
+    start. An older one that the last bridge didn't take is lost, and so is a new conversation's first
+    message. A lost message has no :eyes: reaction, so send it again. After a restart, the reaction stays on a message whose
     reply came later.
   - When someone deletes the newest reply in a thread, the bridge posts it again if it reads
     the thread within 24 hours of a restart, or at the thread's next message. It doesn't

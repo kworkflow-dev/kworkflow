@@ -1,0 +1,403 @@
+package thread
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+)
+
+var (
+	channel = chat.Place{Service: "fake", Workspace: "T1", Channel: "C1"}
+	alice   = chat.Person{ID: "UALICE", User: "alice"}
+	bob     = chat.Person{ID: "UBOB", User: "bob"}
+)
+
+// world is a run's thread in Temporal's test environment, whose clock skips ahead. Each step of a test
+// comes a minute after the one before.
+type world struct {
+	*chattest.Fake
+	t          *testing.T
+	env        *testsuite.TestWorkflowEnvironment
+	activities *Activities
+	place      chat.Place
+	now        time.Duration
+	refused    []string
+}
+
+// newWorld is a thread whose first message shows run.
+func newWorld(t *testing.T, run inbox.RunDetail) *world {
+	return newWorldIn(t, &testsuite.WorkflowTestSuite{}, run)
+}
+
+func newWorldIn(t *testing.T, suite *testsuite.WorkflowTestSuite, run inbox.RunDetail) *world {
+	env := suite.NewTestWorkflowEnvironment()
+	env.SetStartTime(time.Date(2030, 1, 2, 8, 0, 0, 0, time.UTC))
+	env.SetTestTimeout(time.Minute)
+	fake := chattest.New(env.Now)
+	w := &world{t: t, Fake: fake, env: env, activities: &Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Retention: 24 * time.Hour}}
+	Register(env, w.activities)
+	fake.SetRun(run)
+	out := fake.Post(t.Context(), chat.PostCall{Place: channel, Post: firstMessage(run, nil)}, nil)
+	w.place = channel
+	w.place.Thread = out.Messages[0]
+	return w
+}
+
+// then has do happen a minute after the step before.
+func (w *world) then(do func()) { w.after(time.Minute, do) }
+
+func (w *world) after(d time.Duration, do func()) {
+	w.now += d
+	w.env.RegisterDelayedCallback(do, w.now)
+}
+
+func (w *world) deliver(e chat.Event) {
+	w.env.UpdateWorkflow(eventUpdate, "", &testsuite.TestUpdateCallback{
+		OnAccept:   func() {},
+		OnReject:   func(err error) { w.refused = append(w.refused, err.Error()) },
+		OnComplete: func(any, error) {},
+	}, Delivered{Event: e})
+}
+
+// say has who write text, and the bridge deliver it.
+func (w *world) say(who chat.Person, text string) chat.Event {
+	e := w.Say(w.place, who, text)
+	w.deliver(e)
+	return e
+}
+
+// show has the inbox show run, and the run signal it.
+func (w *world) show(run inbox.RunDetail) {
+	w.SetRun(run)
+	w.env.SignalWorkflow(RunChangedSignal, nil)
+}
+
+// reply has the run's agent answer its turn n, and signal it.
+func (w *world) reply(n int, text string) {
+	w.Reply(w.place, stubRun, n, text)
+	w.env.SignalWorkflow(TurnEndedSignal, nil)
+}
+
+func (w *world) click(on chattest.Message, who chat.Person, label string) {
+	w.deliver(w.Click(on, who, label))
+}
+
+// close ends the run well with nothing to say.
+func (w *world) close() {
+	run := w.Run(stubRun)
+	run.Status, run.Close, run.Tasks = statusCompleted, new(w.env.Now()), nil
+	w.show(run)
+}
+
+// lives runs the thread to its end.
+func (w *world) lives() State {
+	w.t.Helper()
+	w.env.ExecuteWorkflow(Workflow, Input{Place: w.place})
+	require.True(w.t, w.env.IsWorkflowCompleted())
+	require.NoError(w.t, w.env.GetWorkflowError())
+	var out State
+	require.NoError(w.t, w.env.GetWorkflowResult(&out))
+	return out
+}
+
+// begins has the opener give the thread its run.
+func (w *world) begins() {
+	w.after(0, func() {
+		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}},
+			Shows{Run: stubRun, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
+	})
+}
+
+// posts are the bot's messages after the first, that everyone sees.
+func (w *world) posts() []chattest.Message {
+	return slices.DeleteFunc(w.Posts(), func(m chattest.Message) bool { return m.To != "" || m.ID == w.place.Thread })
+}
+
+func (w *world) first() string { return drawn(w.Posts()[0].Post) }
+
+func (w *world) shown() []string {
+	var out []string
+	for _, m := range w.posts() {
+		out = append(out, drawn(m.Post))
+	}
+	return out
+}
+
+// told are the notes that only who sees.
+func (w *world) told(who chat.Person) []string {
+	var out []string
+	for _, m := range w.Posts() {
+		if m.To == who.ID {
+			out = append(out, drawn(m.Post))
+		}
+	}
+	return out
+}
+
+func (w *world) post(key string) chattest.Message {
+	w.t.Helper()
+	all := w.Posts()
+	i := slices.IndexFunc(all, func(m chattest.Message) bool { return m.Key == key })
+	require.GreaterOrEqual(w.t, i, 0, key)
+	return all[i]
+}
+
+// leaves is run after it ended with status and said what it leaves.
+func leaves(run inbox.RunDetail, at *time.Time, status string, result ir.Result) inbox.RunDetail {
+	run.Status, run.Close, run.Result = status, at, &result
+	return run
+}
+
+// atWork is issueToPR while its agent answers people in the thread.
+func atWork() inbox.RunDetail {
+	run := runs(issueToPR(), "implement", clock(8, 0))
+	run.Agent = "lead"
+	return run
+}
+
+// TestTheThreadOfAnIssueToPRRun is a run's whole thread, as people read it.
+func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
+	planning := runs(pushing(), "plan", clock(9, 0))
+	approving := moves(planning, "plan", planned, "approve_plan")
+	asked := approving
+	asked.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	approved := ends(approving, "approve_plan", engine.StatusSucceeded)
+	approved.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved, Bridged: true}}
+	fixing := runs(approved, "implement", clock(9, 30))
+	pushed := moves(fixing, "implement", fixed, "pushed")
+	onCI := moves(pushed, "pushed", "", "ci")
+	reviewing := moves(onCI, "ci", passed, "review")
+	done := leaves(reports(ends(reviewing, "review", engine.StatusSucceeded), "review", "Nothing to change."), clock(8, 30), statusCompleted,
+		ir.Result{Text: "Read the pull request and merge it on GitHub.", Links: pullRequest, Quote: "implement"})
+	want := []string{
+		"{b:Write a plan} is done:\n> " + planned,
+		"{b:Shall I go ahead?}\n~ <@UALICE> approved.",
+		"Approved. I'm on to the next step: {b:Write the fix}.",
+		"{b:Write the fix} is done:\n> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait until Jan 2 12:31 UTC at the latest.",
+		"I'm on to the next step: {b:Wait for the tests}. I'll wait until Jan 2 12:32 UTC at the latest.",
+		"{b:Wait for the tests} is done:\n> " + passed + "\nI'm on to the next step: {b:Review the fix}.",
+		"{b:Review the fix} is done:\n> Nothing to change.",
+		"I'm done.\nRead the pull request and merge it on GitHub.\n[View the pull request · github.com]",
+	}
+	lost, late := chattest.Fault{Lost: true}, chattest.Fault{Late: 20 * time.Second}
+	for name, faults := range map[string][]chattest.Fault{
+		"no faults":           nil,
+		"answers get lost":    {lost, lost, lost, lost, lost, lost, lost, lost, lost, lost, lost, lost, lost, lost, lost, lost},
+		"each kind of fault":  {chattest.Limited(20 * time.Second), late, chattest.Unreadable, lost, chattest.Refused, {}, late, chattest.Refused, chattest.Limited(time.Second), late},
+		"the service is slow": {late, late, late, late, late, late, late, late},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, planning)
+			w.Lag(3 * time.Second)
+			w.Fail("Post", faults...)
+			w.Fail("Change", faults...)
+			w.Fail("ReadThread", faults[:min(2, len(faults))]...)
+			w.begins()
+			w.then(func() { w.show(planning) })
+			w.then(func() { require.Empty(t, w.posts(), "the first message has the first step") })
+			w.then(func() { w.show(approving) })
+			w.then(func() { require.Empty(t, w.posts(), "the decision isn't open yet, and may have the plan") })
+			w.then(func() { w.show(asked) })
+			w.after(20*time.Minute, func() {
+				require.Contains(t, w.first(), "Waiting for a decision: {b:Approve the plan}, until Jan 2 12:01 UTC. <Answer here: "+w.post(taskKey+gateTask(1)).ID+">")
+				w.click(w.post(taskKey+gateTask(1)), alice, "Approve")
+				w.show(ends(approved, "approve_plan", engine.StatusSucceeded))
+			})
+			for _, run := range []inbox.RunDetail{fixing, pushed, onCI, reviewing, done} {
+				w.after(20*time.Minute, func() { w.show(run) })
+			}
+			w.lives()
+			require.Equal(t, want, w.shown())
+			require.Equal(t, "{b:issue #12: Fix the flaky test}\nDone, Jan 2 08:30 UTC.\n\n✓ Write a plan · “I'll replace the fixed sleep with a wait for the server.”\n✓ Approve the plan\n"+
+				"✓ Write the fix · “The test now waits for the server to answer, up to 10…”\n✓ Wait for the tests · “The tests passed (commit 4f2a91c).”\n✓ Review the fix · “Nothing to change.”\n\nRun ID: {c:"+stubRun+"}", w.first())
+		})
+	}
+}
+
+// TestWhatHappensMeanwhileMakesOnePost has the chat service refuse a post while the run goes on.
+func TestWhatHappensMeanwhileMakesOnePost(t *testing.T) {
+	planning := runs(pushing(), "plan", clock(9, 0))
+	fixing := moves(planning, "plan", planned, "implement")
+	pushed := moves(fixing, "implement", "", "pushed")
+	w := newWorld(t, planning)
+	w.begins()
+	w.then(func() { w.Fail("Post", chattest.Refused); w.show(fixing) })
+	w.then(func() { w.show(pushed) })
+	w.then(func() { w.show(moves(pushed, "pushed", "", "ci")) })
+	w.after(20*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, []string{
+		"{b:Write a plan} is done:\n> " + planned + "\nI'm on to the next step: {b:Write the fix}.",
+		"{b:Write the fix} is done. I'm on to the next step: {b:Wait for the tests}. I'll wait until Jan 2 12:03 UTC at the latest.",
+		"I'm done.",
+	}, w.shown())
+}
+
+// follow is what a thread shows of a run that goes through points.
+func follow(t *testing.T, points ...inbox.RunDetail) []string {
+	t.Helper()
+	w := newWorld(t, points[0])
+	w.begins()
+	for _, run := range points {
+		w.then(func() { w.show(run) })
+	}
+	closes := points[len(points)-1].Close == nil
+	if closes {
+		w.then(w.close)
+	}
+	w.lives()
+	out := w.shown()
+	if closes {
+		require.Equal(t, "I'm done.", out[len(out)-1])
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// TestWhatTheThreadSaysOnce has reports that another post of the thread shows too.
+func TestWhatTheThreadSaysOnce(t *testing.T) {
+	planning := runs(issueToPR(), "plan", clock(9, 0))
+	t.Run("the decision shows the plan", func(t *testing.T) {
+		asking := moves(planning, "plan", planned[:40]+"…", "approve_plan")
+		asking.Tasks = []inbox.TaskItem{approval(gateTask(1), planned+"\n\nShall I go ahead?")}
+		approved := moves(asking, "approve_plan", "", "implement")
+		approved.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved}}
+		require.Equal(t, []string{
+			"{b:" + planned + "\n\nShall I go ahead?}\n~ Approved in the inbox.",
+			"Approved. I'm on to the next step: {b:Write the fix}.",
+		}, follow(t, planning, asking, approved))
+	})
+	t.Run("the agent told a person", func(t *testing.T) {
+		fixing := runs(issueToPR(), "implement", clock(9, 0))
+		told := fixing
+		told.MessageReports = []engine.MessageReport{{Step: "implement", Number: 1, At: *clock(9, 1), Report: fixed}}
+		require.Equal(t, []string{
+			"{b:Write the fix} answered:\n> " + fixed,
+			"{b:Write the fix} is done. I'm on to the next step: {b:Review the fix}.",
+		}, follow(t, fixing, told, moves(told, "implement", fixed, "review")))
+	})
+	t.Run("a stage runs again on its own after the run came back", func(t *testing.T) {
+		reviewing := moves(runs(issueToPR(), "ci", clock(9, 0)), "ci", "", "review")
+		fixing := runs(ends(reviewing, "review", engine.StatusSucceeded), "implement", clock(9, 5))
+		fixing = with(fixing, "implement", func(s *engine.StepState) {
+			s.Times, s.Back = 2, &engine.Return{From: "review", Visit: "review/1", Status: engine.StatusSucceeded, Report: planned}
+		})
+		for _, name := range []string{"ci", "review"} {
+			fixing = with(fixing, name, func(s *engine.StepState) {
+				*s = engine.StepState{Name: s.Name, Kind: s.Kind, Status: engine.StatusPending, Times: s.Times}
+			})
+		}
+		second := moves(moves(fixing, "implement", "", "ci"), "ci", "", "review")
+		require.Equal(t, []string{
+			"{b:Wait for the tests} is done. I'm on to the next step: {b:Review the fix}.",
+			"{b:Review the fix} is done:\n> " + planned + "\nAfter {b:Review the fix}, I've gone back to {b:Write the fix} (2nd time).",
+			"{b:Write the fix} is done. {b:Wait for the tests} is done. I'm on to {b:Review the fix} (2nd time).",
+			"I'm on to {b:Review the fix} (3rd time).",
+		}, follow(t, reviewing, fixing, second, runs(second, "review", clock(9, 20))))
+	})
+	t.Run("the end quotes it", func(t *testing.T) {
+		require.Equal(t, []string{"I'm done.\nFrom {b:Review the fix}:\n> All good."},
+			follow(t, runs(issueToPR(), "review", clock(9, 0)), leaves(reviewed("All good."), clock(9, 9), statusCompleted, ir.Result{Quote: "review"})))
+	})
+}
+
+// TestWhichStepsMakeNews has steps that a run skips, repeats, fans out or leaves out of the checklist.
+func TestWhichStepsMakeNews(t *testing.T) {
+	skipped := func(run inbox.RunDetail, name string) inbox.RunDetail {
+		return with(run, name, func(s *engine.StepState) { s.Status, s.Ended = engine.StatusSkipped, clock(9, 0) })
+	}
+	fanOut := with(moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", "3 files changed.", "review"), "implement", func(s *engine.StepState) {
+		s.Kind, s.Of, s.Done = ir.KindForEach, 3, 3
+	})
+	stopping := moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", fixed, "review")
+	stopping.Stopping = true
+	declined := moves(runs(issueToPR(), "approve_plan", clock(9, 0)), "approve_plan", "", "implement")
+	declined = with(declined, "approve_plan", func(s *engine.StepState) { s.Status = engine.StatusRejected })
+	late := declined
+	late.Decisions = []engine.TaskDecision{{Step: "approve_plan", Outcome: engine.OutcomeTimedOut}}
+	unnamed := moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", "", "ci")
+	unnamed.Descriptions = nil
+	for name, tt := range map[string]struct {
+		run  inbox.RunDetail
+		want string
+	}{
+		"the first step":                      {runs(issueToPR(), "plan", clock(9, 0)), ""},
+		"the first step after a skipped one":  {runs(skipped(issueToPR(), "plan"), "implement", clock(9, 1)), ""},
+		"a skipped step":                      {runs(skipped(ends(runs(issueToPR(), "plan", clock(8, 0)), "plan", engine.StatusSucceeded), "approve_plan"), "implement", clock(9, 1)), "Write a plan is done. I'm on to the next step: Write the fix."},
+		"a step again":                        {with(runs(issueToPR(), "review", clock(9, 0)), "review", func(s *engine.StepState) { s.Times = 2 }), "I'm on to Review the fix (2nd time)."},
+		"a fan-out":                           {fanOut, "Write the fix is done:\n3 files changed.\nI'm on to the next step: Review the fix."},
+		"a run that stops":                    {stopping, "Write the fix is done:\n" + fixed},
+		"a no that the run goes on from":      {declined, "The answer to Approve the plan was no. I'm on to the next step: Write the fix."},
+		"no answer that the run goes on from": {late, "Nobody answered Approve the plan. I'm on to the next step: Write the fix."},
+		"a wait without a description":        {unnamed, "implement is done. I'm waiting for ci. I'll wait until Jan 2 12:01 UTC at the latest."},
+	} {
+		require.Equal(t, tt.want, plain(news(tt.run, nil)), name)
+	}
+}
+
+// plain is posts without their formats.
+func plain(posts []post) string {
+	var out []string
+	for _, p := range posts {
+		for _, part := range p.Parts {
+			out = append(out, typed(part.Line)+part.Typed)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestSetbacks has the post for each way a run went back or went on after a failure.
+func TestSetbacks(t *testing.T) {
+	for want, back := range map[string]engine.Return{
+		"After Review the fix, I've gone back to Write the fix.":                     {From: "review", Status: engine.StatusSucceeded},
+		"Review the fix failed, so I've gone back to Write the fix.":                 {From: "review", Status: engine.StatusFailed},
+		"Review the fix ran out of time, so I've gone back to Write the fix.":        {From: "review", Status: engine.StatusTimedOut},
+		"1 of 2 failed in Review the fix, so I've gone back to Write the fix.":       {From: "review", Status: engine.StatusSucceeded, Failed: 1, Of: 2},
+		"The answer to Approve the plan was no, so I've gone back to Write the fix.": {From: "approve_plan", Status: engine.StatusRejected},
+		"": {From: "approve_plan", Status: engine.StatusReplied},
+	} {
+		run := with(runs(issueToPR(), "implement", clock(9, 0)), "implement", func(s *engine.StepState) { s.Back = &back })
+		require.Equal(t, want, plain(news(run, nil)))
+	}
+	failed := runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30))
+	require.Equal(t, "Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait until Jan 2 12:30 UTC at the latest.", plain(news(failed, nil)))
+}
+
+// TestTheLastMessage has the ways to say what a run leaves.
+func TestTheLastMessage(t *testing.T) {
+	review := reviewed("All three checks pass.")
+	failed := leaves(reviewed(""), clock(9, 0), statusFailed, ir.Result{Text: "The branch kw/issue-12 keeps the work.", Quote: "review", Links: pullRequest})
+	failed.FailedStep, failed.FailureType = "review", engine.ErrTimedOut
+	const quote = "From {b:Review the fix}:\n> All three checks pass."
+	const button = "[View the pull request · github.com]"
+	for name, tt := range map[string]struct {
+		run  inbox.RunDetail
+		want string
+	}{
+		"done":         {leaves(review, clock(9, 0), statusCompleted, ir.Result{Text: "The fix is ready to merge.", Quote: "review", Links: pullRequest}), "I'm done.\nThe fix is ready to merge.\n" + quote + "\n" + button},
+		"only a link":  {leaves(review, clock(9, 0), statusCompleted, ir.Result{Quote: "plan", Links: pullRequest}), "I'm done.\n" + button},
+		"nothing said": {leaves(review, clock(9, 0), statusCompleted, ir.Result{}), "I'm done."},
+		"failed":       {failed, marked(ending(failed, nil, "")) + "\nThe branch kw/issue-12 keeps the work.\n" + button},
+	} {
+		require.Equal(t, tt.want, drawn(closingPost(tt.run, ending(tt.run, nil, ""), nil).Post), name)
+	}
+}
+
+// TestADecisionTheThreadCannotTake says where the decision is, since the thread shows no task.
+func TestADecisionTheThreadCannotTake(t *testing.T) {
+	run := runs(issueToPR(), "approve_plan", clock(9, 0))
+	run.Elsewhere = true
+	require.Equal(t, []string{"I'm waiting for a decision: {b:Approve the plan}. Nobody can give it in this channel, so give it in the inbox."}, follow(t, run, run))
+	run = with(run, "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" })
+	require.Equal(t, "I'm waiting for a decision: Approve the plan. Nobody can give it in this channel, so give it in the inbox.\nNot ready to decide? Reply here with a question or a change, and I'll go back to Write a plan.", plain(askedElsewhere(run)))
+}

@@ -1,0 +1,276 @@
+package thread
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/history/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/worker"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+)
+
+// service is a chat service with a worker and a Temporal dev server, in real time.
+type service struct {
+	*chattest.Fake
+	Threads
+	t *testing.T
+	// id is the test's run, and channel shows it. No other test on the server has them.
+	id      string
+	channel chat.Place
+}
+
+func newService(t *testing.T, updatesPerRun int) *service {
+	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "test"})
+	s := &service{Fake: chattest.New(time.Now), Threads: Threads{Client: c, Queue: testutil.Queue(t), updatesPerRun: updatesPerRun}, t: t}
+	s.id, s.channel = "run/team-a/"+s.Queue, channel
+	s.channel.Channel = s.Queue
+	w := worker.New(c, s.Queue, worker.Options{WorkerStopTimeout: time.Second})
+	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(t)}, Threads: s.Threads, Retention: 24 * time.Hour})
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	return s
+}
+
+// begin opens the thread of run, and returns its place.
+func (s *service) begin(run inbox.RunDetail) chat.Place {
+	s.t.Helper()
+	run.ID = s.id
+	s.SetRun(run)
+	require.NoError(s.t, s.Open(s.t.Context(), s.id, s.channel))
+	s.t.Cleanup(func() {
+		_ = s.Client.TerminateWorkflow(context.Background(), OpenerID(s.id), "", "the test is over")
+	})
+	s.eventually(func() bool { return len(s.Posts()) == 1 })
+	place := s.Posts()[0].Place
+	s.eventually(func() bool {
+		_, err := s.Client.DescribeWorkflow(s.t.Context(), ID(place), "")
+		return err == nil
+	})
+	s.t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), ID(place), "", "the test is over") })
+	return place
+}
+
+func (s *service) eventually(is func() bool) {
+	s.t.Helper()
+	require.Eventually(s.t, is, testutil.Scale(30*time.Second), 20*time.Millisecond)
+}
+
+func (s *service) say(place chat.Place, text string) chat.Event {
+	s.t.Helper()
+	e := s.Say(place, alice, text)
+	require.NoError(s.t, s.Deliver(s.t.Context(), e))
+	return e
+}
+
+// show has the inbox show run, and the run signal its thread at place.
+func (s *service) show(place chat.Place, run inbox.RunDetail) {
+	s.t.Helper()
+	run.ID = s.id
+	s.SetRun(run)
+	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), ID(place), "", RunChangedSignal, nil))
+}
+
+func (s *service) close(place chat.Place) {
+	s.t.Helper()
+	s.show(place, leaves(s.Run(s.id), new(time.Now()), statusCompleted, ir.Result{}))
+}
+
+// ends waits for the thread at place to end.
+func (s *service) ends(place chat.Place) (out State) {
+	s.t.Helper()
+	require.NoError(s.t, s.Client.GetWorkflow(s.t.Context(), ID(place), "").Get(s.t.Context(), &out))
+	return out
+}
+
+// TestAThreadThatEndedKnowsItsMessages has messages come again to a thread that ended. Model: no-kept.
+func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
+	s := newService(t, 0)
+	place := s.begin(fixing())
+	first := s.say(place, "first")
+	s.eventually(func() bool { return len(s.Posts()) == 2 })
+	s.close(place)
+	s.ends(place)
+	posts := len(s.Posts())
+	for range 2 {
+		require.NoError(t, s.Deliver(t.Context(), first))
+		require.True(t, s.ends(place).Told[closedKey])
+	}
+	require.Equal(t, []string{"first"}, s.Sent(s.id))
+	require.Len(t, s.Posts(), posts)
+
+	s.say(place, "thanks")
+	s.ends(place)
+	require.Equal(t, "This is over. "+noMore, drawn(s.Posts()[posts].Post))
+}
+
+// TestAContinuedThreadKnowsItsMessages continues as new every few updates, with a post that waits for the
+// chat service. Model: no-carry and no-keepOwed.
+func TestAContinuedThreadKnowsItsMessages(t *testing.T) {
+	s := newService(t, 3)
+	place := s.begin(fixing())
+	began := s.runID(place)
+	s.Fail("Post", chattest.Limited(2*time.Second), chattest.Limited(2*time.Second))
+	var want []string
+	for i := range 12 {
+		e := s.say(place, fmt.Sprintf("message %d", i))
+		want = append(want, e.Message.Text)
+		require.NoError(t, s.Deliver(t.Context(), e))
+	}
+	s.eventually(func() bool { return s.answered() == 12 })
+	s.close(place)
+	s.ends(place)
+	require.Equal(t, want, s.Sent(s.id))
+	require.Equal(t, 12, s.answered())
+	require.NotEqual(t, began, s.runID(place), "it continued as new")
+}
+
+func (s *service) runID(place chat.Place) string {
+	s.t.Helper()
+	d, err := s.Client.DescribeWorkflow(s.t.Context(), ID(place), "")
+	require.NoError(s.t, err)
+	return d.WorkflowExecution.RunID
+}
+
+// answered counts the messages that posts answer. A message that two posts answer counts twice.
+func (s *service) answered() int {
+	n := 0
+	for _, m := range s.Posts() {
+		n += len(m.Answers)
+	}
+	return n
+}
+
+// TestAnEventWhileTheThreadEnds delivers messages to a thread that ends after each one that it answers.
+// Model: no-recheck.
+func TestAnEventWhileTheThreadEnds(t *testing.T) {
+	s := newService(t, 0)
+	place := s.begin(fixing())
+	s.close(place)
+	s.ends(place)
+	const messages = 60
+	var wg sync.WaitGroup
+	for i := range messages {
+		// The spread has some meet the thread as it starts, works and ends. It proves nothing by its length.
+		time.Sleep(rand.N(30 * time.Millisecond))
+		wg.Go(func() {
+			if err := s.Deliver(t.Context(), s.Say(place, alice, fmt.Sprint(i))); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	s.eventually(func() bool { return s.answered() >= messages })
+	s.ends(place)
+	require.Equal(t, messages, s.answered())
+}
+
+// TestTwoOpenersOfOneRun has two bridges ask for one, at once and after it ended. Model: no-oneOpener.
+func TestTwoOpenersOfOneRun(t *testing.T) {
+	s := newService(t, 0)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := s.Open(t.Context(), s.id, s.channel); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	_ = s.Client.TerminateWorkflow(t.Context(), OpenerID(s.id), "", "the test is over")
+	require.NoError(t, s.Open(t.Context(), s.id, s.channel))
+	d, err := s.Client.DescribeWorkflow(t.Context(), OpenerID(s.id), "")
+	require.NoError(t, err)
+	require.NotEqual(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status, "a run gets no second opener")
+}
+
+// TestAWholeThreadOnTheDevServer is the thread of a typical run: five steps, a decision, two messages to
+// an agent and the end. It records the history that TestReplayRecordedThreads replays when
+// KW_E2E_RECORD_DIR is set.
+func TestAWholeThreadOnTheDevServer(t *testing.T) {
+	s := newService(t, 0)
+	planning := runs(pushing(), "plan", clock(9, 0))
+	planning.Agent = "lead"
+	place := s.begin(planning)
+	next := func(run inbox.RunDetail, posts int) {
+		t.Helper()
+		now := s.Run(s.id)
+		run.Messages, run.Unread = now.Messages, now.Unread
+		s.show(place, run)
+		s.eventually(func() bool { return len(s.Posts()) == 1+posts })
+	}
+	asking := moves(planning, "plan", planned, "approve_plan")
+	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	next(asking, 2)
+	task := s.Posts()[2]
+	require.NoError(t, s.Deliver(t.Context(), s.Click(task, alice, "Approve")))
+	writing := moves(asking, "approve_plan", "", "implement")
+	writing.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved, Bridged: true}}
+	next(writing, 3)
+	for i, text := range []string{"how far are you?", "and the tests?"} {
+		s.say(place, text)
+		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
+		s.Reply(place, s.id, i+1, "Nearly there.")
+		require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnEndedSignal, nil))
+		s.eventually(func() bool { return len(s.Posts()) == 5+i })
+	}
+	onCI := moves(writing, "implement", fixed, "ci")
+	next(onCI, 6)
+	next(moves(onCI, "ci", passed, "review"), 7)
+	s.close(place)
+	s.ends(place)
+	s.eventually(func() bool { return strings.Contains(drawn(s.Posts()[0].Post), "\nDone, ") })
+	require.Equal(t, "I'm done. 2 messages still waited for an agent.", drawn(s.Posts()[8].Post))
+	s.record(ID(place), "chat_thread_v1")
+	s.record(OpenerID(s.id), "chat_opener_v1")
+}
+
+// record logs what the history of id costs, and writes it down when KW_E2E_RECORD_DIR is set.
+func (s *service) record(id, name string) {
+	s.t.Helper()
+	iter := s.Client.GetWorkflowHistory(s.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	var h history.History
+	for iter.HasNext() {
+		event, err := iter.Next()
+		require.NoError(s.t, err)
+		h.Events = append(h.Events, event)
+	}
+	s.t.Logf("%s: %d events, %d bytes", name, len(h.Events), proto.Size(&h))
+	dir := os.Getenv("KW_E2E_RECORD_DIR")
+	if dir == "" {
+		return
+	}
+	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(&h)
+	require.NoError(s.t, err)
+	require.NoError(s.t, os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600))
+	require.NoError(s.t, os.WriteFile(filepath.Join(dir, name+".workflowid"), []byte(id), 0o600))
+}
+
+// TestAnInvalidEvent is refused, and the bridge that sent it hears so.
+func TestAnInvalidEvent(t *testing.T) {
+	s := newService(t, 0)
+	place := s.begin(fixing())
+	big := s.Say(place, alice, strings.Repeat("a", maxEvent))
+	app, ok := errors.AsType[*temporal.ApplicationError](s.Deliver(t.Context(), big))
+	require.True(t, ok)
+	require.Equal(t, errInvalid, app.Type())
+}

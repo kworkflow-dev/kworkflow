@@ -31,7 +31,7 @@ type Client struct {
 	http           *http.Client
 }
 
-// NewClient returns a client of the bridge at url, such as http://kworkflow-slack:8080. tokenFile holds
+// NewClient returns a client of the bridge at url, such as http://kworkflow-bridge:8080. tokenFile holds
 // the worker's ServiceAccount token for the bridge's audience. The client reads it on every call,
 // because the kubelet replaces it.
 func NewClient(url, tokenFile string, timeout time.Duration) *Client {

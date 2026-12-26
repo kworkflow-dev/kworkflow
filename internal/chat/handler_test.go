@@ -72,7 +72,7 @@ func TestOnlyTheWorkerCallsABridge(t *testing.T) {
 	}{
 		"no token":                     {"", http.StatusUnauthorized},
 		"not a token":                  {"a.b.c", http.StatusUnauthorized},
-		"the bridge itself":            {mint("kw", "slack", audience), http.StatusForbidden},
+		"the bridge itself":            {mint("kw", "bridge", audience), http.StatusForbidden},
 		"the same name elsewhere":      {mint("team-a", "worker", audience), http.StatusForbidden},
 		"the worker's kagent audience": {mint("kw", "worker", "kagent-invocation"), http.StatusUnauthorized},
 		"the API server's audience":    {mint("kw", "worker"), http.StatusUnauthorized},

@@ -1,0 +1,421 @@
+package thread
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+	"time"
+
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+)
+
+// followRun reads the run after each signal, and slowly without one.
+func (t *thread) followRun(ctx workflow.Context) {
+	var a *Activities
+	for t.begin(ctx, func() bool { return t.readRun && t.Run != "" }) {
+		t.readRun = false
+		began := workflow.Now(ctx)
+		var seen RunSeen
+		err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}}).Get(ctx, &seen)
+		switch {
+		case err != nil:
+		case seen.Outcome == chat.Done:
+			if seen.Run != nil {
+				t.run, t.digest = seen.Run, seen.Digest
+			}
+			if t.run.Close != nil {
+				t.Closed = *t.run.Close
+			}
+			t.runAt, t.refusedAt, t.decide = began, time.Time{}, true
+		default:
+			t.refused(ctx, seen.Reason, began)
+		}
+		t.busy--
+	}
+}
+
+// refused notes that the thread may not read its run. One that ended long ago isn't listed any more,
+// and people still write in its thread.
+func (t *thread) refused(ctx workflow.Context, why chat.Reason, at time.Time) {
+	if t.refusedAt.IsZero() {
+		t.refusedAt = at
+	}
+	lost := (why == chat.Gone || why == chat.Forbidden || why == chat.NotShown) && !at.Before(t.refusedAt.Add(loseAfter))
+	if lost && !t.over() {
+		giveUp(ctx, t.in.Place, lostRun, why, "", "")
+		t.Told[closedKey], t.Closed = true, at
+	}
+	if t.over() {
+		t.run, t.runAt, t.decide = &inbox.RunDetail{ID: t.Run, Close: &t.Closed}, at, true
+	}
+}
+
+// fresh waits for a read of the run that begins now, and says whether there was one.
+func (t *thread) fresh(ctx workflow.Context) bool {
+	asked := workflow.Now(ctx)
+	t.readRun = true
+	ok, err := workflow.AwaitWithTimeout(ctx, time.Minute, func() bool { return !t.runAt.Before(asked) })
+	return ok && err == nil
+}
+
+// followTurns reads what the run's agent answered, after a signal, at the end of a reply's time, and
+// slowly without either.
+func (t *thread) followTurns(ctx workflow.Context) {
+	var a *Activities
+	for t.begin(ctx, func() bool { return t.readTurns }) {
+		t.readTurns = false
+		began := workflow.Now(ctx)
+		if first := t.firstTurn(); first != nil && t.Closed.IsZero() {
+			call := chat.TurnsCall{Place: t.in.Place, Person: first.Person, Run: t.Run, After: first.Turn - 1}
+			var out chat.Turns
+			err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTurns, Call[chat.TurnsCall]{Place: t.in.Place, Call: call, Cause: first.Cause}).Get(ctx, &out)
+			if err != nil || out.Outcome != chat.Done && out.Reason != chat.Over {
+				workflow.GetLogger(ctx).Warn("read a run's answers", "run", t.Run, "reason", out.Reason, "error", err)
+			}
+			for _, turn := range out.Conversation.Turns {
+				t.turns[turn.N] = turn
+			}
+			t.turnsAt, t.decide = began, true
+		}
+		t.busy--
+	}
+}
+
+// firstTurn is the message with the earliest turn that the thread waits for, or nil.
+func (t *thread) firstTurn() *Reply {
+	var first *Reply
+	for i, r := range t.Owed {
+		if r.Turn > 0 && (first == nil || r.Turn < first.Turn) {
+			first = &t.Owed[i]
+		}
+	}
+	return first
+}
+
+// expect reads the turns once r's time is up, so that r gets an answer (TestASlowAgent).
+func (t *thread) expect(ctx workflow.Context, r Reply) {
+	if r.Turn == 0 {
+		return
+	}
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		if workflow.Sleep(ctx, r.By.Sub(workflow.Now(ctx))) == nil {
+			t.readTurns = true
+		}
+	})
+}
+
+// say decides what the thread tells, each time that something changed.
+func (t *thread) say(ctx workflow.Context) {
+	for workflow.Await(ctx, func() bool { return t.decide }) == nil {
+		t.decide = false
+		if t.run == nil {
+			continue
+		}
+		run := *t.run
+		// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
+		run.Stopping = run.Close == nil && (run.Stopping || t.Stopper != "")
+		t.revise(ctx, run)
+		t.endTasks(ctx, run)
+		// While a post waits, what the run does meanwhile gathers, so that one post tells it all.
+		if len(t.Posts) == 0 {
+			t.tell(ctx, run)
+		}
+		if t.digest != "" {
+			t.want(ctx, t.in.Place.Thread, firstMessage(run, t.askedAt(run)), "")
+		}
+	}
+}
+
+// askedAt leads to the post of a task that run waits for, or is nil.
+func (t *thread) askedAt(run inbox.RunDetail) *chat.Link {
+	for _, task := range run.Tasks {
+		if i := t.task(task.ID); i >= 0 && t.Tasks[i].Message != "" && !run.Stopping {
+			return &chat.Link{Place: t.in.Place, Message: t.Tasks[i].Message}
+		}
+	}
+	return nil
+}
+
+func (t *thread) task(id string) int {
+	return slices.IndexFunc(t.Tasks, func(task Task) bool { return task.ID == id })
+}
+
+func (t *thread) answer(id string) *Answer {
+	if i := slices.IndexFunc(t.Answers, func(a Answer) bool { return a.ID == id }); i >= 0 {
+		return &t.Answers[i]
+	}
+	return nil
+}
+
+// comes says whether the click on what may still reach the thread. The bridge tells of it only once the
+// inbox has it, so the run can show the click first (TestTheRunShowsAClickFirst).
+func (t *thread) comes(ctx workflow.Context, what string) bool {
+	now := workflow.Now(ctx)
+	if t.clicks[what].IsZero() {
+		t.clicks[what] = now.Add(clickWait)
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			if workflow.Sleep(ctx, clickWait) == nil {
+				t.decide = true
+			}
+		})
+	}
+	return now.Before(t.clicks[what])
+}
+
+// endTasks shows on each task that run no longer lists how it ended.
+func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
+	for i := range t.Tasks {
+		task := &t.Tasks[i]
+		if len(task.Note) > 0 {
+			continue
+		}
+		if run.Close == nil && (run.Truncated || slices.ContainsFunc(run.Tasks, func(open inbox.TaskItem) bool { return open.ID == task.ID })) {
+			task.Missed = time.Time{}
+			continue
+		}
+		d := decisionOn(run, task.ID)
+		how := howItEnded(task.ID, run)
+		switch {
+		case d != nil && d.Bridged && d.Outcome != engine.OutcomeTimedOut && d.Outcome != engine.OutcomeReplied && t.comes(ctx, task.ID):
+			continue
+		case how == noLongerOpen && (task.Missed.IsZero() || !t.runAt.After(task.Missed)):
+			// The inbox reads a run before its tasks, so one read can miss how the task ended
+			// (TestATaskThatOneReadMissed).
+			if task.Missed.IsZero() {
+				task.Missed = t.runAt
+				workflow.Go(ctx, func(ctx workflow.Context) {
+					if workflow.Sleep(ctx, clickWait) == nil {
+						t.readRun = true
+					}
+				})
+			}
+			continue
+		}
+		task.Note = words(how)
+	}
+	t.Tasks = slices.DeleteFunc(t.Tasks, func(task Task) bool {
+		if len(task.Note) == 0 {
+			return false
+		}
+		at := t.waiting(taskKey + task.ID)
+		switch {
+		case task.Message != "":
+			t.want(ctx, task.Message, task.ended(), task.Cause)
+			return t.Shown[task.Message] == gone
+		case at < 0:
+			// Its post took several messages, or none.
+			t.queue(ctx, task.apart(), task.Cause)
+			return true
+		case t.unsent(at):
+			// Nobody saw it, so nobody needs to hear how it ended (TestATaskNobodySaw).
+			t.Posts = slices.Delete(t.Posts, at, at+1)
+			return true
+		}
+		return false
+	})
+}
+
+// tell queues what run did and the thread hasn't told: news, what it waits for, how it ended, and
+// answers.
+func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
+	over := t.over()
+	if run.Close != nil && !over {
+		// The last line names who said no or stopped the run.
+		unknown := slices.ContainsFunc(t.Tasks, func(task Task) bool { return len(task.Note) == 0 })
+		if unknown || t.Stopper == "" && engine.ExecutionStatus(run.Status) == statusCanceled && t.comes(ctx, stopKey) {
+			return
+		}
+	}
+	var posts []post
+	if !over {
+		posts = askedElsewhere(run)
+	}
+	for _, item := range run.Tasks {
+		if t.Told[taskKey+item.ID] {
+			continue
+		}
+		p, body := taskPost(run, item)
+		posts = append(posts, p)
+		t.Tasks = append(t.Tasks, Task{ID: item.ID, Title: cmp.Or(item.Title, item.Step), Body: body})
+	}
+	replies := t.answerable(run)
+	if run.Close != nil && !over {
+		refused := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool { return r.Number > 0 || r.Held != "" })
+		how := sentences(ending(run, t.Rejecters, t.Stopper), lost(run, len(t.Kept), replies), became(run, refused))
+		posts = append(posts, answering(closingPost(run, how, t.Told), replies))
+	}
+	var did []post
+	if !over {
+		for _, p := range posts {
+			for _, key := range p.says {
+				t.Told[key] = true
+			}
+		}
+		did = news(run, t.Told)
+	}
+	var own []Reply
+	if run.Close == nil || over {
+		together := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool {
+			alone := run.Close == nil && !run.Stopping && r.forAgent(run)
+			if alone {
+				own = append(own, r)
+			}
+			return alone
+		})
+		posts = append(posts, t.answers(run, did, together)...)
+	}
+	for _, p := range append(did, posts...) {
+		t.queue(ctx, p, causeAmong(replies, p.Answers))
+	}
+	for _, r := range own {
+		// A post that goes out before this one comes between.
+		a := answerFor(run, r, len(t.Posts) == 0 && !t.Latest.After(r.At))
+		if a.PassOn == "" {
+			a.Text = ""
+		}
+		t.Answers = append(t.Answers, a)
+		t.queue(ctx, post{Post: a.post(t.Run)}, r.Cause)
+	}
+	t.heardAll(ctx, replies)
+}
+
+func causeAmong(replies []Reply, answered []string) string {
+	for _, r := range replies {
+		if slices.Contains(answered, r.ID) {
+			return r.Cause
+		}
+	}
+	return ""
+}
+
+func answering(p post, replies []Reply) post {
+	for _, r := range replies {
+		p.Answers = append(p.Answers, r.ID)
+	}
+	return p
+}
+
+// answers is the post that answers replies together, after where the run is. The first one after
+// somebody stopped the run says who did. It is nothing when there is nothing to say.
+func (t *thread) answers(run inbox.RunDetail, did []post, replies []Reply) []post {
+	where := standing(run, t.Stopper)
+	if now := run.Current(); now != nil && slices.ContainsFunc(did, func(p post) bool { return slices.Contains(p.says, isOn(now)) }) {
+		where = nil
+	}
+	key := ""
+	switch {
+	case run.Close == nil && t.Stopper != "" && !t.Told[stopKey]:
+		key = stopKey
+	case len(replies) > 0:
+		key = heardKey + replies[0].ID
+	default:
+		return nil
+	}
+	unanswered := line(nil)
+	if run.Close == nil {
+		unanswered = missed(run, replies)
+	}
+	return []post{answering(linePost(key, sentences(where, became(run, replies), unanswered)), replies)}
+}
+
+// heardAll forgets replies, which a post answers.
+func (t *thread) heardAll(ctx workflow.Context, replies []Reply) {
+	for _, r := range replies {
+		if r.Held != "" {
+			t.Kept = append(t.Kept, r.ID)
+		}
+		switch {
+		case r.words != "":
+			count(ctx, answers, "outcome", "answered")
+		case r.Turn > 0:
+			count(ctx, answers, "outcome", "fixed")
+		}
+	}
+	t.Owed = slices.DeleteFunc(t.Owed, func(o Reply) bool {
+		return slices.ContainsFunc(replies, func(r Reply) bool { return r.ID == o.ID })
+	})
+}
+
+// answerable are the messages that run says enough about to answer. A read from before the run took a
+// message, or before it closed, doesn't (TestAnAnswerWaitsForAReadThatHasTheMessage). A message that the
+// run's agent has waits for its turn, up to its time limit, and for the turns before it.
+func (t *thread) answerable(run inbox.RunDetail) []Reply {
+	var out []Reply
+	waits := false
+	for _, r := range t.Owed {
+		switch {
+		case run.Close != nil:
+		case r.Late:
+			if !run.Stopping && run.Messages < engine.MaxMessages {
+				continue
+			}
+		case r.Number > run.Messages || r.Turn > 0 && waits || !t.settle(&r, run.Stopping):
+			waits = waits || r.Turn > 0
+			continue
+		}
+		if out = append(out, r); len(out) == maxAnswered {
+			break
+		}
+	}
+	return out
+}
+
+// settle takes the agent's answer to r, and says whether there is nothing more to wait for. When the run
+// is stopping, an answer from before would say that it goes on (TestAnAnswerAfterAStop). An answer to a
+// text that its writer changed can repeat what they took out (TestAnEditBeforeTheAnswer).
+func (t *thread) settle(r *Reply, stopping bool) bool {
+	if r.Turn == 0 || stopping {
+		return true
+	}
+	turn := t.turns[r.Turn]
+	if turn.Text != "" && turn.Text != r.Text {
+		r.Did = edited
+	}
+	switch {
+	case r.Did == edited:
+	case turn.State == engine.TurnDone:
+		r.words = strings.TrimSpace(turn.Reply)
+	case turn.State != engine.TurnFailed:
+		return !t.turnsAt.Before(r.By)
+	}
+	return true
+}
+
+// revise keeps the posts true that answer one message: what they quote, and what they say of a message
+// that an approval kept back (TestWhatAPersonDeletesGoes, TestAButtonIsForOneDecision).
+func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
+	ends := run.Close != nil || run.Stopping
+	t.Answers = slices.DeleteFunc(t.Answers, func(a Answer) bool {
+		at := t.waiting(heardKey + a.ID)
+		if a.Did != deleted || at < 0 || !t.unsent(at) {
+			return false
+		}
+		t.Posts = slices.Delete(t.Posts, at, at+1)
+		return true
+	})
+	for i := range t.Answers {
+		a := &t.Answers[i]
+		switch {
+		case a.Final || a.PassOn == "" || a.Number > run.Messages && run.Close == nil:
+		case a.Number > 0:
+			a.Fate, a.Final = became(run, []Reply{{Number: a.Number}}), run.Close != nil || !run.Waits(a.Number)
+		case a.Did == deleted && run.Close == nil:
+			a.Fate, a.Final = words(notPassedOn), true
+		case ends || a.Held != run.Current().Discussed():
+			a.Fate, a.Final = became(run, []Reply{{Held: a.Held}}), true
+		}
+		if a.Agent && a.Words == "" && a.Did != deleted {
+			continue
+		}
+		p := a.post(t.Run)
+		if at := t.waiting(p.Key); at >= 0 && t.unsent(at) {
+			t.Posts[at].Post = p
+		} else if a.Message != "" {
+			t.want(ctx, a.Message, p, a.Cause)
+		}
+	}
+}

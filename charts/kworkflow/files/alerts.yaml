@@ -167,14 +167,31 @@ groups:
             Tempo, search { name = "slack connect" && status = error }. A bridge that can't start
             says why in its log. See "Slack alerts" in docs/operations.md.
 
+      - alert: KworkflowSlackConnectionUnstable
+        # The bridge connects again within seconds, so kw_slack_connected is 1 at most scrapes. A
+        # reconnect that Slack asks for isn't counted.
+        expr: sum(increase(kw_slack_calls_total{method="socket"}[30m])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: The Slack bridge keeps losing its connection to Slack
+          description: >-
+            Messages, buttons and /kw work late or not at all. In Tempo, search
+            { name = "slack disconnect" && status = error } for the causes. See "Slack alerts" in
+            docs/operations.md.
+
       - alert: KworkflowSlackAccessRefused
         # The errors that last until a person changes something. The first refusal starts a new
-        # series, as in KworkflowStepsFailing.
+        # series, as in KworkflowStepsFailing. The second pair of lines sees the first refusal of a
+        # container that restarted within a day of the same one, up to 15 minutes late. up tells
+        # that from a gap in the scrapes.
         expr: >-
           sum by (method, error) (
-            (last_over_time(kw_slack_calls_total{error=~"access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[15m])
-              unless last_over_time(kw_slack_calls_total{error=~"access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[1d] offset 15m))
-            or increase(kw_slack_calls_total{error=~"access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[15m])
+            (last_over_time(kw_slack_calls_total{outcome="denied"}[15m])
+              unless last_over_time(kw_slack_calls_total{outcome="denied"}[1d] offset 15m))
+            or (kw_slack_calls_total{outcome="denied"} unless kw_slack_calls_total{outcome="denied"} offset 15m
+              and on (namespace, pod) up{job="kworkflow", container="slack"} offset 15m == 1)
+            or increase(kw_slack_calls_total{outcome="denied"}[15m])
           ) > 0
         labels:
           severity: critical
@@ -186,11 +203,11 @@ groups:
             { span.error.type = "{{ $labels.error }}" }. See "Slack alerts" in docs/operations.md.
 
       - alert: KworkflowSlackCallsFailing
-        # KworkflowSlackDisconnected is for apps.connections.open. A canceled call is one that the
-        # bridge's own end cut off.
+        # Other alerts are for a connection that can't open or is lost, and for denied calls. A
+        # canceled call is one that the bridge's own end cut off.
         expr: >-
           sum by (method, error) (
-            increase(kw_slack_calls_total{outcome!="ok", method!="apps.connections.open", error!~"canceled|access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[10m])
+            increase(kw_slack_calls_total{outcome!~"ok|denied", method!~"apps.connections.open|socket", error!="canceled"}[10m])
           ) > 3
         for: 10m
         labels:
@@ -221,21 +238,22 @@ groups:
             alerts" in docs/operations.md says what each kind is.
 
       - alert: KworkflowSlackLoopStalled
-        expr: time() - kw_slack_loop_finished_timestamp_seconds > 600
+        expr: time() - kw_slack_loop_progress_timestamp_seconds > 600
         labels:
           severity: critical
         annotations:
-          summary: "The Slack bridge's loop for {{ $labels.loop }} hasn't finished a round for 10 minutes"
+          summary: "The Slack bridge's loop for {{ $labels.loop }} has made no progress for 10 minutes"
           description: >-
             Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod.
             See "Slack alerts" in docs/operations.md.
 
       - alert: KworkflowSlackInboxFailing
-        # Other 4xx answer what one person asked for.
+        # A 401 is about the bridge's token. Another 4xx for a person answers what that person asked for.
         expr: >-
           sum by (error) (
             increase(kw_slack_inbox_calls_total{outcome="failed", error!="canceled"}[10m])
-            or increase(kw_slack_inbox_calls_total{error=~"inbox_40[134]"}[10m])
+            or increase(kw_slack_inbox_calls_total{error="inbox_401"}[10m])
+            or increase(kw_slack_inbox_calls_total{acting_for="reader", error=~"inbox_40[34]"}[10m])
           ) > 3
         for: 10m
         labels:

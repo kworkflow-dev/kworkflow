@@ -36,8 +36,10 @@ func countCall(ctx context.Context, c metric.Int64Counter, err error, attrs ...a
 	c.Add(ctx, 1, metric.WithAttributes(append(attrs, attribute.String("outcome", outcome), attribute.String("error", code))...))
 }
 
+// denied is the outcome of a call that Slack refused with one of accessCodes.
+const denied = "denied"
+
 // accessCodes are Slack's errors that last until someone changes the app, its token or the channel.
-// KworkflowSlackAccessRefused names each of them (TestTheAccessAlertNamesEachCode).
 var accessCodes = []string{"access_denied", "account_inactive", "channel_not_found", "ekm_access_denied", "invalid_auth", "is_archived",
 	"missing_scope", "no_permission", "not_allowed_token_type", "not_authed", "not_in_channel", "org_login_required", "restricted_action",
 	"team_access_not_granted", "token_expired", "token_revoked"}
@@ -62,6 +64,9 @@ func labelsOf(err error) (outcome, code string) {
 		return causeOf(err)
 	}
 	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok {
+		if slices.Contains(accessCodes, e.Err) {
+			return denied, e.Err
+		}
 		if slices.Contains(labelCodes, e.Err) {
 			return refused, e.Err
 		}
@@ -141,7 +146,11 @@ func (t toSlack) RoundTrip(r *http.Request) (*http.Response, error) {
 	case res.StatusCode != http.StatusOK:
 		end(slack.StatusCodeError{Code: res.StatusCode})
 	case t.method != "":
-		// Slack answers a response URL with a plain "ok".
+		// slack-go doesn't read this answer.
+		if err := hookAnswer(res.Body); err != nil {
+			end(err)
+			return nil, err
+		}
 		end(nil)
 	default:
 		res.Body = &answerBody{ReadCloser: res.Body, end: end}
@@ -149,7 +158,20 @@ func (t toSlack) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, err
 }
 
-// maxRefusal bounds what answerBody keeps. A refusal is a code and a few details.
+// hookAnswer reads the answer of a response URL. Slack says a plain "ok", or answers as the Web API does.
+func hookAnswer(body io.ReadCloser) error {
+	var err error
+	answer := &answerBody{ReadCloser: body, end: func(e error) { err = e }}
+	text, _ := io.ReadAll(io.LimitReader(answer, maxRefusal))
+	_ = answer.Close()
+	if string(bytes.TrimSpace(text)) == "ok" {
+		return nil
+	}
+	return err
+}
+
+// maxRefusal is how much of an answer answerBody looks through after each read. It looks through a
+// longer one once, at its end.
 const maxRefusal = 16 << 10
 
 // answerBody finds out from what its reader reads whether Slack did what a call asked, and reads
@@ -157,25 +179,17 @@ const maxRefusal = 16 << 10
 type answerBody struct {
 	io.ReadCloser
 	// end gets the call's error once.
-	end  func(error)
-	head []byte
-	// long says that the answer is too long to be a refusal.
-	long, done bool
+	end    func(error)
+	answer []byte
+	done   bool
 }
 
 func (b *answerBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	switch {
-	case b.done:
-	case b.long:
-		if err != nil && !errors.Is(err, io.EOF) {
-			b.finish(err)
-		}
-	default:
-		b.head = append(b.head, p[:n]...)
-		b.look(err)
-		if len(b.head) > maxRefusal {
-			b.long, b.head = true, nil
+	if !b.done {
+		b.answer = append(b.answer, p[:n]...)
+		if err != nil || len(b.answer) <= maxRefusal {
+			b.look(err)
 		}
 	}
 	return n, err
@@ -186,13 +200,13 @@ func (b *answerBody) look(err error) {
 		OK    *bool
 		Error string
 	}
-	head := bytes.TrimSpace(b.head)
-	switch whole := json.NewDecoder(bytes.NewReader(head)).Decode(&answer) == nil; {
+	text := bytes.TrimSpace(b.answer)
+	switch whole := json.NewDecoder(bytes.NewReader(text)).Decode(&answer) == nil; {
 	case whole && answer.OK != nil && *answer.OK:
 		b.finish(nil)
 	case whole && answer.OK != nil:
 		b.finish(slack.SlackErrorResponse{Err: answer.Error})
-	case whole, len(head) > 0 && head[0] != '{', errors.Is(err, io.EOF):
+	case whole, len(text) > 0 && text[0] != '{', errors.Is(err, io.EOF):
 		b.finish(errBadAnswer)
 	case err != nil:
 		b.finish(err)
@@ -200,18 +214,13 @@ func (b *answerBody) look(err error) {
 }
 
 func (b *answerBody) finish(err error) {
-	b.done, b.head = true, nil
+	b.done, b.answer = true, nil
 	b.end(err)
 }
 
-// Close ends a call whose answer never said how it went.
 func (b *answerBody) Close() error {
-	switch {
-	case b.done:
-	case b.long:
-		b.finish(nil)
-	default:
-		b.finish(errBadAnswer)
+	if !b.done {
+		b.look(io.EOF)
 	}
 	return b.ReadCloser.Close()
 }

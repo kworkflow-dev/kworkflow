@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -38,9 +37,9 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
-// slackMethods are the Web API methods that the package's code can call. It finds each call of
-// slack-go in the source, and makes it to a server that notes the path. The Socket Mode client opens
-// its connection itself.
+// slackMethods are the Web API methods that the package's code can call. It finds each call of a method
+// of slack.Client that takes a context in the source, whatever holds the client, and makes it to a
+// server that notes the path. The Socket Mode client opens its connection itself.
 func slackMethods(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -54,17 +53,11 @@ func slackMethods(t *testing.T) []string {
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		require.NoError(t, err)
 		ast.Inspect(parsed, func(n ast.Node) bool {
-			call, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			switch x := call.X.(type) {
-			case *ast.SelectorExpr:
-				// b.slack.PostMessageContext
-				names[call.Sel.Name] = names[call.Sel.Name] || x.Sel.Name == "slack"
-			case *ast.Ident:
-				if x.Name == "slack" && strings.HasPrefix(call.Sel.Name, "PostWebhook") {
+			if call, ok := n.(*ast.SelectorExpr); ok {
+				if strings.HasPrefix(call.Sel.Name, "PostWebhook") {
 					methods["response_url"] = true
+				} else if strings.HasSuffix(call.Sel.Name, "Context") {
+					names[call.Sel.Name] = true
 				}
 			}
 			return true
@@ -77,12 +70,11 @@ func slackMethods(t *testing.T) []string {
 	}))
 	defer srv.Close()
 	client := reflect.ValueOf(slack.New("xoxb-test", slack.OptionAPIURL(srv.URL+"/")))
-	for name, called := range names {
-		if !called {
-			continue
-		}
+	for name := range names {
 		f := client.MethodByName(name)
-		require.True(t, f.IsValid(), "%s is no method of slack.Client", name)
+		if !f.IsValid() {
+			continue // Such as logger.WarnContext.
+		}
 		args := []reflect.Value{reflect.ValueOf(t.Context())}
 		for i := 1; i < f.Type().NumIn() && (!f.Type().IsVariadic() || i < f.Type().NumIn()-1); i++ {
 			if in := f.Type().In(i); in.Kind() == reflect.Pointer {
@@ -180,33 +172,28 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		answer http.HandlerFunc
-		// inBody says that only the body shows the failure. The bridge doesn't read a response URL's.
-		inBody         bool
+		answer         http.HandlerFunc
 		outcome, error string
 	}{
-		"refused":            {says(200, `{"ok":false,"error":"not_in_channel"}`), true, "refused", "not_in_channel"},
-		"an unknown refusal": {says(200, `{"ok":false,"error":"code 12345"}`), true, "refused", "other"},
-		"rate limited":       {func(w http.ResponseWriter, _ *http.Request) { tooMany(w) }, false, "limited", "ratelimited"},
-		"unavailable":        {says(503, "<html>"), false, "failed", "slack_503"},
-		"an unknown status":  {says(799, ""), false, "failed", "other"},
-		"redirected":         {says(302, ""), false, "failed", "slack_302"},
-		"a web page":         {says(200, "<html>"), true, "failed", "bad_answer"},
-		"an empty answer":    {says(200, ""), true, "failed", "bad_answer"},
-		"no answer":          {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, false, "failed", "connection"},
+		"refused":            {says(200, `{"ok":false,"error":"not_in_channel"}`), "denied", "not_in_channel"},
+		"an unknown refusal": {says(200, `{"ok":false,"error":"code 12345"}`), "refused", "other"},
+		"rate limited":       {func(w http.ResponseWriter, _ *http.Request) { tooMany(w) }, "limited", "ratelimited"},
+		"unavailable":        {says(503, "<html>"), "failed", "slack_503"},
+		"an unknown status":  {says(799, ""), "failed", "other"},
+		"redirected":         {says(302, ""), "failed", "slack_302"},
+		"a web page":         {says(200, "<html>"), "failed", "bad_answer"},
+		"an empty answer":    {says(200, ""), "failed", "bad_answer"},
+		"no answer":          {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "failed", "connection"},
 		"half an answer": {func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "100")
 			_, _ = io.WriteString(w, `{"ok":tr`)
-		}, true, "failed", "connection"},
+		}, "failed", "connection"},
 		"a late answer": {func(_ http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
-		}, false, "failed", "timeout"},
+		}, "failed", "timeout"},
 	} {
 		for _, method := range methods {
-			if method == "response_url" && tc.inBody {
-				continue
-			}
 			t.Run(name+"/"+method, func(t *testing.T) {
 				e := newTraced(t)
 				if tc.error == "timeout" {
@@ -267,8 +254,8 @@ func TestAnswersThatAreNotSlacks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body, cause, outcome, error string
 	}{
-		"refused":           {`{"ok":false,"error":"channel_not_found"}`, "channel_not_found", "refused", "channel_not_found"},
-		"refused, reversed": {`{"error":"missing_scope","needed":"chat:write","ok":false}`, "missing_scope", "refused", "missing_scope"},
+		"refused":           {`{"ok":false,"error":"channel_not_found"}`, "channel_not_found", "denied", "channel_not_found"},
+		"refused, reversed": {`{"error":"missing_scope","needed":"chat:write","ok":false}`, "missing_scope", "denied", "missing_scope"},
 		"an unknown code":   {`{"ok":false,"error":"zz_9"}`, "zz_9", "refused", "other"},
 		"taken":             {`{"ok":true,"error":""}`, "", "ok", ""},
 		"taken, and more":   {`{"ok":true} {`, "", "ok", ""},
@@ -277,6 +264,8 @@ func TestAnswersThatAreNotSlacks(t *testing.T) {
 		"no JSON":           {"ok", "bad_answer", "failed", "bad_answer"},
 		"a long page":       {strings.Repeat("<p>", maxRefusal), "bad_answer", "failed", "bad_answer"},
 		"long":              {`{"ok":true,"messages":["` + strings.Repeat("x", 4*maxRefusal) + `"]}`, "", "ok", ""},
+		"long, cut off":     {`{"ok":true,"messages":["` + strings.Repeat("x", 4*maxRefusal), "bad_answer", "failed", "bad_answer"},
+		"a long refusal":    {`{"ok":false,"error":"invalid_blocks","needed":"` + strings.Repeat("x", 4*maxRefusal) + `"}`, "invalid_blocks", "refused", "invalid_blocks"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var ends []error
@@ -284,7 +273,6 @@ func TestAnswersThatAreNotSlacks(t *testing.T) {
 			got, err := io.ReadAll(body)
 			require.NoError(t, err)
 			require.Equal(t, tc.body, string(got))
-			require.LessOrEqual(t, len(body.head), maxRefusal)
 			require.NoError(t, body.Close())
 			require.Len(t, ends, 1)
 			outcome, code := labelsOf(ends[0])
@@ -315,14 +303,61 @@ func TestTheInboxsCallsAreNotSlacks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newTraced(t)
 			tc.breaks(e)
+			want := []string{"acting_for", "reader", "outcome", tc.outcome, "error", tc.error}
 			slacks := series(t, "kw_slack_calls_total")
-			before := series(t, "kw_slack_inbox_calls_total", "outcome", tc.outcome, "error", tc.error)
+			before := series(t, "kw_slack_inbox_calls_total", want...)
 			e.pollOnce(t.Context())
-			require.InDelta(t, before+1, series(t, "kw_slack_inbox_calls_total", "outcome", tc.outcome, "error", tc.error), 0)
+			require.InDelta(t, before+1, series(t, "kw_slack_inbox_calls_total", want...), 0)
 			require.InDelta(t, slacks, series(t, "kw_slack_calls_total"), 0)
 			require.Equal(t, tc.outcome != "ok", e.has("slack poll", "error"), "%q", e.facts())
 		})
 	}
+}
+
+// TestARefusalOfAPersonIsNotTheReaders lets the inbox refuse what one person does, which says nothing about
+// the bridge's own access.
+func TestARefusalOfAPersonIsNotTheReaders(t *testing.T) {
+	e := newTraced(t)
+	e.status = func(r *http.Request) int {
+		if r.Method == http.MethodPost {
+			return http.StatusForbidden
+		}
+		return 0
+	}
+	refusals := func(actingFor string) float64 {
+		return series(t, "kw_slack_inbox_calls_total", "acting_for", actingFor, "error", "inbox_403")
+	}
+	person, reader := refusals("person"), refusals("reader")
+	e.waiting()
+	clickApprove(t, e.Bridge, e.slack, "hunter title")
+	write(t, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
+	require.InDelta(t, person+2, refusals("person"), 0)
+	require.InDelta(t, reader, refusals("reader"), 0)
+}
+
+// TestASlowRoundIsNoHang reads runs and a conversation from an inbox that fails. The time of a loop moves on
+// with each one, and not only at the end of the round.
+func TestASlowRoundIsNoHang(t *testing.T) {
+	e := newTraced(t)
+	at := func(loop string) float64 {
+		return series(t, "kw_slack_loop_progress_timestamp_seconds", "loop", loop)
+	}
+	for _, id := range []string{stubRun + "1", stubRun + "2"} {
+		e.threads[id] = newThread(id, "C1", id)
+	}
+	var before []float64
+	e.status = func(*http.Request) int {
+		before = append(before, at(runsLoop))
+		loopProgress.Record(t.Context(), 0, loopIs(runsLoop))
+		return http.StatusGatewayTimeout
+	}
+	e.pollOnce(t.Context())
+	require.Len(t, before, 3, "the list and each run")
+	require.Positive(t, before[2], "the first run was a step on")
+
+	loopProgress.Record(t.Context(), 0, loopIs(conversationsLoop))
+	e.follow(t.Context(), newTalk(Agent{Namespace: "team-a", Name: "a"}, "C1", "1.1"))
+	require.Positive(t, at(conversationsLoop))
 }
 
 // TestTheSocketShowsItsFailures breaks the Socket Mode connection in each way, and wants a span with a
@@ -349,6 +384,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		"the socket is refused":    {opens("ws" + strings.TrimPrefix(gone.URL, "http")), ""},
 		"something else answers":   {func(e *traced) { opens("ws" + strings.TrimPrefix(e.slack.server.URL, "http") + "/api/auth.test")(e) }, "error=bad_handshake"},
 		"the answer has no socket": {opens(""), ""},
+		"the socket's URL is bad":  {opens("wss://127.0.0.1:1/%zz?ticket=hunter"), "error=url.EscapeError"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTraced(t)
@@ -365,6 +401,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 			cancel()
 			require.Error(t, <-done)
 			e.requireLogged(spanNamed(connectSpan))
+			require.NotContains(t, e.logs.String()+fmt.Sprint(e.facts()), "hunter")
 		})
 	}
 
@@ -403,7 +440,45 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		require.NotContains(t, e.logs.String(), "hunter")
 		e.requireLogged(spanNamed(envelopeSpan))
+		require.True(t, e.has(disconnectSpan, "slack.reason=requested"), "%q", e.facts())
+		require.False(t, e.has(disconnectSpan, "error"), "Slack asked for a new connection")
 	})
+
+	for reason, lose := range map[string]func(e *traced){
+		"closed": func(e *traced) {
+			_ = e.slack.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""), time.Now().Add(time.Second))
+		},
+		"connection": func(e *traced) {
+			// A frame that no server may send.
+			_, _ = e.slack.conn.NetConn().Write([]byte{0xff, 0xff})
+		},
+		"ping_timeout": nil,
+	} {
+		t.Run("lost: "+reason, func(t *testing.T) {
+			e := newTraced(t)
+			sm := e.slack.client()
+			if lose == nil {
+				socketmode.OptionPingInterval(testutil.Scale(200 * time.Millisecond))(sm)
+			}
+			labels := []string{"method", "socket", "outcome", "failed", "error", reason}
+			before := series(t, "kw_slack_calls_total", labels...)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- e.Bridge.Run(ctx, sm) }()
+			require.Eventually(t, func() bool { return e.has(connectSpan) }, testutil.Scale(10*time.Second), time.Millisecond)
+			if lose != nil {
+				e.slack.mu.Lock()
+				lose(e)
+				e.slack.mu.Unlock()
+			}
+			require.Eventually(t, func() bool { return series(t, "kw_slack_calls_total", labels...) > before }, testutil.Scale(10*time.Second), time.Millisecond)
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+			require.True(t, e.has(disconnectSpan, "error", "error="+reason, "slack.reason="+reason), "%q", e.facts())
+			e.requireLogged(spanNamed(disconnectSpan))
+		})
+	}
 
 	t.Run("an acknowledgement", func(t *testing.T) {
 		e := newTraced(t)
@@ -566,9 +641,9 @@ func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
 // loop as it goes on. A loop that hangs keeps the time of its last round.
 func TestABridgeSaysThatItWorks(t *testing.T) {
 	e := newTraced(t)
-	at := func(loop string) float64 { return series(t, "kw_slack_loop_finished_timestamp_seconds", "loop", loop) }
+	at := func(loop string) float64 { return series(t, "kw_slack_loop_progress_timestamp_seconds", "loop", loop) }
 	for _, loop := range []string{runsLoop, conversationsLoop} {
-		loopFinished.Record(t.Context(), 0, loopIs(loop))
+		loopProgress.Record(t.Context(), 0, loopIs(loop))
 	}
 	began := float64(time.Now().Unix())
 	// The inbox answers nothing while hang is full.
@@ -610,16 +685,4 @@ func TestABridgeSaysThatItWorks(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, gaveUpKinds, kinds)
-}
-
-// TestTheAccessAlertNamesEachCode keeps the alerts and accessCodes the same. An error that only one of
-// them has would fire the wrong alert, or two.
-func TestTheAccessAlertNamesEachCode(t *testing.T) {
-	alerts, err := os.ReadFile("../../charts/kworkflow/files/alerts.yaml")
-	require.NoError(t, err)
-	selectors := regexp.MustCompile(`error[!=]~"(?:canceled\|)?(access_denied[^"]*)"`).FindAllSubmatch(alerts, -1)
-	require.Len(t, selectors, 4)
-	for _, s := range selectors {
-		require.Equal(t, accessCodes, strings.Split(string(s[1]), "|"))
-	}
 }

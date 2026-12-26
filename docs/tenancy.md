@@ -40,7 +40,11 @@ else.
 A session keeps the identity that opened it. Runs that were waiting when you turned on
 tenancy finish as the worker, and new agent steps open as the invoker. kagent ties a session
 to the caller's UID. Deleting and recreating a namespace's invoker ServiceAccount orphans
-that namespace's open sessions, as it does for the worker's.
+that namespace's open sessions, as it does for the worker's. kagent then refuses the old
+ServiceAccount's tokens with HTTP 401. The worker mints a new token and sends the call once
+more, so new agent steps start and you don't need to restart the worker. If kagent refuses
+the new token too, the call fails. The worker replaces a namespace's refused token at most
+once a minute.
 
 ## People
 

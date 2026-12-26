@@ -21,6 +21,7 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"golang.org/x/sync/singleflight"
+	"golang.org/x/time/rate"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -74,6 +75,9 @@ type Gateway struct {
 	Logger            *slog.Logger
 	SessionIdleBudget time.Duration
 
+	// refusals bounds the log lines about refused events, because anyone can send one.
+	refusals rate.Sometimes
+
 	once sync.Once
 	// keys holds each source's Secret data, or the error that says the Secret is missing or
 	// not shared, for keyTTL, and any other error for errTTL (TestKeptSecretKeysExpire,
@@ -92,6 +96,7 @@ const (
 
 // Routes registers the gateway's handlers.
 func (g *Gateway) Routes(mux *http.ServeMux) {
+	g.refusals = rate.Sometimes{First: 10, Interval: time.Second}
 	mux.HandleFunc("POST /hooks/{namespace}/{source}", g.handle(webhookSource))
 	mux.HandleFunc("POST /v1/events/{namespace}/{source}", g.handle(directSource))
 }
@@ -135,12 +140,18 @@ func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 				err = httpx.Error(http.StatusNotFound, "unknown event source")
 			}
 			// Anyone can post to any path, so a path names a series only once its source is found.
-			record(r.Context(), "", "", outcomeLabel(nil, err), start)
+			record(r.Context(), "", "", outcomeLabel(nil, err), err, start)
+			g.logRefused(r, "", "", err)
 			return err
 		}
-		result, err := g.accept(w, r, &src, kind)
-		record(r.Context(), src.Namespace, src.Name, outcomeLabel(result, err), start)
+		var result *Result
+		err := httpx.Recover(r.Context(), g.Logger, func() (err error) {
+			result, err = g.accept(w, r, &src, kind)
+			return err
+		})
+		record(r.Context(), src.Namespace, src.Name, outcomeLabel(result, err), err, start)
 		if err != nil {
+			g.logRefused(r, src.Namespace, src.Name, err)
 			return err
 		}
 		httpx.WriteJSON(w, result.Outcome.status(), result)
@@ -148,21 +159,69 @@ func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 	})
 }
 
-// record counts an event by outcome, times it if it reached a durable start, and names the
-// source and outcome on the event's span. An unavailable outcome also sets the span's status to
-// error.
-func record(ctx context.Context, ns, source string, outcome Outcome, start time.Time) {
+// logRefused logs why the sender got the status err holds. httpx.Handler logs any other error.
+func (g *Gateway) logRefused(r *http.Request, ns, source string, err error) {
+	if _, isStatus := errors.AsType[*httpx.StatusError](err); !isStatus {
+		return
+	}
+	level := slog.LevelInfo
+	if outcomeLabel(nil, err) == OutcomeUnavailable {
+		level = slog.LevelWarn
+	}
+	path := r.URL.Path
+	g.refusals.Do(func() {
+		g.Logger.Log(r.Context(), level, "event refused", "namespace", ns, "source", source, "path", path[:min(len(path), 200)], "reason", reasonOf(err), "error", err)
+	})
+}
+
+// reasonOf is why an event wasn't accepted, for kw_events_total and the event's span.
+func reasonOf(err error) string {
+	se, isStatus := errors.AsType[*httpx.StatusError](err)
+	switch {
+	case err == nil:
+		return ""
+	case err == errUnknownKey:
+		return "unknown_key"
+	case outage(err):
+		return "outage"
+	case !isStatus || se.Status >= 500:
+		return "error"
+	}
+	switch se.Status {
+	case http.StatusUnauthorized:
+		return "unauthenticated"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "unknown_source"
+	case http.StatusRequestTimeout:
+		return "timeout"
+	case http.StatusRequestEntityTooLarge:
+		return "too_large"
+	}
+	return "invalid"
+}
+
+// record counts an event by outcome and by the reason err gives, times it if it reached a durable
+// start, and names the source, outcome and reason on the event's span. An unavailable outcome also
+// sets the span's status to error.
+func record(ctx context.Context, ns, source string, outcome Outcome, err error, start time.Time) {
 	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String("kworkflow.namespace", ns),
-		attribute.String("kworkflow.event_source", source), attribute.String("kworkflow.event.outcome", string(outcome)))
+	span.SetAttributes(attribute.String("kworkflow.namespace", ns), attribute.String("kworkflow.event_source", source),
+		attribute.String("kworkflow.event.outcome", string(outcome)), attribute.String("kworkflow.event.reason", reasonOf(err)))
 	if outcome == OutcomeUnavailable {
 		span.SetStatus(codes.Error, "the event was not accepted, and the sender retries it")
 	}
 	where := metric.WithAttributes(attribute.String("namespace", ns), attribute.String("source", source))
-	events.Add(ctx, 1, where, metric.WithAttributes(attribute.String("outcome", string(outcome))))
+	count(ctx, 1, ns, source, outcome, reasonOf(err))
 	if outcome == OutcomeAccepted || outcome == OutcomeDuplicate {
 		acceptSeconds.Record(ctx, time.Since(start).Seconds(), where)
 	}
+}
+
+func count(ctx context.Context, n int64, ns, source string, outcome Outcome, reason string) {
+	events.Add(ctx, n, metric.WithAttributes(attribute.String("namespace", ns), attribute.String("source", source),
+		attribute.String("outcome", string(outcome)), attribute.String("reason", reason)))
 }
 
 // outcomeLabel is what kw_events_total records for an event: its Outcome, or rejected
@@ -201,6 +260,10 @@ const (
 	// OutcomeRejected and OutcomeUnavailable are only counted: the sender gets an error.
 	OutcomeRejected    Outcome = "rejected"
 	OutcomeUnavailable Outcome = "unavailable"
+	// OutcomeDeadLettered and OutcomeDropped are a broker's message that starts nothing and isn't
+	// delivered again. A dropped one had no dead-letter subject or topic to go to.
+	OutcomeDeadLettered Outcome = "dead_lettered"
+	OutcomeDropped      Outcome = "dropped"
 )
 
 func (o Outcome) status() int {
@@ -251,6 +314,25 @@ func (g *Gateway) accept(w http.ResponseWriter, r *http.Request, src *v1alpha1.E
 	return g.dispatch(ctx, src, ev)
 }
 
+// consume parses and dispatches one message from a broker. A panic is an error of that message, so
+// it doesn't stop the server (TestAPanicOnAMessageIsAnError).
+func (g *Gateway) consume(ctx context.Context, logger *slog.Logger, src *v1alpha1.EventSource, parse func() (Event, error)) (result *Result, err error) {
+	ctx, cancel := context.WithTimeout(ctx, acceptTimeout)
+	defer cancel()
+	err = httpx.Recover(ctx, logger, func() error {
+		ev, err := parse()
+		if err != nil {
+			return err
+		}
+		result, err = g.dispatch(ctx, src, ev)
+		return err
+	})
+	if err != nil {
+		trace.SpanFromContext(ctx).RecordError(err)
+	}
+	return result, err
+}
+
 // dispatch matches an event to the source's triggers and correlation keys and makes the
 // one durable start.
 func (g *Gateway) dispatch(ctx context.Context, src *v1alpha1.EventSource, ev Event) (*Result, error) {
@@ -266,7 +348,8 @@ func (g *Gateway) dispatch(ctx context.Context, src *v1alpha1.EventSource, ev Ev
 		InitiatorSystem:   ev.InitiatorSystem,
 		InitiatorUnmapped: ev.InitiatorSystem == "" || g.Maps == nil || !g.Maps(ev.InitiatorSystem),
 	}
-	if err := g.match(ctx, shares, ns, name, ev, &in); err != nil {
+	misses, err := g.match(ctx, shares, ns, name, ev, &in)
+	if err != nil {
 		return nil, err
 	}
 	in.Mailboxes, in.Retention = g.mailboxes(ctx, shares, src, ev)
@@ -274,7 +357,8 @@ func (g *Gateway) dispatch(ctx context.Context, src *v1alpha1.EventSource, ev Ev
 		return nil, err
 	}
 	if len(in.Targets) == 0 && len(in.Mailboxes) == 0 {
-		g.Logger.InfoContext(ctx, "event matched no trigger", "namespace", ns, "source", name, "event", ev.ID, "type", ev.Type)
+		g.Logger.InfoContext(ctx, "event matched no trigger", "namespace", ns, "source", name, "event", ev.ID, "type", ev.Type,
+			"filtered", first(misses.filtered), "failed", first(misses.failed), "suspended", first(misses.suspended), "correlation_keys", correlationKeys(src))
 		return &Result{Outcome: OutcomeNoMatch, EventID: ev.ID}, nil
 	}
 	if err := g.checkLanes(ctx, ns, name, ev.ID, &in); err != nil {
@@ -290,7 +374,7 @@ func (g *Gateway) dispatch(ctx context.Context, src *v1alpha1.EventSource, ev Ev
 	for _, k := range in.Mailboxes {
 		res.Mailboxes = append(res.Mailboxes, k.ID())
 	}
-	_, err := g.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+	_, err = g.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID:                                       fmt.Sprintf("evt/%s/%s/%s", ns, name, ids.Short(ev.ID)),
 		TaskQueue:                                engine.TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
@@ -418,43 +502,66 @@ func keyValues(v any) (out []string, more bool) {
 	return out, false
 }
 
-// match adds to in the runs the event starts.
-func (g *Gateway) match(ctx context.Context, shares *shares, ns, source string, ev Event, in *engine.DispatchInput) error {
+// misses names the source's triggers that started no run for an event: those whose filter said no,
+// those that failed, each with a line of its own, and those that are suspended.
+type misses struct{ filtered, failed, suspended []string }
+
+// first keeps a log line about a source with many triggers short.
+func first(names []string) []string { return names[:min(len(names), 20)] }
+
+func correlationKeys(src *v1alpha1.EventSource) []string {
+	if src.Spec.Correlation == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(src.Spec.Correlation.Keys))
+}
+
+// match adds to in the runs the event starts, and names the triggers that start none.
+func (g *Gateway) match(ctx context.Context, shares *shares, ns, source string, ev Event, in *engine.DispatchInput) (misses misses, err error) {
 	triggers, err := g.triggers(ctx, ns, source)
 	if err != nil {
-		return err
+		return misses, err
 	}
 	var listening []*v1alpha1.WorkflowTrigger
 	for i := range triggers {
-		if t := &triggers[i]; !t.Spec.Suspend && listens(t, source) {
+		switch t := &triggers[i]; {
+		case !listens(t, source):
+		case t.Spec.Suspend:
+			misses.suspended = append(misses.suspended, t.Name)
+		default:
 			listening = append(listening, t)
 		}
 	}
 	shares.left += len(listening)
 	for _, t := range listening {
-		logger := g.Logger.With("trigger", t.Name, "source", source, "event", ev.ID)
+		logger := g.Logger.With("namespace", ns, "trigger", t.Name, "source", source, "event", ev.ID)
 		target, def, err := g.target(ctx, shares, ns, source, t, ev)
 		switch {
 		case ctx.Err() != nil:
-			return g.pastDeadline(ctx, shares, ns, source, ev.ID)
+			return misses, g.pastDeadline(ctx, shares, ns, source, ev.ID)
 		case errors.Is(err, context.DeadlineExceeded):
 			// Not a 503: the event makes one durable start, so a retry would hold
 			// every trigger back, and a redelivery after the start is a duplicate.
 			logger.ErrorContext(ctx, "trigger skipped: its expressions ran past the deadline", "error", err)
 			countSkip(ctx, ns, source, "deadline")
+			misses.failed = append(misses.failed, t.Name)
 		case errors.Is(err, errFilterFailed):
 			// A filter that fails on an event is a non-match, as the event may have
 			// another type's shape, and one trigger's non-match must not fail the
 			// event for the others.
 			logger.WarnContext(ctx, "trigger filter failed", "error", err)
+			misses.failed = append(misses.failed, t.Name)
 		case err != nil:
 			logger.ErrorContext(ctx, "trigger skipped", "error", err)
 			countSkip(ctx, ns, source, "error")
-		case target != nil:
+			misses.failed = append(misses.failed, t.Name)
+		case target == nil:
+			misses.filtered = append(misses.filtered, t.Name)
+		default:
 			in.Add(*target, *def)
 		}
 	}
-	return nil
+	return misses, nil
 }
 
 func countSkip(ctx context.Context, ns, source, reason string) {

@@ -178,9 +178,10 @@ source that names it.
 
 The server writes the status of `nats` and `kafka` sources. The `Ready` condition is `True`
 with reason `Consuming` once the server consumes the source. It is `False` with reason
-`SecretNotShared` when the Secret's annotation doesn't list the source, and `StartFailed`
-with the error for any other failure, such as a wrong URL, a refused login or a missing
-topic or stream. A source edited into a `webhook` or `direct` source loses `Ready`.
+`SecretNotShared` when the Secret's annotation doesn't list the source, `BrokerUnreachable`
+when a source that started has lost its broker, and `StartFailed` for any other failure, such
+as a wrong URL, a refused login or a missing topic or stream. The message holds the error. A
+source edited into a `webhook` or `direct` source loses `Ready`.
 
 | Field | Type | Rules | Meaning |
 |---|---|---|---|

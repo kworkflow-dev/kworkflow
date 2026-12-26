@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.temporal.io/api/serviceerror"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +23,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 const defaultMaxDeliver = 5
@@ -39,7 +41,15 @@ type Consumers struct {
 	Namespaces []string
 	Interval   time.Duration
 	stopped    sync.WaitGroup
+	// up holds the sources that have a kw_consumer_up series.
+	up map[ctrlclient.ObjectKey]*v1alpha1.EventSource
 }
+
+var consumerUp = func() *prometheus.GaugeVec {
+	g := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "kw_consumer_up", Help: "Whether this server consumes a nats or kafka source, 1 or 0."}, []string{"namespace", "source"})
+	metrics.Registry.MustRegister(g)
+	return g
+}()
 
 // consumer is a running nats or kafka source.
 type consumer interface {
@@ -49,6 +59,8 @@ type consumer interface {
 	wait()
 	// closed reports that the consumer ended by itself.
 	closed() bool
+	// check returns why the consumer can't reach its broker now, or nil.
+	check(ctx context.Context) error
 }
 
 type running struct {
@@ -93,7 +105,8 @@ func (s *Consumers) Run(ctx context.Context) error {
 
 // reconcile stops the consumers whose source is gone, changed or closed, and starts one for
 // every source without one. A source that fails to start is retried on the next tick. A
-// source that needs no consumer loses its Ready condition.
+// source that needs no consumer loses its Ready condition. A running consumer's connection is
+// checked each time (TestAConsumerReportsALostBroker).
 func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.ObjectKey]running) {
 	want := map[ctrlclient.ObjectKey]*v1alpha1.EventSource{}
 	for _, ns := range s.Namespaces {
@@ -105,6 +118,7 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		}
 		for i := range list.Items {
 			src := &list.Items[i]
+			startCounts(ctx, src)
 			if src.Spec.NATS != nil || src.Spec.Kafka != nil {
 				want[ctrlclient.ObjectKeyFromObject(src)] = src
 			} else if after := src.DeepCopy(); meta.RemoveStatusCondition(&after.Status.Conditions, "Ready") {
@@ -119,8 +133,18 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		s.stop(c)
 		delete(current, key)
 	}
+	for key := range s.up {
+		if want[key] == nil {
+			consumerUp.DeleteLabelValues(key.Namespace, key.Name)
+		}
+	}
+	s.up = want
+	// Checked together, because an unreachable broker answers none of them until its timeout.
+	var checks sync.WaitGroup
+	defer checks.Wait()
 	for key, src := range want {
-		if _, ok := current[key]; ok {
+		if c, ok := current[key]; ok {
+			checks.Go(func() { s.report(ctx, src, "BrokerUnreachable", c.check(ctx)) })
 			continue
 		}
 		var c consumer
@@ -130,9 +154,8 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		} else {
 			c, err = s.Gateway.newNATSConsumer(ctx, src)
 		}
-		s.report(ctx, src, err)
+		s.report(ctx, src, "StartFailed", err)
 		if err != nil {
-			s.Gateway.Logger.ErrorContext(ctx, "start consumer", "namespace", src.Namespace, "source", src.Name, "error", err)
 			continue
 		}
 		current[key] = running{c, src.UID, src.Generation}
@@ -144,15 +167,47 @@ func (s *Consumers) stop(c consumer) {
 	s.stopped.Go(c.wait)
 }
 
-// report sets src's Ready condition from the outcome of starting it, when that changed it.
-func (s *Consumers) report(ctx context.Context, src *v1alpha1.EventSource, err error) {
-	ready := metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Consuming", Message: "consuming", ObservedGeneration: src.Generation}
-	if err != nil {
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "StartFailed", err.Error()
-		if errors.Is(err, errNotShared) {
-			ready.Reason = "SecretNotShared"
+// startCounts starts the counters of src's lost and delayed events at 0, so that increase() sees the
+// first one.
+func startCounts(ctx context.Context, src *v1alpha1.EventSource) {
+	reasons := map[Outcome][]string{OutcomeUnavailable: {"outage", "error"}}
+	if src.Spec.NATS != nil || src.Spec.Kafka != nil {
+		reasons[OutcomeDeadLettered] = []string{"invalid", "outage", "error"}
+		reasons[OutcomeDropped] = reasons[OutcomeDeadLettered]
+	}
+	for outcome, reasons := range reasons {
+		for _, reason := range reasons {
+			count(ctx, 0, src.Namespace, src.Name, outcome, reason)
 		}
 	}
+}
+
+// settledAs is the outcome of a message that isn't delivered again. deadLetters is where the source
+// sends those, if anywhere.
+func settledAs(deadLetters string) Outcome {
+	if deadLetters == "" {
+		return OutcomeDropped
+	}
+	return OutcomeDeadLettered
+}
+
+// report sets kw_consumer_up and src's Ready condition. An err is why the server doesn't consume src,
+// and it is logged with its reason.
+func (s *Consumers) report(ctx context.Context, src *v1alpha1.EventSource, reason string, err error) {
+	if ctx.Err() != nil {
+		return // the server is stopping, which fails every check
+	}
+	up := 1.0
+	ready := metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Consuming", Message: "consuming", ObservedGeneration: src.Generation}
+	if err != nil {
+		if errors.Is(err, errNotShared) {
+			reason = "SecretNotShared"
+		}
+		up = 0
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, err.Error()
+		s.Gateway.Logger.ErrorContext(ctx, "source not consumed", "namespace", src.Namespace, "source", src.Name, "reason", reason, "error", err)
+	}
+	consumerUp.WithLabelValues(src.Namespace, src.Name).Set(up)
 	// The started consumer reads src, and Patch writes the response into what it patches.
 	after := src.DeepCopy()
 	if meta.SetStatusCondition(&after.Status.Conditions, ready) {

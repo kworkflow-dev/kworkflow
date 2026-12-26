@@ -56,6 +56,8 @@ func (s *stubConsumer) wait() {
 
 func (s *stubConsumer) closed() bool { return false }
 
+func (s *stubConsumer) check(context.Context) error { return nil }
+
 // Run returns only once each consumer it stopped has settled, including one a reconcile
 // pass stopped before the shutdown.
 func TestRunWaitsForAConsumerStoppedEarlier(t *testing.T) {

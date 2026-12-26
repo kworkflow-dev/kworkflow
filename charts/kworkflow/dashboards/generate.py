@@ -139,8 +139,8 @@ operations = dashboard("kw-operations", "kworkflow / Operations", [
     series("Workflow task latency p95", 0, 20, 12, 8, [target(
         f'histogram_quantile(0.95, sum by (le, workflow_type) (rate(temporal_workflow_task_execution_latency_seconds_bucket{{{TEMPORAL}}}[5m])))',
         "{{workflow_type}}")], "s"),
-    series("Inbox responses", 12, 20, 12, 8,
-           [target("sum by (outcome) (rate(kw_inbox_responses_total[5m]))", "{{outcome}}")], "reqps"),
+    series("Inbox requests", 12, 20, 12, 8,
+           [target("sum by (route, outcome) (rate(kw_inbox_requests_total[5m]))", "{{route}} {{outcome}}")], "reqps"),
     series("Event waits", 0, 28, 12, 8, [
         target("max(kw_event_waits_open)", "open"),
         target("max(kw_event_waits_overdue)", "overdue", ref="B"),
@@ -244,8 +244,8 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
            [target(f"sum by (namespace, source, outcome) (rate(kw_events_total{{{S}}}[5m]))", "{{namespace}}/{{source}} {{outcome}}")], "reqps",
            "noMatch means no trigger matched and no correlation key had a value."),
     series("Refused events by source", 12, 5, 12, 8,
-           [target(f'sum by (namespace, source, outcome) (rate(kw_events_total{{{S}, outcome=~"rejected|unavailable"}}[5m]))', "{{namespace}}/{{source}} {{outcome}}")], "reqps",
-           "rejected is a 4xx, or a broker message dead-lettered or dropped. unavailable is a 503, or a broker message left for redelivery."),
+           [target(f'sum by (namespace, source, outcome) (rate(kw_events_total{{{S}, outcome=~"rejected|unavailable|dead_lettered|dropped"}}[5m]))', "{{namespace}}/{{source}} {{outcome}}")], "reqps",
+           "rejected is a 4xx. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again."),
     row("Latency", 13),
     series("Accept latency p95 by source", 0, 14, 12, 8,
            [target(f"histogram_quantile(0.95, sum by (le, namespace, source) (rate(kw_event_accept_seconds_bucket{{{S}}}[5m])))", "{{namespace}}/{{source}}")], "s",
@@ -276,9 +276,9 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
            "What mailboxes did with events. dropped means a full mailbox lost a buffered event."),
     row("Server", 48),
     series("Broker consumer problems", 0, 49, 12, 8, [target(
-        f'sum by (event_source, msg) (count_over_time({SERVER_LOGS} | event_source=~"$source" | level=~"WARN|ERROR" | msg=~"(nats|jetstream|kafka|message|settle|commit|dead-letter|event not accepted|start consumer|list event sources|report source status).*" [5m]))',
+        f'sum by (event_source, msg) (count_over_time({SERVER_LOGS} | event_source=~"$source" | level=~"WARN|ERROR" | msg=~"(nats|jetstream|kafka|message|settle|commit|dead-letter|event not accepted|source not consumed|list event sources|report source status).*" [5m]))',
         "{{event_source}} {{msg}}", ds=LOKI)],
-           desc="NATS JetStream and Kafka consumers have no metrics. This counts their warning and error lines, such as redeliveries, dead letters and failed fetches. Failures to list EventSources carry no source, so they show only with EventSource set to All."),
+           desc="This counts the warning and error lines of NATS JetStream and Kafka consumers, such as redeliveries, dead letters and failed fetches. Failures to list EventSources carry no source, so they show only with EventSource set to All."),
     series("Kubernetes API requests", 12, 49, 12, 8,
            [target(f'sum by (method, code) (rate(rest_client_requests_total{{{JOB}, namespace="$namespace", container="server"}}[5m]))', "{{method}} {{code}}")], "reqps",
            "Requests from the server process, the inbox's included. Each HTTP event reads its EventSource, a caller token makes a TokenReview and a SubjectAccessReview, and a source with a pinned trigger lists its triggers. A 403 means the server lacks RBAC in a namespace."),

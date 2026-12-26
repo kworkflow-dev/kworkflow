@@ -135,11 +135,12 @@ Core NATS isn't supported. The CRD requires a stream, and the server never falls
 plain subscription.
 
 The server writes each `nats` and `kafka` source's `Ready` condition when it tries to start
-the source. It is `True` with reason `Consuming` once the source starts. It is `False` with
-reason `SecretNotShared` when the credentials Secret's annotation doesn't list the source,
-and `StartFailed` with the error otherwise. A source that fails to start is tried again on
-the next pass. When a source no longer needs a consumer, as when it is edited into a
-`webhook` source, the server stops the consumer and removes `Ready`.
+the source, and checks it again every 15 seconds. It is `True` with reason `Consuming` while
+the server consumes the source. It is `False` with reason `SecretNotShared` when the credentials Secret's annotation doesn't list the source,
+`BrokerUnreachable` when a source that started has lost its broker, and `StartFailed`
+otherwise. The message holds the error. A source that fails to start is tried again on
+the next pass, and a lost connection comes back by itself. When a source no longer
+needs a consumer, as when it is edited into a `webhook` source, the server stops the consumer and removes `Ready`.
 
 A `credentialsRef` Secret must list the source by name in its `kworkflow.dev/event-sources`
 annotation, with names separated by commas, spaces or new lines. A name matches exactly,

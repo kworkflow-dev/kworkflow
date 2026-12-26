@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
 // A message can take a dispatch and a dead-letter publish of acceptTimeout each, and a
@@ -149,6 +151,8 @@ func (g *Gateway) newNATSConsumer(ctx context.Context, src *v1alpha1.EventSource
 	return c, nil
 }
 
+var errNoMetadata = httpx.Error(http.StatusBadRequest, "no JetStream metadata")
+
 // natsLogin is what one login to NATS sends: the JWT and key of a creds file, or a username
 // and password.
 type natsLogin struct {
@@ -266,6 +270,14 @@ func (c *natsConsumer) closeConn() {
 	_ = c.conn.Drain()
 }
 
+// check reports whether the connection is up. nats.go keeps trying to bring one back.
+func (c *natsConsumer) check(context.Context) error {
+	if c.conn.IsConnected() {
+		return nil
+	}
+	return fmt.Errorf("nats is %s: %w", c.conn.Status(), cmp.Or(c.conn.LastError(), nats.ErrDisconnected))
+}
+
 func (c *natsConsumer) wait() { <-c.done }
 
 func (c *natsConsumer) closed() bool {
@@ -292,36 +304,31 @@ func (c *natsConsumer) receive(msg jetstream.Msg) {
 	defer span.End()
 	meta, err := msg.Metadata()
 	if err != nil {
-		c.logger.Error("message without JetStream metadata", "subject", msg.Subject(), "error", err)
+		c.logger.ErrorContext(ctx, "message without JetStream metadata", "subject", msg.Subject(), "error", err)
 		_ = msg.Term()
+		record(ctx, c.src.Namespace, c.src.Name, OutcomeDropped, errNoMetadata, start)
 		return
 	}
 	logger := c.logger.With("stream", meta.Stream, "sequence", meta.Sequence.Stream, "delivery", meta.NumDelivered)
-	ev, err := natsEvent(meta, msg.Subject(), msg.Data())
-	var result *Result
-	if err == nil {
-		dctx, cancel := context.WithTimeout(ctx, acceptTimeout)
-		result, err = c.gateway.dispatch(dctx, c.src, ev)
-		cancel()
-	}
-	outcome, settleErr := c.settle(msg, meta, result, err, logger)
+	result, err := c.gateway.consume(ctx, logger, c.src, func() (Event, error) { return natsEvent(meta, msg.Subject(), msg.Data()) })
+	outcome, settleErr := c.settle(ctx, msg, meta, result, err, logger)
 	if settleErr != nil {
-		logger.Error("settle message", "error", settleErr)
+		logger.ErrorContext(ctx, "settle message", "error", settleErr)
 	}
-	record(ctx, c.src.Namespace, c.src.Name, outcome, start)
+	record(ctx, c.src.Namespace, c.src.Name, outcome, err, start)
 }
 
-func (c *natsConsumer) settle(msg jetstream.Msg, meta *jetstream.MsgMetadata, result *Result, err error, logger *slog.Logger) (Outcome, error) {
+func (c *natsConsumer) settle(ctx context.Context, msg jetstream.Msg, meta *jetstream.MsgMetadata, result *Result, err error, logger *slog.Logger) (Outcome, error) {
 	if err == nil {
 		return result.Outcome, msg.Ack()
 	}
-	if deadLetterDue(err, int(meta.NumDelivered), c.src.Spec.NATS.MaxDeliver, func() bool { return c.expiring(meta) }) {
-		if c.deadLetter(msg, meta, err) == nil {
-			logger.Warn("message terminated", "error", err, "dead_letter_subject", c.src.Spec.NATS.DeadLetterSubject)
-			return OutcomeRejected, msg.Term()
+	if deadLetterDue(err, int(meta.NumDelivered), c.src.Spec.NATS.MaxDeliver, func() bool { return c.expiring(ctx, meta) }) {
+		if c.deadLetter(ctx, msg, meta, err) == nil {
+			logger.WarnContext(ctx, "message terminated", "error", err, "dead_letter_subject", c.src.Spec.NATS.DeadLetterSubject)
+			return settledAs(c.src.Spec.NATS.DeadLetterSubject), msg.Term()
 		}
 	}
-	logger.Warn("event not accepted, redelivering", "error", err)
+	logger.WarnContext(ctx, "event not accepted, redelivering", "error", err)
 	return OutcomeUnavailable, msg.NakWithDelay(redeliveryDelay(int(meta.NumDelivered)))
 }
 
@@ -330,15 +337,15 @@ func (c *natsConsumer) settle(msg jetstream.Msg, meta *jetstream.MsgMetadata, re
 // read, it reports whether the message has had maxDeliver deliveries
 // (TestJetStreamDeadLettersAnOutageInTime, TestJetStreamRedeliversAnOutageWhenStreamInfoFails,
 // TestJetStreamDeadLettersAnOutageAtMaxDeliverWithoutStreamInfo).
-func (c *natsConsumer) expiring(meta *jetstream.MsgMetadata) bool {
+func (c *natsConsumer) expiring(ctx context.Context, meta *jetstream.MsgMetadata) bool {
 	if c.src.Spec.NATS.DeadLetterSubject == "" {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	stream, err := c.js.Stream(ctx, meta.Stream)
 	if err != nil {
-		c.logger.Warn("read stream for its max age", "stream", meta.Stream, "error", err)
+		c.logger.WarnContext(ctx, "read stream for its max age", "stream", meta.Stream, "error", err)
 		return int(meta.NumDelivered) >= cmp.Or(c.src.Spec.NATS.MaxDeliver, defaultMaxDeliver)
 	}
 	maxAge := stream.CachedInfo().Config.MaxAge
@@ -347,7 +354,7 @@ func (c *natsConsumer) expiring(meta *jetstream.MsgMetadata) bool {
 
 // deadLetter publishes the message to the dead-letter subject, if there is one, with
 // headers saying why and where it came from.
-func (c *natsConsumer) deadLetter(msg jetstream.Msg, meta *jetstream.MsgMetadata, cause error) error {
+func (c *natsConsumer) deadLetter(ctx context.Context, msg jetstream.Msg, meta *jetstream.MsgMetadata, cause error) error {
 	subject := c.src.Spec.NATS.DeadLetterSubject
 	if subject == "" {
 		return nil
@@ -365,10 +372,10 @@ func (c *natsConsumer) deadLetter(msg jetstream.Msg, meta *jetstream.MsgMetadata
 	out.Header.Set("Kw-Stream", meta.Stream)
 	out.Header.Set("Kw-Sequence", strconv.FormatUint(meta.Sequence.Stream, 10))
 	out.Header.Set("Kw-Subject", msg.Subject())
-	ctx, cancel := context.WithTimeout(c.ctx, acceptTimeout)
+	ctx, cancel := context.WithTimeout(ctx, acceptTimeout)
 	defer cancel()
 	if _, err := c.js.PublishMsg(ctx, out); err != nil {
-		c.logger.Error("dead-letter publish", "subject", subject, "error", err)
+		c.logger.ErrorContext(ctx, "dead-letter publish", "subject", subject, "error", err)
 		return err
 	}
 	return nil

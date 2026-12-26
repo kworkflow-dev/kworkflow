@@ -288,12 +288,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, source, outcome) (rate(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable\"}[5m]))",
+          "expr": "sum by (namespace, source, outcome) (rate(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable|dead_lettered|dropped\"}[5m]))",
           "refId": "A",
           "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
         }
       ],
-      "description": "rejected is a 4xx, or a broker message dead-lettered or dropped. unavailable is a 503, or a broker message left for redelivery.",
+      "description": "rejected is a 4xx. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps"
@@ -613,12 +613,12 @@
             "type": "loki",
             "uid": "${loki}"
           },
-          "expr": "sum by (event_source, msg) (count_over_time({namespace=\"$namespace\", container=\"server\"} | json | event_source=~\"$source\" | level=~\"WARN|ERROR\" | msg=~\"(nats|jetstream|kafka|message|settle|commit|dead-letter|event not accepted|start consumer|list event sources|report source status).*\" [5m]))",
+          "expr": "sum by (event_source, msg) (count_over_time({namespace=\"$namespace\", container=\"server\"} | json | event_source=~\"$source\" | level=~\"WARN|ERROR\" | msg=~\"(nats|jetstream|kafka|message|settle|commit|dead-letter|event not accepted|source not consumed|list event sources|report source status).*\" [5m]))",
           "refId": "A",
           "legendFormat": "{{event_source}} {{msg}}"
         }
       ],
-      "description": "NATS JetStream and Kafka consumers have no metrics. This counts their warning and error lines, such as redeliveries, dead letters and failed fetches. Failures to list EventSources carry no source, so they show only with EventSource set to All."
+      "description": "This counts the warning and error lines of NATS JetStream and Kafka consumers, such as redeliveries, dead letters and failed fetches. Failures to list EventSources carry no source, so they show only with EventSource set to All."
     },
     {
       "type": "timeseries",

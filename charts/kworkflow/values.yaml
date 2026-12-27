@@ -497,6 +497,27 @@ slack:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {memory: 128Mi}
 
+tools:
+  # -- Runs the process that calls MCP tools for the worker. No step uses it yet. The worker's
+  # ServiceAccount can already have it call the tools in servers. The process holds the servers'
+  # credentials, so the worker and the agents don't need them. It has no access to Temporal. See
+  # docs/auth.md#who-may-have-a-tool-called.
+  enabled: false
+  # -- What the worker may call, as a list of {namespace, server, url, tools, secrets}. server is a
+  # kagent RemoteMCPServer in namespace, and url has to equal its spec.url, or no call goes out. tools
+  # names each tool. secrets names the Secrets in namespace that the server's headersFrom reads. The
+  # chart grants get on these servers and Secrets by name, and on nothing else in those namespaces.
+  # An upgrade that changes the list needs no restart.
+  servers: []
+  # -- The egress rules of the process's NetworkPolicy, in Kubernetes' format. It reaches DNS and what
+  # is here. List the Kubernetes API server, each MCP server, and otlpEndpoint when that is set.
+  # Required with enabled.
+  egress: []
+  # -- The process's container resources.
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 256Mi}
+
 # -- These need the Prometheus Operator CRDs.
 podMonitor:
   # -- Adds a PodMonitor that scrapes every process's metrics port.

@@ -41,6 +41,14 @@ tests:
           path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
           pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="controller"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="server"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="slack"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="worker"\}\)$'
 
+  - it: looks for the tools process when it runs
+    set:
+      tools.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'or absent\(up\{job="kworkflow", namespace="prod", container="tools"\}\)'
+
   - it: looks only for the authoring server in an authoring-only release
     set:
       controller.enabled: false

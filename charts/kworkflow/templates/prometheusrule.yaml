@@ -5,7 +5,8 @@
   "server" $v.server.enabled
   "worker" (and $v.worker.enabled (ne (toString $v.worker.replicas) "0"))
   "authoring" (or $v.authoring.enabled $v.authoring.gitops.enabled)
-  "slack" $v.slack.enabled }}
+  "slack" $v.slack.enabled
+  "tools" $v.tools.enabled }}
 {{- $absent := "" }}
 {{- range $process, $on := $runs }}
 {{- if $on }}

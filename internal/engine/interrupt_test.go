@@ -153,15 +153,15 @@ func TestAReplyThatBeatsTheInterrupt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(nil)
-			done := false
+			var done atomic.Bool
 			fake.Plan = func(i int) []fakea2a.Stage {
 				if i > 0 {
 					return []fakea2a.Stage{reply("now with the helper")}
 				}
-				return []fakea2a.Stage{{State: working, Until: func() bool { return done }}, reply("fixed")}
+				return []fakea2a.Stage{{State: working, Until: done.Load}, reply("fixed")}
 			}
 			onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, _ *http.Request) bool {
-				done = true
+				done.Store(true)
 				_, _ = w.Write([]byte(answer))
 				return true
 			})

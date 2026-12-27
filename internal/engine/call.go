@@ -190,6 +190,9 @@ func emptyOutput(step ir.Step) map[string]any {
 	if step.Kind == ir.KindWorkflow {
 		return map[string]any{"run": ""}
 	}
+	if step.Kind == ir.KindWaitEvent {
+		return map[string]any{"events": []any{}}
+	}
 	return map[string]any{}
 }
 

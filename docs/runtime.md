@@ -305,7 +305,8 @@ Each key value has a mailbox, an `EventMailbox_v1` workflow with ID
 every key value it has, and a waiting run subscribes to its mailbox. Both use
 Signal-With-Start, so the mailbox sees them in one order whichever comes first. The mailbox
 keeps each event for the `retention` its source had when the event arrived, at most 24
-hours, for runs that have not subscribed yet, and forwards it to each run that has. A run
+hours, for runs that have not subscribed yet, and forwards it to each run that has. A new subscriber
+gets everything that the mailbox holds, in one signal. A run
 whose correlation value reads only `input` and `run` subscribes when it starts, so an event
 that arrives during earlier steps waits for it.
 
@@ -316,6 +317,31 @@ flowchart LR
 	mailbox -- "kw-wait-event signal" --> run
 	run -. "unsubscribe" .-> mailbox
 ```
+
+The step ends once an event matches its `filter`, and returns every matching event that has arrived by
+then, in the order they came. `output.events` lists them, and `output.event` is the first.
+When the step was skipped, timed out or [ended on a message](stages.md#send-messages-to-one-agent), `output.events` is empty and there is no
+`output.event`. The run's result keeps only `events`. Tests: `TestAWaitReturnsEveryEventThatWaits`,
+`TestAFirstVisitTakesWhatTheMailboxHeldOnTheDevServer`.
+
+GitHub sends a review and each of its line comments as separate events, within a second or so. A run that
+already waits would take the first alone, and the others at the stage's next visit. With `collectFor: 30s`,
+the wait goes on for 30 seconds after its first match and returns all that came. `collectFor` is at most 10
+minutes, and off when you leave it out. The wait returns sooner when the step's `timeout` passes or it is
+full. A message that ends the wait ends it at once, and the next visit returns the events. Inside a `parallel`
+or `forEach`, the fan-out's timeout still cancels the wait. Test: `TestAWaitCollectsWhatComesCloseBehind`.
+
+One visit returns at most 200 events, which is also the most that a `forEach` takes. The waits of a
+Workflow share 768 KiB of event JSON equally, half of what [a run's results](operations.md#large-payloads) may hold, and
+in a `forEach` the items share the step's part. A visit returns its first event whatever its size. In a
+stage, what doesn't fit comes at the next visits. In `steps` a wait has only one visit, so the run never
+sees the rest. The worker logs `a wait returned as many events as it may`. Test:
+`TestABurstOfEventsComesInParts`.
+
+**When an event didn't wake a run.** Look for the event's ID in the worker's logs. The mailbox logs `event
+forwarded` with the `run`. The run logs `event refused by the wait's filter` with the `step` and the
+`visit`, once for each wait and event. The run's trace has the same as events on its span. With neither
+line, the event had another key value, or came before the run subscribed and longer ago than `retention`.
 
 A key that outlives one run, such as a branch, can hold events from before the run. To skip
 them, compare a time in the event with `run.startedAt`, a CEL timestamp, as in
@@ -834,11 +860,32 @@ a run of `steps`.
 On each visit, an agent stage opens a new kagent session with a new message ID, and an
 approval stage opens a new human task. The IDs of a stage's child workflows, and the names
 its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
-the stage starts, for the stage's `timeout`. A wait never takes an event that an earlier
-visit of the same wait took. Different waits, in other stages or in another branch of the
-same `parallel`, can each take one event, as in a run of `steps`. A forward meant for an
-earlier visit reaches no wait. An event that arrives between visits stays in the mailbox
-for the source's retention, and the next visit receives it.
+the stage starts, for the stage's `timeout` and a day. A run that can come back to the stage keeps that
+subscription, so an event that arrives between visits is there at the next one. The mailbox sends the
+run each event once, and a visit adds the same number of history events whatever the mailbox holds
+(`TestAReturnCostsTheSameWhateverTheMailboxHolds`). It still tests every
+event that the run keeps. Each visit asks for the stage's `timeout` again. When
+the run was away for longer than the subscription lasted, it gets what the mailbox still holds. A visit
+with another correlation value drops the old subscription, and the end of the run drops them all. A stage
+that no path leads back to unsubscribes when it ends.
+
+A wait never takes an event that an earlier visit of the same wait took. Each visit tests the
+events again that earlier visits refused, because the `filter` can read what other stages did
+since. Different waits, in other stages or in another branch of the same `parallel`, can each take
+one event, as in a run of `steps`.
+
+While a run keeps a subscription, each event with that key is a signal to the run, also one that the `filter`
+refuses. It costs the run about five history events in the wait, and fewer while an agent works. After
+10,000 signals, Temporal takes no more for the run. The mailbox then drops the run, which hears of no other
+event, so its wait ends at its `timeout`. Use a key that only the run's own events have. When strangers can send
+such events, as on a public repository, leave theirs out of the key. An EventSource has no `filter`, but a key whose
+expression gives an empty list reaches no mailbox (`TestAnEmptyListKeyReachesNoMailbox`):
+
+```yaml
+correlation:
+  keys:
+    pullRequest: "${{ event.data.sender.login in ['alice', 'bob'] ? [event.data.pull_request.number] : [] }}"
+```
 
 `stages` maps each stage's name to a step without `name`, up to 200 stages, plus:
 
@@ -1573,6 +1620,9 @@ is an object with the changed keys.
   the step reads as `canceled` and keeps the replies it had, with a blank entry last in `output.replies`.
   So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
   `TestAStopDuringATurnForMessagesKeepsTheReply`.
+- **The end.** Once the last step ended, a run can stay open for a moment to tell its mailboxes and its lane.
+  It refuses messages then, so the sender hears that no agent reads the message. Test:
+  `TestAMessageAfterTheLastStageIsRefused`.
 
 ### Interrupt an agent
 

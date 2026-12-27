@@ -157,7 +157,7 @@ func TestFanOutRespectsLimits(t *testing.T) {
 
 	t.Run("50 items waiting on one commit", func(t *testing.T) {
 		// The mailbox forwards its whole buffer to each subscriber, so the run must subscribe
-		// once and receive the three buffered events once, not once per item.
+		// once and receive the three buffered events in one signal, not one per item.
 		f := newFanOut(t, ctx, nil)
 		source := "fan-out-" + uuid.NewString()[:8]
 		key := engine.MailboxKey{Namespace: "ns", Source: source, Key: "commit", Value: "abc"}
@@ -175,13 +175,13 @@ func TestFanOutRespectsLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, it := range res.Steps["each"].Output["items"].([]any) {
-			ev := it.(map[string]any)["steps"].(map[string]any)["ci"].(map[string]any)["output"].(map[string]any)["event"]
-			if id, _ := ev.(map[string]any)["id"].(string); id != "e3" {
+			ev := it.(map[string]any)["steps"].(map[string]any)["ci"].(map[string]any)["output"].(map[string]any)["events"].([]any)
+			if len(ev) != 1 || ev[0].(map[string]any)["id"] != "e3" {
 				t.Errorf("item %d matched %v", i, ev)
 			}
 		}
-		if forwards, err := signals(ctx, f.tc, run.GetID(), engine.WaitEventSignal); err != nil || forwards != 3 {
-			t.Errorf("the run received %d forwards of 3 buffered events: %v", forwards, err)
+		if forwards, err := signals(ctx, f.tc, run.GetID(), engine.WaitEventSignal); err != nil || forwards != 1 {
+			t.Errorf("the run received %d forwards, want one with the 3 buffered events: %v", forwards, err)
 		}
 		t.Logf("history: %d events for 50 items waiting on one commit", f.events(t, run.GetID()))
 	})

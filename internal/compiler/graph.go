@@ -53,13 +53,13 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 			reverse[t.To] = append(reverse[t.To], name)
 		}
 	}
-	ending := reach([]string{ir.End}, reverse)
-	reached := reach([]string{spec.Start}, edges)
+	ending := ir.Reach([]string{ir.End}, reverse)
+	reached := ir.Reach([]string{spec.Start}, edges)
 	// A message sends the run back to a stage of messagesTo from any other after it. A run may get none,
 	// so ending and reached leave these edges out.
 	if c := spec.Conversation; c != nil {
 		for _, to := range c.MessagesTo {
-			after := reach(edges[to], edges)
+			after := ir.Reach(edges[to], edges)
 			for _, name := range names {
 				if after[name] && !slices.Contains(c.MessagesTo, name) {
 					reverse[to] = append(reverse[to], name)
@@ -84,7 +84,7 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 	var stages []ir.Stage
 	for _, name := range names {
 		st := spec.Stages[name]
-		before := reach(reverse[name], reverse)
+		before := ir.Reach(reverse[name], reverse)
 		stage, err := l.stage(name, st, before, inner)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("stage %q: %w", name, err))
@@ -201,18 +201,4 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 		stage.Next = append(stage.Next, ir.Transition{When: t.When, To: t.To})
 	}
 	return stage, errors.Join(errs...)
-}
-
-func reach(from []string, edges map[string][]string) map[string]bool {
-	seen := map[string]bool{}
-	from = slices.Clone(from)
-	for len(from) > 0 {
-		n := from[len(from)-1]
-		from = from[:len(from)-1]
-		if !seen[n] {
-			seen[n] = true
-			from = append(from, edges[n]...)
-		}
-	}
-	return seen
 }

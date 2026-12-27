@@ -184,7 +184,10 @@ type WaitCorrelation struct {
 	Value string `json:"value"`
 }
 
-// WaitEventStep pauses the run until a correlated event arrives.
+// WaitEventStep pauses the run until a correlated event arrives. Its output has every matching
+// event that arrived by then as events, and the first as event. In a stage, an event that comes
+// between two visits is there at the next.
+// +kubebuilder:validation:XValidation:rule="!has(self.collectFor) || (duration(self.collectFor) >= duration('0s') && duration(self.collectFor) <= duration('10m'))",message="collectFor must be from 0s to 10m"
 type WaitEventStep struct {
 	// SourceRef names an EventSource in the workflow's namespace.
 	// +required
@@ -194,6 +197,11 @@ type WaitEventStep struct {
 	// Filter is a CEL condition over each incoming event, read as event.
 	// +optional
 	Filter string `json:"filter,omitempty"`
+	// CollectFor is how long the wait goes on after its first matching event, to return what comes
+	// close behind it too, such as the comments of one review. At most 10m, and never past the
+	// step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+	// +optional
+	CollectFor metav1.Duration `json:"collectFor,omitzero"`
 	// OnTimeout decides whether a timeout fails the step or lets the run continue.
 	// +optional
 	OnTimeout OnTimeout `json:"onTimeout,omitempty"`

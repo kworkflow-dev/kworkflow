@@ -386,12 +386,13 @@ correlation:
   to `stuck`.
 - A `ci` visit that waits for its whole `timeout` fails the run with `StepTimedOut`, because
   the stage leaves `onTimeout` at `fail`.
-- The wait takes the oldest matching event in the mailbox. When the CI workflow runs more
+- `output.event` is the oldest matching event. When the CI workflow runs more
   than once on one commit, a failed run that finished first sends the run back to
   `implement` even when a later run passes. This happens when the workflow runs on both
   `push` and `pull_request`, or when someone re-runs a failed run. Make the CI workflow run
   once per commit. A filter on `workflow_run.run_attempt` or `workflow_run.event` doesn't
-  fix it. A filter can drop a re-run but can't make the wait prefer it, and a filter on
+  fix it. A filter can drop a re-run but can't make the wait prefer it. `output.events.last()` is the newest
+  result only when both had arrived. A filter on
   `event` drops every run of a workflow that doesn't trigger on that event.
 - Ask the agent for the full 40-character commit SHA. GitHub sends the full SHA in
   `head_sha`, so a short one never matches.
@@ -400,10 +401,55 @@ correlation:
   It waits for a new one until its timeout. Ask the agent for a new commit on each visit.
 - Different waits, in other stages or in another branch of a `parallel`, can each take
   the same event.
-- An event that arrives between visits stays in the source's mailbox for its retention,
-  and the next visit receives it.
+- An event that arrives between visits is there at the next visit, with all the others that
+  came. See [Wait for feedback](#wait-for-feedback).
 - The inner steps of a `parallel` or `forEach` stage start each visit without results. A
   stage outside reads only the latest visit's.
+
+## Wait for feedback
+
+After a coder opened a pull request, a run can wait for whatever happens to it: reviews, comments, a
+failed CI run and the merge. One `waitEvent` stage does this when all of them have one correlation key,
+such as the pull request's number:
+
+```yaml
+implement:
+  agent:
+    agentRef: {name: coder}
+    message: Carry out the plan. If the data has feedback, address each item.
+    data:
+      feedback: "${{ steps.feedback.output.events.map(e, e.data) }}"
+    continueFrom: implement
+  maxVisits: 20
+  next: [{to: feedback}]
+feedback:
+  timeout: 336h
+  waitEvent:
+    sourceRef: {name: github}
+    correlation: {key: pullRequest, value: "${{ input.repo + '#' + string(input.pr) }}"}
+    filter: event.type == 'pull_request.closed' || event.data.sender.login in ['alice', 'bob']
+    collectFor: 30s
+  maxVisits: 20
+  next:
+    - when: steps.feedback.output.events.exists(e, e.type == 'pull_request.closed')
+      to: end
+    - to: implement
+```
+
+- `output.events` has every matching event that arrived since the last visit, in order, so the coder gets
+  all that came while it worked. The list is empty before the first visit and after a
+  message, so `implement` needs no test for that.
+- Test the whole list for the event that ends the loop, as above. A comment can come before the merge, and
+  then `output.event` is the comment. The same goes for any wait that a run comes back to: what a visit
+  returned doesn't come again, so a stage that reads only `output.event` misses the others.
+- GitHub sends a review and each of its line comments as separate events. `collectFor` keeps the wait open for
+  30 seconds after the first, so that they come in one round.
+- A long burst comes [in parts](runtime.md#waiting-for-events), and the merge is in the last one. Each part is a visit, so give both stages
+  enough `maxVisits`.
+- Keep the coder's own account out of the filter, or its answers start the next round.
+- GitHub's payloads are large. Give the agent the fields it needs, as
+  [`pull-request-feedback`](../examples/pull-request-feedback/) does. That example also finds the pull
+  request's number without asking the coder.
 
 ## Branching on an agent's reply
 
@@ -551,9 +597,12 @@ the coder starts. What a message does depends on the stage that runs:
 - **Decisions and events.** A message is never a decision, even one that says "approved". When a message
   and a decision arrive together, the task takes the first. If that is the decision, it stands, and the
   receiver gets the message before the next stage that isn't listed. If it is the message, the inbox refuses
-  the decision. So a decision on an old plan never counts for a new one. An event that is already there wins
-  over a message, and an event that comes while the receiver works waits for the `waitEvent` stage's next visit.
-  Tests: `TestAMessageRacesADecision`, `TestAMessageAndItsEventInOneTask`, `TestAMessageEndsAWaitOnTheDevServer`.
+  the decision. So a decision on an old plan never counts for a new one. A message that comes together with an
+  event, or before the stage after the wait starts, ends the wait. The `waitEvent`
+  stage's next visit then returns the event, as it does with an event that comes while the receiver works. When the stage after
+  the wait is a listed one, its agent gets both. A `waitEvent` step inside a `parallel` keeps the events that it
+  took, so give the event that ends a loop a stage of its own.
+  Tests: `TestAMessageRacesADecision`, `TestAMessageAndItsEventInOneTask`, `TestAMessageGivesTheEventsBack`, `TestAMessageEndsAWaitOnTheDevServer`.
 - **The way back.** The stage that the message ended, or kept from starting, reads `replied`. That holds
   during the receiver's visit and in its `next`, and then the stage has the status and the output again that it
   had before the message. So an old `replied` can't be taken for a new one. Use it to go past the stages that
@@ -590,7 +639,9 @@ the coder starts. What a message does depends on the stage that runs:
   the keys that it sends change. `output.text` keeps the earlier text and has the new reply under it, and
   `output.replies` lists each reply. So after `{"answer": "yes"}`, `output.data.plan` is still the plan, and a
   coder's `output.data.sha` is still its commit. When something else sends the run back, such as a rejection,
-  the agent's reply replaces the result, unless the agent still owes an answer to such a message. Tests:
+  the agent's reply replaces the result, unless the agent still owes an answer to such a message. When a
+  message puts back the output of a stage that an `if` had skipped, that stage reads `succeeded` again, so a
+  `next` that asks for `skipped` takes the other way. Tests:
   `TestAMessageKeepsTheCodersResult`, `TestAnAnswerAtADecisionKeepsThePlan`,
   `TestARejectionAfterAnAnswerReplacesThePlan`, `TestARejectionAfterAFailedAnswerKeepsThePlan`.
 - **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was,
@@ -626,8 +677,7 @@ the coder starts. What a message does depends on the stage that runs:
 - **The limit.** Before each stage, the run looks at its history. Past 25,600 events or 25 MiB, half of what
   Temporal allows, messages don't send it back any more. Approvals and waits stay open, a message waits until a
   listed stage starts, and the thread says so. The worker logs that at WARN, and the run's status says
-  `historyFull`. A return takes about 32 events, and more when a wait's mailbox holds events that its filter
-  refuses. Test: `TestAMessageLeavesTheApprovalOpen`.
+  `historyFull`. A return takes about 32 events. Test: `TestAMessageLeavesTheApprovalOpen`.
 - **Deadlines.** Each new approval has the whole `deadline`, and each new wait the stage's whole `timeout`, so
   messages can make a run wait longer. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 

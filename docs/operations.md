@@ -1184,7 +1184,7 @@ old and new workers run together, a new one can record a lost reply and an old o
 the step. The new code can't replay that step. After a rollback, the old code can't replay a
 step that has asked the agent to finish. Steps that lose no reply replay on both.
 
-Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
+Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open, unless a release below says otherwise. A mailbox holds events
 for later runs, and a lane remembers which events it has handled. Each one closes by itself
 about a day after its last event, once no run uses it.
 
@@ -1281,6 +1281,20 @@ sets `discussWith` finish, or cancel it, before the upgrade, because it stays `R
 messages. A listed stage needs a path from `start` through `next`. In the run's status, `discussWith` of a
 step is now `messagesTo`, and `steps.<stage>.visits` leaves out the visits that a message caused. The API server drops a `discussWith` that an old manifest still sets, and says so only
 in a warning. Upgrade the bridge together with the inbox, as the chart does.
+
+The first release in which a `waitEvent` step returns `output.events` changes how a mailbox sends events to a
+run. Let every open run with a `waitEvent` step finish, or cancel it, before the upgrade. Then end the open
+mailboxes, which this release can't all replay. That drops the events that they hold, at most 24 hours old:
+
+```shell
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade \
+  --query "WorkflowType = 'EventMailbox_v1' AND ExecutionStatus = 'Running'"
+```
+
+Do the same before a rollback. In each stage that a run comes back to, read `output.events` where you read
+`output.event`, because one visit now takes all the events that wait. The output of a wait that was
+skipped or timed out is `{events: []}` and not `{}`, so test its `status` or `has(output.event)`. A run's
+result has `events` and no `event`.
 
 The first release in which Temporal keeps every Slack thread has no `slack.serveWorker` and no
 `slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. With
@@ -2037,6 +2051,8 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `shutdown cut off requests` | `requests`, the number still open after 10 seconds |
 | `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |
 | Mailbox | `WorkflowID=mbx/...`, `event` and the target `run` |
+| `event refused by the wait's filter`, once for each `waitEvent` step and event | `WorkflowID`, the run's, `step`, `visit` and `event` |
+| `a wait returned as many events as it may` | `WorkflowID`, the run's, `step` and the number of `events` it returned |
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
 Anyone who reaches the port can cause `event refused`, `caller not identified`, `caller refused` and
@@ -2105,6 +2121,9 @@ kagent      the agent's spans
   `TestALanesRunsHaveTheirOwnTraces` and `TestRunsThatShareAMailboxHaveTheirOwnTraces` in
   `internal/engine`.
 - A called run is in the trace of the run that called it.
+- `RunWorkflow:WorkflowRun_v1` links to each event that a `waitEvent` step returned. An event that the step's
+  filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
+  `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`
   when a `waitEvent` step opened it, and a lane's spans are in the trace of the event that
   opened it.
@@ -2661,6 +2680,10 @@ that limit:
   output as the step ends, and each `forEach` item's as the item ends. When the total
   passes 1.5 MiB, the run fails with `ResultTooLarge` and starts nothing more, even under
   `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
+
+A `waitEvent` step returns only [its share](runtime.md#waiting-for-events) of a burst of events, also with
+external storage, and the rest at the stage's next visit. It returns its first event whatever the size, so large
+events can still fail a run, such as one of 100 KiB that 20 items of a `forEach` wait for.
 
 The result holds an agent reply once, as `text`. Expressions still read
 `steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the

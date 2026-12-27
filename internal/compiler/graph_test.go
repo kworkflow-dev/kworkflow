@@ -629,7 +629,7 @@ func TestOnMissingFailCompilesToFailOnMissing(t *testing.T) {
 func TestReachLeavesItsStartListAlone(t *testing.T) {
 	from := make([]string, 1, 4)
 	from[0] = "a"
-	reach(from, map[string][]string{"a": {"b", "c"}})
+	ir.Reach(from, map[string][]string{"a": {"b", "c"}})
 	if from[:2][1] != "" {
 		t.Errorf("reach wrote %q into the caller's slice", from[:2][1])
 	}

@@ -460,6 +460,9 @@ type runner struct {
 	owes        string
 	answering   bool
 	historyFull bool
+	// ending says that no agent starts any more, so the run refuses messages while it tells others that it
+	// ends (TestAMessageAfterTheLastStageIsRefused).
+	ending bool
 	// back is the stage that messages sent the run back from, until the run reaches it again, and backEnded says
 	// that they ended a visit of it. passed holds the stages visited since. free is how many of a stage's visits
 	// count toward no limit.
@@ -575,6 +578,8 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	} else {
 		err = r.runSteps(ctx, top, def.Steps)
 	}
+	// Nothing waits between the last look at the messages and this line.
+	r.ending = true
 	r.conclude(ctx)
 	if err != nil {
 		return nil, err
@@ -599,7 +604,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		}
 		result.Output = out.Values
 	}
-	dropReplyData(def, top.steps)
+	dropAllRepeats(def, top.steps)
 	f, over := tooLarge(ErrResultTooLarge, "the run's result", result, r.limit)
 	switch {
 	case r.in.Call != nil || over && drop:
@@ -622,48 +627,47 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	return result, nil
 }
 
-// dropRepeats removes from an agent step's output what its text has too.
-func dropRepeats(output map[string]any) {
-	delete(output, "data")
-	delete(output, "replies")
+// dropRepeats removes from a step's output what it has twice: an agent's text has its data
+// and replies, and a wait's events has its event.
+func dropRepeats(kind ir.StepKind, output map[string]any) {
+	switch kind {
+	case ir.KindAgent:
+		delete(output, "data")
+		delete(output, "replies")
+	case ir.KindWaitEvent:
+		delete(output, "event")
+	}
 }
 
-// dropReplyData removes the repeats of each agent step from the run's result, forEach items
-// included.
-func dropReplyData(def ir.Definition, steps map[string]StepResult) {
+// dropAllRepeats removes the repeats of each step from the run's result, forEach items included.
+func dropAllRepeats(def ir.Definition, steps map[string]StepResult) {
 	all := slices.Clone(def.Steps)
 	for _, st := range def.Stages {
 		all = append(all, st.Step)
 	}
-	agents := map[string]bool{}
+	kinds := map[string]ir.StepKind{}
 	for s := range ir.Leaves(all) {
-		agents[s.Name] = s.Kind == ir.KindAgent
+		kinds[s.Name] = s.Kind
 	}
 	for name, sr := range steps {
-		if agents[name] {
-			dropRepeats(sr.Output)
-		}
+		dropRepeats(kinds[name], sr.Output)
 		items, _ := sr.Output["items"].([]any)
 		for _, it := range items {
 			entry, _ := it.(map[string]any)
 			inner, _ := entry["steps"].(map[string]any)
 			for n, v := range inner {
 				result, _ := v.(map[string]any)
-				if out, _ := result["output"].(map[string]any); agents[n] {
-					dropRepeats(out)
-				}
+				out, _ := result["output"].(map[string]any)
+				dropRepeats(kinds[n], out)
 			}
 		}
 	}
 }
 
-// keptSize is the JSON size of a step's output as the run's result keeps it, without an
-// agent's data and replies.
+// keptSize is the JSON size of a step's output as the run's result keeps it, without repeats.
 func keptSize(kind ir.StepKind, output map[string]any) int {
-	if kind == ir.KindAgent {
-		output = maps.Clone(output)
-		dropRepeats(output)
-	}
+	output = maps.Clone(output)
+	dropRepeats(kind, output)
 	b, _ := json.Marshal(output)
 	return len(b)
 }
@@ -782,13 +786,13 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return StepResult{}, err
 	}
 	if rendered.Skip {
-		r.unsubscribe(ctx, sc.path(step.Name))
+		r.leave(ctx, sc.site(step.Name))
 		// Later steps read a parallel's inner steps by name, so each records the skip too.
 		if step.Parallel != nil {
 			for inner := range ir.Leaves([]ir.Step{step}) {
 				sc.steps[inner.Name] = StepResult{Status: StatusSkipped, Output: emptyOutput(inner)}
 				r.keep(inner.Name, 0)
-				r.unsubscribe(ctx, inner.Name)
+				r.leave(ctx, inner.Name)
 			}
 		}
 		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil

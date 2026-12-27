@@ -95,6 +95,17 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 			r.replace(top, stages[replied].Step, before)
 			replied = ""
 		}
+		if st.Kind == ir.KindWaitEvent && top.steps[name].Status == StatusSucceeded && r.interrupts(next.To) != nil {
+			// The stage that would act on the events doesn't start, so the wait's next visit returns them again
+			// (TestAMessageGivesTheEventsBack).
+			r.giveBack(name, top.steps[name].Output)
+			r.replace(top, st.Step, StepResult{Status: StatusReplied, Output: emptyOutput(st.Step)})
+			r.row(name).Report = ""
+			r.end(ctx, name, StatusReplied)
+			replied, before = name, earlier
+			name = r.sendBack(name, true)
+			continue
+		}
 		name = next.To
 	}
 }

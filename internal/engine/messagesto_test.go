@@ -107,7 +107,7 @@ func TestAMessageGoesToTheReceiverBeforeTheNextStage(t *testing.T) {
 			watchMailboxes(env)
 			g := watchGates(env)
 			g.answer(time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
-			forwardTo(env, time.Hour, "ci/v2", ciEvent("e1", "success"))
+			forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
 			tell(env, 3*time.Second, "use the helper")
 			waiting := statusAt(t, env, 2*time.Second)
 			res, err := run(t, env, coded(tt.step, agentStep("report", "Report it.")), map[string]any{"v": "1", "prs": []any{1, 2}})
@@ -167,7 +167,7 @@ func TestRepliedLastsForOneVisit(t *testing.T) {
 	env := newEnv(t, fake)
 	watchMailboxes(env)
 	tell(env, time.Minute, "use the helper")
-	forwardTo(env, time.Hour, "ci/v2", ciEvent("e1", "success"))
+	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
 	def := graph("code",
 		stage(agentStep("code", "Code it:"+state), 2, when("steps.review.visits == 0 && steps.ci.status == 'replied'", "review"), to("ci")),
 		stage(waitStep("abc", ""), 1, to(ir.End)),
@@ -249,7 +249,7 @@ func checkFeedback(t *testing.T, run client.WorkflowRun, opens []map[string]any)
 		t.Fatalf("%d agent tasks, want two, the second with the message once", len(opens))
 	}
 	m := res.Steps["merged"]
-	if m.Status != engine.StatusSucceeded || m.Output["event"] == nil || res.Steps["work"].Visits != 2 {
+	if m.Status != engine.StatusSucceeded || len(m.Output["events"].([]any)) == 0 || res.Steps["work"].Visits != 2 {
 		t.Fatalf("merged = %+v, work visits = %d, want the event and two visits of the coder", m, res.Steps["work"].Visits)
 	}
 	return m.Visits
@@ -277,8 +277,8 @@ func TestAMessageEndsAWaitOnTheDevServer(t *testing.T) {
 	c.record(id, "workflow_run_message_ends_wait_v1")
 }
 
-// The message and the event are in the run's history before one workflow task, in either order. The event
-// ends the wait, and the coder still gets the message before the run ends.
+// The message and the event are in the run's history before one workflow task, in either order. The
+// coder gets the message, and then the event ends the wait's next visit and the run.
 func TestAMessageAndItsEventInOneTask(t *testing.T) {
 	for _, first := range []string{"event", "message"} {
 		t.Run(first+" first", func(t *testing.T) {
@@ -293,7 +293,7 @@ func TestAMessageAndItsEventInOneTask(t *testing.T) {
 			w.Stop()
 			worker.PurgeStickyWorkflowCache()
 			event := func() {
-				if err := c.SignalWorkflow(t.Context(), id, "", engine.WaitEventSignal, engine.WaitEvent{Step: "merged/v1", Event: map[string]any{"id": "closed"}}); err != nil {
+				if err := c.SignalWorkflow(t.Context(), id, "", engine.WaitEventSignal, forwarded("merged/v1", map[string]any{"id": "closed"})); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -314,10 +314,39 @@ func TestAMessageAndItsEventInOneTask(t *testing.T) {
 			if err := run.Get(t.Context(), nil); err != nil {
 				t.Fatal(err)
 			}
-			if visits := checkFeedback(t, run, fake.Opens()); visits != 1 {
-				t.Errorf("the wait had %d visits, want the event to end the first", visits)
+			if visits := checkFeedback(t, run, fake.Opens()); visits != 2 {
+				t.Errorf("the wait had %d visits, want the event to end the second", visits)
 			}
 			c.replays(id)
+		})
+	}
+}
+
+// A run that has decided to end still tells its mailbox and its lane, and no agent reads a message then.
+// The run refuses it, so that the writer knows.
+func TestAMessageAfterTheLastStageIsRefused(t *testing.T) {
+	for _, tell := range []string{"its mailbox", "its lane"} {
+		t.Run("the run tells "+tell, func(t *testing.T) {
+			fake := planner()
+			env := newEnv(t, fake)
+			var a *engine.Activities
+			env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(nil)
+			for signal, slow := range map[string]string{engine.UnsubscribeSignal: "its mailbox", engine.RunClosedSignal: "its lane"} {
+				call := env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", signal, mock.Anything)
+				if slow == tell {
+					call = call.After(time.Minute)
+				}
+				call.Return(nil)
+			}
+			forwardTo(env, 10*time.Minute, "merged/v1", map[string]any{"id": "closed"})
+			late := send(env, 10*time.Minute+30*time.Second, engine.Message{From: "alice", Text: "too late"})
+			env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: waited("7", 1), Lane: "lane/x"})
+			if err := env.GetWorkflowError(); err != nil {
+				t.Fatal(err)
+			}
+			if late.rejected == nil || len(fake.Opens()) != 1 {
+				t.Errorf("the message got %v and the coder had %d rounds, want the message refused", late.rejected, len(fake.Opens()))
+			}
 		})
 	}
 }
@@ -333,7 +362,9 @@ func TestAMessageRacesItsEvent(t *testing.T) {
 	for i := range 12 {
 		value := fmt.Sprintf("%s/%d", queue, i)
 		id := "run/" + value
-		run := c.startRun(queue, id, waited(value, 1))
+		def := waited(value, 1)
+		def.Stages[0].Agent.Message = "Code for " + id + "."
+		run := c.startRun(queue, id, def)
 		eventually(t, "the wait", func() bool { return c.waits(id, 1) })
 		sent := make(chan error, 1)
 		// The event takes a hop through the mailbox, so the message starts later.
@@ -350,7 +381,15 @@ func TestAMessageRacesItsEvent(t *testing.T) {
 		if err := run.Get(t.Context(), nil); err != nil {
 			t.Fatal(err)
 		}
-		won[checkFeedback(t, run, fake.Opens()[len(fake.Opens())-2:])]++
+		opens := slices.DeleteFunc(fake.Opens(), func(o map[string]any) bool {
+			return !strings.Contains(o["parts"].([]map[string]any)[0]["text"].(string), def.Stages[0].Agent.Message)
+		})
+		if len(opens) != 2 {
+			for _, e := range c.history(id).Events {
+				t.Log(e.EventId, e.EventTime.AsTime().Format(time.StampMicro), e.EventType)
+			}
+		}
+		won[checkFeedback(t, run, opens)]++
 		c.replays(id)
 	}
 	t.Logf("the event ended the first visit %d times, the run before the message %d times, and the message the first visit %d times", won[1], won[0], won[2])
@@ -393,7 +432,7 @@ func TestAMessageKeepsTheCodersResult(t *testing.T) {
 			env := newEnv(t, fake)
 			calls := watchMailboxes(env)
 			tell(env, 3*time.Second, "is it safe?")
-			forwardTo(env, time.Hour, "ci/v2", ciEvent("e1", "success"))
+			forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
 			if _, err := run(t, env, coded(tt.step, agentStep("report", "Report ${{ steps.code.output.data.sha }}.")), nil); err != nil {
 				t.Fatal(err)
 			}
@@ -454,7 +493,7 @@ func TestARoundAfterAMessageCounts(t *testing.T) {
 	tell(env, time.Hour, "use the helper")
 	def := graph("code",
 		stage(agentStep("code", "Code it."), 2, to("review")),
-		stage(agentStep("review", "Review it."), 50, when("size(steps.ci.output) == 0 && steps.review.visits == 1 && steps.ci.visits == 0", "ci"), to("code")),
+		stage(agentStep("review", "Review it."), 50, when("size(steps.ci.output.events) == 0 && steps.review.visits == 1 && steps.ci.visits == 0", "ci"), to("code")),
 		stage(waitStep("abc", ""), 1, to(ir.End)),
 	)
 	def.MessagesTo = []string{"code"}
@@ -470,7 +509,7 @@ func TestAnIfDoesNotSkipAnAnswer(t *testing.T) {
 	env := newEnv(t, fake)
 	watchMailboxes(env)
 	tell(env, 10*time.Minute, "use the helper")
-	forwardTo(env, time.Hour, "ci/v2", ciEvent("e1", "success"))
+	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
 	code := agentStep("code", "Code it.")
 	code.If = "steps.ci.status != 'replied'"
 	def := coded(waitStep("abc", ""))
@@ -526,7 +565,7 @@ func TestAMessageLeavesAWaitInAParallelOpen(t *testing.T) {
 	tell(env, 10*time.Minute, "use the helper")
 	during := statusAt(t, env, 20*time.Minute)
 	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
-	forwardTo(env, 2*time.Hour, "ci/v2", ciEvent("e2", "success"))
+	forwardTo(env, 2*time.Hour, "ci/v1", ciEvent("e2", "success"))
 	res, err := run(t, env, coded(parallelStep(false, []ir.Step{waitStep("abc", "")}, []ir.Step{agentStep("docs", "Review the docs.")})), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -584,7 +623,7 @@ func TestAQuestionGoesPastWhatSawTheCommit(t *testing.T) {
 			watchMailboxes(env)
 			g := watchGates(env)
 			for visit := range 2 {
-				forwardTo(env, time.Duration(visit)*40*time.Minute+30*time.Second, fmt.Sprintf("ci/v%d", visit+1), ciEvent(fmt.Sprint("e", visit), "success"))
+				forwardTo(env, time.Duration(visit)*40*time.Minute+30*time.Second, "ci/v1", ciEvent(fmt.Sprint("e", visit), "success"))
 				g.answer(50*time.Minute, visit+1, engine.Response{Responder: "alice", Approved: true})
 			}
 			tell(env, tt.at, "is it safe?")
@@ -678,7 +717,7 @@ func TestTheFirstVisitCounts(t *testing.T) {
 	env := newEnv(t, fake)
 	watchMailboxes(env)
 	tell(env, time.Minute, "use the helper")
-	forwardTo(env, time.Hour, "ci/v2", ciEvent("e1", "success"))
+	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
 	def := graph("code",
 		stage(agentStep("code", "Code it."), 1, when("steps.ci.status == 'replied'", "lint"), to("ci")),
 		stage(waitStep("abc", ""), 1, to(ir.End)),
@@ -703,7 +742,7 @@ func TestTheWayBackEndsWhereTheMessageCame(t *testing.T) {
 	forwardTo(env, time.Minute, "ci/v1", ciEvent("e1", "success"))
 	g.answer(10*time.Minute, 1, engine.Response{Responder: "alice", Reason: "no"})
 	tell(env, 20*time.Minute, "use the helper")
-	forwardTo(env, 30*time.Minute, "ci/v3", ciEvent("e2", "success"))
+	forwardTo(env, 30*time.Minute, "ci/v1", ciEvent("e2", "success"))
 	g.answer(40*time.Minute, 2, engine.Response{Responder: "alice", Reason: "no"})
 	def := graph("code",
 		stage(agentStep("code", "Code it."), 9, when("steps.ok.visits == 2", "report"), to("ci")),
@@ -840,7 +879,7 @@ func messagesAnyTime(t *testing.T, seed uint64, name string, input map[string]an
 			defer mu.Unlock()
 			if sha, ok := strings.CutPrefix(wait.Value, "o/r@"); ok {
 				ci := loopCI(sha, []string{"success", "success", "failure", "cancelled"}[crc32.ChecksumIEEE([]byte(sha))%4])
-				env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: wait.Subscriber.Step, Event: ci})
+				env.SignalWorkflow(engine.WaitEventSignal, forwarded(wait.Subscriber.Step, ci))
 			}
 		}, at)
 	}

@@ -178,7 +178,7 @@ The variables hold these values:
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name), `startedAt` (when the run started, a CEL timestamp) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for a stage that a message ended or kept from starting, see `conversation.messagesTo` under [Loops](#loops). A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, then one for each time the agent answered messages, and a blank one at the end when messages got no answer. A step inside a `forEach` has no `replies`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, then one for each time the agent answered messages, and a blank one at the end when messages got no answer. A step inside a `forEach` has no `replies`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `events`, every matching event that had arrived, in order, each with `id`, `source`, `type`, `subject` and `data`, and `event`, the first of them. A wait that was skipped, failed, timed out or ended on a message has an empty `events` and no `event`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, or another step that was skipped or failed: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -888,8 +888,8 @@ spec:
   subscribes when the step starts. The step then misses an event that arrived more than
   `retention` before that, and waits until its timeout.
 - **Set `timeout`.** The wait counts from when the step starts. On timeout the step fails
-  with `StepTimedOut`. With `onTimeout: continue` it ends as `timed_out` with output
-  `{}`, and later steps test `steps.ci.status == 'timed_out'`.
+  with `StepTimedOut`. With `onTimeout: continue` it ends as `timed_out` with an empty
+  `output.events`, and later steps test `steps.ci.status == 'timed_out'`.
 - **Don't build a key from a number past 9007199254740991 (2^53 - 1).** Event data rounds
   it, as JavaScript does. Two such IDs can share a key, and then an event for one can end a
   wait for the other. When the sender also gives the ID as text, use that field.
@@ -900,13 +900,23 @@ spec:
   expires soonest first, so a key that many events share loses the event before the run
   subscribes. A list-valued key gives each event at most 10 values, and the gateway drops
   the rest.
-- **Give two waits on one key filters that tell their events apart.** A run doesn't
-  remember which events its waits matched. Every wait on a key value can test every buffered
+- **Read `output.events` when more than one event can come.** The step returns all matching events that
+  had arrived, and a later visit of a stage doesn't get them again. So a stage that a run comes back to
+  must read the whole list: `events.map(...)` for an agent's `data`, and
+  `events.exists(e, e.type == 'pull_request.closed')` to end the loop. `output.event` is enough for
+  a wait on one fact, such as CI on one commit. One visit returns at most 200 events and a
+  share of 768 KiB, and the rest comes at the next visit. In `steps` there is none.
+- **Set `collectFor` when events come in bursts.** GitHub sends a review and each of its line comments as
+  separate events. Without `collectFor`, a run that already waits takes the first alone and spends a round of the
+  agent on it. With `collectFor: 30s`, the wait returns all that came within 30 seconds of the first match. The
+  most is `10m`.
+- **Give two waits on one key filters that tell their events apart.** Only visits of one
+  stage never take the same event twice. Every wait on a key value can test every buffered
   event, including one another wait in the run already matched. That holds for sequential
   waits, parallel branches and forEach items. For sequential waits, add
   `(!has(steps.<earlier>.output.event) || event.id != steps.<earlier>.output.event.id)` to
   the later wait's filter. The `has()` test covers an earlier wait that timed out or was
-  skipped, whose output is `{}`. Without it the filter fails on every event. Parallel
+  skipped, whose output has no `event`. Without it the filter fails on every event. Parallel
   branches can't read each other's steps, and the items of one forEach step share a filter,
   so there give the waits filters that no one event passes, such as a test on `item` or
   `index`, or wait on different keys or key values.
@@ -1287,10 +1297,18 @@ spec:
   `cancelled`, `action_required`, `stale`, `startup_failure`, a null conclusion and any
   conclusion GitHub adds later go to `stuck`, whose title names the conclusion. A `ci`
   visit that reaches its `timeout` fails the run with `StepTimedOut`.
-- **Run the CI workflow once per commit.** The wait takes the oldest matching event. If the
+- **Run the CI workflow once per commit.** `output.event` is the oldest matching event. If the
   workflow runs on both `push` and `pull_request`, or someone re-runs a failed run, a
   failure that finished first sends the run back to `implement` even when a later run
   passes. A filter on `run_attempt` or `event` doesn't fix it.
+- **Collect all feedback on a pull request in one wait.** Give reviews, comments, CI runs and the
+  merge one correlation key, the pull request's number, and send the run from the `waitEvent`
+  stage to the coder and back. What comes while the coder works is there at the next visit. Keep
+  the coder's own account out of the filter, and give both stages enough `maxVisits`. In a public repository,
+  let the key's expression give `[]` for strangers' comments, because each event with the key is a signal
+  to the run and Temporal takes 10,000. When you find the pull request by its branch's name, test that
+  `event.data.pull_request.head.repo.full_name == event.data.repository.full_name`, because anyone can use the name in a fork.
+  `examples/pull-request-feedback` in the repository is a whole one.
 - **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
   `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong
   shape never reaches the merge approval.

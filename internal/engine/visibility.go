@@ -74,19 +74,23 @@ func evalTitle(ctx context.Context, in titleInput) (string, error) {
 	return oneLine(expr.Format(v), maxTitle), nil
 }
 
-// oneLine is text as one line of at most limit characters. It drops Unicode's format characters,
-// which are invisible and can reverse the text around them. A control character becomes a space.
-func oneLine(text string, limit int) string {
-	shown := strings.Map(func(r rune) rune {
+// visible is text without Unicode's format characters, which are invisible and can reverse the text
+// around them. A control character other than a tab or the end of a line becomes a space.
+func visible(text string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Cf, r) {
 			return -1
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return ' '
 		}
 		return r
 	}, text)
-	line := []rune(strings.Join(strings.Fields(shown), " "))
+}
+
+// oneLine is text as one line of at most limit characters, without invisible ones.
+func oneLine(text string, limit int) string {
+	line := []rune(strings.Join(strings.Fields(visible(text)), " "))
 	if len(line) > limit {
 		line = append(line[:limit-1], '…')
 	}

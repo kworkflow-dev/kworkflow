@@ -390,7 +390,7 @@ func plain(posts []post) string {
 	var out []string
 	for _, p := range posts {
 		for _, part := range p.Parts {
-			out = append(out, typed(part.Line)+part.Typed)
+			out = append(out, typed(part.Line)+part.Markdown)
 		}
 	}
 	return strings.Join(out, "\n")

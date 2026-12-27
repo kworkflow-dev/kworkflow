@@ -184,7 +184,7 @@ func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
 	title := strings.Join(strings.Fields(task.Title), " ")
 	var out []string
 	for _, s := range run.Steps {
-		if len(s.Report) >= minRepeat && strings.Contains(title, strings.TrimSuffix(s.Report, "…")) {
+		if len(s.Report) >= minRepeat && strings.Contains(title, strings.Join(strings.Fields(strings.TrimSuffix(s.Report, "…")), " ")) {
 			out = append(out, cameOut(s.Visit()))
 		}
 	}

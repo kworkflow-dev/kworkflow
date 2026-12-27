@@ -613,6 +613,10 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts
   The agent is told not to refuse a request, and to reply with only `OK` when nothing asks it anything. The
   thread leaves out such a reply and a blank one. Tests: `TestWhatBecomesOfAMessageComesFirst`,
   `TestTheRunsAgentLeavesRequestsToTheRun`, `TestARequestWhileARunWaits`.
+- **A report.** It shows its [Markdown](#markdown-in-a-reply), such as bold text, code and lists. All of it
+  has a quote bar, so none of it passes for a line of kworkflow's. For the same reason a table becomes lines of
+  text and a rule goes. A mention in it does nothing, and a link shows its address. A row of the checklist
+  leaves out `**`, `` ` `` and the `#` of a first heading. Test: `TestAQuoteHasItsBarEverywhere`.
 
 #### How a task ended
 

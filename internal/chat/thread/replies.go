@@ -340,9 +340,10 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	return a
 }
 
-// post says what became of the message before anything else, so that no word of an agent stands in its place
-// (TestWhatBecomesOfAMessageComesFirst). It is a as it reads after what its writer did to the message. It quotes no words that a person
-// changed or deleted. The agent's answer to a deleted message can repeat it, so that goes too.
+// post says what became of the message before the agent's words, which can say otherwise
+// (TestWhatBecomesOfAMessageComesFirst). It is a as it reads after what its writer did to the message. It
+// quotes no words that a person changed or deleted. The agent's answer to a deleted message can repeat it, so
+// that goes too.
 func (a Answer) post(run string) chat.Post {
 	p := chat.Post{Key: heardKey + a.ID, Run: run, Answers: []string{a.ID}}
 	gone := a.Did == deleted && (a.Agent || a.Quote != "")

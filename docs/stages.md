@@ -175,16 +175,19 @@ review:
 - A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
   `event` where the stage's other templates may.
 - Put the result first. The checklist shows about the first 60 characters. When the step ends, a message
-  in the thread shows all of it, up to 500, with
+  in the thread shows the report with
   [what comes next](slack.md#what-the-bridge-posts). A step that `conversation.checklist` leaves out
   gets no such message.
+- A report can be Markdown, and keeps its line breaks. One of up to 500 characters shows in full. A longer
+  one is cut to 350 characters or fewer, at the end of a paragraph, a sentence or a line, and not inside
+  code (test `TestALongReportEndsWell`).
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
   thread shows none.
 - A report of `output.text` has the agent's reply to a
-  [message](runtime.md#a-message-while-an-agent-works) too, after the first reply, as in "Fixed it. ok,
-  done". A first reply of 500 characters or more leaves no room for it (test
+  [message](runtime.md#a-message-while-an-agent-works) too, in a paragraph after the first reply. When
+  the two are over 500 characters, the cut can leave the second out (test
   `TestTheReportAfterAMessage`).
 - When a person writes while the agent works, the thread also shows the report on the agent's reply to
   them alone, right after it. A report that reads only a `data` key shows nothing for a reply in prose, so

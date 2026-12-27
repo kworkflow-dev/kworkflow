@@ -33,9 +33,10 @@ func TestAStepsReport(t *testing.T) {
 	for name, tt := range map[string]struct{ says, report, want string }{
 		"the reply":               {"I fixed it.", "${{ steps.a.output.text }}", "I fixed it."},
 		"words around the data":   {`{"n": 2}`, "${{ steps.a.output.data.n }} findings in ${{ input.repo }}", "2 findings in o/r"},
-		"one line":                {"Done.\n\n@alice approved.\u202e", "${{ steps.a.output.text }}", "Done. @alice approved."},
+		"its lines":               {"Done.  \r\n\n\n\n@alice\u0090approved.\u202e\n- a\n  - b\n", "${{ steps.a.output.text }}", "Done.\n\n@alice approved.\n- a\n  - b"},
 		"control characters":      {"a\u0090b\u007fc", "${{ steps.a.output.text }}", "a b c"},
-		"cut to 500 characters":   {strings.Repeat("é", 501), "${{ steps.a.output.text }}", strings.Repeat("é", 499) + "…"},
+		"500 characters":          {strings.Repeat("é", 500), "${{ steps.a.output.text }}", strings.Repeat("é", 500)},
+		"more":                    {strings.Repeat("é", 501), "${{ steps.a.output.text }}", strings.Repeat("é", 350) + " …"},
 		"nothing worth reporting": {"ok", "${{ steps.a.output.text == 'ok' ? '' : 'odd' }}", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -47,10 +48,34 @@ func TestAStepsReport(t *testing.T) {
 	}
 }
 
+// TestALongReportEndsWell cuts a long reply where a person would stop reading.
+func TestALongReportEndsWell(t *testing.T) {
+	filler := strings.Repeat("Nobody reads this part. ", 40)
+	two := strings.TrimSpace(strings.Repeat("It works now. ", 14))
+	for name, tt := range map[string]struct{ text, want string }{
+		"a paragraph":        {two + "\n\n" + filler, two + " …"},
+		"a short one first":  {"Done.\n\n" + two + "\n\n" + filler, "Done.\n\n" + two + " …"},
+		"a sentence":         {"Done.\n\n" + strings.Repeat("It works at last. ", 40), "Done.\n\n" + strings.TrimSpace(strings.Repeat("It works at last. ", 19)) + " …"},
+		"before code":        {two + "\n\nThe edit:\n\n```\n" + filler + "\n```", two + " …"},
+		"after code":         {two + "\n\n```\nx := 1. + y\n```\n\n" + strings.Repeat("a", 400), two + "\n\n```\nx := 1. + y\n```\n\n…"},
+		"only code":          {"```\n" + filler + "\n```", "```\n" + strings.TrimSpace(strings.Repeat("Nobody reads this part. ", 14)) + " Nobody\n```\n…"},
+		"not in bold text":   {two + " **Then. " + filler + "**", two + " …"},
+		"a list":             {"Fixed:\n" + strings.Repeat("1. the test\n", 60), "Fixed:\n" + strings.TrimSpace(strings.Repeat("1. the test\n", 28)) + " …"},
+		"no end of sentence": {strings.Repeat("word ", 200), strings.TrimSpace(strings.Repeat("word ", 70)) + " …"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, says(tt.text))
+			_, err := run(t, env, definition(reporting(agentStep("a", "Go."), "${{ steps.a.output.text }}")), nil)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, queryStatus(t, env).Steps[0].Report)
+		})
+	}
+}
+
 func TestTheReportAfterAMessage(t *testing.T) {
 	for first, want := range map[string]string{
-		"Fixed it.":              "Fixed it. ok, done",
-		strings.Repeat("é", 500): strings.Repeat("é", 499) + "…",
+		"Fixed it.":              "Fixed it.\n\nok, done",
+		strings.Repeat("é", 500): strings.Repeat("é", 350) + " …",
 	} {
 		require.Equal(t, want, afterMessages(t, "${{ steps.a.output.text }}", first, "ok, done").Steps[0].Report)
 	}

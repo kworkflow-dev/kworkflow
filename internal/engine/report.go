@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -15,8 +18,10 @@ import (
 )
 
 const (
-	// maxReport is how many characters a step's report, or a result's text, may have.
-	maxReport = 500
+	// maxReport is how many characters a step's report, or a result's text, may have. A longer report is
+	// cut to maxExcerpt, which is about half the screen of a phone.
+	maxReport  = 500
+	maxExcerpt = 350
 	// maxAddress is the longest address of a result's link.
 	maxAddress = 1000
 )
@@ -25,6 +30,8 @@ const (
 type publicInput struct {
 	Template string
 	Address  bool
+	// Markdown keeps the lines of the text.
+	Markdown bool
 	Vars     map[string]any
 }
 
@@ -42,15 +49,74 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 		return publicText{}, context.DeadlineExceeded
 	}
 	text := expr.Format(v)
-	if err == nil && in.Address {
+	switch {
+	case err == nil && in.Address:
 		text, err = address(text)
-	} else {
+	case in.Markdown:
+		text = excerpt(cleaned(text))
+	default:
 		text = oneLine(text, maxReport)
 	}
 	if err != nil {
 		return publicText{Failed: err.Error()}, nil
 	}
 	return publicText{Text: text}, nil
+}
+
+var blankLines = regexp.MustCompile(`\n{3,}`)
+
+// cleaned is text without its invisible characters and without spaces at the ends of its lines.
+func cleaned(text string) string {
+	lines := strings.Split(visible(strings.ReplaceAll(text, "\r\n", "\n")), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t")
+	}
+	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+}
+
+// excerpt is the start of a Markdown text that is too long for a report. It ends with a paragraph, or else
+// with a sentence or a line, and not inside code or bold text.
+func excerpt(text string) string {
+	all := []rune(text)
+	if len(all) <= maxReport {
+		return text
+	}
+	whole := func(end int) bool {
+		head := string(all[:end])
+		return strings.Count(head, "`")%2 == 0 && strings.Count(head, "**")%2 == 0 && all[end-1] != ':'
+	}
+	last := func(from int, ends func(int) bool) int {
+		for i := maxExcerpt; i > from; i-- {
+			if ends(i) && whole(i) {
+				return i
+			}
+		}
+		return 0
+	}
+	end := cmp.Or(
+		last(maxExcerpt/2, func(i int) bool { return all[i] == '\n' && all[i+1] == '\n' }),
+		last(0, func(i int) bool {
+			// The dot after a number can be that of a list.
+			sentence := strings.ContainsRune(".!?", all[i-1]) && i > 1 && !unicode.IsDigit(all[i-2])
+			return all[i] == '\n' || all[i] == ' ' && sentence
+		}),
+		last(0, func(i int) bool { return all[i] == ' ' }),
+	)
+	if end == 0 {
+		// It begins with a long block of code, or has no space.
+		end = maxExcerpt
+		if i := strings.LastIndexAny(string(all[:end]), "\n "); i > 0 {
+			end = len([]rune(string(all[:end])[:i]))
+		}
+	}
+	head := strings.TrimSpace(string(all[:end]))
+	switch {
+	case strings.Count(head, "```")%2 == 1:
+		return head + "\n```\n…"
+	case strings.HasSuffix(head, "```") || strings.HasSuffix(head, "|"):
+		return head + "\n\n…"
+	}
+	return head + " …"
 }
 
 var (
@@ -101,7 +167,7 @@ func (r *runner) report(ctx workflow.Context, step ir.Step) string {
 	if step.Report == "" {
 		return ""
 	}
-	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Vars: r.vars(r.top)})
+	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
 }
 
 // conclude evaluates the definition's Result, also for a run that failed or was cancelled

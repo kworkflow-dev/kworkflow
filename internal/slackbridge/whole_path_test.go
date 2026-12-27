@@ -168,16 +168,20 @@ spec:
 	t.Logf("%d questions were asked and answered with %d signals in %s", agents, signals, time.Since(began).Round(time.Second))
 }
 
-// TestARequestWhileARunWaits has an agent that refuses what a person asks of the run, and one that says nothing.
+// TestARequestWhileARunWaits has a long report in Markdown, an agent that refuses what a person asks of the run, and one that says nothing.
 func TestARequestWhileARunWaits(t *testing.T) {
 	const refusal = "I can't change that here. Open a new request."
+	const reply = "Done. Here's what I did.\n\n**Read the plan first** (comment 12). It asks for one row in `docs/operations.md` and drops the earlier " +
+		"change to `docs/runtime.md`. The `afterPlan` field was empty, so I followed the plan as written.\n\n**The change** is one edit in the `reason` table:\n\n" +
+		"```\n| `unknown_source` | No `EventSource` has this name, or the server doesn't watch its namespace. |\n```\n\nI ran the link check, and it found nothing. " +
+		"I also read the rows around the new one, so that the wording matches, and left everything else in the file as it was."
 	p := newWholePath(t)
 	defer p.serve()()
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
 	defer p.work(bridge)()
 	p.agent.PlanText = func(text string) []fakea2a.Stage {
-		says := "Fixed."
+		says := reply
 		switch {
 		case strings.Contains(text, `"text":"please change the row","delivery"`):
 			says = refusal
@@ -218,7 +222,8 @@ spec:
 	p.soon("the second answer", func() bool { return len(p.in(first.ts, "I'll pass your message")) > 1 })
 	const passedOn = "I'll pass your message to the next agent that starts."
 	require.Equal(t, []string{
-		"text {b:Write the fix} is done:\n/\nquote Fixed.\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
+		"text {b:Write the fix} is done:\n/\nquote Done. Here's what I did.\n\n{b:Read the plan first} (comment 12). It asks for one row in {c:docs/operations.md} and drops the earlier " +
+			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
 		"text " + passedOn + "\n/\ntext " + refusal,
 		"text " + passedOn,
 	}, p.blocksIn(first.ts))

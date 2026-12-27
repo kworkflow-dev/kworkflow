@@ -1,7 +1,9 @@
 package thread
 
 import (
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +12,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	enumspb "go.temporal.io/api/enums/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -188,10 +192,13 @@ func TestTheStatusGoesWithoutAPost(t *testing.T) {
 	w.lives()
 }
 
-// TestAStuckStatus holds up no message, no answer and no end of the run.
+// TestAStuckStatus holds up no message, no answer and no end of the run. The thread takes the text away only after the
+// stuck call, which would show it again.
 func TestAStuckStatus(t *testing.T) {
 	s := newService(t, 0)
 	stuck := make(chan struct{})
+	release := sync.OnceFunc(func() { close(stuck) })
+	t.Cleanup(release)
 	s.Always("Status", chattest.Fault{Hold: stuck})
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("Status") == 1 })
@@ -199,7 +206,17 @@ func TestAStuckStatus(t *testing.T) {
 	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
 	s.close(place)
 	s.eventually(func() bool { return strings.Contains(strings.Join(s.shown(place), "\n"), "I'm done.") })
-	close(stuck)
+	var open []*workflowpb.PendingActivityInfo
+	s.eventually(func() bool {
+		d, err := s.Client.DescribeWorkflow(t.Context(), place.ThreadID(), "")
+		require.NoError(t, err)
+		open = slices.DeleteFunc(d.RawResponse.PendingActivities, func(a *workflowpb.PendingActivityInfo) bool { return a.ActivityType.Name != "ShowStatus" })
+		return slices.ContainsFunc(open, func(a *workflowpb.PendingActivityInfo) bool {
+			return a.State == enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED
+		})
+	})
+	require.Len(t, open, 1)
+	release()
 	s.ends(place)
 	require.Empty(t, s.StatusOf(place))
 }

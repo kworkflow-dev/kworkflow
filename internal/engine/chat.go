@@ -57,6 +57,22 @@ func (p ChatPlace) ThreadID() string {
 	return strings.Join(parts, "/")
 }
 
+// PlaceOf is the place whose ThreadID is id.
+func PlaceOf(id string) (ChatPlace, error) {
+	parts := strings.Split(id, "/")
+	if len(parts) != 5 || parts[0] != "chat" {
+		return ChatPlace{}, fmt.Errorf("%q is no chat thread", id)
+	}
+	for i, part := range parts {
+		s, err := url.PathUnescape(part)
+		if err != nil {
+			return ChatPlace{}, fmt.Errorf("%q is no chat thread: %w", id, err)
+		}
+		parts[i] = s
+	}
+	return ChatPlace{Service: parts[1], Workspace: parts[2], Channel: parts[3], Thread: parts[4]}, nil
+}
+
 // Check refuses a place that names no thread, or whose workflow ID Temporal wouldn't take.
 func (p ChatPlace) Check() error {
 	for _, s := range []string{p.Service, p.Workspace, p.Channel, p.Thread} {

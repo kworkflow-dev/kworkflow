@@ -129,10 +129,11 @@ func (t *thread) unhear(q Queued) {
 	t.Heard = slices.DeleteFunc(t.Heard, func(h Heard) bool { return h.ID == q.Message.ID })
 }
 
-// hearAll takes each event and each run to show from its signal. It doesn't wait in a Receive, because Workflow looks at
-// the length of the channel before it ends, and a signal that a Receive just got no longer counts there.
+// hearAll takes each event, each run to show and each word of missed messages from its signal. It doesn't wait in a
+// Receive, because Workflow looks at the length of the channel before it ends, and a signal that a Receive just got no
+// longer counts there.
 func (t *thread) hearAll(ctx workflow.Context) {
-	for workflow.Await(ctx, func() bool { return t.events.Len() > 0 || t.shown.Len() > 0 }) == nil {
+	for workflow.Await(ctx, func() bool { return t.events.Len() > 0 || t.shown.Len() > 0 || t.missed.Len() > 0 }) == nil {
 		for t.events.Len() > 0 {
 			var d Delivered
 			if t.events.ReceiveAsync(&d) && t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause}) {
@@ -144,6 +145,9 @@ func (t *thread) hearAll(ctx workflow.Context) {
 			if t.shown.ReceiveAsync(&s) {
 				t.shows(ctx, s)
 			}
+		}
+		for t.missed.ReceiveAsync(nil) {
+			t.Missed, t.readThread = workflow.Now(ctx), true
 		}
 	}
 }

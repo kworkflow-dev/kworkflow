@@ -1,5 +1,72 @@
 # Changelog
 
+## [0.39.0-alpha.5](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.4...v0.39.0-alpha.5) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chat:** a thread's workflow no longer records a version marker. With slack.serveWorker on, open runs must finish or be cancelled before the upgrade.
+* **chat:** a thread that Temporal keeps issues new commands when it learns its run. With slack.serveWorker on, its open runs must finish or be cancelled before the upgrade.
+* **chat:** a chat thread that Temporal keeps now sends one more private note. With slack.serveWorker on, open threads must end or be terminated before the upgrade.
+* **chart:** KworkflowContainerRestarting replaces KworkflowSlackRestarted. Alertmanager routes and silences that name the old one need the new name. The alerts need up for the job kworkflow.
+* **chart:** KworkflowDeadlinesOverdue replaces KworkflowHumanTasksOverdue and KworkflowEventWaitsOverdue. Several alerts have more labels, and KworkflowSessionLocked now fires on the second refusal in 10 minutes. Update Alertmanager routes and silences that name them.
+* **engine:** kw_runs_total no longer counts a rejected run with status="failed". A query that wants both needs status=~"failed|rejected".
+* **engine:** an open run in which a step already started a second attempt can't replay on this release. Let such runs finish or cancel them before the upgrade, and before a rollback.
+* **engine:** with slack.serveWorker on, chat threads that are open must finish, or an operator must terminate their chat-run/ workflows, before the upgrade. Runs themselves can stay open.
+* **chat:** chat threads that are open with updates can't replay. They must end or be terminated before the upgrade.
+
+### Features
+
+* **chart:** alert on the first failure and show it on the dashboards ([63947fb](https://github.com/kworkflow-dev/kworkflow/commit/63947fbe3e1f61b63892c8b7b2aa2efc27339e55))
+* **chart:** alert on the first failure, and say what to do for each alert ([d0178c8](https://github.com/kworkflow-dev/kworkflow/commit/d0178c8727a1fbad045c03feb617a15525982eec))
+* **chart:** show slow steps, stuck runs and first failures on the dashboards ([cc7c103](https://github.com/kworkflow-dev/kworkflow/commit/cc7c103a345ee3402bd6238a991c4fa17becacb0))
+* **chat:** interrupt an agent from the run's Slack thread ([b4abba0](https://github.com/kworkflow-dev/kworkflow/commit/b4abba07534e99d227c46a8c6fb511b10acb5b95))
+* **chat:** keep Slack threads in Temporal, off by default ([b03f726](https://github.com/kworkflow-dev/kworkflow/commit/b03f726e66e3688b6360edf23cb228eeab50a427))
+* **chat:** say in a thread that a step tries again ([2e1d71a](https://github.com/kworkflow-dev/kworkflow/commit/2e1d71ac505d8d0cbb91604c02bcc2d762e8db14))
+* **chat:** store an event in Temporal without a worker ([e717e3d](https://github.com/kworkflow-dev/kworkflow/commit/e717e3db33cbc720175d0175ac97083bceecc4d5))
+* **engine:** a conversation tells the chat thread of a message ([9c8bae2](https://github.com/kworkflow-dev/kworkflow/commit/9c8bae24e2722c4f43b69742870b82765bd89e7f))
+* **engine:** a run tells its chat thread at once ([f978399](https://github.com/kworkflow-dev/kworkflow/commit/f978399a0a274d16c716a09f4d38a24b8c7b81ef))
+* **engine:** count a run that a person rejected apart from failed runs ([64232c3](https://github.com/kworkflow-dev/kworkflow/commit/64232c366a6e910541f679b7d39a2bbc259b87c1))
+* **engine:** let a person interrupt the agent that works ([8bab8be](https://github.com/kworkflow-dev/kworkflow/commit/8bab8be0a05398812c5b9842c9b423a51693fa7b))
+* **engine:** wait before a failed step's next attempt ([5abc25c](https://github.com/kworkflow-dev/kworkflow/commit/5abc25ca3eebb1757c41ff0475913c34994901f1))
+* **engine:** wait before a failed step's next attempt ([726e808](https://github.com/kworkflow-dev/kworkflow/commit/726e808bff4c917e6ecc226c4a7e06012674553d))
+* let a person interrupt an agent with a message ([260b7ca](https://github.com/kworkflow-dev/kworkflow/commit/260b7ca4fb54edb86f3b96c0d69d588f3e6e5960))
+
+
+### Bug Fixes
+
+* **chart:** alert on a failure that comes back after a restart ([115d621](https://github.com/kworkflow-dev/kworkflow/commit/115d62187b607505c127abf14e7ddb1b384c6f7f))
+* **chat:** bound what a thread carries to its next execution ([5c529e8](https://github.com/kworkflow-dev/kworkflow/commit/5c529e82c9d8406e3ed6eaf0dbec41f1b9eba1d4))
+* **chat:** keep a backlog before what is new ([a914467](https://github.com/kworkflow-dev/kworkflow/commit/a914467aa970c6f69aa911742c4802cb5cef9d6e))
+* **chat:** keep a reply that comes before its thread's workflow ([d24471d](https://github.com/kworkflow-dev/kworkflow/commit/d24471d2c5c201db3245e58bde0e944da7b2ee21))
+* **chat:** keep a reply that comes before its thread's workflow ([7a69ebb](https://github.com/kworkflow-dev/kworkflow/commit/7a69ebbe971bec5346212e628373cf83290c8765))
+* **chat:** keep an early reply to a run's first message inside a thread ([f693760](https://github.com/kworkflow-dev/kworkflow/commit/f69376091d5a9196e22c892ecea4abae803b024a))
+* **chat:** keep an early reply when the first message shows its marks late ([c4658a5](https://github.com/kworkflow-dev/kworkflow/commit/c4658a55c6551becb5e00ac57cae2a79df3c6478))
+* **chat:** read a long backlog in parts from the first read on ([8934642](https://github.com/kworkflow-dev/kworkflow/commit/89346424670e0c43da99f43b517d948eae18b39e))
+* **chat:** send a refused interrupt note only once ([0168d3d](https://github.com/kworkflow-dev/kworkflow/commit/0168d3dcdc99393994f63016add6fe200a6da6dc))
+* **chat:** send the interrupt button again after an outage ([288d8ea](https://github.com/kworkflow-dev/kworkflow/commit/288d8ea0b83f3d04f2bb62658c35d6af6f8042fa))
+* **engine:** ask a person once when an interrupt ends the task ([59920cc](https://github.com/kworkflow-dev/kworkflow/commit/59920ccfda1d5c169c496babc4070679ccda615c))
+* **engine:** bound what a conversation carries by its whole size ([91947f9](https://github.com/kworkflow-dev/kworkflow/commit/91947f9a8942595b02491677a351aab94f9cc637))
+* **engine:** count &lt;, &gt; and & in a message as one byte ([fb19789](https://github.com/kworkflow-dev/kworkflow/commit/fb19789d67970b57119358300a265b20b0d37ae6))
+* **engine:** hand back a failed attempt's messages, and heed the fan-out's timeout in a called run ([68876b7](https://github.com/kworkflow-dev/kworkflow/commit/68876b7b414b47d61f21e3dda34b3e9bdefbc8d6))
+* **engine:** keep an interrupt an interrupt when a person answers meanwhile ([f06a025](https://github.com/kworkflow-dev/kworkflow/commit/f06a02569e1a997d643486fca38b6bdb49adf8f1))
+* **gateway:** keep pulling JetStream messages after a quick one ([8834058](https://github.com/kworkflow-dev/kworkflow/commit/88340584609879335c1a760e47f58bebeb3258c4))
+* **gateway:** stop JetStream events from waiting 4 seconds at random ([c5d9b2b](https://github.com/kworkflow-dev/kworkflow/commit/c5d9b2bb993e619076dc41e67ef0984da6fd5e55))
+* **inbox:** say in the audit log what a stop did ([33372c6](https://github.com/kworkflow-dev/kworkflow/commit/33372c6757859f65bcea29929546881108ebeac2))
+* **slackbridge:** acknowledge a slow click in time ([2062e73](https://github.com/kworkflow-dev/kworkflow/commit/2062e73159be5edd31ba9f8d56a1f252adc7855d))
+* **slackbridge:** tell the writer when a message is too long, and wait for slow clicks ([b2030e7](https://github.com/kworkflow-dev/kworkflow/commit/b2030e785e65b65b64988ffa8a828700053ef495))
+
+
+### Reverts
+
+* **chat:** read a long backlog in one go again ([3bcc698](https://github.com/kworkflow-dev/kworkflow/commit/3bcc6982b2b61366439e56398043607c595b590c))
+* keep an early reply to a run's first message inside a thread ([52cbe21](https://github.com/kworkflow-dev/kworkflow/commit/52cbe21028cc02562cab68007999912395948642))
+
+
+### Code Refactoring
+
+* **chat:** drop the version check for the bounds on a thread ([92356c3](https://github.com/kworkflow-dev/kworkflow/commit/92356c31b6183e4efaf05909fa232b7720e3b753))
+
 ## [0.39.0-alpha.4](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.3...v0.39.0-alpha.4) (2026-12-26)
 
 

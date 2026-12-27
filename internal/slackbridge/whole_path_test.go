@@ -167,3 +167,70 @@ spec:
 	require.LessOrEqual(t, signals, 2*agents+20, "one for each question and one for each answer, and those of the run")
 	t.Logf("%d questions were asked and answered with %d signals in %s", agents, signals, time.Since(began).Round(time.Second))
 }
+
+// TestARequestWhileARunWaits has an agent that refuses what a person asks of the run, and one that says nothing.
+func TestARequestWhileARunWaits(t *testing.T) {
+	const refusal = "I can't change that here. Open a new request."
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.agent.PlanText = func(text string) []fakea2a.Stage {
+		says := "Fixed."
+		switch {
+		case strings.Contains(text, `"text":"please change the row","delivery"`):
+			says = refusal
+		case strings.Contains(text, `"text":"thanks","delivery"`):
+			says = "OK"
+		}
+		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: says}}
+	}
+	wf := &v1alpha1.Workflow{}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+spec:
+  humanPolicies:
+    reviewers: {users: [alice, watcher]}
+  allowedStarters: {policies: [reviewers]}
+  conversation:
+    agent: {name: `+p.workflow+`}
+    allowedSenders: {policies: [reviewers]}
+  steps:
+    - name: fix
+      description: Write the fix
+      agent: {agentRef: {name: coder}, message: Work.}
+      report: ${{ steps.fix.output.text }}
+    - name: ci
+      description: Wait for the tests
+      timeout: 3h
+      waitEvent: {source: github, correlation: {key: sha, value: abc}}
+`), wf))
+	wf.Namespace, wf.Name = "team-a", p.working.Name
+	def, err := compiler.Compile(wf, 0)
+	require.NoError(t, err)
+	p.working = *def
+	run := p.begins("waits", map[string]any{})
+	first := p.threadOf(run.GetID())
+	p.soon("the wait", func() bool { return len(p.in(first.ts, "Wait for the tests")) > 0 })
+	p.untilAcked(p.say(first.ts, "UALICE", "please change the row"))
+	p.soon("the first answer", func() bool { return len(p.in(first.ts, refusal)) > 0 })
+	p.untilAcked(p.say(first.ts, "UALICE", "thanks"))
+	p.soon("the second answer", func() bool { return len(p.in(first.ts, "I'll pass your message")) > 1 })
+	const passedOn = "I'll pass your message to the next agent that starts."
+	require.Equal(t, []string{
+		"text {b:Write the fix} is done:\n/\nquote Fixed.\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
+		"text " + passedOn + "\n/\ntext " + refusal,
+		"text " + passedOn,
+	}, p.blocksIn(first.ts))
+	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
+	require.Error(t, run.Get(t.Context(), nil))
+}
+
+// blocksIn is what the bot's posts in thread show, without the line that says whom an answer is for.
+func (p *wholePath) blocksIn(thread string) []string {
+	var out []string
+	for _, q := range p.fs.sent(func(q post) bool { return q.method == "chat.postMessage" && q.thread == thread && q.bot == "" }) {
+		out = append(out, strings.TrimPrefix(drawn(q.blocks.BlockSet), "hint\n/\n"))
+	}
+	return out
+}

@@ -360,6 +360,8 @@ func (t *thread) heardAll(ctx workflow.Context, replies []Reply) {
 		switch {
 		case r.words != "":
 			count(ctx, answers, "outcome", "answered")
+		case r.quiet:
+			count(ctx, answers, "outcome", "quiet")
 		case r.Turn > 0:
 			count(ctx, answers, "outcome", "fixed")
 		}
@@ -407,6 +409,8 @@ func (t *thread) settle(r *Reply, stopping bool) bool {
 	}
 	switch {
 	case r.Did == edited:
+	case turn.State == engine.TurnDone && engine.SaidNothing(turn.Reply):
+		r.quiet = true
 	case turn.State == engine.TurnDone:
 		r.words = strings.TrimSpace(turn.Reply)
 		if long := []rune(r.words); len(long) > maxAnswer {

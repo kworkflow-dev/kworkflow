@@ -308,7 +308,7 @@ func TestNothingLooksLikeALine(t *testing.T) {
 	for name, part := range map[string]chat.Part{"an agent": {Markdown: text}, "a person": {Typed: text}} {
 		t.Run(name, func(t *testing.T) {
 			e, c, place := chatting(t)
-			for _, parts := range [][]chat.Part{{lineOf(text)}, {small}, {part}, {part, lineOf(text)}} {
+			for _, parts := range [][]chat.Part{{lineOf(text)}, {small}, {part}, {part, lineOf(text)}, {lineOf(text), part}} {
 				require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: chat.Post{Key: "news/1", Parts: parts}}, nil).Outcome)
 			}
 			looks := func(b slack.Block) string { raw, err := json.Marshal(b); require.NoError(t, err); return string(raw) }
@@ -317,7 +317,10 @@ func TestNothingLooksLikeALine(t *testing.T) {
 			if part.Markdown != "" {
 				require.Len(t, alone, 1, "an agent's reply has no line of kworkflow's")
 				require.NotEqual(t, hint, looks(alone[0]))
-				require.Equal(t, hint, looks(beside[len(beside)-1]), "kworkflow's line is small beside it")
+				require.Equal(t, hint, looks(beside[len(beside)-1]), "kworkflow's line is small after it")
+				first := e.posted()[4].blocks.BlockSet
+				require.Equal(t, line, looks(first[0]), "kworkflow's line is as large as any before it")
+				require.Equal(t, looks(alone[0]), looks(first[1]))
 				return
 			}
 			require.NotContains(t, []string{line, hint}, looks(alone[0]))

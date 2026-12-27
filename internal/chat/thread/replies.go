@@ -102,8 +102,9 @@ type Reply struct {
 	// Cause is the trace of the message.
 	Cause string `json:",omitempty"`
 
-	// words are the agent's answer, once there is one.
+	// words are the agent's answer, once there is one. quiet says that it had nothing to say.
 	words string
+	quiet bool
 }
 
 // wrote notes what the person's message says now.
@@ -119,8 +120,8 @@ type Answer struct {
 	Reply
 	// Message is the post's, once it is there.
 	Message string `json:",omitempty"`
-	// Words are the agent's, or "" for a post that Said says. Agent says that they were an agent's also
-	// when a thread that grew too large forgot them.
+	// Words are the agent's, or "" for a post in which Said follows Fate. Agent says that they were an
+	// agent's also when a thread that grew too large forgot them.
 	Words string       `json:",omitempty"`
 	Agent bool         `json:",omitempty"`
 	Said  []chat.Piece `json:",omitempty"`
@@ -262,7 +263,7 @@ func (r Reply) forAgent(run inbox.RunDetail) bool {
 
 // unanswered says that run's agent should have answered r and didn't.
 func (r Reply) unanswered(run inbox.RunDetail) bool {
-	return r.forAgent(run) && r.words == ""
+	return r.forAgent(run) && r.words == "" && !r.quiet
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.
@@ -317,8 +318,7 @@ func lost(run inbox.RunDetail, kept int, replies []Reply) line {
 }
 
 // answerFor is the post that answers r alone. When it won't be right under r, it says whose message it
-// answers (TestWhichReplyAnAnswerIsFor). Its small line tells what happened to r, and not where the
-// run is.
+// answers (TestWhichReplyAnAnswerIsFor).
 func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	a := Answer{Reply: r, Fate: became(run, []Reply{r}), Said: standing(run, "")}
 	switch {
@@ -326,6 +326,8 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 		a.Said = line{person(r.Person), raw(editedBefore)}
 	case r.words != "":
 		a.Words, a.Agent, a.Said = r.words, true, nil
+	case r.quiet:
+		a.Said = nil
 	case r.unanswered(run):
 		a.Said = sentences(words("I couldn't answer that."), a.Said)
 	}
@@ -338,7 +340,8 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	return a
 }
 
-// post is a as it reads after what its writer did to the message. It quotes no words that a person
+// post says what became of the message before anything else, so that no word of an agent stands in its place
+// (TestWhatBecomesOfAMessageComesFirst). It is a as it reads after what its writer did to the message. It quotes no words that a person
 // changed or deleted. The agent's answer to a deleted message can repeat it, so that goes too.
 func (a Answer) post(run string) chat.Post {
 	p := chat.Post{Key: heardKey + a.ID, Run: run, Answers: []string{a.ID}}
@@ -351,6 +354,7 @@ func (a Answer) post(run string) chat.Post {
 	case a.Quote != "":
 		p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(": " + a.Quote)}, Small: true})
 	}
+	p.Parts = append(p.Parts, chat.Part{Line: a.Fate})
 	switch {
 	case gone:
 	case a.Agent:
@@ -359,10 +363,9 @@ func (a Answer) post(run string) chat.Post {
 		if len([]rune(a.Words)) > maxAnswer {
 			p.Parts = append(p.Parts, chat.Part{Line: words(answerCut), Small: true})
 		}
-	default:
+	case len(a.Said) > 0:
 		p.Parts = append(p.Parts, chat.Part{Line: a.Said})
 	}
-	p.Parts = append(p.Parts, chat.Part{Line: a.Fate, Small: true})
 	if a.PassOn != "" && a.Number == 0 && !a.Final {
 		p.Buttons = []chat.Button{{Action: chat.PassOn, Label: "Send my message to the agent", Value: a.ID, Confirm: &chat.Confirm{
 			Title: "Ask for changes?",

@@ -599,6 +599,20 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts
 
 - **How long a run waits.** The line says "I'll wait at most 3 hours." and gives no time of day
   (`TestHowLongARunWaits`).
+- **An answer to a reply.** What becomes of the reply comes first, in normal text, and the words of the
+  [agent that answers](#an-agent-that-answers) follow. So the first sentence is always kworkflow's:
+
+  ```text
+  @alice     Please say "server" instead of "host" in that row.
+  kworkflow  I'll pass your message to the next agent that starts.
+  @alice     Is CI green?
+  kworkflow  I'll pass your message to the next agent that starts.
+             No, it still runs.
+  ```
+
+  The agent is told not to refuse a request, and to reply with only `OK` when nothing asks it anything. The
+  thread leaves out such a reply and a blank one. Tests: `TestWhatBecomesOfAMessageComesFirst`,
+  `TestTheRunsAgentLeavesRequestsToTheRun`, `TestARequestWhileARunWaits`.
 
 #### How a task ended
 

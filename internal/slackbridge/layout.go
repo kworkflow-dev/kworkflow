@@ -119,10 +119,10 @@ func (b *apis) line(pieces []chat.Piece) bits {
 }
 
 // chunks are the parts of a post. whole is false when a part lost its end. A quote bar marks a Typed, and
-// kworkflow's lines are small beside an agent's Markdown (TestNothingLooksLikeALine).
+// kworkflow's lines are small after an agent's Markdown (TestNothingLooksLikeALine).
 func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whole bool) {
 	whole = true
-	agent := slices.ContainsFunc(parts, func(p chat.Part) bool { return strings.TrimSpace(p.Markdown) != "" })
+	agent := false
 	var lines []bits
 	size := 0
 	flush := func() {
@@ -151,6 +151,7 @@ func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whol
 		switch l := b.line(p.Line); {
 		case strings.TrimSpace(p.Markdown) != "":
 			flush()
+			agent = true
 			posts, all := b.render(ctx, p.Markdown)
 			others(true, posts, all)
 		case strings.TrimSpace(p.Typed) != "":

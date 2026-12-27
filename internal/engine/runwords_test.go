@@ -137,6 +137,29 @@ func TestReportsArentTrusted(t *testing.T) {
 	}
 }
 
+// kworkflow says what becomes of a message, so an agent that refuses a request contradicts it.
+func TestTheRunsAgentLeavesRequestsToTheRun(t *testing.T) {
+	env, fake, in := aboutTheRun(t, replies)
+	state(env, engine.RunWords{Now: engine.StepWords{State: "between two steps"}}, nil)
+	say(env, time.Second, from("please change the row"))
+	converse(t, env, in)
+	open := messages(fake)[0]
+	for _, want := range []string{
+		"don't refuse it, don't say that you can't do it, and never send the person elsewhere with it",
+		`When "text" asks no question, reply with only the word ` + engine.NothingToSay + ".",
+		"never say that you did, or that you or anyone will",
+	} {
+		if !strings.Contains(open, want) {
+			t.Errorf("the message doesn't say %q", want)
+		}
+	}
+	for _, old := range []string{"don't accept, refuse", "under your answer"} {
+		if strings.Contains(open, old) {
+			t.Errorf("the message says %q", old)
+		}
+	}
+}
+
 func TestAFailedTurnAboutARun(t *testing.T) {
 	for name, tt := range map[string]struct {
 		stage fakea2a.Stage
@@ -332,7 +355,7 @@ func TestDescribeARun(t *testing.T) {
 	}
 }
 
-// The line under the agent's answer, the fixed answers and the agent's "delivery" all come from Fate.
+// The line over the agent's answer, the fixed answers and the agent's "delivery" all come from Fate.
 func TestWhatBecomesOfAMessage(t *testing.T) {
 	at := func(s engine.StepState) engine.RunView {
 		s.Status = engine.StatusRunning

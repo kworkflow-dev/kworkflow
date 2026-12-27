@@ -100,8 +100,8 @@ func TestTheRunsAgentAnswers(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{
-		"~ <@UALICE>: \"why a channel?\"\nIt *blocks*.\n~ " + passedOn,
-		"~ <@UBOB>: \"how far are you?…\"\nNot far.\n~ " + passedOn,
+		"~ <@UALICE>: \"why a channel?\"\n" + passedOn + "\nIt *blocks*.",
+		"~ <@UBOB>: \"how far are you?…\"\n" + passedOn + "\nNot far.",
 		"I'm done. 2 messages still waited for an agent.",
 	}, w.shown())
 }
@@ -114,7 +114,27 @@ func TestWhichReplyAnAnswerIsFor(t *testing.T) {
 	w.after(5*time.Second, func() { w.reply(1, "Because.") })
 	w.then(w.close)
 	w.lives()
-	require.Equal(t, "Because.\n~ "+passedOn, w.shown()[0])
+	require.Equal(t, passedOn+"\nBecause.", w.shown()[0])
+}
+
+// TestWhatBecomesOfAMessageComesFirst has an agent that refuses the request, and agents with nothing to say.
+func TestWhatBecomesOfAMessageComesFirst(t *testing.T) {
+	const refusal = "I can't change that here. Open a new request."
+	for reply, want := range map[string]string{
+		refusal:            passedOn + "\n" + refusal,
+		"OK":               passedOn,
+		" *ok.*\n":         passedOn,
+		" ":                passedOn,
+		"OK, CI is green.": passedOn + "\nOK, CI is green.",
+	} {
+		w := newWorld(t, atWork())
+		w.begins()
+		w.then(func() { w.say(alice, "Please change the row.") })
+		w.after(5*time.Second, func() { w.reply(1, reply) })
+		w.then(w.close)
+		w.lives()
+		require.Equal(t, []string{want, "I'm done. 1 message still waited for an agent."}, w.shown(), "%q", reply)
+	}
 }
 
 // TestASlowAgent gives no answer within its time, and nobody signals when it does.
@@ -124,13 +144,13 @@ func TestASlowAgent(t *testing.T) {
 	w.then(func() { w.say(alice, "why?") })
 	w.after(engine.RunTurnTimeout-2*time.Second, func() { require.Empty(t, w.posts()) })
 	w.after(10*time.Second, func() {
-		require.Equal(t, []string{"I couldn't answer that. I'm on {b:Write the fix}.\n~ " + passedOn}, w.shown())
+		require.Equal(t, []string{passedOn + "\nI couldn't answer that. I'm on {b:Write the fix}."}, w.shown())
 	})
 	w.then(func() { w.say(alice, "and now?") })
 	w.after(10*time.Second, func() { w.Reply(w.place, stubRun, 2, "Now I can.") })
 	w.after(engine.RunTurnTimeout, w.close)
 	w.lives()
-	require.Equal(t, "Now I can.\n~ "+passedOn, w.shown()[1], "the read at the end of its time has it")
+	require.Equal(t, passedOn+"\nNow I can.", w.shown()[1], "the read at the end of its time has it")
 }
 
 // TestAnAnswerToAnOlderText has a run that took a message before its writer changed it, and a thread that
@@ -159,8 +179,8 @@ func TestALongAnswerIsOnePost(t *testing.T) {
 		long[i] = 'é'
 	}
 	p := answerFor(atWork(), Reply{ID: "m1", Number: 1, words: string(long)}, true).post(stubRun)
-	require.Len(t, []rune(p.Parts[0].Markdown), 3000)
-	require.Equal(t, answerCut, typed(p.Parts[1].Line))
+	require.Len(t, []rune(p.Parts[1].Markdown), 3000)
+	require.Equal(t, answerCut, typed(p.Parts[2].Line))
 }
 
 func TestWaysToSayStop(t *testing.T) {
@@ -274,7 +294,7 @@ func held(t *testing.T, run inbox.RunDetail) (*world, *chat.Event) {
 	w.then(func() { *asked = w.say(alice, "is it safe?") })
 	w.after(5*time.Second, func() { w.reply(1, "I can't see the plan itself.") })
 	w.then(func() {
-		require.Equal(t, []string{"I can't see the plan itself.\n~ " + keptBack + "\n[" + passOn + "]"}, w.shown())
+		require.Equal(t, []string{keptBack + "\nI can't see the plan itself.\n[" + passOn + "]"}, w.shown())
 	})
 	return w, asked
 }
@@ -308,7 +328,7 @@ func TestAskingForChanges(t *testing.T) {
 		w.show(run)
 	})
 	w.then(func() {
-		require.Equal(t, []string{"I can't see the plan itself.\n~ The agent has your message. After that, I'll ask for the decision again."}, w.shown())
+		require.Equal(t, []string{"The agent has your message. After that, I'll ask for the decision again.\nI can't see the plan itself."}, w.shown())
 	})
 	w.then(w.close)
 	w.lives()
@@ -349,11 +369,11 @@ func TestWhatAPersonDeletesGoes(t *testing.T) {
 			case gone && !posted:
 				require.Len(t, shown, 2, "a message that is gone needs no answer")
 			case gone:
-				require.Equal(t, replyRemoved+"\n~ "+passedOn, shown[0])
+				require.Equal(t, replyRemoved+"\n"+passedOn, shown[0])
 			case posted:
-				require.Equal(t, "~ <@UALICE>"+editedAfter+"\nI got "+secret+"\n~ "+passedOn, shown[0])
+				require.Equal(t, "~ <@UALICE>"+editedAfter+"\n"+passedOn+"\nI got "+secret, shown[0])
 			default:
-				require.Equal(t, "<@UALICE>"+editedBefore+"\n~ "+passedOn, shown[0])
+				require.Equal(t, passedOn+"\n<@UALICE>"+editedBefore, shown[0])
 			}
 		}
 	}

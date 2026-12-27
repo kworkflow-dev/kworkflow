@@ -919,8 +919,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		var res AgentStepResult
 		var deadline time.Time
 		var err error
-		left, err = r.endLeft(ctx, left)
-		if err == nil {
+		if err = r.endLeft(ctx, left); err == nil {
 			input.Data = r.takeMessages(ctx, input.Data)
 			deadline = workflow.Now(ctx).Add(input.Timeout)
 			// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
@@ -984,8 +983,8 @@ func (r *runner) waitToRetry(ctx workflow.Context, sc *scope, step ir.Step, id s
 		return err
 	}
 	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", delay, "error", err)
-	r.now.messagesUntil = time.Time{}
 	if delay > 0 {
+		r.now.messagesUntil = time.Time{}
 		r.retries = append(r.retries, w)
 		r.changed(false)
 		err := workflow.Sleep(ctx, delay)
@@ -1011,8 +1010,8 @@ func agentOutput(res AgentStepResult) map[string]any {
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails or says nothing leaves its
 // messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the run's own
-// cancel returns an error, and output still holds what the agent said before it
-// (TestAStopDuringATurnForMessagesKeepsTheReply).
+// cancel and a failed turn's task that kagent doesn't end return an error, and output still holds what the
+// agent said before it (TestAStopDuringATurnForMessagesKeepsTheReply).
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
 	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
@@ -1022,7 +1021,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		began := workflow.Now(ctx)
 		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
 		r.messages.queued = nil
-		res, _, err := r.turn(ctx, id, &in)
+		res, left, err := r.turn(ctx, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
@@ -1043,6 +1042,10 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
+			// The next step's agent must not work beside this one (TestAFailedTurnForMessagesEndsItsTask).
+			if err := r.endLeft(ctx, left); err != nil {
+				return err
+			}
 			break
 		}
 		if report := r.answer(ctx, sc, step, output, res); report != "" {
@@ -1127,45 +1130,6 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			next.DeadlineAt = began.Add(in.Timeout)
 		}
 	}
-}
-
-// leftTurn is a turn whose task may still run. child is its workflow's ID, and in.Left what it left.
-type leftTurn struct {
-	child string
-	in    AgentStepInput
-}
-
-// leftBy is what the turn child left when it ended with err, or nil when its task is over.
-func leftBy(child string, in AgentStepInput, err error) *leftTurn {
-	var left Left
-	app, failed := errors.AsType[*temporal.ApplicationError](err)
-	_, terminated := errors.AsType[*temporal.TerminatedError](err)
-	switch {
-	case failed && app.Details(&left) == nil && left.Opening.MessageID != "":
-		in.Left = &left
-	case !terminated:
-		return nil
-	case in.Left == nil:
-		in.Left = &left
-	}
-	in.DeadlineAt, in.Timeout = time.Time{}, sendOpeningOptions.ScheduleToCloseTimeout
-	return &leftTurn{child, in}
-}
-
-// endLeft ends the task of left, so that two attempts of a step don't work at once
-// (TestARetryEndsTheTaskTheLastAttemptLeft). When it can't, it returns what is still left. It runs the
-// failed turn's workflow again, because an opening's message ID comes from the workflow's ID.
-func (r *runner) endLeft(ctx workflow.Context, left *leftTurn) (*leftTurn, error) {
-	if left == nil {
-		return nil, nil
-	}
-	r.now.Agents++
-	err := workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), left.child), AgentStepWorkflowName, left.in).Get(ctx, nil)
-	r.now.Agents--
-	if err == nil {
-		return nil, nil
-	}
-	return cmp.Or(leftBy(left.child, left.in, err), left), err
 }
 
 // childTurn is ctx for an agent's child workflow.

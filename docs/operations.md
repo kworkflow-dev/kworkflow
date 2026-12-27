@@ -1169,10 +1169,15 @@ The first release after 0.39.0-alpha.4 makes a step [wait before it tries again]
 An open run in which a step already started a second attempt can't replay, so it stays `Running` with
 `[TMPRL1100]`. Let such runs finish or cancel them first. The same goes for a rollback.
 
-In the same release, a step with attempts left tries again when kagent can't be reached. An open run in
+In the same release, a step with attempts left tries again after a failure
+[without a listed type](runtime.md#when-the-step-tries-again), such as a connection to kagent that failed. An open run in
 which an older worker ended such a step at once, as in a `parallel` with `onFailure: continue`, can't
-replay either. Nor can one in which somebody terminated an attempt's `AgentStep_v1` workflow and the step then
-tried again. Upgrade every worker before a step tries again. An older one waits for the old task's agent
+replay either. Two more kinds of open runs can't replay:
+
+- An older worker tried a step again after kagent had answered with HTTP 503 for 30 minutes to a person's answer.
+- Somebody terminated the `AgentStep_v1` workflow of an attempt or of a turn for messages, and the run went on.
+
+Let all these runs finish or cancel them before the upgrade. Upgrade every worker before a step tries again. An older one waits for the old task's agent
 to finish instead of [ending it](runtime.md#the-old-task-ends-first).
 
 The same release sends one more private note in threads that Temporal keeps, which exist only with `slack.serveWorker`
@@ -1327,6 +1332,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_kagent_call_seconds` | histogram | `method` | Time each call in `kw_kagent_calls_total` took, whatever its result. |
 | `kw_payload_decrypt_failures_total` | counter | none | Payloads a process could not decrypt, because its [key ring](#payload-encryption) lacks the key or the data is damaged. A process with a key ring exports it at 0 from its start. The process logs `payload not decrypted` at ERROR with the key's ID. After ten lines it logs at most one a second. Temporal retries a workflow task that meets such a payload, so one payload can count many times. |
 | `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
+| `kw_agent_last_tasks_total` | counter | `namespace`, `agent`, `outcome` | Times a step [made sure](runtime.md#the-old-task-ends-first) that the agent of a failed attempt or turn has stopped. `outcome` is `ended`, `nothing` when the session is gone, `skipped` when the task can't be canceled but only waits for an answer, or `gave_up` when the agent may still be at work. The worker logs `checked that the last agent has stopped` with the same outcome and the task's ID. |
 | `kw_agent_interrupts_total` | counter | `namespace`, `agent`, `outcome` | Turns of agents that a person [interrupted](runtime.md#interrupt-an-agent). `outcome` is `interrupted`, or `too_late` when the turn ended by itself before kagent canceled it. The worker logs `a person interrupted an agent` with the same outcome. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway, the inbox and the [Slack bridge](auth.md#who-may-call-the-slack-bridge). A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience`, `server.inboxTokenReview.audience` or `kworkflow-chat`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
@@ -1969,7 +1975,9 @@ kagent      the agent's spans
   interrupted has `kworkflow.interrupted` (`TestACrashDuringAnInterrupt`), and the next turn has a span too. So does the turn in
   which an agent answers [another agent's question](runtime.md#when-the-agent-asks-a-question). It is under the
   attempt that asked, has the answering step as `kworkflow.step` and the asking one as `kworkflow.asked_by`, and
-  has no `kworkflow.attempt` (`TestACrashDuringAQuestionToAColleague`). When the run
+  has no `kworkflow.attempt` (`TestACrashDuringAQuestionToAColleague`). A span that only [ended the last
+  agent's task](runtime.md#the-old-task-ends-first) has `kworkflow.agent.last_task`, with an `outcome` of `kw_agent_last_tasks_total`
+  (`TestARetryAfterATerminatedAttemptEndsItsTask`). When the run
   or the attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
   `kw_steps_total` can have.
 - `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left
@@ -2418,7 +2426,8 @@ retries it for 15 minutes, or until the step's `timeout` when that comes first, 
 with tenancy can take it. When a rollout has turned tenancy off on every worker, the step
 fails.
 
-After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
+When kagent refused every try of the opening, it has created no task, and the step ends. After any
+other failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
 that send for the whole 5 minutes, the step's next attempt
 [tries again](runtime.md#the-old-task-ends-first). Without one, such a task stays running until its agent ends it.

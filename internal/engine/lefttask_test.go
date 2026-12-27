@@ -5,12 +5,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -33,6 +37,10 @@ func onceOver(env *testsuite.TestWorkflowEnvironment, id string, f func()) {
 			f()
 		}
 	})
+}
+
+func countLastTasks(t *testing.T, outcome string) func() float64 {
+	return growth(t, "kw_agent_last_tasks_total", map[string]string{"namespace": "ns", "agent": "agent", "outcome": outcome})
 }
 
 func wantOneAgentAtOnce(t *testing.T, fake *fakea2a.Server, tasks int) {
@@ -164,6 +172,7 @@ func TestATryWaitsWhileTheOldTaskCannotBeEnded(t *testing.T) {
 	} {
 		for _, back := range []bool{true, false} {
 			t.Run(name+map[bool]string{true: " and then ends", false: " for good"}[back], func(t *testing.T) {
+				ended, gaveUp := countLastTasks(t, "ended"), countLastTasks(t, "gave_up")
 				fake := fakea2a.New(func(i int) []fakea2a.Stage {
 					if i == 0 {
 						return hangs(i)
@@ -179,11 +188,16 @@ func TestATryWaitsWhileTheOldTaskCannotBeEnded(t *testing.T) {
 					return true
 				})
 				env := newEnv(t, fake)
-				var during engine.RunStatus
-				ended := 0
+				var during, after engine.RunStatus
+				env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+					if strings.HasSuffix(info.WorkflowExecution.ID, "/a3") {
+						env.RegisterDelayedCallback(func() { after = queryStatus(t, env) }, time.Millisecond)
+					}
+				})
+				runs := 0
 				onceOver(env, "/a1", func() {
 					// The second attempt runs the first one's workflow again.
-					switch ended++; ended {
+					switch runs++; runs {
 					case 1:
 						tell(env, 12*time.Second, "use the helper")
 						env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 13*time.Second)
@@ -192,8 +206,8 @@ func TestATryWaitsWhileTheOldTaskCannotBeEnded(t *testing.T) {
 					}
 				})
 				res, err := run(t, env, definition(step), nil)
-				if now := during.Current(); now == nil || now.Agents != 1 || now.Retries != nil {
-					t.Errorf("while the second attempt waits the step is %+v, want an agent at work", now)
+				if now := during.Current(); now == nil || now.Ending != 1 || now.Agents != 0 || now.Retries != nil {
+					t.Errorf("while the second attempt waits the step is %+v, want one that ends its last agent", now)
 				}
 				if fate := (engine.RunView{RunStatus: during}).Fate(1, ""); fate != engine.FateNextAgent {
 					t.Errorf("the fate of the message is %d, want %d", fate, engine.FateNextAgent)
@@ -203,6 +217,12 @@ func TestATryWaitsWhileTheOldTaskCannotBeEnded(t *testing.T) {
 						t.Errorf("the run ended with %+v and %v, want the third attempt's reply", res, err)
 					}
 					wantOneAgentAtOnce(t, fake, 2)
+					if now := after.Current(); now == nil || now.Ending != 0 || now.Agents != 1 {
+						t.Errorf("in the third attempt the step is %+v, want an agent at work", now)
+					}
+					if n, m := ended(), gaveUp(); n != 1 || m != 1 {
+						t.Errorf("the metric counts %v ended tasks and %v not ended, want 1 and 1", n, m)
+					}
 					return
 				}
 				if engine.ErrorType(err) != engine.ErrAgentFailed || !strings.Contains(err.Error(), "may still be at work") {
@@ -218,12 +238,16 @@ func TestAStopWhileATryEndsTheOldTask(t *testing.T) {
 	step := tried(3, agentStep("a", "go"))
 	step.Timeout = 30 * time.Second
 	fake := fakea2a.New(hangs)
-	onCall(fake, "CancelTask", unavailable)
+	var up atomic.Bool
+	onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, r *http.Request) bool {
+		return !up.Load() && unavailable(0, w, r)
+	})
 	env := newEnv(t, fake)
 	ended := 0
 	onceOver(env, "/a1", func() {
 		if ended++; ended == 1 {
 			env.RegisterDelayedCallback(env.CancelWorkflow, 12*time.Second)
+			env.RegisterDelayedCallback(func() { up.Store(true) }, 13*time.Second)
 		}
 	})
 	if _, err := run(t, env, definition(step), nil); !temporal.IsCanceledError(err) {
@@ -232,7 +256,93 @@ func TestAStopWhileATryEndsTheOldTask(t *testing.T) {
 	if ended != 2 {
 		t.Errorf("the first attempt's workflow ran %d times, want 2", ended)
 	}
+	if got := fake.Cancels(); !slices.Equal(got, []string{"task-0"}) {
+		t.Errorf("cancels = %v, want the first attempt's task", got)
+	}
 	wantOneAgentAtOnce(t, fake, 1)
+}
+
+// The next attempt can't tell whether the terminated one sent a follow-up, so it starts no agent.
+func TestASearchForATerminatedAttemptsTaskCanFail(t *testing.T) {
+	fake := fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{lost} })
+	onCall(fake, "GetTask", unavailable)
+	env := newEnv(t, fake)
+	env.ExecuteWorkflow(engine.AgentStepWorkflowName, engine.AgentStepInput{Namespace: "ns", Agent: "agent", Message: "go", Left: &engine.Left{}})
+	if err := env.GetWorkflowError(); engine.ErrorType(err) != engine.ErrAgentFailed || !strings.Contains(err.Error(), "may still be at work") {
+		t.Errorf("err = %v, want one that says that the agent may still be at work", err)
+	}
+}
+
+// An attempt that is stopped is canceled, and not failed, when kagent ends no task.
+func TestAStopWhileKagentEndsNoTask(t *testing.T) {
+	fake := fakea2a.New(hangs)
+	onCall(fake, "CancelTask", unavailable)
+	env := newEnv(t, fake)
+	env.RegisterDelayedCallback(env.CancelWorkflow, 5*time.Second)
+	env.ExecuteWorkflow(engine.AgentStepWorkflowName, engine.AgentStepInput{Namespace: "ns", Agent: "agent", Message: "go", Timeout: time.Hour})
+	if err := env.GetWorkflowError(); !temporal.IsCanceledError(err) {
+		t.Errorf("err = %v, want a cancel", err)
+	}
+}
+
+// A turn for messages fails, and kagent doesn't end its task at first.
+func TestAFailedTurnForMessagesEndsItsTask(t *testing.T) {
+	first := agentStep("a", "go")
+	first.Timeout = time.Hour
+	for _, back := range []bool{true, false} {
+		t.Run(map[bool]string{true: "in the end", false: "never"}[back], func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				switch i {
+				case 0:
+					return []fakea2a.Stage{{State: working, Polls: 2}, reply("first")}
+				case 1:
+					return []fakea2a.Stage{{State: string(kagent.StateAuthRequired)}}
+				}
+				return works("ok")
+			})
+			var up atomic.Bool
+			onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, r *http.Request) bool {
+				return !up.Load() && unavailable(0, w, r)
+			})
+			env := newEnv(t, fake)
+			tell(env, time.Second, "use the helper")
+			var during engine.RunStatus
+			onceOver(env, "/a1/t2", func() {
+				if during.Steps == nil {
+					up.Store(back)
+					env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 0)
+				}
+			})
+			res, err := run(t, env, definition(first, agentStep("b", "go")), nil)
+			if now := during.Current(); now == nil || now.Ending != 1 || now.TakesMessages {
+				t.Errorf("after the turn the step is %+v, want one that ends its last agent and takes no message", now)
+			}
+			if !back {
+				if engine.ErrorType(err) != engine.ErrAgentFailed || !strings.Contains(err.Error(), "may still be at work") {
+					t.Errorf("err = %v, want one that says that the agent may still be at work", err)
+				}
+				wantOneAgentAtOnce(t, fake, 2)
+				return
+			}
+			if err != nil || res.Steps["a"].Output["text"] != "first" || res.Steps["b"].Output["text"] != "ok" {
+				t.Errorf("the run ended with %+v and %v, want both replies", res, err)
+			}
+			wantOneAgentAtOnce(t, fake, 3)
+		})
+	}
+}
+
+// No agent of a refused opening is at work, so the step ends with the refusal.
+func TestARefusedOpeningLeavesNoTask(t *testing.T) {
+	fake := fakea2a.New(hangs)
+	onCall(fake, "SendMessage", func(_ int32, w http.ResponseWriter, _ *http.Request) bool {
+		w.WriteHeader(http.StatusUnauthorized)
+		return true
+	})
+	env := newEnv(t, fake)
+	if _, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil); engine.ErrorType(err) != engine.ErrOpeningRefused {
+		t.Errorf("err = %v, want %s", err, engine.ErrOpeningRefused)
+	}
 }
 
 // A terminated attempt can't say what it left, nor end it.
@@ -240,10 +350,13 @@ func TestARetryAfterATerminatedAttemptEndsItsTask(t *testing.T) {
 	for name, tt := range map[string]struct {
 		first []fakea2a.Stage
 		tasks int
+		// blip fails one call of this method after the termination.
+		blip string
 	}{
-		"while the agent works": {hangs(0), 1},
-		"during a question":     {[]fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}}, 1},
-		"during the follow-up":  {[]fakea2a.Stage{lost}, 2},
+		"while the agent works":                  {hangs(0), 1, ""},
+		"during a question":                      {[]fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}}, 1, ""},
+		"during the follow-up":                   {[]fakea2a.Stage{lost}, 2, ""},
+		"during the follow-up, and a read fails": {[]fakea2a.Stage{lost}, 2, "GetTask"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -257,18 +370,33 @@ func TestARetryAfterATerminatedAttemptEndsItsTask(t *testing.T) {
 				}
 				return works("ok")
 			}
+			var terminated, failed atomic.Bool
+			if tt.blip != "" {
+				onCall(l.fake, tt.blip, func(_ int32, w http.ResponseWriter, _ *http.Request) bool {
+					if !terminated.Load() || failed.Swap(true) {
+						return false
+					}
+					return unavailable(0, w, nil)
+				})
+			}
 			l.worker()
 			def := definition(tried(2, agentStep("a", "go")))
 			run := l.start(def, nil)
 			eventually(t, "the attempt's last task", func() bool { return len(l.fake.Opens()) == tt.tasks })
+			terminated.Store(true)
 			if err := l.TerminateWorkflow(t.Context(), run.GetID()+"/s/a/a1", "", "test"); err != nil {
 				t.Fatal(err)
 			}
 			if got := l.result(run).Steps["a"].Output["text"]; got != "ok" {
-				t.Errorf("text = %v, want the second attempt's", got)
+				t.Errorf("text = %v, want the next attempt's", got)
 			}
 			wantOneAgentAtOnce(t, l.fake, tt.tasks+1)
 			l.replay(run.GetID())
+			eventually(t, "the span of the run that ended the task", func() bool {
+				return slices.ContainsFunc(l.spans.Ended(), func(s sdktrace.ReadOnlySpan) bool {
+					return slices.Contains(s.Attributes(), attribute.String("kworkflow.agent.last_task", "ended"))
+				})
+			})
 		})
 	}
 }

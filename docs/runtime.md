@@ -677,21 +677,30 @@ Two attempts of a step don't have agents at work at the same time. Two such agen
 A failed attempt cancels its kagent task. When kagent didn't confirm that the task is over, as in an outage,
 the next attempt ends the task before it starts its agent. If kagent took the opening and its reply was lost,
 nobody knows the task's ID. Then the attempt sends that opening again, and kagent answers with the task.
-Test: `TestARetryEndsTheTaskTheLastAttemptLeft`.
+When kagent [refused](operations.md#opening-refused) every try of the opening, there is no task to end.
+Tests: `TestARetryEndsTheTaskTheLastAttemptLeft`, `TestARefusedOpeningLeavesNoTask`.
 
 - **How long.** The attempt tries for about 8 minutes. If kagent still doesn't say that the task is over, the attempt
   fails with `AgentFailed` and starts no agent. The attempt after it goes on with the same task. After the last
   one, the step fails with `the last attempt's agent may still be at work`. The task then runs until its agent
   ends it, so cancel it in kagent. Test: `TestATryWaitsWhileTheOldTaskCannotBeEnded`.
-- **What people see.** The step shows an agent at work, because the old one may be. A message
+- **What people see.** The thread says "Making sure the last agent has stopped", and
+  [the steps of the run](#the-steps-of-a-run) have `ending`. The worker logs the outcome and counts it in
+  [`kw_agent_last_tasks_total`](operations.md#metrics). A message
   that comes in this time waits for the next agent. The attempt's `timeout` starts when its own agent does.
   The `timeout` of a `parallel`, a `forEach` or a `workflow` step around it goes on.
 - **A stop.** The run starts no other agent. It ends once the task is over or the 8 minutes are up.
   Test: `TestAStopWhileATryEndsTheOldTask`.
+- **A turn for [messages](#a-message-while-an-agent-works) that failed.** The step tries once, for about 8 minutes, to end that
+  turn's task before it goes on. If kagent doesn't confirm the end, the step fails with `AgentFailed`. Its output keeps the
+  result it had. Test: `TestAFailedTurnForMessagesEndsItsTask`.
 - **An attempt that somebody terminated in Temporal.** Its workflow can't say what it left, so the next attempt sends its
-  opening again to find out. That can take 15 minutes more. Test: `TestARetryAfterATerminatedAttemptEndsItsTask`.
-- **A [locked session](operations.md#locked-sessions).** kagent can't cancel its task. When the task waits for an answer,
-  its agent isn't at work and no answer comes anymore, so the next attempt starts. Test: `TestLockedSessionIsRetriedInANewSession`.
+  opening again to find the task, and checks whether it had asked the agent to
+  [finish a lost reply](#when-the-last-reply-is-lost). That can take 15 minutes more. If kagent doesn't answer, the
+  attempt fails, and the one after it looks again. Test: `TestARetryAfterATerminatedAttemptEndsItsTask`.
+- **A task that waits for an answer.** When kagent didn't cancel the task, whatever the reason, and it still waits for an answer,
+  the next attempt starts. The old agent isn't at work, and kworkflow sends it no answer anymore. Someone who answers it in
+  kagent itself sets it to work again. A [locked session](operations.md#locked-sessions) needs this, because kagent can't cancel its task. Test: `TestLockedSessionIsRetriedInANewSession`.
 
 What kworkflow can't rule out: a program that the old agent started can run on in the sandbox after the cancel, as
 after [an interrupt](#interrupt-an-agent). And when kagent never got the old opening, sending it again creates a task. Its
@@ -1254,6 +1263,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
 | `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
+| `ending` | How many agents of failed attempts the step [makes sure have stopped](#the-old-task-ends-first) before it goes on. They don't count in `agents` (test `TestATryWaitsWhileTheOldTaskCannotBeEnded`) |
 | `retries` | Set while agents of the step wait to [start again](#when-the-step-tries-again) after a failure: their `count`, and when the `next` one does (test `TestOnlyTheFailedItemWaits`) |
 | `toolCalls` | The tool calls of the agents that work on it now: their `count` and when the `latest` was made. Each agent's are those of its current turn. Before the first call, and with an agent whose runtime saves no tool calls, `count` is 0 and `latest` is absent. `toolCalls` is absent when no agent works, and when the inbox can't tell for each agent, such as while kagent doesn't answer. It never says which tools, or anything else of what the agent does (tests `TestGetRunCountsToolCalls`, `TestAwaitTaskTellsOnlyTheCountAndTheTime`) |
 | `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |

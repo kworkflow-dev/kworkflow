@@ -46,6 +46,12 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   loses every run, open or finished, and every schedule and open task. It registers
   kworkflow's search attributes at start, so after it restarts, new runs and the inbox work
   without a restart of the worker.
+- Runs a NetworkPolicy `<release>-temporal` that admits only pods labeled
+  `app.kubernetes.io/name: kworkflow` with one of the chart's components to the dev
+  server's port 7233. The dev server listens in plaintext with no auth, so any pod that
+  reaches it can read every payload and decide any task. Your cluster's CNI must enforce
+  the policy; Flannel alone doesn't, as [Limit who reaches the frontend](#limit-who-reaches-the-frontend)
+  says.
 - Writes a new Ed25519 key to the Secret `responseSigning.secret`, and gives the worker its
   public key along with any in `responseSigning.publicKeys`. A new key restarts the server
   and the worker, because both read the key only at start.

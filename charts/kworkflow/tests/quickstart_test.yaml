@@ -50,6 +50,37 @@ tests:
         template: templates/server.yaml
         documentSelector: {path: kind, value: Deployment}
 
+  - it: admits only the chart's processes to the dev server
+    asserts:
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: kworkflow
+            app.kubernetes.io/component: temporal
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: NetworkPolicy}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: NetworkPolicy}
+      - equal:
+          path: spec.ingress[0]
+          value:
+            from:
+              - podSelector:
+                  matchExpressions:
+                    - key: app.kubernetes.io/name
+                      operator: In
+                      values: [kworkflow]
+                    - key: app.kubernetes.io/component
+                      operator: In
+                      values: [server, worker, controller, authoring, authoring-gitops]
+            ports:
+              - port: 7233
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: NetworkPolicy}
+
   - it: generates a signing key whose public half the worker trusts, with no publicKeys set
     asserts:
       - matchRegex:

@@ -185,7 +185,7 @@ func TestTurningChatOnOrOffLeavesOpenRunsAlone(t *testing.T) {
 	}
 }
 
-// TestAWorkerDiesAroundTheLastSignal of a run, which goes out once.
+// TestAWorkerDiesAroundTheLastSignal of a run. The opener still hears of the end, and gets no signal twice.
 func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	t.Parallel()
 	var ready atomic.Bool
@@ -194,7 +194,11 @@ func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	run := l.start(definition(agentStep("a", "PR 1")), nil)
 	opener := engine.OpenerID(run.GetID())
 	l.terminates(opener)
-	eventually(t, "the agent's work", func() bool { return len(l.fake.Opens()) == 1 })
+	eventually(t, "the signal of the agent's work", func() bool {
+		return len(l.fake.Opens()) == 1 && l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED) > 0
+	})
+	// The next change then has a signal of its own at once, beside the one of the run's end.
+	time.Sleep(engine.JoinFor)
 	ready.Store(true)
 	for l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED) == 0 {
 		time.Sleep(time.Millisecond)
@@ -202,7 +206,23 @@ func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	stop()
 	l.worker()
 	l.result(run)
-	require.Len(t, l.signals(opener, engine.RunChangedSignal), l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED))
+	var before, atEnd, told int
+	for _, e := range l.history(run.GetID()).Events {
+		switch e.EventType {
+		case enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED:
+			before, atEnd, told = atEnd, 0, 0
+		case enumspb.EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED:
+			atEnd++
+		case enumspb.EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED:
+			told++
+		}
+	}
+	require.LessOrEqual(t, atEnd, 2, "more than a signal of the step and one of the run's end")
+	// The run waits for the signal of its end. Temporal drops the other one if the run closes first.
+	require.Positive(t, told, "nothing told the opener of the end")
+	got := len(l.signals(opener, engine.RunChangedSignal))
+	require.GreaterOrEqual(t, got, before+told)
+	require.LessOrEqual(t, got, before+atEnd)
 }
 
 // TestACalledRunHasAThreadOfItsOwn, because its Workflow can show in another channel.

@@ -8,6 +8,8 @@ import (
 
 const SettleChecks = settleChecks
 
+const JoinFor = joinFor
+
 const MaxValueBytes = maxValueBytes
 
 var Checklist = checklist

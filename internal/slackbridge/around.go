@@ -218,21 +218,32 @@ func byWorth(msgs []*engine.ContextMessage) []*engine.ContextMessage {
 	return out
 }
 
-// readAround reads a thread for context, unless Slack asked the bridge to wait with that.
-func (b *apis) readAround(ctx context.Context, channel, ts string) ([]slack.Message, error) {
-	b.contextMu.Lock()
-	wait := time.Until(b.contextWait)
-	b.contextMu.Unlock()
+// readAround reads a thread for context.
+func (b *apis) readAround(ctx context.Context, channel, ts string) (all []slack.Message, err error) {
+	err = b.whenAllowed(func() error {
+		read, err := b.readThread(ctx, channel, ts)
+		all = read.all
+		return err
+	})
+	return all, err
+}
+
+// whenAllowed calls read, unless Slack asked the bridge to wait with reads of threads. All threads share that wait
+// (TestThreadsShareSlacksWait).
+func (b *apis) whenAllowed(read func() error) error {
+	b.readMu.Lock()
+	wait := time.Until(b.readWait)
+	b.readMu.Unlock()
 	if wait > 0 {
-		return nil, &slack.RateLimitedError{RetryAfter: wait}
+		return &slack.RateLimitedError{RetryAfter: wait}
 	}
-	read, err := b.readThread(ctx, channel, ts)
+	err := read()
 	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
-		b.contextMu.Lock()
-		b.contextWait = time.Now().Add(limited.RetryAfter)
-		b.contextMu.Unlock()
+		b.readMu.Lock()
+		b.readWait = time.Now().Add(limited.RetryAfter)
+		b.readMu.Unlock()
 	}
-	return read.all, err
+	return err
 }
 
 const kworkflow = "kworkflow"

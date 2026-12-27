@@ -600,7 +600,7 @@ func TestTheThreadCountsToolCalls(t *testing.T) {
 			b.pollOnce(t.Context())
 			b.settleUpdates(t)
 			threads := bridgeThreads(fs)
-			return len(threads) == 1 && strings.Contains(threads[0].text, ".\n2 tool calls, the latest <!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>.\n\n▸ Write the fix") == want &&
+			return len(threads) == 1 && strings.Contains(threads[0].text, ".\n2 tool calls, the latest <!date^1893576600^{date_short} at {time}|Jan 2 09:30 UTC>.\n\n▸ Write the fix") == want &&
 				strings.Contains(threads[0].text, row+" Write the fix")
 		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
 	}

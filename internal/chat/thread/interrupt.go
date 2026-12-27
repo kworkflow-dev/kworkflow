@@ -53,9 +53,9 @@ func (t *thread) offer(ctx workflow.Context, run inbox.RunDetail) {
 		sent := *o
 		t.busy++
 		workflow.Go(ctx, func(ctx workflow.Context) {
-			told := t.tellOne(ctx, sent.Person, words(canInterrupt), sent.Cause, chat.Button{Action: chat.Interrupt, Label: "Interrupt now", Value: strconv.Itoa(sent.Number)})
+			told := t.tryToTell(ctx, sent.Person, words(canInterrupt), sent.Cause, chat.Button{Action: chat.Interrupt, Label: "Interrupt now", Value: strconv.Itoa(sent.Number)})
 			at := slices.IndexFunc(t.Offers, func(o Offer) bool { return o.Number == sent.Number })
-			if t.Offers[at].sending = false; told != chat.Later {
+			if t.Offers[at].sending = false; told.Outcome != chat.Later {
 				t.Offers = slices.Delete(t.Offers, at, at+1)
 			}
 			t.busy--
@@ -97,7 +97,7 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 			said = words(wontInterrupt)
 		}
 	}
-	t.tellOne(ctx, q.person(), said, q.Cause)
+	t.tellWriter(ctx, q, said)
 	return outcome
 }
 

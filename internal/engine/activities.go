@@ -399,18 +399,7 @@ func (a *Activities) DeliverAnswer(ctx context.Context, in DeliverInput) error {
 	if spent.Tried < deliveryBudget {
 		return err
 	}
-	return nonRetryable(err, fmt.Sprintf("answer not delivered after trying for %s", spent.Tried.Round(time.Second)))
-}
-
-// nonRetryable returns err with the same type, prefixed with msg.
-func nonRetryable(err error, msg string) error {
-	fc := temporal.GetDefaultFailureConverter()
-	f := fc.ErrorToFailure(err)
-	f.Message = msg + ": " + f.Message
-	if info := f.GetApplicationFailureInfo(); info != nil {
-		info.NonRetryable = true
-	}
-	return fc.FailureToError(f)
+	return finalError(cmp.Or(ErrorType(err), ErrAgentFailed), "answer not delivered after trying for %s: %s", spent.Tried.Round(time.Second), failureText(err))
 }
 
 func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {

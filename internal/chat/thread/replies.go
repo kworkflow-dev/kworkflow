@@ -165,6 +165,8 @@ func standing(run inbox.RunDetail, stopper string) line {
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
+	case step.EndsLast():
+		return about("I'm on ", chat.EndsLastNow)
 	case step.TriesAgain():
 		return about("I'm on ", chat.TriesSoon)
 	case step.AsksSomeone() || len(run.Tasks) > 0:

@@ -31,6 +31,7 @@ const (
 	interruptedAttr = attribute.Key("kworkflow.interrupted")
 	failureAttr     = attribute.Key("kworkflow.failure.type")
 	contextAttr     = attribute.Key("kworkflow.agent.context_id")
+	leftAttr        = attribute.Key("kworkflow.agent.last_task")
 	agentAttr       = attribute.Key("kworkflow.agent.trace_id")
 )
 

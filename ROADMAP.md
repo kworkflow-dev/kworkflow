@@ -50,7 +50,7 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 ## Agents and tools
 
-**A step that calls an MCP tool.** No step can call a tool or service without an LLM. Add a `tool` step that calls a tool on a kagent `RemoteMCPServer` in the same namespace, runs in a separate tools Deployment under that namespace's identity, and returns structured output that `checks` can judge.
+**A step that calls an MCP tool.** No step can call a tool or service without an LLM. Add a `tool` step that calls a tool on a kagent `RemoteMCPServer` in the same namespace and returns structured output that `checks` can judge. The [process that makes the call](docs/operations.md#call-an-mcp-tool-without-a-model), with the server's own credential, exists.
 
 **Containers and sandboxed checks.** Some checks need more than CEL or an MCP tool. One later option is a WASM module that the worker runs with no I/O, referenced by digest. Another is a step that runs a container as a Kubernetes Job under its own executor identity. A step that starts an Argo Workflow and waits for it could cover heavy container work instead.
 

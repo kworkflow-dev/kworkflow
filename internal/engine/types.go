@@ -332,6 +332,16 @@ type AgentStepInput struct {
 	Watcher string `json:",omitempty"`
 	// AskedBy is the step whose question this turn answers, on a colleague's turn.
 	AskedBy string `json:",omitempty"`
+	// Left has the workflow only end the task that an earlier run with this ID left. It is empty, and not
+	// nil, when that run didn't say what it left.
+	Left *Left `json:",omitempty"`
+}
+
+// Left is the task that a failed AgentStep couldn't end. Without a TaskID, kagent may have one for Opening,
+// whose Text and Data are left out when they are the step's own.
+type Left struct {
+	Opening SendOpeningInput
+	Task    TaskRef
 }
 
 // AgentStepResult is a completed agent task, or with Interrupted one that an interrupt cut off. Asked is

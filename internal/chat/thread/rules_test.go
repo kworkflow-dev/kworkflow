@@ -231,6 +231,24 @@ func TestAReplyComesBeforeTheOpener(t *testing.T) {
 	}
 }
 
+// TestAMentionInAnOldRunsThread brings the thread back, though the run began before Temporal kept threads and
+// so has no opener that signals.
+func TestAMentionInAnOldRunsThread(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.after(0, func() { w.say(alice, bot+"use a channel") })
+	w.after(10*time.Minute, func() {
+		run := fixing()
+		run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}
+		w.SetRun(run)
+	})
+	w.after(slowestRead, func() { w.post(taskKey + "t") })
+	w.then(func() {
+		w.SetRun(leaves(fixing(), new(w.env.Now()), statusCompleted, ir.Result{}))
+	})
+	w.after(slowestRead, func() { require.Contains(t, w.shown()[len(w.shown())-1], "I'm done.") })
+	w.lives()
+}
+
 // TestAThreadWithoutARun says nothing.
 func TestAThreadWithoutARun(t *testing.T) {
 	w := newWorld(t, fixing())

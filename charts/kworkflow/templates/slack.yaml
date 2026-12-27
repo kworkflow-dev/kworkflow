@@ -9,8 +9,11 @@
 {{- if not (or $slack.channels $slack.agents) }}
 {{- fail "set slack.channels, slack.agents or both: the bridge posts runs only to the channels it names, and agents answer only where it names them" }}
 {{- end }}
-{{- if not (kindIs "bool" $slack.serveWorker) }}
-{{- fail "slack.serveWorker must be true or false, not text" }}
+{{- if not (and (kindIs "invalid" $slack.serveWorker) (kindIs "invalid" $slack.pollInterval)) }}
+{{- fail "slack.serveWorker and slack.pollInterval are gone, because Temporal now keeps every Slack thread. Take both out of your values, or add --set slack.serveWorker=null,slack.pollInterval=null if you use --reuse-values. If slack.serveWorker was true, nothing else changes. If it wasn't, first read \"Upgrading\" in docs/operations.md: the Slack threads of open runs stop getting posts" }}
+{{- end }}
+{{- if not (and .Values.worker.enabled .Values.server.enabled) }}
+{{- fail "slack.enabled needs worker.enabled and server.enabled: the server takes what people do in Slack, and the worker keeps the threads" }}
 {{- end }}
 {{- range $where, $agent := $slack.agents }}
 {{- if not (and ($agent | default dict).namespace ($agent | default dict).name) }}
@@ -79,7 +82,6 @@ rules:
     verbs: [impersonate]
     resourceNames: {{ toJson $groups }}
   {{- end }}
-  {{- if $slack.serveWorker }}
   {{- $places := list }}
   {{- range $slack.channels }}
   {{- $places = append $places (printf "slack/%s" .channel) }}
@@ -92,7 +94,6 @@ rules:
     resources: [chatevents]
     verbs: [create]
     resourceNames: {{ $places | uniq | sortAlpha | toJson }}
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -109,14 +110,12 @@ subjects:
     name: {{ .Release.Name }}-slack
     namespace: {{ .Release.Namespace }}
 ---
-{{- if $slack.serveWorker }}
 {{ include "kworkflow.tokenReview" (dict "root" $ "name" "slack") }}
 ---
 {{ include "kworkflow.service" (dict "root" $ "name" "slack") }}
 ---
 {{ include "kworkflow.onlyWorker" (dict "root" $ "name" "slack") }}
 ---
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -125,7 +124,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: slack
 spec:
-  # Two bridges would each open a thread for every run, so the old pod stops first.
+  # A bridge keeps to itself how long Slack asked it to wait.
   replicas: 1
   strategy:
     rollingUpdate:
@@ -143,7 +142,7 @@ spec:
         checksum/config: {{ $config | sha256sum }}
     spec:
       serviceAccountName: {{ .Release.Name }}-slack
-      automountServiceAccountToken: {{ $slack.serveWorker }}
+      automountServiceAccountToken: true
       {{- include "kworkflow.podFields" . | nindent 6 }}
       containers:
         - name: slack
@@ -163,17 +162,11 @@ spec:
               value: /etc/slack-tokens/botToken
             - name: SLACK_APP_TOKEN_FILE
               value: /etc/slack-tokens/appToken
-            - name: POLL_INTERVAL
-              value: {{ $slack.pollInterval | quote }}
-            {{- if $slack.serveWorker }}
             - name: CHAT_CALLER
               value: system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-worker
-            {{- end }}
           ports:
-            {{- if $slack.serveWorker }}
             - name: http
               containerPort: 8080
-            {{- end }}
             - name: metrics
               containerPort: 9090
           volumeMounts:

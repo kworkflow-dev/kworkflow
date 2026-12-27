@@ -346,7 +346,7 @@ slack = dashboard("kw-slack", "kworkflow / Slack", [
          desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds.",
          steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}),
     stat("Last progress", 6, 0, "max(time() - kw_slack_loop_progress_timestamp_seconds)", "s",
-         "How long ago the slower of the bridge's loops got something done. Empty while slack.serveWorker is on, because the bridge then has no loops. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
+         "How long ago the slower of the bridge's loops got something done. Empty, because the bridge has no loops any more.",
          steps=[("green", None), ("red", 600)]),
     stat("Given up (24h)", 12, 0, total("24h", GAVE_UP),
          desc="What the bridge, or a thread in Temporal, stopped trying to do in Slack. The panel below has the kinds.",
@@ -367,7 +367,7 @@ slack = dashboard("kw-slack", "kworkflow / Slack", [
            desc="Per hour. acting_for is reader for the bridge's own reads, and person when it acts for one, who may not be allowed what they asked for."),
     series("Failed calls of the worker to the bridge", 0, 20, 24, 8,
            [target(counted("call, reason", "1h", 'kw_chat_calls_total{outcome!="done"}'), "{{call}} {{reason}}")],
-           desc="Per hour, for the threads that Temporal keeps while slack.serveWorker is on. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."),
+           desc="Per hour, for the threads that Temporal keeps. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."),
     traces("Recent errors", 0, 28, 24, 10,
            f'{{ ({BRIDGE} || name =~ "chat .*") && status = error }}'
            ' | select(span.error.type, span.slack.gave_up, span.chat.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)',

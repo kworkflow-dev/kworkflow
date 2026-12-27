@@ -286,6 +286,10 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 	if !byPerson(m.BotID, m.User, m.SubType) {
 		msg := slack.Message{Msg: m}
 		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
+			if !strings.HasPrefix(out.Run, "run/") {
+				// Older bridges put the thread there in a conversation without a run.
+				out.Run = ""
+			}
 			if marks := marksOf(msg); marks != nil {
 				out.Part = marks.part
 			}

@@ -1355,8 +1355,8 @@ too, because nothing says its place.
 
 #### How a run tells its chat thread
 
-With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, a run tells its chat thread when
-something changes, and the thread then reads the run. The signal carries no text, only a trace ID.
+With the Slack bridge [on](slack.md#set-it-up), a run tells its chat thread when something changes, and
+the thread then reads the run. The signal carries no text, only a trace ID.
 
 The run starts the workflow `chat-run/<run ID>`, its opener. The opener asks each chat bridge whether a
 channel shows the run, because only the bridge's config says so. When none does, it ends. Otherwise it
@@ -1376,10 +1376,10 @@ Temporal, because the run then sends nothing.
 
 Nothing in the run depends on the chat. It goes on when the bridge or the opener doesn't work, and it
 stops sending to an opener that ended (`TestAChatOutageChangesNothingInARun`). A run keeps what the worker's
-setting was when it started. Runs that are open when you turn `slack.serveWorker` on send nothing, and
+setting was when it started. Runs that are open when you turn the bridge on send nothing, and
 turning it off breaks no open run (`TestTurningChatOnOrOffLeavesOpenRunsAlone`).
 
-While workers with the setting on and off share a task queue, as in a rolling update, threads lag. A worker
+While workers with the bridge on and off share a task queue, as in a rolling update, threads lag. A worker
 with it off fails the tasks of threads that it takes, and Temporal tries them again after longer and longer
 waits. In a test with one worker of each kind, six threads showed everything once, and the slowest was 4
 minutes and 39 seconds late.
@@ -1632,8 +1632,7 @@ is an object with the changed keys.
 `POST /v1/runs/{namespace}/{id}/interrupt` with `{"message": 3}` ends the turn of the agent that works, so
 that it gets message 3 now. `message` is the `number` that the inbox answered when the run took the
 message. Anyone who may send the run a message may do so, for anyone's message.
-With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the writer
-[gets a button for it](slack.md#interrupt-an-agent) in the run's Slack thread.
+The writer [gets a button for it](slack.md#interrupt-an-agent) in the run's Slack thread.
 
 The answer is 202 with the run's ID when the agent gets the message next. It is 409 when there is nothing to
 interrupt. That is so when an agent has the message already, no agent works, the agent works in a `parallel` or

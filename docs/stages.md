@@ -533,8 +533,9 @@ opens again as a new task with the plan and the planner's answer.
 - **An agent that fails.** When the planner fails or says nothing, its result stays as it was, and the
   approval opens again with the same plan. The message waits for the next agent step, and the thread
   says "The agent couldn't answer your message. The next agent that starts gets it too." That needs a
-  result to keep, so a planner that never succeeded still fails the run. Tests:
-  `TestAFailedAnswerAtADecisionKeepsThePlan` and `TestAnAnswerThatCannotKeepThePlan`.
+  result to keep, so a planner that never succeeded still fails the run. The run also fails when kagent
+  can't confirm that the failed planner's task is over. Tests: `TestAFailedAnswerAtADecisionKeepsThePlan`,
+  `TestAnAnswerThatCannotKeepThePlan` and `TestAFailedAnswerEndsItsTask`.
 - **Several messages.** The planner gets every message that arrived before its step starts,
   in order. A message sent while it works goes to it
   [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens

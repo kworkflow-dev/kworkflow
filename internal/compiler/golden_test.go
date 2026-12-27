@@ -29,6 +29,7 @@ var exampleDigests = map[string]string{
 	"pr-review/workflow.yaml":                   "sha256:8985faa25e4623fb0216a20ee8d2d5d766849bdc3e89bbd905479685016a73f0",
 	"pull-request-feedback/workflow.yaml":       "sha256:43bdfca16de21b264ca61d73f5e30007875e5b61cdb01626201ca4552894d7be",
 	"review-loop/workflow.yaml":                 "sha256:8155ac0c043514411dfb225f4f7a56dc037faf5112fab0d26596b33b9773c3b9",
+	"review-panel/workflow.yaml":                "sha256:36eb7a9e0116267a9a9f9ba2c4f9b8504c9feb8ddae2eac2d332a51cd533eb26",
 	"refactor/change-repo.yaml":                 "sha256:aaa5180dad60fb926b357425ffb3ccbab6181de9c3755ed81f20f561d8585ebb",
 	"refactor/refactor-wave.yaml":               "sha256:47d8882f23c5202f182ba2ced58a73fc568dd80dadb56b5ccc399ffb90e4c4ee",
 	"refactor/refactor.yaml":                    "sha256:0096e7b8b0bff2bf7ca57664bc11dd674d951cbedd0a9083f4cf9dee342c0eec",

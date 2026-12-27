@@ -61,7 +61,7 @@ func TestALongReportEndsWell(t *testing.T) {
 		"after code":         {two + "\n\n```\nx := 1. + y\n```\n\n" + strings.Repeat("a", 400), two + "\n\n```\nx := 1. + y\n```\n\n…"},
 		"only code":          {"```\n" + filler + "\n```", "```\n" + strings.TrimSpace(strings.Repeat("Nobody reads this part. ", 14)) + "\n```\n…"},
 		"not in bold text":   {two + " **Then. " + filler + "**", two + " …"},
-		"a list":             {"Fixed:\n" + strings.Repeat("1. the test\n", 60), "Fixed:\n" + strings.TrimSpace(strings.Repeat("1. the test\n", 28)) + " …"},
+		"a list":             {"Done:\n" + strings.Repeat("1. the test\n", 60), "Done:\n" + strings.TrimSpace(strings.Repeat("1. the test\n", 28)) + " …"},
 		"an unpaired mark":   {"Use the ` key. " + strings.Repeat("It works at last. ", 60), "Use the ` key. " + strings.TrimSpace(strings.Repeat("It works at last. ", 18)) + " …"},
 		"one long line":      {"Done:\n" + strings.Repeat("word ", 200), "Done:\n" + strings.TrimSpace(strings.Repeat("word ", 67)) + " …"},
 		"in an address":      {"See https://a.example/?t=" + strings.Repeat("a", 600), "See \n```\nhttps://a.example/?t=" + strings.Repeat("a", 314) + "\n```\n…"},

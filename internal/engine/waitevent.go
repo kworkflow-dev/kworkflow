@@ -451,6 +451,10 @@ func (r *runner) giveBack(site string, output map[string]any) {
 	events, _ := output["events"].([]map[string]any)
 	for _, ev := range events {
 		delete(r.consumed[site], eventID(ev))
+		if c, ok := r.subs[site]; ok {
+			// The run's span has its link already.
+			delete(c.feed.traces, eventID(ev))
+		}
 	}
 }
 

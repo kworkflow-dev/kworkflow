@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -269,5 +270,65 @@ func TestARevisitCountsOnlyThisVisitsResults(t *testing.T) {
 				t.Errorf("visits %d, a's text %d bytes, want 2 visits and %d bytes", res.Steps["P"].Visits, got, 250<<10)
 			}
 		})
+	}
+}
+
+// The long messages take 2.9 MB and the short ones 2.8 MB, and a request holds 4 MiB.
+func TestAForEachsMessagesFitInARequest(t *testing.T) {
+	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
+	l.worker()
+	in := prs(50)
+	in["long"], in["short"] = strings.Repeat("l", 490_000), strings.Repeat("s", 30_000)
+	l.result(l.start(definition(forEachStep(50, false, agentStep("review", "PR ${{ item.number }}: ${{ index < 3 ? input.long : input.short }}"))), in))
+	if n := len(l.fake.Opens()); n != 50 {
+		t.Errorf("%d agent tasks opened, want 50", n)
+	}
+}
+
+// The worker is down when the items' waits for the next attempt end, so all 20 start again at once,
+// with 6 MB of messages.
+func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
+	t.Parallel()
+	const n = 20
+	l := newCallLab(t, nil)
+	var opened atomic.Int32
+	l.fake.PlanText = func(string) []fakea2a.Stage {
+		if opened.Add(1) <= n {
+			return []fakea2a.Stage{{State: failed, Message: "down"}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	}
+	stop := l.worker()
+	in := prs(n)
+	in["pad"] = strings.Repeat("p", 300_000)
+	run := l.start(definition(forEachStep(n, false, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
+	eventually(t, "every first attempt has failed", func() bool {
+		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
+		return err == nil && opened.Load() == n && len(d.RawResponse.PendingChildren) == 0
+	})
+	stop()
+	time.Sleep(10 * time.Second)
+	l.worker()
+	l.result(run)
+	l.replay(run.GetID())
+}
+
+// Each title goes into the render's marker, and into the task's input and memo, 7.5 MB in all.
+func TestAForEachsApprovalsFitInARequest(t *testing.T) {
+	const n = 50
+	l := newCallLab(t, nil)
+	l.worker()
+	in := prs(n)
+	in["v"] = strings.Repeat("p", 50_000)
+	run := l.start(definition(forEachStep(n, false, approvalStep(false))), in)
+	eventually(t, "every approval waits", func() bool {
+		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
+		return err == nil && len(d.RawResponse.PendingChildren) == n
+	})
+	if err := l.CancelWorkflow(t.Context(), run.GetID(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Get(t.Context(), nil); !temporal.IsCanceledError(err) {
+		t.Errorf("the run ended with %v, want canceled", err)
 	}
 }

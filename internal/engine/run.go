@@ -88,8 +88,10 @@ type Registry interface {
 
 type failure struct {
 	Err string
-	// ErrType is Err's failure type when it is not ErrExpression.
+	// ErrType is Err's failure type when it is not ErrExpression, and Size the bytes of a value
+	// that is too large.
 	ErrType string `json:",omitempty"`
+	Size    int    `json:",omitempty"`
 	Retry   bool   `json:",omitempty"`
 }
 
@@ -161,7 +163,7 @@ func tooLarge(kind, what string, v any, limit int) (failure, bool) {
 	case err != nil:
 		return failure{Err: fmt.Sprintf("%s has no JSON encoding: %v", what, err)}, true
 	case len(b) > limit:
-		return failure{Err: fmt.Sprintf("%s is %d bytes of JSON, more than the %d a run keeps in history", what, len(b), limit), ErrType: kind}, true
+		return failure{Err: fmt.Sprintf("%s is %d bytes of JSON, more than the %d a run keeps in history", what, len(b), limit), ErrType: kind, Size: len(b)}, true
 	}
 	return failure{}, false
 }
@@ -423,6 +425,10 @@ type runner struct {
 	limit int
 	sizes map[string]int
 	total int
+	// long is the size of the fan-out's long messages since the last timer that ended a request to
+	// Temporal, and longTurn lets one add to it at a time.
+	long     int
+	longTurn workflow.Mutex
 	// top is the run's own scope.
 	top *scope
 	// deadline is when the step that called the run times out, or the fan-out around that step, whichever is
@@ -493,6 +499,10 @@ type scope struct {
 	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
 	visit int
 	calls callScope
+	// together is how many branches or items run at once, and 0 outside a fan-out.
+	together int
+	// long says that the running step's render was too long to share a request with the others.
+	long bool
 }
 
 // valueLimit bounds a rendered step and the declared output, each of which a local activity returns.
@@ -505,7 +515,7 @@ func (r *runner) valueLimit() int {
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
 	info := workflow.GetInfo(ctx)
-	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, waits: newWaits(ctx)}
+	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, longTurn: workflow.NewMutex(ctx), waits: newWaits(ctx)}
 	if !externalStorage {
 		r.limit = maxValueBytes
 	}
@@ -753,6 +763,9 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return StepResult{}, err
 	}
 	limit := r.valueLimit()
+	if sc.together > 0 {
+		limit = maxValueBytes / 4 / sc.together
+	}
 	if step.Kind == ir.KindWorkflow {
 		if sc == r.top {
 			sc.calls = r.callsOf(ctx, 1, 1)
@@ -763,10 +776,30 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 			call.Input, step.Workflow = nil, &call
 		}
 	}
-	rendered, err := evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit})
-	if err != nil {
-		err = expressionFailed("step "+step.Name, err)
-	} else if rendered.Err != "" {
+	var rendered renderedStep
+	render := func() (err error) {
+		if rendered, err = evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit}); err != nil {
+			return expressionFailed("step "+step.Name, err)
+		}
+		return nil
+	}
+	err := render()
+	// A failure that an older version recorded has no Size, and a second render would not replay.
+	sc.long = rendered.Size > 0 && sc.together > 0 && step.Kind != ir.KindWorkflow
+	if sc.long {
+		size := rendered.Size
+		if step.Kind != ir.KindAgent {
+			// The start of a human task follows at once, with the value in its input and its memo
+			// (TestAForEachsApprovalsFitInARequest).
+			size *= 3
+		}
+		if limit = r.valueLimit(); rendered.Size > limit {
+			err = render()
+		} else {
+			err = r.sendLong(ctx, size, render)
+		}
+	}
+	if err == nil && rendered.Err != "" {
 		err = finalError(cmp.Or(rendered.ErrType, ErrExpression), "step %s: %s", step.Name, rendered.Err)
 	}
 	if err != nil {
@@ -814,6 +847,40 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return sr, stepError(step.Name, err)
 	}
 	return sr, nil
+}
+
+// sendLong runs send, which writes size bytes of a fan-out's long message, once the request to
+// Temporal has room for them. A request holds 4 MiB, and Temporal terminates a run that sends more.
+// The long messages get 3 MiB of it, and the short ones share the 0.75 MiB that their limit gives
+// them (TestAForEachsMessagesFitInARequest, TestRetriesOfLongMessagesFitInARequest).
+func (r *runner) sendLong(ctx workflow.Context, size int, send func() error) error {
+	if err := r.longTurn.Lock(ctx); err != nil {
+		return err
+	}
+	defer r.longTurn.Unlock()
+	if r.long+size > 2*maxValueBytes {
+		// A timer ends the request. It can take a second, so not each message gets one.
+		if err := workflow.Sleep(ctx, time.Millisecond); err != nil {
+			return err
+		}
+		r.long = 0
+	}
+	r.long += size
+	return send()
+}
+
+// startAgent starts in's turn of an agent as the child workflow id.
+func (r *runner) startAgent(ctx workflow.Context, sc *scope, id string, in AgentStepInput) (turn workflow.ChildWorkflowFuture, err error) {
+	start := func() error {
+		turn = workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), id), AgentStepWorkflowName, in)
+		return nil
+	}
+	if sc.long {
+		err = r.sendLong(ctx, encodedSize(in), start)
+	} else {
+		err = start()
+	}
+	return turn, err
 }
 
 // record counts how a step ended and traces a failure. It returns the status it counted.
@@ -937,7 +1004,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		var res AgentStepResult
 		var deadline time.Time
 		var err error
-		if err = r.endLeft(ctx, left); err == nil {
+		if err = r.endLeft(ctx, sc, left); err == nil {
 			input.Data = r.takeMessages(ctx, input.Data)
 			deadline = workflow.Now(ctx).Add(input.Timeout)
 			// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
@@ -945,7 +1012,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if sc == r.top {
 				r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
 			}
-			res, left, err = r.turn(ctx, id, &input)
+			res, left, err = r.turn(ctx, sc, id, &input)
 		}
 		output := agentOutput(res)
 		if err == nil && had != nil {
@@ -990,7 +1057,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 				"step", step.Name, "attempt", attempt, "error", err)
 			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			// The next step's agent must not work beside this one (TestAFailedAnswerEndsItsTask).
-			if err := r.endLeft(ctx, left); err != nil {
+			if err := r.endLeft(ctx, sc, left); err != nil {
 				return StepResult{}, err
 			}
 			return StepResult{Status: StatusSucceeded, Output: had}, nil
@@ -1074,7 +1141,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		began := workflow.Now(ctx)
 		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
 		r.messages.queued = nil
-		res, left, err := r.turn(ctx, id, &in)
+		res, left, err := r.turn(ctx, sc, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
@@ -1089,7 +1156,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
 			// The next step's agent must not work beside this one (TestAFailedTurnForMessagesEndsItsTask).
-			if err := r.endLeft(ctx, left); err != nil {
+			if err := r.endLeft(ctx, sc, left); err != nil {
 				return err
 			}
 			break
@@ -1134,8 +1201,7 @@ func (r *runner) keeps(step, text string) error {
 // off, the agent goes on in the next one, which has all that the one before it had and the messages that
 // wait. The result is that of the last turn, with the questions of all. in says which turn that was and
 // what it had. A turn that failed can have left its task running.
-func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
-	ctx = childTurn(ctx)
+func (r *runner) turn(ctx workflow.Context, sc *scope, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
 	next, began, asked := *in, workflow.Now(ctx), 0
 	for {
 		child := id
@@ -1146,10 +1212,14 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			r.now.messagesUntil = time.Time{}
 		}
 		next.Turn, next.Data = in.Turn, in.Data
+		working, err := r.startAgent(ctx, sc, child, next)
+		if err != nil {
+			return AgentStepResult{}, nil, err
+		}
 		r.now.Agents++
-		r.working, r.messages.pressed = workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(ctx, child), AgentStepWorkflowName, next), false
+		r.working, r.messages.pressed = working, false
 		var res AgentStepResult
-		err := r.working.Get(ctx, &res)
+		err = r.working.Get(ctx, &res)
 		r.now.Agents--
 		r.answered(ctx, next, res.Answered)
 		asked += res.Asked

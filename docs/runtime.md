@@ -799,6 +799,10 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   replies of 8 KB are too many. A list of items over 1.5 MiB fails with `InputTooLarge`.
   In a large `forEach`, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
+- Items whose messages are long start in groups of up to 3 MiB, because Temporal takes at most
+  4 MiB at once. The next group starts up to a second later. A message is long when it is over
+  384 KiB divided by the items that start together, so 7.8 KB at `concurrency: 50`. Test:
+  `TestAForEachsMessagesFitInARequest`.
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
 (`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the

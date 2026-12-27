@@ -21,8 +21,8 @@ type item struct {
 }
 
 // fork is the scope of a branch or item: the steps before the fan-out, then its own.
-func (sc *scope) fork(it *item, deadline time.Time) *scope {
-	return &scope{steps: maps.Clone(sc.steps), sessions: maps.Clone(sc.sessions), item: it, deadline: deadline, visit: sc.visit}
+func (sc *scope) fork(it *item, deadline time.Time, together int) *scope {
+	return &scope{together: together, steps: maps.Clone(sc.steps), sessions: maps.Clone(sc.sessions), item: it, deadline: deadline, visit: sc.visit}
 }
 
 // path names a wait's subscriber: its site, and in a graph run the stage's visit, so a
@@ -62,7 +62,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	calls := r.parallelCalls(ctx, step)
 	r.now.Of = len(p.Branches)
 	for i := range scopes {
-		scopes[i] = sc.fork(nil, deadline)
+		scopes[i] = sc.fork(nil, deadline, len(p.Branches))
 		scopes[i].calls = calls
 	}
 	errs, status, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
@@ -102,7 +102,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(items))
 	for i, v := range items {
-		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v}, deadline)
+		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v}, deadline, min(f.Concurrency, len(items)))
 		scopes[i].calls = calls
 	}
 	// The forEach's timer bounds the subscribes too.

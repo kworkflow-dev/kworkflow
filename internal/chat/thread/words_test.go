@@ -406,3 +406,17 @@ func TestCuts(t *testing.T) {
 	require.Equal(t, strings.Repeat("a", 80)+"…", firstLine(strings.Repeat("a", 81)))
 	require.Equal(t, strings.Repeat("a", 80), firstLine(strings.Repeat("a", 80)))
 }
+
+func TestHowLongARunWaits(t *testing.T) {
+	for want, d := range map[string]time.Duration{
+		"1 minute":                      time.Second,
+		"30 minutes":                    30*time.Minute - time.Second,
+		"3 hours":                       3*time.Hour + time.Second,
+		"1 hour and 30 minutes":         90 * time.Minute,
+		"1 day":                         24 * time.Hour,
+		"7 days and 1 minute":           7*24*time.Hour + time.Minute,
+		"2 days, 1 hour and 15 minutes": 49*time.Hour + 15*time.Minute,
+	} {
+		require.Equal(t, want, howLong(d))
+	}
+}

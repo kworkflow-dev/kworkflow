@@ -593,6 +593,13 @@ before it posts there again (`TestALostAnswerPostsNoNewsTwice`). A restarted bri
 did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothing from before it
 (`TestNothingOldShowsUpAsNew`).
 
+#### What differs with `slack.serveWorker`
+
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts read differently:
+
+- **How long a run waits.** The line says "I'll wait at most 3 hours." and gives no time of day
+  (`TestHowLongARunWaits`).
+
 #### How a task ended
 
 One of these lines replaces a task's buttons (`TestHowATaskEnded`):

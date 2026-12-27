@@ -166,7 +166,7 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 	}
 	next := line{raw(lead), strong(named(run.Descriptions, now.Name)), raw(again(*now) + ".")}
 	if now.Kind == ir.KindWaitEvent && now.Until != nil {
-		next = append(next, raw(" I'll wait until "), when(*now.Until), raw(" at the latest."))
+		next = append(next, raw(" I'll wait at most "+howLong(now.Until.Sub(*now.Since))+"."))
 	}
 	return append(moved, happening{at: *now.Since, says: isOn(now), line: next})
 }

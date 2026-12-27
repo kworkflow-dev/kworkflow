@@ -103,6 +103,25 @@ func countOf(n int, what string) string {
 	return fmt.Sprintf("%d %ss", n, what)
 }
 
+// howLong is d to the minute, in days, hours and minutes.
+func howLong(d time.Duration) string {
+	left := max(int(d.Round(time.Minute)/time.Minute), 1)
+	var out []string
+	for _, unit := range []struct {
+		minutes int
+		name    string
+	}{{24 * 60, "day"}, {60, "hour"}, {1, "minute"}} {
+		if n := left / unit.minutes; n > 0 {
+			out = append(out, countOf(n, unit.name))
+		}
+		left %= unit.minutes
+	}
+	if last := len(out) - 1; last > 0 {
+		return strings.Join(out[:last], ", ") + " and " + out[last]
+	}
+	return out[0]
+}
+
 func truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {
 		return string(r[:n-1]) + "…"

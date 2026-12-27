@@ -198,8 +198,8 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 		"{b:Write a plan} is done:\n> " + planned,
 		"{b:Shall I go ahead?}\n~ <@UALICE> approved.",
 		"Approved. I'm on to the next step: {b:Write the fix}.",
-		"{b:Write the fix} is done:\n> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait until Jan 2 12:31 UTC at the latest.",
-		"I'm on to the next step: {b:Wait for the tests}. I'll wait until Jan 2 12:32 UTC at the latest.",
+		"{b:Write the fix} is done:\n> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.",
+		"I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
 		"{b:Wait for the tests} is done:\n> " + passed + "\nI'm on to the next step: {b:Review the fix}.",
 		"{b:Review the fix} is done:\n> Nothing to change.",
 		"I'm done.\nRead the pull request and merge it on GitHub.\n[View the pull request · github.com]",
@@ -253,7 +253,7 @@ func TestWhatHappensMeanwhileMakesOnePost(t *testing.T) {
 	w.lives()
 	require.Equal(t, []string{
 		"{b:Write a plan} is done:\n> " + planned + "\nI'm on to the next step: {b:Write the fix}.",
-		"{b:Write the fix} is done. I'm on to the next step: {b:Wait for the tests}. I'll wait until Jan 2 12:03 UTC at the latest.",
+		"{b:Write the fix} is done. I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
 		"I'm done.",
 	}, w.shown())
 }
@@ -379,7 +379,7 @@ func TestWhichStepsMakeNews(t *testing.T) {
 		"a run that stops":                    {stopping, "Write the fix is done:\n" + fixed},
 		"a no that the run goes on from":      {declined, "The answer to Approve the plan was no. I'm on to the next step: Write the fix."},
 		"no answer that the run goes on from": {late, "Nobody answered Approve the plan. I'm on to the next step: Write the fix."},
-		"a wait without a description":        {unnamed, "implement is done. I'm waiting for ci. I'll wait until Jan 2 12:01 UTC at the latest."},
+		"a wait without a description":        {unnamed, "implement is done. I'm waiting for ci. I'll wait at most 3 hours."},
 	} {
 		require.Equal(t, tt.want, plain(news(tt.run, time.Time{}, nil)), name)
 	}
@@ -410,7 +410,7 @@ func TestSetbacks(t *testing.T) {
 		require.Equal(t, want, plain(news(run, time.Time{}, nil)))
 	}
 	failed := runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30))
-	require.Equal(t, "Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait until Jan 2 12:30 UTC at the latest.", plain(news(failed, time.Time{}, nil)))
+	require.Equal(t, "Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait at most 3 hours.", plain(news(failed, time.Time{}, nil)))
 }
 
 // TestTheLastMessage has the ways to say what a run leaves.

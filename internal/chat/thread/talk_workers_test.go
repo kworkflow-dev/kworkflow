@@ -185,7 +185,14 @@ func TestAKilledWorker(t *testing.T) {
 			until(func() bool { return s.answered() == 2 && len(s.told(bob)) > 0 })
 			delivered.Wait()
 			s.ends(e.Place)
-			require.Equal(t, []string{"answer 1\n~ " + hintCalled, "answer 2"}, s.shown(e.Place))
+			shown := s.shown(e.Place)
+			for _, person := range []chat.Person{alice, bob} {
+				// Temporal needs most of the minute after which a writer hears that their message waits.
+				if i := slices.Index(shown, "<@"+person.ID+">"+late); i >= 0 {
+					shown = slices.Delete(shown, i, i+1)
+				}
+			}
+			require.Equal(t, []string{"answer 1\n~ " + hintCalled, "answer 2"}, shown)
 			asked := s.Asked()
 			require.Len(t, asked, 2)
 			require.Equal(t, []string{"one", "two"}, []string{asked[0].Text, asked[1].Text})

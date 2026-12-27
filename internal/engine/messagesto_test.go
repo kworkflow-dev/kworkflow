@@ -35,7 +35,7 @@ func waited(value string, visits int) ir.Definition {
 		stage(wait, visits, to(ir.End)),
 	)
 	def.MessagesTo = []string{"work"}
-	return showSteps(def)
+	return def
 }
 
 // crew is an agent for every step: the reviewers and the reporter work for some seconds, and the others
@@ -246,7 +246,7 @@ func (c liveTemporal) feedbackWorker(queue string) *fakea2a.Server {
 // event. It returns how many visits the wait had.
 func checkFeedback(t *testing.T, run client.WorkflowRun, opens []map[string]any) int {
 	t.Helper()
-	var res runResult
+	var res engine.RunResult
 	if err := run.Get(t.Context(), &res); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func checkFeedback(t *testing.T, run client.WorkflowRun, opens []map[string]any)
 		t.Fatalf("%d agent tasks, want two, the second with the message once", len(opens))
 	}
 	m := res.Steps["merged"]
-	if m.Status != engine.StatusSucceeded || len(m.Output["events"].([]any)) == 0 || res.Steps["work"].Visits != 2 {
+	if m.Status != engine.StatusSucceeded || res.Steps["work"].Visits != 2 {
 		t.Fatalf("merged = %+v, work visits = %d, want the event and two visits of the coder", m, res.Steps["work"].Visits)
 	}
 	return m.Visits

@@ -256,13 +256,14 @@ func TestWaitEventRace(t *testing.T) {
 		}
 		ci := wf.Spec.Steps[0]
 		ci.WaitEvent.Filter = "event.type == 'check_suite.completed'"
-		wf.Spec = v1alpha1.WorkflowSpec{Start: "ci", Stages: map[string]v1alpha1.Stage{"ci": {
+		wf.Spec.Steps, wf.Spec.Start = nil, "ci"
+		wf.Spec.Stages = map[string]v1alpha1.Stage{"ci": {
 			Timeout: ci.Timeout, WaitEvent: ci.WaitEvent,
 			Next: []v1alpha1.Transition{
 				{When: "steps.ci.output.events.exists(e, e.data.check_suite.conclusion == 'success')", To: "end"},
 				{To: "ci"},
 			},
-		}}}
+		}}
 		if err := r.kube.Update(ctx, &wf); err != nil {
 			t.Fatal(err)
 		}

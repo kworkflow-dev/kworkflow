@@ -34,8 +34,8 @@ func rows(s engine.RunStatus) []string {
 				row += fmt.Sprintf(" %d/%d", st.Back.Failed, st.Back.Of)
 			}
 		}
-		if st.DiscussWith != "" {
-			row += " asks " + st.DiscussWith
+		if st.MessagesTo != "" {
+			row += " asks " + st.MessagesTo
 		}
 		if st.Unlisted {
 			row += " unlisted"

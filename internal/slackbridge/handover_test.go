@@ -603,9 +603,9 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.ready.Store(true)
 		opens := len(p.agent.Opens())
 		approvers := ir.Policy{Users: []string{"alice", "watcher"}}
-		def := ir.Definition{Version: ir.GraphVersion, Namespace: p.working.Namespace, Name: p.working.Name, Agent: p.workflow, Start: "plan", Stages: []ir.Stage{
+		def := ir.Definition{Version: ir.GraphVersion, Namespace: p.working.Namespace, Name: p.working.Name, Agent: p.workflow, MessagesTo: []string{"plan"}, Start: "plan", Stages: []ir.Stage{
 			{Name: "plan", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Agent: &ir.AgentStep{Agent: "planner", Message: "Plan.", ContinueFrom: "plan"}, Next: []ir.Transition{{To: "ship"}}},
-			{Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Approval: &ir.ApprovalStep{Policy: approvers, Title: "Ship it?", DiscussWith: "plan"}, Next: []ir.Transition{{To: ir.End}}},
+			{Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Approval: &ir.ApprovalStep{Policy: approvers, Title: "Ship it?"}, Next: []ir.Transition{{To: ir.End}}},
 		}}
 		id := "run/team-a/" + p.working.Name + "/discussed"
 		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{}})

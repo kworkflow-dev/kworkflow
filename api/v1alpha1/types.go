@@ -163,15 +163,6 @@ type ApprovalStep struct {
 	// OnReject decides whether a rejection fails the run or lets it continue.
 	// +optional
 	OnReject OnReject `json:"onReject,omitempty"`
-	// DiscussWith names an agent stage with a path to this one. A message to the run then
-	// closes the approval without a decision and sends the run to that stage, whatever next
-	// says, so the agent can answer before the approval opens again. Only a stage's own
-	// approval step may set it. After each such message, the first visit to each stage doesn't
-	// count toward its maxVisits. After 10 in one run, the approval stays open and messages
-	// wait for the next agent step.
-	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
-	// +optional
-	DiscussWith string `json:"discussWith,omitempty"`
 }
 
 // OnTimeout is what a timed-out wait does to the run.
@@ -495,15 +486,30 @@ type Conversation struct {
 	// run is: its title, what each step does, did and waits for, the steps' reports and the run's
 	// result. It also gets what the thread shows, such as the title of each approval, and nothing
 	// else of what a step produced.
-	// The message still goes to the run. While an approval with discussWith is open, the agent named
-	// there gets the message, and this one doesn't answer it. Name an agent without tools, because it does what the
-	// people in the thread ask of it. When it is unset, or doesn't answer within a minute, the
-	// thread gets a fixed answer.
+	// The message still goes to the run. When it ends an approval or a waitEvent, as messagesTo says,
+	// the agent there gets the message, and this one doesn't answer it. Name an agent without tools,
+	// because it does what the people in the thread ask of it. When it is unset, or doesn't answer
+	// within a minute, the thread gets a fixed answer.
 	// +optional
 	Agent *LocalRef `json:"agent,omitempty"`
 	// Result is what the last message in the run's Slack thread adds to how the run ended.
 	// +optional
 	Result *ConversationResult `json:"result,omitempty"`
+	// MessagesTo names the agent stages that take the run's messages, such as the one that writes the
+	// change. No other agent gets one. A message goes to the listed stage that started last. While
+	// that stage works, its agent gets the message when it finishes its turn. A stage that is one
+	// approval or one waitEvent ends at once with the status replied, and the run goes to the listed
+	// stage whatever next says. Any other stage ends first, and the run goes to the listed stage
+	// before the next stage starts or the run ends. The visits that
+	// a message causes on the way back count toward no maxVisits. Once the run's history is half full, messages
+	// wait until a listed stage starts again. When it is unset, the next agent step
+	// to start gets the messages, and they end nothing. Only a Workflow with stages may set it.
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=63
+	// +optional
+	MessagesTo []string `json:"messagesTo,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's
 	// initiator and the users and groups of every humanPolicy a step uses may.
 	// +optional

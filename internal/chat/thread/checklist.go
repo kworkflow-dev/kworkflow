@@ -316,18 +316,14 @@ func askedElsewhere(run inbox.RunDetail) []post {
 		what = "a decision"
 	}
 	p := linePost("elsewhere/"+step.Visit(), line{raw("I'm waiting for " + what + ": "), strong(named(run.Descriptions, step.Name)), raw(again(*step) + ". Nobody can give it in this channel, so give it in the inbox.")})
-	if step.DiscussWith != "" {
-		p.Parts = append(p.Parts, chat.Part{Line: discussHint(run, step.DiscussWith)})
+	if step.Kind == ir.KindApproval && step.MessagesTo != "" {
+		p.Parts = append(p.Parts, chat.Part{Line: discussHint(run, step.MessagesTo)})
 	}
 	return []post{p}
 }
 
 func discussHint(run inbox.RunDetail, with string) line {
-	name := strong(named(run.Descriptions, with))
-	if run.Agent != "" {
-		return line{raw("Not ready to decide? Ask me about it here. To change it, reply with what you want, and press the button under my answer. Then I'll go back to "), name, raw(".")}
-	}
-	return line{raw("Not ready to decide? Reply here with a question or a change, and I'll go back to "), name, raw(".")}
+	return line{raw("Not ready to decide? Reply here with a question or a change, and I'll go back to "), strong(named(run.Descriptions, with)), raw(".")}
 }
 
 // maxGist is how much of a report a row of the checklist shows. With a short description, the row

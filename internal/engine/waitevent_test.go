@@ -50,6 +50,10 @@ func (c *mailboxCalls) until(i int) time.Duration {
 func waitEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *mailboxCalls) {
 	t.Helper()
 	env := newEnv(t, nil)
+	return env, watchMailboxes(env)
+}
+
+func watchMailboxes(env *testsuite.TestWorkflowEnvironment) *mailboxCalls {
 	calls := &mailboxCalls{start: env.Now()}
 	var a *engine.Activities
 	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
@@ -66,7 +70,7 @@ func waitEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *mailboxCalls) {
 			calls.unsubscribedPaths = append(calls.unsubscribedPaths, sub.(engine.Subscriber).Step)
 			return nil
 		})
-	return env, calls
+	return calls
 }
 
 func ciEvent(id, conclusion string) map[string]any {

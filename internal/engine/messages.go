@@ -30,10 +30,14 @@ const (
 	maxQueuedSize  = 32 << 10
 	// MaxMessages is how many messages a run accepts in its life. Each costs about five
 	// history events, and ten more when it gets a turn of its own, so 200 add at most about
-	// 3,000. A stage graph at its 8,000-event budget can then pass Temporal's 10,240-event
-	// warning, but not its limit of 51,200. shortcut: a run that needs more must
+	// 3,000. One that sends the run back costs more, which maxReturnEvents bounds. A stage graph at its
+	// 8,000-event budget can then pass Temporal's 10,240-event warning, but not its limit of 51,200. shortcut: a run that needs more must
 	// continue-as-new to reset its history; raise this then.
 	MaxMessages = 200
+	// maxReturnEvents and maxReturnBytes are the history after which no message sends the run back. They are
+	// half of Temporal's limits, which leaves the rest for the run's own steps.
+	maxReturnEvents = 25_600
+	maxReturnBytes  = 25 << 20
 	// maxMessageTurns is how many turns past its first an agent gets in one attempt, for the
 	// messages that arrive while it works.
 	maxMessageTurns = 5
@@ -88,9 +92,9 @@ type MessageReceipt struct {
 	// Number counts the messages the run has accepted, this one included. RunStatus's Waiting has
 	// it while the message waits for an agent step.
 	Number int `json:"number"`
-	// Discussed says that an approval with DiscussWith was open, so that the message ends it and the agent there
-	// answers. A decision that came first stands (TestAMessageRacesADecision), and the message then waits for the
-	// next agent.
+	// Discussed says that the message ends the open approval or wait, and that the agent of a MessagesTo stage
+	// answers it. A decision or an event that came first stands (TestAMessageRacesADecision,
+	// TestAMessageAndItsEventInOneTask), and the message goes on after it.
 	Discussed bool `json:"discussed,omitempty"`
 }
 
@@ -112,15 +116,30 @@ const (
 	FateTaken Fate = iota
 	// FateTurnEnd says that the agent that works gets it, when its turn ends in time.
 	FateTurnEnd
-	// FateDiscussed says that it ends the open approval and goes to the agent of its DiscussWith.
+	// FateDiscussed says that it ends the open approval or wait and goes to the agent of the current step's
+	// MessagesTo.
 	FateDiscussed
-	// FateNextAgent says that the next agent to start gets it, and FateUnanswered that it does so because
-	// the agent of an approval's DiscussWith gave no answer.
+	// FateStepEnd says that it goes to that agent, or to the next stage's, when the current step ends.
+	FateStepEnd
+	// FateNextAgent says that the next agent to start gets it, of those that take messages.
 	FateNextAgent
+	// FateUsedUp says the same in a run that messages can't send back to an agent any more.
+	FateUsedUp
+	// FateUnanswered says the same of a message that sent the run back and got no answer.
 	FateUnanswered
 	// FateNoAgent says that it waits in a run that starts no more agents.
 	FateNoAgent
 )
+
+// AsksAgain says that an agent works for a message that sent the run back from an approval, which asks
+// for its decision again after that.
+func (v RunView) AsksAgain() bool {
+	now := v.Current()
+	return now != nil && now.Back != nil && now.Back.Status == StatusReplied && !v.Stopping && v.Close == nil &&
+		slices.ContainsFunc(v.Steps, func(from StepState) bool {
+			return from.Name == now.Back.From && from.Kind == ir.KindApproval && from.Times > 0
+		})
+}
 
 // Fate is what becomes of the message that has number in the run.
 func (v RunView) Fate(number int) Fate {
@@ -130,12 +149,16 @@ func (v RunView) Fate(number int) Fate {
 		return FateTaken
 	case v.Close != nil || v.Stopping:
 		return FateNoAgent
-	case now.Discussed() != "" && number > v.Discussed:
-		return FateDiscussed
 	case now != nil && now.TakesMessages:
 		return FateTurnEnd
-	case now != nil && now.Kind == ir.KindApproval && number <= v.Discussed:
+	case now != nil && number <= v.Discussed && !slices.Contains(v.MessagesTo, now.Name):
 		return FateUnanswered
+	case v.HistoryFull:
+		return FateUsedUp
+	case now.EndsOnMessage() && number > v.Discussed:
+		return FateDiscussed
+	case now != nil && now.MessagesTo != "" && number > v.Discussed:
+		return FateStepEnd
 	}
 	return FateNextAgent
 }
@@ -151,8 +174,8 @@ func (s RunStatus) Waits(number int) bool {
 type queue struct {
 	queued   []QueuedMessage
 	accepted int
-	// discussed is the number of the last message that the run had when a message closed an approval.
-	// Those up to it close no other (TestAMessageClosesOneApproval).
+	// discussed is the number of the last message that the run had when a message sent it back to an agent.
+	// Those up to it don't do that again (TestAMessageClosesOneApproval).
 	discussed int
 	// pressed says that somebody interrupted the agent at work for a waiting message.
 	pressed bool
@@ -167,7 +190,12 @@ func (q queue) numbers() []int {
 	return out
 }
 
-// undiscussed is the first waiting message that may still close an approval, or nil.
+// owed says that a message waits that sent the run back and got no answer.
+func (q queue) owed() bool {
+	return slices.ContainsFunc(q.queued, func(m QueuedMessage) bool { return m.number <= q.discussed })
+}
+
+// undiscussed is the first waiting message that may still send the run back, or nil.
 func (q queue) undiscussed() *QueuedMessage {
 	i := slices.IndexFunc(q.queued, func(m QueuedMessage) bool { return m.number > q.discussed })
 	if i < 0 {
@@ -207,7 +235,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			queued.number = r.messages.accepted
 			r.messages.queued = append(r.messages.queued, queued)
 			r.changed(true)
-			return MessageReceipt{Number: r.messages.accepted, Discussed: r.now.Discussed() != ""}, nil
+			return MessageReceipt{Number: r.messages.accepted, Discussed: r.now.EndsOnMessage()}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
 			if err := checkMessage(vctx, m); err != nil {

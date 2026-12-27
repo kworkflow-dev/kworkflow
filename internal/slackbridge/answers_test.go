@@ -50,7 +50,7 @@ func (s *stubInbox) answer(n int, reply string) {
 func (s *stubInbox) decide() {
 	s.change(func(d *inbox.RunDetail) {
 		next := atStage("approve_plan", ir.KindApproval, 1)
-		next.Steps[0].DiscussWith, next.Agent, next.Messages, next.Waiting = "plan", d.Agent, d.Messages, d.Waiting
+		next.Steps[0].MessagesTo, next.Agent, next.Messages, next.Waiting = "plan", d.Agent, d.Messages, d.Waiting
 		*d = next
 	})
 }
@@ -323,6 +323,7 @@ func (s *stubInbox) planning() {
 		n := d.Messages
 		*d = atWork("plan", 2)
 		d.Agent, d.Messages, d.Steps[0].Back = "lead", n, &engine.Return{From: "approve_plan", Status: engine.StatusReplied}
+		d.Steps = append(d.Steps, engine.StepState{Name: "approve_plan", Kind: ir.KindApproval, Status: engine.StatusReplied, Times: 1})
 	})
 }
 

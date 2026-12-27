@@ -424,8 +424,8 @@ func (r *runner) unsubscribeAll(ctx workflow.Context) {
 	}
 }
 
-// waitEvent ends with the first forwarded event the filter accepts, or at the step's
-// timeout. While any wait is open, the run's search attributes name the first one's step
+// waitEvent ends with the first forwarded event the filter accepts, at a message that goes to another
+// stage, or at the step's timeout. While any wait is open, the run's search attributes name the first one's step
 // and mailbox. Inside a fan-out, the deadline is the fan-out's, which bounds every wait in it.
 func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	path := sc.path(step.Name)
@@ -498,11 +498,16 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		// Whichever wait wakes first moves every forward into its mailbox's feed, and the
 		// other waits wake on their own feed growing.
 		newEvents := func() bool { return r.signals.Len() > 0 || c.next < len(c.feed.events) }
-		if err := workflow.Await(ctx, func() bool { return newEvents() || timer.IsReady() }); err != nil {
+		replied := func() bool { return sc == r.top && r.interrupts(step.Name) != nil }
+		if err := workflow.Await(ctx, func() bool { return newEvents() || replied() || timer.IsReady() }); err != nil {
 			return StepResult{}, err
 		}
+		// An event that came with a message counts first (TestAMessageAndItsEventInOneTask).
 		if newEvents() {
 			continue
+		}
+		if replied() {
+			return StepResult{Status: StatusReplied, Output: map[string]any{}}, nil
 		}
 		if err := timer.Get(ctx, nil); err != nil {
 			return StepResult{}, err

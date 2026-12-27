@@ -50,6 +50,8 @@ type Definition struct {
 	Agent string `json:",omitempty"`
 	// Result is what the last message of a run's thread adds, or nil.
 	Result *Result `json:",omitempty"`
+	// MessagesTo are the only stages whose agents take messages. Nil means that every agent step does.
+	MessagesTo []string `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`
@@ -137,10 +139,6 @@ const (
 	DefaultMaxVisits = 10
 	MaxMaxVisits     = 50
 )
-
-// MaxReplies is how many messages may close an approval with DiscussWith in one run. Each
-// lets every stage run once more than its MaxVisits.
-const MaxReplies = 10
 
 // Stage is a step that runs as part of a graph, and where the run goes after it.
 type Stage struct {
@@ -288,8 +286,6 @@ type ApprovalStep struct {
 	Policy           Policy
 	Title            string
 	ContinueOnReject bool
-	// DiscussWith is the agent stage that answers a message sent while the approval waits.
-	DiscussWith string `json:",omitempty"`
 }
 
 // WaitEventStep waits for an event in one correlation key's mailbox. Early means Value

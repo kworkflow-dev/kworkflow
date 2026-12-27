@@ -851,17 +851,16 @@ for the source's retention, and the next visit receives it.
 
 A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, templates and
 `next`, its `visits` counts the current visit, so it is 1 on the first. Another stage reads
-the number of visits that have started. [Visits and loop caps](stages.md#visits-and-loop-caps)
+the number of visits that have started, without those that
+[a message caused](stages.md#send-messages-to-one-agent). [Visits and loop caps](stages.md#visits-and-loop-caps)
 shows where to put a transition on `visits` so that a loop ends before `maxVisits` fails
 the run.
 
-An approval stage may set `discussWith` to an agent stage with a path to it. A message to
-the run then ends the approval with the status `replied`, and the run goes to that stage
-without evaluating `next`. The human task decides between a message and a decision that
-race. The compiler rejects `discussWith` in `steps` and inside a `parallel` or `forEach`.
-A message closes at most one approval. Messages can do so 10 times in one run, and after each, the
-first visit to each stage doesn't count toward its `maxVisits`.
-[Discuss an approval with an agent](stages.md#discuss-an-approval-with-an-agent) has the rest.
+`conversation.messagesTo` lists the only stages that take the run's messages. A message ends an open
+approval or `waitEvent` stage with the status `replied`, and the run goes to the listed stage that started
+last, without evaluating `next`. Any other stage finishes first. The human task decides between a message and
+a decision that race. The compiler rejects `messagesTo` in a Workflow with `steps`.
+[Send messages to one agent](stages.md#send-messages-to-one-agent) has the rest.
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
 same `agentRef`, to continue that stage's conversation. The step sends its message to the
@@ -1203,7 +1202,7 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`).
   - `decisions` lists how the run's latest 20 approvals ended, each with its `task` ID, `step`
     and `outcome`: `approved`, `rejected`, `timed_out`, or `replied` when a message sent the run
-    back from an approval with `discussWith`. `bridged` marks one that a bridge answered for a
+    back from an approval. `bridged` marks one that a bridge answered for a
     person. It leaves out who decided and why.
   - `declined` is true when nobody approved the last approval and the run did nothing after it,
     so the run ended there (test `TestDecisionsSayHowApprovalsEnded`).
@@ -1214,8 +1213,10 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     or a [turn for messages](#a-message-while-an-agent-works) fails, its messages wait again. In a
     `parallel` or a `forEach`, another agent can have a later message by then, so message 1 can wait
     while an agent has message 2. `discussed` is the `number` of the last message that the
-    run had when a message last [closed an approval](stages.md#discuss-an-approval-with-an-agent).
-    Messages up to it close no other.
+    run had when a message last [sent it back to an agent](stages.md#send-messages-to-one-agent).
+    Messages up to it don't do that again. `messagesTo` repeats the Workflow's `conversation.messagesTo`, and
+    `historyFull` says that the run's history has [no room to go back](stages.md#send-messages-to-one-agent)
+    for a message.
   - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
     agent's reply to them alone. A turn whose report comes out empty isn't listed (test
@@ -1263,7 +1264,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `status` | `pending`, `running`, `succeeded`, `failed`, `skipped`, `rejected`, `replied`, `timed_out` or `canceled`, in the current round. At most one step is `running` |
 | `times` | How many times the step has started in the run. A skip isn't one |
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
-| `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
+| `messagesTo` | On a step that runs, the stage whose agent [gets a message](stages.md#send-messages-to-one-agent) to the run. An open approval or wait ends for it, and any other step finishes first. When the stage after that one takes messages itself, its agent gets the message instead. It is absent in a run without `conversation.messagesTo`, on a stage that takes messages itself, and when `historyFull` is set. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
 | `ending` | How many agents of failed attempts, or of a failed turn for messages, the step [makes sure have stopped](#the-old-task-ends-first) before it goes on. They don't count in `agents` (test `TestATryWaitsWhileTheOldTaskCannotBeEnded`) |
 | `retries` | Set while agents of the step wait to [start again](#when-the-step-tries-again) after a failure: their `count`, and when the `next` one does (test `TestOnlyTheFailedItemWaits`) |
@@ -1413,10 +1414,10 @@ body of the 202 then also has `turn`, the number of the agent's turn:
 - `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
   [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
   while the run is open. A turn has a minute from when the message arrived.
-- `discussed` is true when an approval with `discussWith` was open as the run took the message. The
-  agent [named there](stages.md#discuss-an-approval-with-an-agent) then gets the message, so there is
-  no `turn`. If a decision closed the approval first, the next agent step gets the message. Test:
-  `TestARunsAgentAnswersAMessage`.
+- `discussed` is true when the message ends an open approval or wait. The agent
+  [of `messagesTo`](stages.md#send-messages-to-one-agent) then gets the message, so there is
+  no `turn`. If a decision or an event came first, that agent gets it before the next stage that isn't
+  listed. Test: `TestARunsAgentAnswersAMessage`.
 - Without `turn` and `discussed`, no agent answers: the Workflow names none, or there is no such
   Agent. The run has the message all the same.
 - A bridge can add the `context` and the `place` that a conversation's message takes.
@@ -1442,10 +1443,10 @@ the run's queue empties:
 
 - `from` is the sender, and `via` the caller that sent the message for them, when there was
   one. `at` is when the run accepted the message.
-- Only agent steps take messages. Approval and `waitEvent` steps leave them waiting, except
-  that a message closes an approval stage with `discussWith` and sends the run to the agent
-  stage it names ([discuss an approval](stages.md#discuss-an-approval-with-an-agent)). When
-  agent steps in a `parallel` or `forEach` start together, the first to start takes them.
+- Only agent steps take messages, and with [`conversation.messagesTo`](stages.md#send-messages-to-one-agent)
+  only the stages it lists, which also get a message that comes while the run is in another stage. Without
+  it, approval and `waitEvent` steps leave messages waiting, and when agent steps in a `parallel` or
+  `forEach` start together, the first to start takes them.
 - When an agent fails its task and the step retries, the new session gets the task, every message
   that the step took before, and those that wait. Test: `TestARetryGetsEveryMessage`.
 - When the agent fails for good, or its `parallel` or `forEach` runs out of time, the messages it had
@@ -1488,8 +1489,8 @@ reviewer after it. A person who can't wait for the turn's end [interrupts the ag
 
 The first turn's reply is the step's result. A turn for messages can add to it or change it. It
 can't erase it, fail the step or start the task over. The same holds when a message
-[sends an approval back to its agent](stages.md#discuss-an-approval-with-an-agent): that visit adds to the
-result of the visit before.
+[sends the run back to an agent](stages.md#send-messages-to-one-agent): that visit adds to the result of the
+visit before.
 
 The agent gets fixed text with the messages in its `data`. The text says that people sent them
 while it worked, that it should do what they ask if it fits the task, and that its work and its last

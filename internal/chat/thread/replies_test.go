@@ -36,6 +36,14 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	stopping.Stopping = true
 	taken := on("plan", func(s *engine.StepState) { s.Back = &engine.Return{From: "approve_plan", Status: engine.StatusReplied} })
 	taken.Waiting = nil
+	taken = with(taken, "approve_plan", func(s *engine.StepState) { s.Times = 1 })
+	coding, limit := on("ci", func(s *engine.StepState) { s.MessagesTo = "implement" }), on("ci", nothing)
+	limit.HistoryFull = true
+	wrote := on("implement", func(s *engine.StepState) { s.Back = &engine.Return{From: "ci", Status: engine.StatusReplied} })
+	wrote.Waiting, wrote.MessagesTo = nil, []string{"implement"}
+	other := on("implement", nothing)
+	other.MessagesTo = []string{"plan"}
+	later := on("implement", func(s *engine.StepState) { s.MessagesTo = "plan" })
 	for name, tt := range map[string]struct {
 		run  inbox.RunDetail
 		want string
@@ -47,9 +55,14 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"it ends its last agent":         {on("implement", func(s *engine.StepState) { s.Agents, s.Ending = 0, 1 }), "I'm on Write the fix. I'm making sure its last agent has stopped before I go on. " + passedOn},
 		"it tries again":                 {on("implement", func(s *engine.StepState) { s.Agents, s.Retries = 0, &engine.Retries{Count: 1, Next: *clock(9, 30)} }), "I'm on Write the fix. That failed, and I'll try again soon. " + passedOn},
 		"an approval":                    {on("approve_plan", nothing), "I'm waiting for a decision: Approve the plan. A reply here doesn't decide it. " + passedOn},
-		"an approval that takes replies": {on("approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" }), "I'm waiting for a decision: Approve the plan. The agent for Write a plan gets your message. After that, I'll ask for the decision again."},
+		"an approval that takes replies": {on("approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" }), "I'm waiting for a decision: Approve the plan. The agent for Write a plan gets your message. After that, I'll ask for the decision again."},
 		"the approval that it closed":    {taken, "I'm on Write a plan. The agent has your message. After that, I'll ask for the decision again."},
 		"an event":                       {on("ci", nothing), "I'm waiting for an event: Wait for the tests. " + passedOn},
+		"a wait that takes replies":      {coding, "I'm waiting for an event: Wait for the tests. The agent for Write the fix gets your message now."},
+		"the wait that it ended":         {wrote, "I'm on Write the fix. The agent has your message."},
+		"another agent takes messages":   {later, "I'm on Write the fix. An agent gets your message when Write the fix is done."},
+		"no agent took messages yet":     {other, "I'm on Write the fix. I'll pass your message to the next agent that takes messages."},
+		"messages send it back no more":  {limit, "I'm waiting for an event: Wait for the tests. I can't go back to an agent for messages any more, so I'll keep your message for the next step that takes messages."},
 		"no step runs":                   {on("implement", func(s *engine.StepState) { s.Status = engine.StatusSucceeded }), "I'm between two steps. " + passedOn},
 		"it is stopping":                 {stopping, "I'm stopping. An agent can keep working for a while. I start no more agents, so none will read your message."},
 	} {
@@ -322,7 +335,7 @@ func TestATaskWhoseMessageCannotChange(t *testing.T) {
 // deciding is a run whose decision is open, which agent answers for, and planning the same run once its planner has
 // n messages.
 func deciding(agent string) inbox.RunDetail {
-	run := with(runs(issueToPR(), "approve_plan", clock(8, 0)), "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" })
+	run := with(runs(issueToPR(), "approve_plan", clock(8, 0)), "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" })
 	run.Agent = agent
 	return run
 }
@@ -330,6 +343,7 @@ func deciding(agent string) inbox.RunDetail {
 func planning(n int) inbox.RunDetail {
 	run := runs(ends(deciding("lead"), "approve_plan", engine.StatusSucceeded), "plan", clock(8, 1))
 	run.Messages = n
+	run = with(run, "approve_plan", func(s *engine.StepState) { s.Times = 1 })
 	return with(run, "plan", func(s *engine.StepState) { s.Back = &engine.Return{From: "approve_plan", Status: engine.StatusReplied} })
 }
 
@@ -416,7 +430,7 @@ func TestTheLineOfAReplyStaysTrue(t *testing.T) {
 		"an old look":                 {[]inbox.RunDetail{before, planning(1)}, []string{discussing, hasIt}},
 		"nobody can read the run":     {[]inbox.RunDetail{unread}, []string{"I may have ended before an agent read your message."}},
 		"the planner answers":         {[]inbox.RunDetail{planning(1), reopened(), planning(2)}, []string{hasIt, has, has}},
-		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{hasIt, "The agent couldn't answer your message. The next agent that starts gets it too."}},
+		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{hasIt, "The agent couldn't answer your message. The next agent that takes messages gets it too."}},
 		"somebody stops the planner":  {[]inbox.RunDetail{planning(1), stopped}, []string{hasIt, has}},
 		"the run ends in the planner": {[]inbox.RunDetail{planning(1), failed}, []string{hasIt, has}},
 	} {
@@ -457,7 +471,7 @@ func TestTheThreadOfAReplyAtADecision(t *testing.T) {
 		want    []string
 	}{
 		"it answers": {answer, nil, []string{"The agent has your message.", "{b:Write a plan} is done:\n> " + answer}},
-		"it fails":   {"", []int{1}, []string{"The agent couldn't answer your message. The next agent that starts gets it too."}},
+		"it fails":   {"", []int{1}, []string{"The agent couldn't answer your message. The next agent that takes messages gets it too."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, asks(deciding("lead"), "t1"))
@@ -481,7 +495,7 @@ func TestTheThreadOfAReplyAtADecision(t *testing.T) {
 // TestAReplyAfterTheLastDiscussion comes when the run takes no more replies to its decision, so the run's agent
 // answers it and the decision stays open.
 func TestAReplyAfterTheLastDiscussion(t *testing.T) {
-	w := newWorld(t, with(deciding("lead"), "approve_plan", func(s *engine.StepState) { s.DiscussWith = "" }))
+	w := newWorld(t, with(deciding("lead"), "approve_plan", func(s *engine.StepState) { s.MessagesTo = "" }))
 	w.begins()
 	w.then(func() { w.say(alice, "is it safe?") })
 	w.after(5*time.Second, func() { w.reply(1, "I can't see that.") })

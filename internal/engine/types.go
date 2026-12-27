@@ -45,7 +45,7 @@ const (
 	StatusSkipped   StepStatus = "skipped"
 	StatusRejected  StepStatus = "rejected"
 	StatusTimedOut  StepStatus = "timed_out"
-	// StatusReplied is an approval that a message to the run ended.
+	// StatusReplied is a stage that a message to the run ended, or kept from starting.
 	StatusReplied StepStatus = "replied"
 	// A step reads as failed or canceled only inside a parallel or forEach with
 	// onFailure: continue. Elsewhere its failure ends the run.

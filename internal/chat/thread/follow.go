@@ -466,7 +466,7 @@ func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
 			// agent wrote it (TestAnAnswerThatWaitsStaysTrue).
 			a.Fate, a.Final = became(run, []Reply{a.Reply}), a.Message != ""
 			if a.Discussed {
-				a.Final = run.Close != nil || !run.Waits(a.Number) && !asksAgain(run)
+				a.Final = run.Close != nil || !run.Waits(a.Number) && !run.AsksAgain()
 			}
 		}
 		if a.Agent && a.Words == "" && a.Did != deleted {

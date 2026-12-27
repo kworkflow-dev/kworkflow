@@ -413,7 +413,7 @@ func standing(run inbox.RunDetail, stopper string) string {
 	switch {
 	case step.Kind == ir.KindApproval:
 		line := "I'm waiting for a decision: " + on + "."
-		if step.DiscussWith != "" {
+		if step.MessagesTo != "" {
 			return line
 		}
 		return line + " A reply here doesn't decide it."
@@ -472,7 +472,7 @@ func became(run inbox.RunDetail, replies []reply) string {
 	var had, next string
 	if read > 0 {
 		had = " The agent has " + yours(read) + "."
-		if asksAgain(run) {
+		if run.AsksAgain() {
 			had += askAgain
 		}
 	}
@@ -482,22 +482,26 @@ func became(run inbox.RunDetail, replies []reply) string {
 	case waits == engine.FateNoAgent:
 		next = " I start no more agents, so none will read " + yours(waiting) + "."
 	case waits == engine.FateDiscussed:
-		next = " The agent for " + bold(named(run.Descriptions, step.DiscussWith)) + " gets " + yours(waiting) + "." + askAgain
+		next = " The agent for " + bold(named(run.Descriptions, step.MessagesTo)) + " gets " + yours(waiting)
+		if step.Kind == ir.KindApproval {
+			next += "." + askAgain
+		} else {
+			next += " now."
+		}
+	case waits == engine.FateStepEnd:
+		next = " An agent gets " + yours(waiting) + " when " + bold(named(run.Descriptions, step.Name)) + " is done."
+	case waits == engine.FateUsedUp:
+		next = " I can't go back to an agent for messages any more, so I'll keep " + yours(waiting) + " for the next step that takes messages."
 	case waits == engine.FateTurnEnd:
 		next = " The agent gets " + yours(waiting) + " when it finishes what it's doing, if there's time."
+	case waits == engine.FateNextAgent && run.MessagesTo != nil:
+		next = " I'll pass " + yours(waiting) + " to the next agent that takes messages."
 	case waits == engine.FateNextAgent:
 		next = " I'll pass " + yours(waiting) + " to the next agent that starts."
 	case waits == engine.FateUnanswered:
-		next = " The agent couldn't answer " + yours(waiting) + ". The next agent that starts gets it too."
+		next = " The agent couldn't answer " + yours(waiting) + ". The next agent that takes messages gets it too."
 	}
 	return had + next + out
-}
-
-// asksAgain says that run is on the step that a message sent it back to, and asks for the decision again
-// after it. That step can still fail to answer.
-func asksAgain(run inbox.RunDetail) bool {
-	step := run.Current()
-	return step != nil && step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping && run.Close == nil
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.

@@ -32,8 +32,9 @@ import (
 // signed with any of keys.
 func Register(w Registry, a *Activities, keys ResponseKeys) {
 	external, chat := a != nil && a.ExternalStorage, a != nil && a.ChatThreads
+	within := a.within()
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in RunInput) (*RunResult, error) {
-		return WorkflowRun(ctx, in, external, chat)
+		return WorkflowRun(ctx, in, external, chat, within)
 	}, workflow.RegisterOptions{Name: RunWorkflowName})
 	w.RegisterWorkflowWithOptions(AgentStep, workflow.RegisterOptions{Name: AgentStepWorkflowName})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in TaskInput) (*Decision, error) {
@@ -41,7 +42,9 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 	}, workflow.RegisterOptions{Name: HumanTaskWorkflowName})
 	w.RegisterWorkflowWithOptions(EventDispatch, workflow.RegisterOptions{Name: DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(EventMailbox, workflow.RegisterOptions{Name: MailboxWorkflowName})
-	w.RegisterWorkflowWithOptions(RunLane, workflow.RegisterOptions{Name: LaneWorkflowName})
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, st LaneState) error {
+		return RunLane(ctx, st, within)
+	}, workflow.RegisterOptions{Name: LaneWorkflowName})
 	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: ConversationWorkflowName})
 	if activities, ok := w.(worker.ActivityRegistry); ok {
 		activities.RegisterActivity(a)
@@ -356,8 +359,9 @@ const RunClosedSignal = "run-closed"
 
 // WorkflowRun interprets a compiled definition. externalStorage turns off its size checks, and chat says
 // that this worker runs chat threads.
-func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool) (*RunResult, error) {
+func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool, b bounds) (*RunResult, error) {
 	r := newRunner(ctx, in, externalStorage)
+	r.bounds = b
 	span := workflowSpan(ctx)
 	span.SetAttributes(namespaceAttr.String(in.Definition.Namespace), workflowAttr.String(in.Definition.Name), runAttr.String(r.id))
 	if hasThread(ctx, chat) {
@@ -408,9 +412,10 @@ func count(ctx workflow.Context, name string, tags map[string]string) {
 }
 
 type runner struct {
-	id    string
-	in    RunInput
-	title string
+	id     string
+	in     RunInput
+	title  string
+	bounds bounds
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
 	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds

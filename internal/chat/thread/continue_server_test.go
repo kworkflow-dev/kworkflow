@@ -30,7 +30,8 @@ func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
 	s.eventually(func() bool { return len(s.Posts()) == 2 })
 	s.close(place)
 	s.ends(place)
-	require.NoError(t, s.Client.TerminateWorkflow(t.Context(), again.GetID(), "", "the test is over"))
+	// The opener may have seen the end of the run by now, and ended too.
+	_ = s.Client.TerminateWorkflow(t.Context(), again.GetID(), "", "the test is over")
 }
 
 // TestAStopWhileTheThreadContinues gets its question at once, though a message to the run hangs and the thread

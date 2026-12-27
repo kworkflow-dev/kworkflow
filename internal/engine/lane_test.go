@@ -417,7 +417,7 @@ func TestLaneConfirmsACloseBeforeItStartsTheNextRun(t *testing.T) {
 		t.Fatalf("started %v, want %v", r.started, want)
 	}
 	want := []time.Duration{0}
-	for i := range engine.SettleChecks {
+	for i := range 5 {
 		want = append(want, time.Minute+time.Duration(i)*time.Second)
 	}
 	want = append(want, want[len(want)-1]+30*time.Second, 10*time.Minute)

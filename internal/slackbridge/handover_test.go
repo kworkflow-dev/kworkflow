@@ -392,6 +392,21 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.oneTrace(t, m)
 	})
 
+	// On a slow machine a click can take ackWithin to reach the server, but hardly each of ten.
+	p.run("one of ten clicks is acknowledged in under 2.5 seconds", func(t *testing.T) {
+		for range 10 {
+			m := p.ask()
+			p.untilAcked(m)
+			card := p.shown(m)
+			sent := time.Now()
+			p.press(card, "Approve")
+			if time.Since(sent) < ackWithin {
+				return
+			}
+		}
+		t.Fatalf("none was acknowledged within %s", ackWithin)
+	})
+
 	p.run("nothing for the bot", func(t *testing.T) {
 		m := p.say("", "UALICE", "hunter lunch?")
 		p.untilAcked(m)
@@ -485,14 +500,15 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return true
 			}))
+			sent := time.Now()
 			click := p.fs.send("interactive", json.RawMessage(raw))
+			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			require.GreaterOrEqual(t, time.Since(sent), ackWithin)
 			p.eventually("the end of the run", func() bool {
 				run, err := p.client.DescribeWorkflow(t.Context(), strings.Fields(id)[0], "")
 				return err == nil && run.RawResponse.GetWorkflowExecutionInfo().GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
 			})
-			require.Never(t, func() bool { return p.fs.acked(click) }, time.Second, 20*time.Millisecond)
 			p.broken.Store(nil)
-			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
 			p.handled(m, 2, "the message and the click on "+label)
 		}
 	})

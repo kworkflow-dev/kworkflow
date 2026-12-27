@@ -330,7 +330,6 @@ func TestAnUnlistedFailureTriesAgain(t *testing.T) {
 
 // kagent goes away at one point of the first attempt and is back for the second.
 func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
-	t.Cleanup(engine.SetDeliveryBudget(0))
 	ok := works("ok")
 	for name, tt := range map[string]struct {
 		first []fakea2a.Stage
@@ -370,7 +369,7 @@ func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
 					r.Body = io.NopCloser(bytes.NewReader(body))
 					up.ServeHTTP(w, r)
 				})
-				env := newEnv(t, fake)
+				env := envOf(t, newSuite(), fake, 0, deliverOnce)
 				decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
 				attempts := map[string]bool{}
 				env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {

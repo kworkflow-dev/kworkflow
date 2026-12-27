@@ -1,0 +1,51 @@
+# Review panel
+
+A maintainer asks for a change. The `coder` makes it, `security-reviewer` and `test-reviewer` read
+the commit at the same time, and a maintainer approves it. When a reviewer asks for changes or the
+maintainer says no, the run goes back to the coder, which continues its conversation.
+
+People can write to the run at any time, and `conversation.messagesTo: [implement]` says that only the
+coder gets what they write:
+
+| When the message comes | What happens |
+|---|---|
+| The coder works | It gets the message when its turn ends |
+| The reviewers work | They finish without seeing it. Then the coder gets it, before the approval opens |
+| The approval is open | The approval closes, and the coder gets the message at once |
+
+A question at the approval needs no second review. Each reviewer says which commit it read, and the first
+`next` of `implement` goes straight back to the approval when the coder's last reply names the same one.
+Otherwise the reviewers look again, also when the coder answers in prose and names no commit. Messages don't
+use up rounds. The approval opens as a new task with the coder's answer in its title.
+
+After five reviews, every round ends at the approval, and its title says when the reviewers still ask for
+changes. A maintainer who says no sends the coder to work again. The stages stop at 20 visits each, which
+fails the run.
+
+The run goes by the commits that the agents name. In a workflow for a real repository, take the commit from
+GitHub's events, such as `workflow_run.head_sha` in a `workflow_run` event, because an agent can name an
+old one or none.
+
+[Messages in a run with stages](../../docs/stages.md#send-messages-to-one-agent) has the rules.
+
+## Files
+
+`workflow.yaml` holds the `Workflow`. It needs no `EventSource`, because a maintainer starts it.
+
+## Fill in
+
+- The `maintainers` users.
+- The agents. Bring your own `coder`, `security-reviewer` and `test-reviewer`, or change each
+  `agentRef`. The coder needs write access to the repository, and the reviewers only read access.
+  [GitHub access](../../docs/github-access.md) covers the credentials.
+
+## Try it
+
+```sh
+kubectl apply -f workflow.yaml
+curl -sS -X POST "$SERVER/v1/runs/kagent/review-panel" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"input": {"repo": "acme/web", "task": "add a retry"}}'
+```
+
+Then send a message with `POST /v1/runs/kagent/<id>/messages`, or reply in the run's Slack thread.

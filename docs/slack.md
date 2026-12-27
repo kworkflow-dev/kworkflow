@@ -612,7 +612,7 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts
 - **An answer to a reply.** What becomes of the reply comes first, in normal text. The words of the
   [agent that answers](#an-agent-that-answers) follow with a quote bar, like all else that an agent says in a run's
   thread. So a line without a bar is kworkflow's, but for the title of a decision. The Workflow writes that, and it
-  can hold [an agent's answer](stages.md#discuss-an-approval-with-an-agent) (`TestTheThreadOfAReplyAtADecision`):
+  can hold [an agent's answer](stages.md#send-messages-to-one-agent) (`TestTheThreadOfAReplyAtADecision`):
 
   ```text
   @alice     Please say "server" instead of "host" in that row.

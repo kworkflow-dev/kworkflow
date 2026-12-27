@@ -328,7 +328,9 @@ func (t *thread) tick(ctx workflow.Context) {
 			return
 		}
 		// Nobody signals an agent's tool calls, which the first message counts (TestToolCallsWithoutASignal).
-		if working, _ := t.atWork(); t.stirred || t.unread || t.Run != "" && working != "" {
+		// A read that is refused stays so for long, and a failed one doesn't (TestARefusedRead).
+		failing := t.unread && t.refusedAt.IsZero()
+		if working, _ := t.atWork(); t.stirred || failing || t.Run != "" && working != "" {
 			every = slowRead
 		} else {
 			every = min(2*every, slowestRead)

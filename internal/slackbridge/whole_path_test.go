@@ -282,8 +282,8 @@ func TestTheBridgeAsksAgainForWhatIsLeft(t *testing.T) {
 	require.Equal(t, [][]string{nil, {"a", "b"}, {"a", "b"}, nil}, threads)
 }
 
-// TestAReplyWhileTheServerIsDown is one that Slack doesn't send again. The bridge, whose connection stays, finds it once
-// the server is there again.
+// TestAReplyWhileTheServerIsDown is one that no try of Slack's gets to the server. The bridge, whose connection stays,
+// finds it once the server is there again, so its writer hears nothing and it doesn't count as lost.
 func TestAReplyWhileTheServerIsDown(t *testing.T) {
 	p := newWholePath(t)
 	stopServer := p.serve()
@@ -295,14 +295,28 @@ func TestAReplyWhileTheServerIsDown(t *testing.T) {
 	p.untilAcked(m)
 	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
 	stopServer()
-	p.unstored(p.sayIn("CTALK", m.ts, "UALICE", "And now?"))
+	before := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
+	reply := p.sayIn("CTALK", m.ts, "UALICE", "<@"+fakeBotUser+"> and now?")
+	p.unstored(reply)
+	p.again(reply, "the-last", lastRetry)
+	p.soon("the last try", func() bool {
+		tries := 0
+		for _, s := range p.spans.Ended() {
+			if s.Name() == "slack event" && attrsOf(s)["slack.message"] == reply.ts {
+				tries++
+			}
+		}
+		return tries == 2
+	})
 	defer p.serve()()
 	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
 	require.Empty(t, toldTo(p.fs, "UALICE"))
+	require.Equal(t, before, series(t, "kw_slack_gave_up_total", "kind", lostEvent))
 }
 
-// TestAMentionWhileTheServerIsDown tells the writer once, and counts as lost when Slack won't send it again. Only what
-// a person from the config wrote counts.
+// TestAMentionWhileTheServerIsDown tells the writer once, and counts as lost when Slack won't send it again. A mention
+// in a thread of people is the same, because the server doesn't know the thread. Someone who isn't in the config gets no
+// note, and their message doesn't count.
 func TestAMentionWhileTheServerIsDown(t *testing.T) {
 	p := newWholePath(t)
 	stopServer := p.serve()
@@ -324,6 +338,10 @@ func TestAMentionWhileTheServerIsDown(t *testing.T) {
 	require.Equal(t, before+1, lost())
 	require.Len(t, toldTo(p.fs, "UALICE"), 1)
 	require.False(t, p.fs.acked(m.envelope))
+	people := p.fs.add(post{channel: "CREVIEW", user: "UBOB", text: "It's red.", bot: human})
+	p.say(people, "UALICE", "<@"+fakeBotUser+"> ship it")
+	p.soon("the second note", func() bool { return len(toldTo(p.fs, "UALICE")) == 2 })
+	require.Empty(t, toldTo(p.fs, "UMALLORY"))
 }
 
 // TestSlackSaysThatAnAgentWorks while one works on a run, and no longer once the run waits for a person.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,8 +29,6 @@ const (
 
 	// lookEvery is the shortest time between two looks for missed messages.
 	lookEvery = time.Second
-	// missedAtOnce is how many threads one call names, so that the server reads its body.
-	missedAtOnce = 5000
 	// lastRetry is the RetryAttempt of an event that Slack sends for the last time.
 	lastRetry = 3
 
@@ -121,10 +120,9 @@ func (b *Bridge) findMissed(ctx context.Context) error {
 			case <-b.gaps:
 			}
 		}
-		now := left[:min(len(left), missedAtOnce)]
-		again, err := b.Chat().tellMissed(ctx, now)
+		again, err := b.Chat().tellMissed(ctx, left)
 		if err == nil {
-			left = append(left[len(now):], again...)
+			left = again
 		}
 		if err == nil && len(left) == 0 {
 			fails = 0
@@ -159,20 +157,33 @@ type deliver func(context.Context, chat.Event) error
 
 func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx, e) }
 
-// notStored tells who wrote e to the bot that nobody has it yet, when Slack sends it for the first time, and counts
-// it as lost after the last. findMissed finds only replies in threads that the server knows. Anyone can write to the
-// bot, so only what a person from the config wrote counts (TestAMentionWhileTheServerIsDown).
+// notStored tells a person from the config who wrote e to the bot that nobody has it yet, when Slack sends it for the
+// first time, and counts it as lost after the last (TestAMentionWhileTheServerIsDown). It does neither for a reply that
+// findMissed finds (TestAReplyWhileTheServerIsDown).
 func (c *Chat) notStored(ctx context.Context, e chat.Event, r *socketmode.Request, err error) {
-	who := e.Message.Person
-	if e.Kind != chat.Written || who == nil || !e.Direct && !e.Message.Mention {
+	who, forBot := e.Message.Person, e.Direct || e.Message.Mention
+	if e.Kind != chat.Written || !forBot || who == nil || who.User == "" {
 		return
 	}
-	switch {
-	case r.RetryAttempt == 0:
+	if between := r.RetryAttempt > 0 && r.RetryAttempt < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {
+		return
+	}
+	if r.RetryAttempt == 0 {
 		c.tellWriter(ctx, e, who.ID, notNow)
-	case r.RetryAttempt >= lastRetry && who.User != "":
+	} else {
 		c.giveUp(ctx, lostEvent, causeOf(err), inThread(e.Place.Channel, e.Place.Thread)...)
 	}
+}
+
+// answersIn says that message is a reply in the thread at place and that the bot wrote there. The server knows such a
+// thread.
+func (c *Chat) answersIn(ctx context.Context, place chat.Place, message string) bool {
+	if place.Thread == message {
+		return false
+	}
+	// shortcut: only the first page, so a bot that came into a thread after 1,000 messages isn't seen.
+	seen := c.ReadThread(ctx, chat.ReadCall{Place: place})
+	return slices.ContainsFunc(seen.Messages, func(m chat.Message) bool { return m.Key != "" || m.Unmarked })
 }
 
 // handOver acknowledges evt to Slack once the server has it, or nobody needs it. Slack sends an event again that

@@ -64,7 +64,7 @@ all else about the run are in the thread of the message:
 ```text
 @alice       @kworkflow fix issue 78
   kworkflow  Fix an issue
-             Now: Write a plan, since today at 10:16 AM.
+             Now: Write a plan, since Jan 2, 2030 at 10:16 AM.
 ```
 
 The bridge compares the message with the phrases. No model reads it. Case, extra spaces,
@@ -415,8 +415,8 @@ first commit failed the tests:
 
 ```text
 issue #12: Fix the login page
-Now: Write the fix (2nd time), since today at 10:16 AM.
-17 tool calls, the latest today at 10:41 AM.
+Now: Write the fix (2nd time), since Jan 2, 2030 at 10:16 AM.
+17 tool calls, the latest Jan 2, 2030 at 10:41 AM.
 
 ✓ Write a plan
 ✓ Approve the plan
@@ -437,16 +437,16 @@ The second line says what the run does now:
 
 | Line | When |
 |---|---|
-| "Now: *Write the fix*, since today at 10:16 AM." | An agent works, or a step runs that has no deadline of its own |
-| "Now: *Wait for the tests*, until today at 1:16 PM." | The run is at a `waitEvent` step, which gives up at that time. Without a description, the line says "Waiting for *ci*" |
-| "Waiting for a decision: *Approve the plan*, until tomorrow at 9:05 AM. Answer here" | An approval is open. "Answer here" links to its post, and the line leaves it out when the thread doesn't show the task |
-| "Waiting for an answer: *Write the fix*, until tomorrow at 9:05 AM. Answer here" | An agent asked a person |
-| "Trying again after a failure: *Write the fix*, today at 10:17 AM." | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
-| "Now: *Review each file*, since today at 10:16 AM, trying 2 parts again from today at 10:17 AM." | Agents of a `parallel` or a `forEach` failed. The first of them starts again at the second time |
+| "Now: *Write the fix*, since Jan 2, 2030 at 10:16 AM." | An agent works, or a step runs that has no deadline of its own |
+| "Now: *Wait for the tests*, until Jan 2, 2030 at 1:16 PM." | The run is at a `waitEvent` step, which gives up at that time. Without a description, the line says "Waiting for *ci*" |
+| "Waiting for a decision: *Approve the plan*, until Jan 3, 2030 at 9:05 AM. Answer here" | An approval is open. "Answer here" links to its post, and the line leaves it out when the thread doesn't show the task |
+| "Waiting for an answer: *Write the fix*, until Jan 3, 2030 at 9:05 AM. Answer here" | An agent asked a person |
+| "Trying again after a failure: *Write the fix*, Jan 2, 2030 at 10:17 AM." | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
+| "Now: *Review each file*, since Jan 2, 2030 at 10:16 AM, trying 2 parts again from Jan 2, 2030 at 10:17 AM." | Agents of a `parallel` or a `forEach` failed. The first of them starts again at the second time |
 | "Now: choosing what to do next." or "Starting." | The run is between two steps, or before its first |
-| "Making sure the last agent has stopped: *Write the fix*, since today at 11:05 AM." | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
+| "Making sure the last agent has stopped: *Write the fix*, since Jan 2, 2030 at 11:05 AM." | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
 | "Stopping." | Someone asked the run to stop |
-| "Done, today at 11:20 AM.", "Stopped at *Write the fix*, today at 11:20 AM." or "Stopped, today at 11:20 AM." | The run ended |
+| "Done, Jan 2, 2030 at 11:20 AM.", "Stopped at *Write the fix*, Jan 2, 2030 at 11:20 AM." or "Stopped, Jan 2, 2030 at 11:20 AM." | The run ended |
 
 Slack shows each time in the reader's own time zone.
 
@@ -454,8 +454,8 @@ While an agent works, a third line helps tell work from a hang:
 
 | Line | When |
 |---|---|
-| "17 tool calls, the latest today at 10:41 AM." | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
-| "3 agents at work, with 23 tool calls, the latest today at 10:41 AM." | The agents of a `parallel` or a `forEach` work. The line counts only those that work now, so the number can go down when one ends |
+| "17 tool calls, the latest Jan 2, 2030 at 10:41 AM." | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
+| "3 agents at work, with 23 tool calls, the latest Jan 2, 2030 at 10:41 AM." | The agents of a `parallel` or a `forEach` work. The line counts only those that work now, so the number can go down when one ends |
 
 The message has no such line before the first tool call or while the agent waits for a person. It also
 has none when the agent's runtime saves no tool calls. When kworkflow can't read the count, such as
@@ -519,7 +519,7 @@ Approved. I'm on to the next step: Write the fix.
 
 Write the fix is done:
 | The test now waits for the server to answer, and no longer sleeps for a fixed time.
-I'm on to the next step: Wait for the tests. I'll wait until today at 1:32 PM at the latest.
+I'm on to the next step: Wait for the tests. I'll wait until Jan 2, 2030 at 1:32 PM at the latest.
 
 Wait for the tests is done:
 | The tests passed (commit 4f2a91c).
@@ -1341,11 +1341,12 @@ arrive either.
     10 minutes before that on, and also finds edits. It tries again for a day, and also when its run is over, but not after a refusal
     (`TestWhatNobodyDelivered`). After a 429, the bridge makes no such read for any thread for as long as
     Slack asks (`TestThreadsShareSlacksWait`).
-  - No read finds a first message that mentions the bot, or a click. When the server is down, the bridge tells the
-    writer of a message to the bot that it can't take the message now, and to send it again if no answer comes in
-    ten minutes. Slack sends the event three more times, over about six minutes. When the server takes none
-    of them, the message counts in `kw_slack_gave_up_total` as an `event` if `slack.people` has its writer
-    (`TestAMentionWhileTheServerIsDown`). When the bridge itself has no connection, nobody hears of it.
+  - No read finds a click, or a message to the bot in a thread where the bot hasn't written yet. When the server is
+    down, the bridge tells the writer of such a message that it can't take the message now, and to send it again if no
+    answer comes in ten minutes. Slack sends the event three more times, over about six minutes. When the server takes
+    none of them, the message counts in `kw_slack_gave_up_total` as an `event`. Someone who isn't in `slack.people` gets
+    no note, and their message doesn't count (`TestAMentionWhileTheServerIsDown`). When the bridge itself has no
+    connection, nobody hears of it.
 - **Conversations and restarts.** The bridge stores nothing. Each part of a reply carries
   metadata that names its turn, so the bridge reads the thread to see what it already posted.
   When it starts, it asks the inbox for the conversations that had a turn in the last 24 hours

@@ -116,12 +116,32 @@ func TestNoStatusWithoutARead(t *testing.T) {
 		w.then(reads(chattest.Fault{}))
 		w.after(2*time.Minute, w.showsStatus(tt.status))
 		w.then(reads(chattest.Unreadable))
-		w.after(70*time.Second, w.showsStatus(""))
-		w.after(3*time.Hour, func() { w.showsStatus("")(); w.Always(tt.read, chattest.Fault{}) })
+		var before []string
+		w.after(70*time.Second, func() { w.showsStatus("")(); before = w.Statuses() })
+		w.after(3*time.Hour, func() {
+			require.Equal(t, before, w.Statuses(), "it stays away")
+			w.Always(tt.read, chattest.Fault{})
+		})
 		w.after(slowRead+time.Minute, w.showsStatus(tt.status))
 		w.then(tt.end)
 		w.lives()
 	}
+}
+
+// TestARefusedRead takes the status away at once, and the thread then reads as seldom as one where nothing happens.
+func TestARefusedRead(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	reads := 0
+	w.then(func() { w.Always("ReadRun", chattest.Refused); w.env.SignalWorkflow(engine.RunChangedSignal, "") })
+	w.after(30*time.Second, func() { w.showsStatus("")(); reads = w.Calls("ReadRun") })
+	w.after(24*time.Hour, func() {
+		require.InDelta(t, 24*time.Hour/slowestRead, w.Calls("ReadRun")-reads, 5)
+		w.Always("ReadRun", chattest.Fault{})
+	})
+	w.after(slowestRead+time.Minute, w.showsStatus(statusWorking+"Write the fix"))
+	w.then(w.close)
+	w.lives()
 }
 
 // TestTheStatusStays is set again every minute, because the chat service takes it away after two, and after a call

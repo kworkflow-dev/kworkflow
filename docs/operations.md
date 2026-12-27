@@ -1875,7 +1875,7 @@ The kinds of `kw_slack_gave_up_total`:
 
 | `kind` | What nobody saw |
 |---|---|
-| `event` | A message, a click or a command that the bridge couldn't read or act on. Its sender got no answer. With `slack.serveWorker` on, also a message to the bot that the server took at none of Slack's four tries. Its writer heard after the first that they may have to send it again |
+| `event` | A message, a click or a command that the bridge couldn't read or act on. Its sender got no answer. With `slack.serveWorker` on, also a message to the bot, in a thread where the bot hasn't written yet, that the server took at none of Slack's four tries. Its writer heard after the first that they may have to send it again |
 | `question` | A question or an approval that was over before Slack took it |
 | `reply` | An agent's answer to a message |
 | `note` | How a task ended |

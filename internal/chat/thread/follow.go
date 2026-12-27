@@ -323,9 +323,9 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	t.heardAll(ctx, replies)
 }
 
-// lookAgain has the thread decide again after d, once for what (TestALongWaitThatTheChecklistHides).
+// lookAgain has the thread decide again after d, once for what (TestAHiddenWaitInALoop).
 func (t *thread) lookAgain(ctx workflow.Context, what string, d time.Duration) {
-	if t.looks == what {
+	if d <= 0 || t.looks == what {
 		return
 	}
 	t.looks = what

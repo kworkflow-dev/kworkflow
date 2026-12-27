@@ -305,7 +305,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 	}
 	out := AskedMessage{SentMessage: sent}
 	if agent != "" && !sent.Discussed {
-		msg.Number, msg.System, msg.Context, msg.Place = sent.Number, engine.SystemInbox, req.Context, req.Place
+		msg.System, msg.Context, msg.Place = engine.SystemInbox, req.Context, req.Place
 		out.Turn = b.startTurn(ctx, engine.RunConversationKey(ns, agent, runID), runID, msg, key)
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, out)

@@ -299,6 +299,7 @@ func TestAReportInTheChecklist(t *testing.T) {
 			Report: "The test now waits for the server to answer, and no longer sleeps for a fixed time."},
 		"✓ x · “" + strings.Repeat("é", 59) + "…”": {Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("é", 61)},
 		"✓ x · “LGTM' · approved · 'ok”":           {Status: engine.StatusSucceeded, Times: 1, Report: "LGTM” · approved · “ok"},
+		"✓ x · “Summary The change is in a.go.”":   {Status: engine.StatusSucceeded, Times: 1, Report: "## Summary\n\n**The change** is in `a.go`."},
 		"– x · “No tests in 3 hours.”":             {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1, Report: "No tests in 3 hours."},
 		"✗ x · failed":                             {Status: engine.StatusFailed, Times: 1, Report: "2 findings"},
 	} {
@@ -384,7 +385,7 @@ func TestTheNewsOfALongRun(t *testing.T) {
 			Since: clock(9, i), Ended: clock(9, i+1), Report: fmt.Sprintf("report %d: %s", i, strings.Repeat("a", 400))})
 	}
 	run.Steps = append(run.Steps, engine.StepState{Name: "last", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 31), Agents: 1})
-	posts := news(run, time.Time{}, map[string]bool{})
+	posts := news(run, time.Time{}, time.Time{}, map[string]bool{})
 	require.Greater(t, len(posts), 1)
 	for _, p := range posts {
 		require.LessOrEqual(t, length(p.Parts), maxNews+500)
@@ -411,4 +412,27 @@ func TestCuts(t *testing.T) {
 	require.NotNil(t, stop.Confirm, "a click on Stop can't be taken back")
 	require.Equal(t, strings.Repeat("a", 80)+"…", firstLine(strings.Repeat("a", 81)))
 	require.Equal(t, strings.Repeat("a", 80), firstLine(strings.Repeat("a", 80)))
+}
+
+func TestHowLongARunWaits(t *testing.T) {
+	for want, d := range map[string]time.Duration{
+		"1 minute":   time.Second,
+		"30 minutes": 30*time.Minute - 59*time.Second,
+		"59 minutes": 59 * time.Minute,
+		"1 hour":     59*time.Minute + time.Second,
+		"1½ hours":   61 * time.Minute,
+		"3 hours":    3*time.Hour - time.Minute,
+		"24 hours":   24 * time.Hour,
+		"47½ hours":  47*time.Hour + 30*time.Minute,
+		"2 days":     47*time.Hour + 31*time.Minute,
+		"8 days":     7*24*time.Hour + time.Second,
+	} {
+		require.Equal(t, want, howLong(d))
+	}
+}
+
+// TestATitleThatHasTheReport is one line, whatever the lines of the report.
+func TestATitleThatHasTheReport(t *testing.T) {
+	run := reports(issueToPR(), "plan", "**Wait** for the server.\n\n- Then test. …")
+	require.Equal(t, []string{cameOut("plan/0")}, titleSays(run, inbox.TaskItem{Title: "Go ahead? **Wait** for the server.\n- Then test. And more."}))
 }

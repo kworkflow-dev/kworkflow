@@ -216,12 +216,13 @@ kworkflow  The agent reads your message when it finishes what it's doing, which 
 session, and goes on with its task. [Interrupt an agent](runtime.md#interrupt-an-agent) says what that
 means for a command that was running, and for a question that the agent has open.
 
-Whoever pressed gets one private answer:
+Whoever pressed gets a private answer:
 
 | The answer | When |
 |---|---|
 | "I'm interrupting the agent. It gets your message next, and then goes on with its work." | The run took the press. When the agent finishes in the same moment, its result counts, and it gets the message as well |
-| "The agent has your message." | The agent got the message first, by itself or because someone else pressed |
+| "The agent already has your message." | The agent got the message first, by itself or because someone else pressed |
+| "The agent hasn't stopped yet. It gets your message when it does, if there's time." | A second answer, a minute after the first one. The agent is still at work |
 | "I didn't interrupt anything." and where the message goes | No agent works that would get the message when it finishes, such as after a stop |
 | "I can't interrupt the agent for you. Only people who may send messages here can." | The person may not send the run a message |
 | "I couldn't interrupt the agent: this is long over, or you don't have access to it." | The inbox shows this person no such run |
@@ -253,8 +254,8 @@ kworkflow  I skipped it, because its condition was false. I can't see why.
 
 The agent's words come first. The small line under them is kworkflow's, and says what became of the
 reply, in the words of the [table above](#what-a-reply-gets-back). No agent decides that: the reply goes
-to the run whatever the agent says. kworkflow tells the agent the same, so it knows whether the agent
-that works will get the reply. Tests: `TestTheRunsAgentAnswersAReply`,
+to the run whatever the agent says. The agent isn't told, because an answer takes a while to write and the
+reply can reach another agent meanwhile. Tests: `TestTheRunsAgentAnswersAReply`,
 `TestAMessageToAnAgentThatWorks`, `TestWhatBecomesOfAMessage`.
 
 **Several replies.** Each gets its own answer, in the order they were written, so an answer can wait
@@ -594,6 +595,43 @@ restart. When a post fails and Slack may have stored it all the same, the bridge
 before it posts there again (`TestALostAnswerPostsNoNewsTwice`). A restarted bridge posts what the run
 did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothing from before it
 (`TestNothingOldShowsUpAsNew`).
+
+#### What differs with `slack.serveWorker`
+
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts read differently:
+
+- **How long a run waits.** The line says "I'll wait at most 3 hours." and gives no time of day. It rounds up what
+  is left, to a minute under an hour, to half an hour under two days, and to a day above that. The run's first
+  message says since when the run waits, and not for how long. Test: `TestHowLongARunWaits`.
+- **A wait that the checklist leaves out.** After a minute, the thread says what the run waits for, also when it
+  otherwise says nothing of that step. In a loop, it says so once. Tests: `TestALongWaitThatTheChecklistHides`,
+  `TestAHiddenWaitInALoop`.
+- **An answer to a reply.** What becomes of the reply comes first, in normal text. The words of the
+  [agent that answers](#an-agent-that-answers) follow with a quote bar, like all else that an agent says in a run's
+  thread. So a line without a bar is kworkflow's, but for the title of a decision. The Workflow writes that, and it
+  can hold [an agent's answer](stages.md#discuss-an-approval-with-an-agent) (`TestTheThreadOfAReplyAtADecision`):
+
+  ```text
+  @alice     Please say "server" instead of "host" in that row.
+  kworkflow  I'll pass your message to the next agent that starts.
+  @alice     Is CI green?
+  kworkflow  I'll pass your message to the next agent that starts.
+             | No, it still runs.
+  ```
+
+  The agent is told not to refuse a request, and to reply with only `No question here.` when nothing asks it
+  anything. The thread leaves out such a reply and a blank one. When Slack takes no posts for a while, the first
+  line says what is so once people see it. Tests: `TestWhatBecomesOfAMessageComesFirst`,
+  `TestTheRunsAgentLeavesRequestsToTheRun`, `TestARequestWhileARunWaits`, `TestAnAnswerThatWaitsStaysTrue`.
+- **An answer after Interrupt now.** When the agent that the writer [interrupted](#interrupt-an-agent) has the
+  message before the answer is there, the thread says only "The agent has your message." The answer was begun
+  before that and could say otherwise. If that agent hasn't stopped after a minute, the writer hears so in
+  private, and the answer shows as usual. Tests: `TestAnInterruptedAgentHasTheMessage`,
+  `TestAnAgentThatDoesNotStop`, `TestAnInterruptWhileAnAgentAnswers`.
+- **A report.** It shows its [Markdown](#markdown-in-a-reply), such as bold text, code and lists. All of it
+  has a quote bar, so none of it passes for a line of kworkflow's. For the same reason a table becomes lines of
+  text and a rule goes. A mention in it does nothing, and a link shows its address. A row of the checklist
+  leaves out `**`, `` ` `` and the `#` of a first heading. Test: `TestAQuoteHasItsBarEverywhere`.
 
 #### How a task ended
 

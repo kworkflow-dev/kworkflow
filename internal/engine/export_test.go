@@ -8,7 +8,7 @@ const MaxValueBytes = maxValueBytes
 
 var Checklist = checklist
 
-var Describe, MaxStateSteps, Deliveries = describe, maxStateSteps, deliveries
+var Describe, MaxStateSteps = describe, maxStateSteps
 
 // BeganAgain is s with a turn that began at a time.
 func BeganAgain(s StepState, at time.Time) StepState {

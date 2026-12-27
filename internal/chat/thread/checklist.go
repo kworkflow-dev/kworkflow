@@ -99,17 +99,9 @@ func now(run inbox.RunDetail) line {
 		return line{raw("Starting")}
 	}
 	out := line{raw(doing(run, *step)), strong(named(run.Descriptions, step.Name)), raw(again(*step))}
-	until := step.Until
-	for _, task := range run.Tasks {
-		if step.Kind == ir.KindAgent {
-			until = task.DeadlineAt
-		}
-	}
 	switch {
 	case step.TriesAgain():
 		out = append(out, raw(", "), when(step.Retries.Next))
-	case until != nil:
-		out = append(out, raw(", until "), when(*until))
 	case step.Since != nil:
 		out = append(out, raw(", since "), when(*step.Since))
 	}
@@ -343,9 +335,11 @@ func discussHint(run inbox.RunDetail, with string) line {
 const maxGist = 60
 
 // gist is the start of a report in quotation marks, cut between two words where it can be. The
-// report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist).
+// report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist). A row
+// shows its text as typed, so the usual marks of Markdown go.
 func gist(report string) string {
-	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'").Replace(report)
+	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'", "**", "", "`", "").Replace(strings.TrimLeft(report, "# "))
+	out = strings.Join(strings.Fields(out), " ")
 	if r := []rune(out); len(r) > maxGist {
 		out = string(r[:maxGist-1])
 		if i := strings.LastIndexByte(out, ' '); i > maxGist/2 {

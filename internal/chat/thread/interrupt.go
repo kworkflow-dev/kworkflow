@@ -20,8 +20,13 @@ const (
 	mayNotCutIn    = "I can't interrupt the agent for you. Only people who may send messages here can."
 	nobodyToCutIn  = "I couldn't interrupt the agent: this is long over, or you don't have access to it."
 	wontInterrupt  = "I couldn't interrupt the agent."
+	stillWorks     = "The agent hasn't stopped yet. It gets your message when it does, if there's time."
+	alreadyHas     = "The agent already has your message."
 	cantInterrupt  = "I couldn't interrupt the agent right now. Try again in a minute."
 )
+
+// stopsWithin is how long an interrupted agent has to stop before the thread goes by what is so meanwhile.
+const stopsWithin = time.Minute
 
 // Offer is a message whose writer gets a button while it waits for the end of an agent's turn.
 type Offer struct {
@@ -73,7 +78,9 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 		out = lostAnswer
 	}
 	said, outcome := words(interrupting), "taken"
-	if out.Outcome != chat.Done {
+	if out.Outcome == chat.Done {
+		t.pressed(ctx, options, q.person(), number, q.Cause)
+	} else {
 		outcome = "refused"
 		switch {
 		case out.Outcome != chat.Refused:
@@ -94,6 +101,31 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 	return outcome
 }
 
+// pressed notes that the run ends the turn of the agent for the message with number, and tells its writer who when
+// that takes longer than stopsWithin, once (TestAnAgentThatDoesNotStop). shortcut: when the thread continues as new
+// meanwhile, the note is lost and the answer can come 5 minutes late, so keep the press in State when that shows.
+func (t *thread) pressed(ctx workflow.Context, options workflow.ActivityOptions, who string, number int, cause string) {
+	if t.pressing[number] {
+		return
+	}
+	t.pressing[number] = true
+	for i := range t.Owed {
+		if r := &t.Owed[i]; r.Number == number {
+			r.Pressed = workflow.Now(ctx)
+		}
+	}
+	t.readRun = true
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		if workflow.Sleep(ctx, stopsWithin) != nil {
+			return
+		}
+		delete(t.pressing, number)
+		if t.see(ctx, options) && t.run.Fate(number) == engine.FateTurnEnd {
+			t.tellOne(ctx, who, words(stillWorks), cause)
+		}
+	})
+}
+
 // missedTurn says where the message with number is, when there was nothing to interrupt for it.
 func (t *thread) missedTurn(ctx workflow.Context, options workflow.ActivityOptions, number int) line {
 	if !t.see(ctx, options) || t.run == nil {
@@ -101,7 +133,7 @@ func (t *thread) missedTurn(ctx workflow.Context, options workflow.ActivityOptio
 	}
 	now := became(*t.run, []Reply{{Number: number}})
 	if t.run.Fate(number) == engine.FateTaken {
-		return now
+		return words(alreadyHas)
 	}
 	return sentences(words(notInterrupted), now)
 }

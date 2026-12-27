@@ -120,6 +120,12 @@ func TestAReportCannotPassForTheBridge(t *testing.T) {
 	require.Equal(t, "text "+hostile+"\ntext From {b:Review the fix}:\nquote "+hostile, drawn(p.blocks.BlockSet[1:]))
 }
 
+func TestEachLineOfAReportIsQuoted(t *testing.T) {
+	text, _ := quoted(bits{raw("From x:")}, "Fixed.\n\nI'm done.")
+	require.Equal(t, "From x:\n&gt; Fixed.\n&gt; \n&gt; I'm done.", text)
+	require.Equal(t, "“Fixed. I'm done.”", gist("Fixed.\n\nI'm done."))
+}
+
 func TestAButtonShowsWhereItGoes(t *testing.T) {
 	long := strings.Repeat("a", 60) + ".github.com.evil.example"
 	for want, l := range map[string]ir.Link{

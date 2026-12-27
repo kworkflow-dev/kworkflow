@@ -133,7 +133,7 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 			place := r.Say(r.Channel(), alice, "hello").Place
 			post := chat.Post{Key: "news/1", Parts: []chat.Part{line(chat.Piece{Person: alice.ID}, chat.Piece{Text: " asked."})}}
 			for _, ping := range r.Pings(bob.ID) {
-				post.Parts = append(post.Parts, line(chat.Piece{Text: ping}), chat.Part{Markdown: "hey " + ping}, chat.Part{Typed: ping, Quote: true})
+				post.Parts = append(post.Parts, line(chat.Piece{Text: ping}), chat.Part{Markdown: "hey " + ping}, chat.Part{Typed: ping}, chat.Part{Markdown: "- hey " + ping, Quote: true})
 			}
 			var mentioned []string
 			for _, id := range r.post(place, post) {

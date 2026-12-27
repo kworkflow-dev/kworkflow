@@ -821,7 +821,9 @@ line, through the same bridge. These things differ:
 - It changes when the run [tells its thread](runtime.md#how-a-run-tells-its-chat-thread) that
   something changed, and not at a poll. It goes away as before (`TestWhatTheStatusSays`,
   `TestTheStatusOfATalk`). When nothing tells the thread that the run ended, the line can stay for
-  up to 5 minutes, until the thread next reads the run.
+  up to 5 minutes, until the thread next reads the run. The thread takes the line away once a read has
+  failed for a minute, so within 6 minutes of the start of an outage. The line comes back after a read that works
+  (`TestNoStatusWithoutARead`).
 - After a failed call the thread tries again a minute later, or as long after as Slack asks
   (`TestTheStatusStays`). A text that Slack refuses isn't tried again until the text changes
   (`TestARefusedStatus` in `internal/chat/thread`). A stuck call holds up no message and no answer
@@ -1293,10 +1295,17 @@ arrive either.
     agent that gets no answer has to be sent again. A click, an edit or a deletion that Slack
     doesn't send has no effect either.
   - With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the bridge has the server's threads do that
-    read, after each new connection and once the server is back after an event that nobody stored
-    (`TestAReplyThatNoEventBrings`). A thread reads what came since its last read, from 10 minutes before that on, and
-    also finds edits. It tries again for a day, and also when its run is over, but not after a refusal
-    (`TestWhatNobodyDelivered`). No read finds a first message that mentions the bot, or a click.
+    read, after each new connection (`TestAReplyThatNoEventBrings`) and once the server is back after an event
+    that nobody stored (`TestAReplyWhileTheServerIsDown`). When the server can't ask a thread, the bridge asks again
+    for that one alone (`TestAFullThreadHoldsUpNoOther`). A thread reads what came since its last read, from
+    10 minutes before that on, and also finds edits. It tries again for a day, and also when its run is over, but not after a refusal
+    (`TestWhatNobodyDelivered`). After a 429, the bridge makes no such read for any thread for as long as
+    Slack asks (`TestThreadsShareSlacksWait`).
+  - No read finds a first message that mentions the bot, or a click. When the server is down, the bridge tells the
+    writer of a message to the bot that it can't take the message now, and to send it again without an answer in
+    ten minutes. Slack sends the event three more times, over about six minutes. When the server takes none
+    of them, the message counts in `kw_slack_gave_up_total` as an `event` if `slack.people` has its writer
+    (`TestAMentionWhileTheServerIsDown`). When the bridge itself has no connection, nobody hears of it.
 - **Conversations and restarts.** The bridge stores nothing. Each part of a reply carries
   metadata that names its turn, so the bridge reads the thread to see what it already posted.
   When it starts, it asks the inbox for the conversations that had a turn in the last 24 hours

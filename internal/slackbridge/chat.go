@@ -324,7 +324,12 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 	if r, ok := c.serves(ctx, "read_thread", at, call.Place); !ok {
 		return chat.Thread{Result: r}
 	}
-	msgs, next, err := c.page(ctx, at, oldest, cursor)
+	var msgs []slack.Message
+	var next string
+	err := c.whenAllowed(func() (err error) {
+		msgs, next, err = c.page(ctx, at, oldest, cursor)
+		return err
+	})
 	if err != nil {
 		return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
 	}

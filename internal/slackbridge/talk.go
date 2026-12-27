@@ -758,10 +758,10 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	return nil
 }
 
-// pause is how long to wait after the last of fails failures in a row, err. It is at least as long as
-// Slack asks.
-func (b *Bridge) pause(fails int, err error) time.Duration {
-	wait := min(b.interval<<min(fails-1, 10), time.Minute)
+// pause is how long to wait after the last of fails failures in a row, err. base is the wait after the
+// first. It is at least as long as Slack asks.
+func pause(base time.Duration, fails int, err error) time.Duration {
+	wait := min(base<<min(fails-1, 10), time.Minute)
 	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
 		wait = max(wait, limited.RetryAfter)
 	}
@@ -773,7 +773,7 @@ func (b *Bridge) pause(fails int, err error) time.Duration {
 // unless a message came since.
 func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 	t.fails++
-	wait := b.pause(t.fails, err)
+	wait := pause(b.interval, t.fails, err)
 	b.mu.Lock()
 	refused := mayNot(err) && t.reader.User == t.sender.User
 	if mayNot(err) {

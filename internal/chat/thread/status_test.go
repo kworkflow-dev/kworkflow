@@ -56,6 +56,39 @@ func TestTheStatusOfATalk(t *testing.T) {
 	w.showsStatus("")()
 }
 
+// TestNoStatusWithoutARead takes the status away about a minute after the reads began to fail, and shows it again once
+// one works. An outage that is shorter changes nothing.
+func TestNoStatusWithoutARead(t *testing.T) {
+	run := newWorld(t, fixing())
+	run.begins()
+	talk, e := newTalk(t, bot+"why is it red?")
+	talk.after(0, func() { talk.deliver(e) })
+	for _, tt := range []struct {
+		w                    *world
+		read, signal, status string
+		end                  func()
+	}{
+		{run, "ReadRun", engine.RunChangedSignal, statusWorking + "Write the fix", run.close},
+		{talk, "ReadTurns", engine.TurnChangedSignal, statusReply, func() { talk.answers(1, "A test fails.") }},
+	} {
+		w := tt.w
+		reads := func(fault chattest.Fault) func() {
+			return func() { w.Always(tt.read, fault); w.env.SignalWorkflow(tt.signal, "") }
+		}
+		w.after(10*time.Second, w.showsStatus(tt.status))
+		w.then(reads(chattest.Unreadable))
+		w.after(50*time.Second, w.showsStatus(tt.status))
+		w.then(reads(chattest.Fault{}))
+		w.after(2*time.Minute, w.showsStatus(tt.status))
+		w.then(reads(chattest.Unreadable))
+		w.after(70*time.Second, w.showsStatus(""))
+		w.after(3*time.Hour, func() { w.showsStatus("")(); w.Always(tt.read, chattest.Fault{}) })
+		w.after(slowRead+time.Minute, w.showsStatus(tt.status))
+		w.then(tt.end)
+		w.lives()
+	}
+}
+
 // TestTheStatusStays is set again every minute, because the chat service takes it away after two, and after a call
 // that failed.
 func TestTheStatusStays(t *testing.T) {

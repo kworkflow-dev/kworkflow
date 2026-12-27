@@ -38,6 +38,9 @@ const (
 	// MissedPath takes a Missed, and has the bridge's threads look for what nobody delivered.
 	MissedPath = "/v1/chat/missed"
 
+	// Direct stands for the channels of direct messages, which nobody can list before they begin.
+	Direct = "direct"
+
 	// maxID is Temporal's limit on a workflow's ID.
 	maxID = 1000
 	// maxUser is the longest name that the inbox lets a bridge act for.
@@ -69,10 +72,18 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// Missed names the workspace whose bridge had no connection for a while.
+// Missed names the workspace whose bridge had no connection for a while, and the channels that the bridge serves, of
+// which Direct is all direct messages. Threads are those that the answer to an earlier call left, or none for all.
 type Missed struct {
-	Service   string `json:"service"`
-	Workspace string `json:"workspace"`
+	Service   string   `json:"service"`
+	Workspace string   `json:"workspace"`
+	Channels  []string `json:"channels"`
+	Threads   []string `json:"threads,omitempty"`
+}
+
+// Left are the threads to name in another call, because this one didn't reach them.
+type Left struct {
+	Threads []string `json:"threads,omitempty"`
 }
 
 // Handler takes events.
@@ -106,7 +117,7 @@ type limits struct {
 var (
 	errInvalid  = httpx.Error(http.StatusBadRequest, "the body must be an event of a person in a chat thread")
 	errRun      = httpx.Error(http.StatusBadRequest, "run must be the ID of a run")
-	errMissed   = httpx.Error(http.StatusBadRequest, "the body must name a service and a workspace")
+	errMissed   = httpx.Error(http.StatusBadRequest, "the body must name a service, a workspace and channels")
 	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 256 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
 	errPerson   = httpx.Error(http.StatusForbidden, "not allowed to act for this person")
@@ -152,8 +163,7 @@ func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place
 func (h *Handler) serves(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) (bool, error) {
 	ok, err := h.Grants.MayReport(ctx, bridge, p.Service+"/"+p.Channel)
 	if err == nil && !ok && direct {
-		// Nobody can list the channels of direct messages before they begin.
-		ok, err = h.Grants.MayReport(ctx, bridge, p.Service+"/direct")
+		ok, err = h.Grants.MayReport(ctx, bridge, p.Service+"/"+Direct)
 	}
 	return ok, err
 }
@@ -175,8 +185,11 @@ func (h *Handler) findThread(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if at.Thread != "" {
-		// A bridge that may report direct messages could claim that any channel is one, so this tells it no more.
-		ok, err := h.serves(r.Context(), bridge, at, true)
+		direct, err := h.Threads.Direct(r.Context(), at)
+		if err != nil {
+			return err
+		}
+		ok, err := h.serves(r.Context(), bridge, at, direct)
 		if err != nil {
 			return err
 		}
@@ -196,18 +209,34 @@ func (h *Handler) takeMissed(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if m.Service == "" || m.Workspace == "" {
+	if m.Service == "" || m.Workspace == "" || len(m.Channels) == 0 {
 		return errMissed
 	}
 	if !h.limitsOf(bridge).calls.Allow() {
 		return errTooMany
 	}
-	asked, err := h.Threads.Missed(ctx, m.Service, m.Workspace, func(ctx context.Context, p chat.Place) (bool, error) { return h.serves(ctx, bridge, p, true) })
+	served := map[string]bool{}
+	for _, channel := range m.Channels {
+		ok, err := h.serves(ctx, bridge, chat.Place{Service: m.Service, Channel: channel}, false)
+		if err != nil {
+			return err
+		}
+		if ok {
+			served[channel] = true
+		}
+	}
+	if len(served) == 0 {
+		return errChannel
+	}
+	look, err := h.Threads.Missed(ctx, m.Service, m.Workspace, m.Threads, func(p chat.Place, direct bool) bool { return served[p.Channel] || direct && served[Direct] })
 	if err != nil {
 		return fmt.Errorf("have the chat threads look for missed messages: %w", err)
 	}
-	h.Logger.InfoContext(ctx, "chat threads look for missed messages", "bridge", bridge.User, "service", short(m.Service), "threads", asked)
-	w.WriteHeader(http.StatusNoContent)
+	if len(look.Left) > 0 {
+		h.Logger.WarnContext(ctx, "chat threads that nobody could ask for missed messages", "bridge", bridge.User, "service", short(m.Service), "threads", len(look.Left), "error", look.Why)
+	}
+	h.Logger.InfoContext(ctx, "chat threads look for missed messages", "bridge", bridge.User, "service", short(m.Service), "threads", look.Asked)
+	httpx.WriteJSON(w, http.StatusOK, Left{Threads: look.Left})
 	return nil
 }
 

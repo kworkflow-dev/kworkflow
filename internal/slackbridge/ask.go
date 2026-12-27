@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/phrase"
@@ -311,6 +312,19 @@ func (c Config) namespaces(channel string) []string {
 func (c Config) serves(channel string) bool {
 	_, agent := c.agent(channel)
 	return channel != DirectMessages && (agent || len(c.namespaces(channel)) > 0)
+}
+
+// served are the channels that the config names, as the server's grants name them.
+func (c Config) served() []string {
+	out := slices.Collect(maps.Keys(c.Agents))
+	if i := slices.Index(out, DirectMessages); i >= 0 {
+		out[i] = intake.Direct
+	}
+	for _, ch := range c.Channels {
+		out = append(out, ch.Channel)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // requests are the phrases of the Workflows in namespace that person may start.

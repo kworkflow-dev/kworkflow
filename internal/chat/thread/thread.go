@@ -25,6 +25,8 @@ const (
 	missedSignal = "missed"
 	// latestMemo is the memo of a thread that ended, with its State.Latest.
 	latestMemo = "latest"
+	// directMemo is the memo of a thread in a person's direct messages with the bot.
+	directMemo = "direct"
 )
 
 const (
@@ -194,6 +196,8 @@ type thread struct {
 	digest                    string
 	// cause is the trace of what the last signal of the run was about.
 	cause string
+	// unread says that the last read of the run or the agent failed, or that it takes long.
+	unread bool
 	// stirred says that something happened since the last slow read.
 	stirred bool
 	// busy counts what is under way and can't be carried to another run. posting is the key of
@@ -230,7 +234,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.tick} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.tick, t.noteDirect} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -307,6 +311,13 @@ func readSoon(ctx workflow.Context, read *bool) {
 	})
 }
 
+// noteDirect lets the server see that the thread is in direct messages, which only some bridges may hear of.
+func (t *thread) noteDirect(ctx workflow.Context) {
+	if workflow.Await(ctx, func() bool { return t.Direct }) == nil {
+		_ = workflow.UpsertMemo(ctx, map[string]any{directMemo: true})
+	}
+}
+
 // tick asks for the slow reads.
 func (t *thread) tick(ctx workflow.Context) {
 	for every := slowRead; ; {
@@ -315,7 +326,7 @@ func (t *thread) tick(ctx workflow.Context) {
 			return
 		}
 		// Nobody signals an agent's tool calls, which the first message counts (TestToolCallsWithoutASignal).
-		if working, _ := t.atWork(); t.stirred || t.Run != "" && working != "" {
+		if working, _ := t.atWork(); t.stirred || t.unread || t.Run != "" && working != "" {
 			every = slowRead
 		} else {
 			every = min(2*every, slowestRead)

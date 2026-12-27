@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -85,7 +86,7 @@ func TestABridgeThatRestartsBeforeItAcknowledges(t *testing.T) {
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
 	defer p.work(bridge)()
-	p.again(m, m.envelope)
+	p.again(m, m.envelope, 1)
 	p.untilAcked(m)
 	p.handled(m, 2, "the event from both bridges")
 	p.shown(m)
@@ -242,6 +243,85 @@ func TestAReplyThatNoEventBrings(t *testing.T) {
 	p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
 	require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "And now?")
 	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
+}
+
+// TestTheBridgeAsksAgainForWhatIsLeft names only the threads that the server couldn't ask, until a new connection has
+// it ask for all.
+func TestTheBridgeAsksAgainForWhatIsLeft(t *testing.T) {
+	e := newTraced(t)
+	var asked []intake.Missed
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m intake.Missed
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		switch asked = append(asked, m); len(asked) {
+		case 1:
+			_, _ = w.Write([]byte(`{"threads":["a","b"]}`))
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 3:
+			e.gaps.now()
+			_, _ = w.Write([]byte(`{"threads":["b"]}`))
+		default:
+			cancel()
+		}
+	}))
+	e.inbox.URL = srv.URL
+	e.config.Agents = map[string]Agent{DirectMessages: {}, "C3": {}}
+	e.config.Channels = []Channel{{Channel: "C1"}, {Channel: "C1"}}
+	e.gaps.now()
+	require.ErrorIs(t, e.findMissed(ctx), context.Canceled)
+	srv.Close()
+	var threads [][]string
+	for _, m := range asked {
+		threads = append(threads, m.Threads)
+		require.Equal(t, []string{"C1", "C3", "direct"}, m.Channels)
+	}
+	require.Equal(t, [][]string{nil, {"a", "b"}, {"a", "b"}, nil}, threads)
+}
+
+// TestAReplyWhileTheServerIsDown is one that Slack doesn't send again. The bridge, whose connection stays, finds it once
+// the server is there again.
+func TestAReplyWhileTheServerIsDown(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.ready.Store(true)
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+	p.untilAcked(m)
+	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
+	stopServer()
+	p.unstored(p.sayIn("CTALK", m.ts, "UALICE", "And now?"))
+	defer p.serve()()
+	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
+	require.Empty(t, toldTo(p.fs, "UALICE"))
+}
+
+// TestAMentionWhileTheServerIsDown tells the writer once, and counts as lost when Slack won't send it again. Only what
+// a person from the config wrote counts.
+func TestAMentionWhileTheServerIsDown(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	_, stopBridge := p.connect()
+	defer stopBridge()
+	stopServer()
+	lost := func() float64 { return series(t, "kw_slack_gave_up_total", "kind", lostEvent) }
+	before := lost()
+	stranger := p.say("", "UMALLORY", "<@"+fakeBotUser+"> ship it")
+	p.unstored(stranger)
+	p.again(stranger, "a-strangers-last", lastRetry)
+	m := p.ask()
+	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })
+	require.Equal(t, notNow, toldTo(p.fs, "UALICE")[0].text)
+	p.again(m, m.envelope, 1)
+	p.again(m, "the-last", lastRetry)
+	p.soon("the count", func() bool { return lost() > before })
+	require.Equal(t, before+1, lost())
+	require.Len(t, toldTo(p.fs, "UALICE"), 1)
+	require.False(t, p.fs.acked(m.envelope))
 }
 
 // TestSlackSaysThatAnAgentWorks while one works on a run, and no longer once the run waits for a person.

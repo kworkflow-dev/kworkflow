@@ -119,9 +119,9 @@ type apis struct {
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
 
-	contextMu sync.Mutex
-	// contextWait is when the bridge may read a thread as context again, after Slack asked it to wait.
-	contextWait time.Time
+	readMu sync.Mutex
+	// readWait is when the bridge may read a thread for a workflow or as context again, after Slack asked it to wait.
+	readWait time.Time
 }
 
 // spot is a thread in Slack, or a channel when ts is "", and the run that a post there is about.

@@ -463,6 +463,33 @@ func TestPostsWithoutTheirMarks(t *testing.T) {
 	require.Equal(t, []bool{false, true}, []bool{read.Messages[0].Unmarked, read.Messages[1].Unmarked}, "a person's message has no marks to miss")
 }
 
+// TestThreadsShareSlacksWait has Slack limit the read of one thread. Until the wait is over, the bridge asks
+// Slack for no other.
+func TestThreadsShareSlacksWait(t *testing.T) {
+	e, c, place := chatting(t)
+	other := place
+	other.Thread = e.slack.add(post{channel: "C1", user: "UALICE", text: "and this?", bot: human})
+	limit := func(on bool) {
+		e.slack.mu.Lock()
+		defer e.slack.mu.Unlock()
+		e.slack.limited = func(p post) bool { return on && p.method == "conversations.replies" }
+	}
+	limit(true)
+	reads := e.slack.reads()
+	first := c.ReadThread(t.Context(), chat.ReadCall{Place: place})
+	require.Equal(t, chat.Limited, first.Reason)
+	limit(false)
+	second := c.ReadThread(t.Context(), chat.ReadCall{Place: other})
+	require.Equal(t, chat.Limited, second.Reason)
+	require.Greater(t, second.Wait, first.Wait-time.Second)
+	require.LessOrEqual(t, second.Wait, first.Wait)
+	require.Equal(t, reads+1, e.slack.reads())
+	c.readMu.Lock()
+	c.readWait = time.Now()
+	c.readMu.Unlock()
+	require.Equal(t, chat.Done, c.ReadThread(t.Context(), chat.ReadCall{Place: other}).Outcome)
+}
+
 // TestPagesOfAChannel reads the messages that begin a thread once each, though Slack's pages don't end where
 // the bridge's do.
 func TestPagesOfAChannel(t *testing.T) {

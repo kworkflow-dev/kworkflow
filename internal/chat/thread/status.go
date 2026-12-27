@@ -20,6 +20,8 @@ const (
 	statusEvery = time.Minute
 	// statusTimes is how often it says one text, which is a week.
 	statusTimes = 7 * 24 * 60
+	// unreadFor is how long a read may fail before the thread stops saying that an agent works.
+	unreadFor = time.Minute
 
 	statusReply    = "is working on a reply..."
 	statusStarting = "is starting..."
@@ -27,8 +29,11 @@ const (
 )
 
 // atWork is what an agent does for the thread, and the trace that it is in, or "" while the thread waits for a person
-// or an event, or for nothing.
+// or an event, or for nothing. It is "" too while nobody can read that (TestNoStatusWithoutARead).
 func (t *thread) atWork() (text, cause string) {
+	if t.unread {
+		return "", ""
+	}
 	if t.Run == "" {
 		turn := t.turn()
 		if len(t.Asked) > 0 && !ended(turn) && (turn == nil || !slices.ContainsFunc(t.talk.Tasks, func(item inbox.TaskItem) bool { return t.Asked[0].asks(item.ID) })) {

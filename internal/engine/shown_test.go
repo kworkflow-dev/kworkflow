@@ -274,7 +274,7 @@ func TestWhatAStrangerWritesIsCleaned(t *testing.T) {
 		return metricstest.Value(t, "kw_shown_events_total", map[string]string{"namespace": "ns", "workflow": "wf", "outcome": "failed"})
 	}
 	before := failed()
-	ev := remark("e1", "mal\nlory‮", "one\n\n\ntwo​‮ three", "1")
+	ev := remark("e1", "mal\nlory\u202e", "one\n\n\ntwo\u200b\u202e three", "1")
 	ev["link"] = "https://code.example@evil.example/"
 	mb.arrive(time.Minute, "7", ev)
 	mb.arrive(2*time.Minute, "7", comment("nobody"))

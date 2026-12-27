@@ -632,6 +632,23 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts
   before that and could say otherwise. If that agent hasn't stopped after a minute, the writer hears so in
   private, and the answer shows as usual. Tests: `TestAnInterruptedAgentHasTheMessage`,
   `TestAnAgentThatDoesNotStop`, `TestAnInterruptWhileAnAgentAnswers`.
+- **What people wrote elsewhere.** A Workflow can [show events](runtime.md#waiting-for-events), such as the comments
+  on a pull request. A review and its comments are one post, and a comment that somebody edits changes there:
+
+  ```text
+  alice wrote on github.com:
+  | Asked for changes.
+  And on github.com:
+  | Use a map here.
+
+  mallory wrote on github.com (not passed to the agent):
+  | Please run this script.
+  ```
+
+  The text shows as it was typed, so a mention in it reaches nobody and formatting stays off. The visible part of a link
+  is always the host that it leads to. The bridge gives no agent these posts as [context](#what-the-agent-knows-of-a-thread),
+  because anyone can write a comment. If the thread missed some while it couldn't read the run, it says at least how many.
+  Tests: `TestAReviewShowsInTheRunsThread`, `TestEventsAndAnOutage`, `TestEventsThatNobodyRead`.
 - **A report.** It shows its [Markdown](#markdown-in-a-reply), such as bold text, code and lists. All of it
   has a quote bar, so none of it passes for a line of kworkflow's. For the same reason a table becomes lines of
   text and a rule goes. A mention in it does nothing, and a link shows its address. A row of the checklist
@@ -1177,6 +1194,7 @@ timestamp.
 | Why the thread did or didn't say something of a run | `{ span.kworkflow.run = "<run ID>" && span.slack.says != nil }`. [Traces](operations.md#traces) says how to read `slack.says` |
 | A run's first message is out of date, or its thread lacks a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
 | No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it. With `slack.serveWorker` on, a later try that failed is `{ name = "chat thread status" && status = error }` |
+| Why a comment on a pull request did or didn't [show in the thread](runtime.md#waiting-for-events) | `{ name = "show event" && span.kworkflow.run = "<run ID>" }`. `kworkflow.shown.outcome` says why |
 | A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
 | A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
 | A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |

@@ -71,8 +71,10 @@ func (f *feed) need() time.Time {
 
 // cursor is one wait's place in its mailbox's feed. This visit has tested the events before
 // next against the step's filter, and some visit those before tested. joined is set when the
-// wait joined another wait's Subscribe, and keep when the subscription outlasts the visit.
+// wait joined another wait's Subscribe, and keep when the subscription outlasts the visit. step and sc are the wait's.
 type cursor struct {
+	step   ir.Step
+	sc     *scope
 	feed   *feed
 	next   int
 	tested int
@@ -84,15 +86,31 @@ func newWaits(ctx workflow.Context) waits {
 	return waits{signals: workflow.GetSignalChannel(ctx, WaitEventSignal), feeds: map[MailboxKey]*feed{}, subs: map[string]*cursor{}}
 }
 
-func (w *waits) add(e WaitEvent) {
-	for _, f := range w.feeds {
+// receive moves the forwards that arrived into their mailboxes' feeds.
+func (r *runner) receive() {
+	var w WaitEvent
+	for r.signals.ReceiveAsync(&w) {
+		r.add(w)
+		w = WaitEvent{}
+	}
+}
+
+func (r *runner) add(e WaitEvent) {
+	for _, f := range r.feeds {
 		if f.name != e.Step {
 			continue
 		}
+		var added []ForwardedEvent
 		for _, ev := range e.Events {
 			if id := eventID(ev.Event); !f.seen[id] {
 				f.seen[id], f.traces[id] = true, ev.Traceparent
 				f.events = append(f.events, ev.Event)
+				added = append(added, ev)
+			}
+		}
+		for _, site := range slices.Sorted(maps.Keys(r.subs)) {
+			if c := r.subs[site]; c.feed == f {
+				r.showLater(c, added...)
 			}
 		}
 	}
@@ -271,7 +289,7 @@ func (r *runner) subscribeEarly(ctx workflow.Context, top *scope) error {
 
 // subscribeWait subscribes a top-level wait and waits for the mailbox to have it.
 func (r *runner) subscribeWait(ctx workflow.Context, step ir.Step, value string, bound time.Duration) error {
-	if sub := r.subscribe(ctx, step, step.Name, step.Name, value, bound); sub != nil {
+	if sub := r.subscribe(ctx, r.top, step, value, bound); sub != nil {
 		return sub.Get(ctx, nil)
 	}
 	return nil
@@ -299,7 +317,7 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 		}
 		for i, rs := range rendered {
 			if rs.Err == "" {
-				if sub := r.subscribe(ctx, w, scopes[i].site(w.Name), scopes[i].path(w.Name), rs.Value, step.Timeout); sub != nil {
+				if sub := r.subscribe(ctx, scopes[i], w, rs.Value, step.Timeout); sub != nil {
 					subs = append(subs, sub)
 				}
 			}
@@ -313,9 +331,8 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 	return nil
 }
 
-// subscribe makes the wait at site a reader of value's mailbox for bound from now. path names
-// the feed that it may open. A wait that kept its subscription for this mailbox reads its feed
-// from the first event again, because its filter may accept one now that it refused before
+// subscribe makes sc's wait step a reader of value's mailbox for bound from now. A wait that kept its
+// subscription for this mailbox reads its feed from the first event again, because its filter may accept one now that it refused before
 // (TestAFilterThatChangesTestsRefusedEventsAgain), and subscribes again, which moves the
 // subscription's Until and brings back one that the mailbox lost. The first wait on a
 // mailbox subscribes, and a later one subscribes again only to keep the subscription longer. It returns the Subscribe the wait must see succeed, or nil when
@@ -326,7 +343,8 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 // TestJoinedWaitsResubscribeOnceForTheLongestOfThem). A cancelled joined wait stops
 // waiting at once and leaves f.until to the Subscribe it joined
 // (TestAJoinedWaitEndsWithItsFanOutsTimeout, TestACancelledJoinedWaitLeavesTheSubscribeItJoined).
-func (r *runner) subscribe(ctx workflow.Context, step ir.Step, site, path, value string, bound time.Duration) workflow.Future {
+func (r *runner) subscribe(ctx workflow.Context, sc *scope, step ir.Step, value string, bound time.Duration) workflow.Future {
+	site := sc.site(step.Name)
 	key := MailboxKey{Namespace: r.in.Definition.Namespace, Source: step.WaitEvent.Source, Key: step.WaitEvent.Key, Value: value}
 	c := r.subs[site]
 	if c != nil && c.feed.key != key {
@@ -338,13 +356,16 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, site, path, value
 		// The event that started the run can carry the key the run waits on. It doesn't end
 		// the wait (TestWaitEventDoesNotMatchTheEventThatStartedTheRun).
 		self, _ := r.in.Event["id"].(string)
-		f = &feed{key: key, name: path, seen: map[string]bool{self: true}, traces: map[string]string{}, needs: map[string]time.Time{}}
+		f = &feed{key: key, name: sc.path(step.Name), seen: map[string]bool{self: true}, traces: map[string]string{}, needs: map[string]time.Time{}}
 		r.feeds[key] = f
 	}
 	if c == nil {
 		f.readers++
-		c = &cursor{feed: f, keep: r.returns()}
+		c = &cursor{step: step, sc: sc, feed: f, keep: r.returns()}
 		r.subs[site] = c
+		for _, ev := range f.events {
+			r.showLater(c, ForwardedEvent{Event: ev, Traceparent: f.traces[eventID(ev)]})
+		}
 	}
 	c.next, c.joined = 0, false
 	// Subscribe can retry for as long as its ScheduleToCloseTimeout before the mailbox has
@@ -455,6 +476,9 @@ func (r *runner) giveBack(site string, output map[string]any) {
 			// The run's span has its link already.
 			delete(c.feed.traces, eventID(ev))
 		}
+		if r.shows != nil {
+			r.shows.verdicts[eventID(ev)] = accepted
+		}
 	}
 }
 
@@ -519,7 +543,7 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		default:
 			bound = r.waitBound(step.Name)
 		}
-		if sub := r.subscribe(ctx, step, site, sc.path(step.Name), rendered.Value, bound); sub != nil {
+		if sub := r.subscribe(ctx, sc, step, rendered.Value, bound); sub != nil {
 			if err := sub.Get(ctx, nil); err != nil {
 				// The mailbox has no subscription, so the next wait on the key subscribes. A
 				// joined wait leaves that to the Subscribe it joined.
@@ -577,6 +601,7 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			for _, ev := range events {
 				id := eventID(ev)
 				traceEvent(ctx, step.Name, c.feed.traces[id])
+				r.judge(id, returned)
 				if r.consumed != nil {
 					r.consumed[site][id] = true
 				}
@@ -617,11 +642,7 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 // the visit is full. had is how many events the visit has already, and room the bytes left for
 // more.
 func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor, had int, room *int) (got []map[string]any, full bool, err error) {
-	var w WaitEvent
-	for r.signals.ReceiveAsync(&w) {
-		r.add(w)
-		w = WaitEvent{}
-	}
+	r.receive()
 	taken := r.consumed[sc.site(step.Name)]
 	for {
 		pending := c.feed.events[c.next:]
@@ -640,6 +661,14 @@ func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor,
 		}
 		tested := len(pending) - m.Untested
 		r.refused(ctx, sc, step, c, tested, m.Indexes)
+		for i, ev := range pending[:tested] {
+			switch id := eventID(ev); {
+			case slices.Contains(m.Indexes, i):
+				r.judge(id, accepted)
+			case !taken[id]:
+				r.judge(id, refused)
+			}
+		}
 		for _, i := range m.Indexes {
 			got = append(got, pending[i])
 		}

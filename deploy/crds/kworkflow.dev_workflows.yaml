@@ -684,6 +684,42 @@ spec:
                                     - fail
                                     - continue
                                     type: string
+                                  show:
+                                    description: Show has the run's chat thread show
+                                      events, also those that the filter refuses.
+                                    properties:
+                                      author:
+                                        description: Author is a template for who
+                                          caused the event. At most 40 characters
+                                          show.
+                                        minLength: 1
+                                        type: string
+                                      filter:
+                                        description: |-
+                                          Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+                                          your agents' own accounts and other bots here. Unset shows every event.
+                                        type: string
+                                      group:
+                                        description: |-
+                                          Group is a template for what belongs together, such as the ID of a review. Events with the
+                                          same group show in one post. An event with an empty group gets a post of its own.
+                                        type: string
+                                      link:
+                                        description: |-
+                                          Link is a template for the http or https address where people read all of it. A later event
+                                          with the same link replaces the one before it in its post, such as an edited comment. So give
+                                          each comment its own address, and not the pull request's.
+                                        type: string
+                                      text:
+                                        description: |-
+                                          Text is a template for what they said. It shows on one line, as plain text, up to 250
+                                          characters. An event with an empty text isn't shown.
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - author
+                                    - text
+                                    type: object
                                   sourceRef:
                                     description: SourceRef names an EventSource in
                                       the workflow's namespace.
@@ -982,6 +1018,43 @@ spec:
                                           - fail
                                           - continue
                                           type: string
+                                        show:
+                                          description: Show has the run's chat thread
+                                            show events, also those that the filter
+                                            refuses.
+                                          properties:
+                                            author:
+                                              description: Author is a template for
+                                                who caused the event. At most 40 characters
+                                                show.
+                                              minLength: 1
+                                              type: string
+                                            filter:
+                                              description: |-
+                                                Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+                                                your agents' own accounts and other bots here. Unset shows every event.
+                                              type: string
+                                            group:
+                                              description: |-
+                                                Group is a template for what belongs together, such as the ID of a review. Events with the
+                                                same group show in one post. An event with an empty group gets a post of its own.
+                                              type: string
+                                            link:
+                                              description: |-
+                                                Link is a template for the http or https address where people read all of it. A later event
+                                                with the same link replaces the one before it in its post, such as an edited comment. So give
+                                                each comment its own address, and not the pull request's.
+                                              type: string
+                                            text:
+                                              description: |-
+                                                Text is a template for what they said. It shows on one line, as plain text, up to 250
+                                                characters. An event with an empty text isn't shown.
+                                              minLength: 1
+                                              type: string
+                                          required:
+                                          - author
+                                          - text
+                                          type: object
                                         sourceRef:
                                           description: SourceRef names an EventSource
                                             in the workflow's namespace.
@@ -1136,6 +1209,41 @@ spec:
                           - fail
                           - continue
                           type: string
+                        show:
+                          description: Show has the run's chat thread show events,
+                            also those that the filter refuses.
+                          properties:
+                            author:
+                              description: Author is a template for who caused the
+                                event. At most 40 characters show.
+                              minLength: 1
+                              type: string
+                            filter:
+                              description: |-
+                                Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+                                your agents' own accounts and other bots here. Unset shows every event.
+                              type: string
+                            group:
+                              description: |-
+                                Group is a template for what belongs together, such as the ID of a review. Events with the
+                                same group show in one post. An event with an empty group gets a post of its own.
+                              type: string
+                            link:
+                              description: |-
+                                Link is a template for the http or https address where people read all of it. A later event
+                                with the same link replaces the one before it in its post, such as an edited comment. So give
+                                each comment its own address, and not the pull request's.
+                              type: string
+                            text:
+                              description: |-
+                                Text is a template for what they said. It shows on one line, as plain text, up to 250
+                                characters. An event with an empty text isn't shown.
+                              minLength: 1
+                              type: string
+                          required:
+                          - author
+                          - text
+                          type: object
                         sourceRef:
                           description: SourceRef names an EventSource in the workflow's
                             namespace.
@@ -1524,6 +1632,42 @@ spec:
                                     - fail
                                     - continue
                                     type: string
+                                  show:
+                                    description: Show has the run's chat thread show
+                                      events, also those that the filter refuses.
+                                    properties:
+                                      author:
+                                        description: Author is a template for who
+                                          caused the event. At most 40 characters
+                                          show.
+                                        minLength: 1
+                                        type: string
+                                      filter:
+                                        description: |-
+                                          Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+                                          your agents' own accounts and other bots here. Unset shows every event.
+                                        type: string
+                                      group:
+                                        description: |-
+                                          Group is a template for what belongs together, such as the ID of a review. Events with the
+                                          same group show in one post. An event with an empty group gets a post of its own.
+                                        type: string
+                                      link:
+                                        description: |-
+                                          Link is a template for the http or https address where people read all of it. A later event
+                                          with the same link replaces the one before it in its post, such as an edited comment. So give
+                                          each comment its own address, and not the pull request's.
+                                        type: string
+                                      text:
+                                        description: |-
+                                          Text is a template for what they said. It shows on one line, as plain text, up to 250
+                                          characters. An event with an empty text isn't shown.
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - author
+                                    - text
+                                    type: object
                                   sourceRef:
                                     description: SourceRef names an EventSource in
                                       the workflow's namespace.
@@ -1792,6 +1936,43 @@ spec:
                                           - fail
                                           - continue
                                           type: string
+                                        show:
+                                          description: Show has the run's chat thread
+                                            show events, also those that the filter
+                                            refuses.
+                                          properties:
+                                            author:
+                                              description: Author is a template for
+                                                who caused the event. At most 40 characters
+                                                show.
+                                              minLength: 1
+                                              type: string
+                                            filter:
+                                              description: |-
+                                                Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+                                                your agents' own accounts and other bots here. Unset shows every event.
+                                              type: string
+                                            group:
+                                              description: |-
+                                                Group is a template for what belongs together, such as the ID of a review. Events with the
+                                                same group show in one post. An event with an empty group gets a post of its own.
+                                              type: string
+                                            link:
+                                              description: |-
+                                                Link is a template for the http or https address where people read all of it. A later event
+                                                with the same link replaces the one before it in its post, such as an edited comment. So give
+                                                each comment its own address, and not the pull request's.
+                                              type: string
+                                            text:
+                                              description: |-
+                                                Text is a template for what they said. It shows on one line, as plain text, up to 250
+                                                characters. An event with an empty text isn't shown.
+                                              minLength: 1
+                                              type: string
+                                          required:
+                                          - author
+                                          - text
+                                          type: object
                                         sourceRef:
                                           description: SourceRef names an EventSource
                                             in the workflow's namespace.
@@ -1946,6 +2127,41 @@ spec:
                           - fail
                           - continue
                           type: string
+                        show:
+                          description: Show has the run's chat thread show events,
+                            also those that the filter refuses.
+                          properties:
+                            author:
+                              description: Author is a template for who caused the
+                                event. At most 40 characters show.
+                              minLength: 1
+                              type: string
+                            filter:
+                              description: |-
+                                Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+                                your agents' own accounts and other bots here. Unset shows every event.
+                              type: string
+                            group:
+                              description: |-
+                                Group is a template for what belongs together, such as the ID of a review. Events with the
+                                same group show in one post. An event with an empty group gets a post of its own.
+                              type: string
+                            link:
+                              description: |-
+                                Link is a template for the http or https address where people read all of it. A later event
+                                with the same link replaces the one before it in its post, such as an edited comment. So give
+                                each comment its own address, and not the pull request's.
+                              type: string
+                            text:
+                              description: |-
+                                Text is a template for what they said. It shows on one line, as plain text, up to 250
+                                characters. An event with an empty text isn't shown.
+                              minLength: 1
+                              type: string
+                          required:
+                          - author
+                          - text
+                          type: object
                         sourceRef:
                           description: SourceRef names an EventSource in the workflow's
                             namespace.

@@ -447,6 +447,8 @@ feedback:
 - A long burst comes [in parts](runtime.md#waiting-for-events), and the merge is in the last one. Each part is a visit, so give both stages
   enough `maxVisits`.
 - Keep the coder's own account out of the filter, or its answers start the next round.
+- With `show`, the run's thread says [what people wrote](runtime.md#waiting-for-events), also while the coder works and
+  when the coder doesn't get it.
 - GitHub's payloads are large. Give the agent the fields it needs, as
   [`pull-request-feedback`](../examples/pull-request-feedback/) does. That example also finds the pull
   request's number without asking the coder.

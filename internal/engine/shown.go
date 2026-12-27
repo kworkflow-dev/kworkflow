@@ -1,0 +1,409 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+)
+
+const (
+	// maxSaid is how many characters of an event's text people see, and maxAuthor of its author.
+	// A post has at most maxShownEvents events and counts the others.
+	maxSaid        = 250
+	maxAuthor      = 40
+	maxShownEvents = 8
+	// maxShown and maxShownBytes bound the posts in a run's status. The numbers of the posts tell a thread
+	// how many it missed.
+	maxShown      = 30
+	maxShownBytes = 64 << 10
+	// In an hour, a run has at most maxPassedHourly posts, and maxRefusedHourly that begin with an event that its wait
+	// refused, so that strangers don't take the room of others (TestStrangersDoNotFloodTheThread). One more post
+	// counts the rest.
+	maxPassedHourly  = 20
+	maxRefusedHourly = 5
+)
+
+// ShownFate says whether a shown event reached the run's steps. It is "" for one that did or still can.
+type ShownFate string
+
+const (
+	// ShownRefused is an event that no wait returned.
+	ShownRefused ShownFate = "refused"
+	// ShownChanged is a refused event that replaced one which a wait had returned.
+	ShownChanged ShownFate = "changed"
+)
+
+// ShownPost is what a run's thread shows in one post: the events of one group. More counts those that it has no
+// room for. A post without Events counts those that came over the hour's limit. Number counts a run's posts from 1.
+type ShownPost struct {
+	Number int          `json:"number"`
+	Events []ShownEvent `json:"events,omitempty"`
+	More   int          `json:"more,omitempty"`
+	group  string
+}
+
+// ShownEvent is what a wait's show gave for an event. Its texts can come from anyone who can cause an event.
+type ShownEvent struct {
+	Author string `json:"author"`
+	Text   string `json:"text"`
+	// Link is an address for which address found nothing wrong, or "".
+	Link string    `json:"link,omitempty"`
+	Fate ShownFate `json:"fate,omitempty"`
+	// Traceparent is MailboxEvent's.
+	Traceparent string `json:"traceparent,omitempty"`
+	id          string
+	// had says that a wait returned what this event replaced.
+	had bool
+}
+
+// verdict is what the run's waits made of an event.
+type verdict int
+
+const (
+	untested verdict = iota
+	refused
+	accepted
+	returned
+)
+
+// shows is what a run shows of its events in its thread. It is nil for a run without a thread, and for one whose
+// waits show nothing.
+type shows struct {
+	due  []dueEvent
+	busy bool
+	// posts are the latest, and last is the number of the last.
+	posts []ShownPost
+	last  int
+	// shown has the IDs of the events that posts show or count, and links their links.
+	shown, links map[string]bool
+	verdicts     map[string]verdict
+	// began is when the current hour did, and over the number of the post that counts what came over its limit.
+	began           time.Time
+	passed, refused int
+	over            int
+}
+
+// dueEvent is an event that waits for the show of step.
+type dueEvent struct {
+	step  ir.Step
+	sc    *scope
+	event ForwardedEvent
+}
+
+// startShows evaluates the show of the run's waits for each event soon after it came, also while another step runs
+// (TestAnEventShowsWhileTheAgentWorks).
+func (r *runner) startShows(ctx workflow.Context) {
+	if r.news.opener == nil || !slices.ContainsFunc(slices.Collect(ir.Leaves(r.in.Definition.AllSteps())), func(s ir.Step) bool { return s.WaitEvent != nil && s.WaitEvent.Show != nil }) {
+		return
+	}
+	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}}
+	// A cancelled run still shows what came before.
+	dctx, _ := workflow.NewDisconnectedContext(ctx)
+	workflow.Go(dctx, func(ctx workflow.Context) {
+		for workflow.Await(ctx, func() bool { return r.signals.Len() > 0 || len(r.shows.due) > 0 }) == nil {
+			r.shows.busy = true
+			r.receive()
+			for len(r.shows.due) > 0 {
+				r.showNext(ctx)
+			}
+			r.shows.busy = false
+		}
+	})
+}
+
+// endShows waits for the shows of what came. What no wait returned by then reached no step.
+func (r *runner) endShows(ctx workflow.Context) {
+	if r.shows == nil {
+		return
+	}
+	dctx, cancel := workflow.NewDisconnectedContext(ctx)
+	defer cancel()
+	r.receive()
+	_ = workflow.Await(dctx, func() bool { return len(r.shows.due) == 0 && !r.shows.busy })
+	for _, p := range r.shows.posts {
+		for _, e := range p.Events {
+			r.judge(e.id, refused)
+		}
+	}
+}
+
+// showLater has the show of the wait that c is the place of evaluated for events.
+func (r *runner) showLater(c *cursor, events ...ForwardedEvent) {
+	if r.shows == nil || c.step.WaitEvent.Show == nil {
+		return
+	}
+	for _, e := range events {
+		r.shows.due = append(r.shows.due, dueEvent{c.step, c.sc, e})
+	}
+}
+
+type showInput struct {
+	Wait   *ir.WaitEventStep
+	Vars   map[string]any
+	Events []map[string]any
+}
+
+// rendered is what show gave for an event. Nothing is the outcome when it gave nothing, and Failed an error that can
+// quote data.
+type rendered struct {
+	Author  string  `json:",omitempty"`
+	Text    string  `json:",omitempty"`
+	Link    string  `json:",omitempty"`
+	Group   string  `json:",omitempty"`
+	Nothing string  `json:",omitempty"`
+	Failed  string  `json:",omitempty"`
+	Verdict verdict `json:",omitempty"`
+}
+
+// The outcomes of an event in kw_shown_events_total.
+const (
+	outcomeShown     = "shown"
+	outcomeChanged   = "changed"
+	outcomeCounted   = "counted"
+	outcomeDuplicate = "duplicate"
+	outcomeOld       = "old"
+	outcomeFiltered  = "filtered"
+	outcomeEmpty     = "empty"
+	outcomeFailed    = "failed"
+)
+
+// evalShows renders as many of the events as one budget allows, and at least the first. It also tests the wait's
+// filter, because the wait itself can come hours later.
+func evalShows(ctx context.Context, in showInput) ([]rendered, error) {
+	var out []rendered
+	b := expr.NewBudget(ctx)
+	for i, ev := range in.Events {
+		vars := maps.Clone(in.Vars)
+		vars["event"] = ev
+		one, err := renderShow(b, in.Wait, vars)
+		if errors.Is(err, context.DeadlineExceeded) || b.Spent() {
+			if i > 0 {
+				return out, nil
+			}
+			if !b.Spent() {
+				return nil, err
+			}
+		}
+		if err != nil {
+			one = rendered{Nothing: outcomeFailed, Failed: err.Error()}
+		}
+		if out = append(out, one); b.Spent() {
+			return out, nil
+		}
+	}
+	return out, nil
+}
+
+func renderShow(b *expr.Budget, w *ir.WaitEventStep, vars map[string]any) (rendered, error) {
+	if w.Show.Filter != "" {
+		if ok, err := b.Bool(w.Show.Filter, vars); err != nil || !ok {
+			return rendered{Nothing: outcomeFiltered}, err
+		}
+	}
+	var out rendered
+	for _, f := range []struct {
+		template string
+		to       *string
+		limit    int
+	}{{w.Show.Author, &out.Author, maxAuthor}, {w.Show.Text, &out.Text, maxSaid}, {w.Show.Link, &out.Link, maxAddress + 1}, {w.Show.Group, &out.Group, maxAddress}} {
+		if f.template == "" {
+			continue
+		}
+		v, err := b.Value(f.template, vars)
+		if err != nil {
+			return rendered{}, err
+		}
+		*f.to = oneLine(expr.Format(v), f.limit)
+	}
+	if out.Text == "" {
+		return rendered{Nothing: outcomeEmpty}, nil
+	}
+	link, err := address(out.Link)
+	if out.Link = link; err != nil {
+		out.Failed = "link: " + err.Error()
+	}
+	out.Verdict = accepted
+	if w.Filter != "" {
+		switch ok, err := b.Bool(w.Filter, vars); {
+		case errors.Is(err, context.DeadlineExceeded):
+			return rendered{}, err
+		case err != nil:
+			// The filter can read a step that hasn't run yet.
+			out.Verdict = untested
+		case !ok:
+			out.Verdict = refused
+		}
+	}
+	return out, nil
+}
+
+// showNext renders the first of the due events, and those after it that go to the same wait.
+func (r *runner) showNext(ctx workflow.Context) {
+	s := r.shows
+	first := s.due[0]
+	in := showInput{Wait: first.step.WaitEvent, Vars: r.vars(first.sc)}
+	for _, d := range s.due[:min(len(s.due), ir.MaxItems)] {
+		if d.sc != first.sc || d.step.Name != first.step.Name {
+			break
+		}
+		in.Events = append(in.Events, d.event.Event)
+	}
+	out, err := evaluate(ctx, evalShows, in)
+	if err != nil {
+		out = []rendered{{Nothing: outcomeFailed, Failed: err.Error()}}
+	}
+	for i, one := range out {
+		outcome, post := one.Nothing, 0
+		if outcome == "" {
+			outcome, post = r.show(workflow.Now(ctx), s.due[i].event, one)
+		}
+		r.traceShow(ctx, s.due[i], outcome, post, one.Failed != "")
+	}
+	s.due = s.due[len(out):]
+}
+
+// show puts what the show of an event gave into the run's posts, and returns what became of it and the number of the post.
+func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, int) {
+	s, id := r.shows, eventID(ev.Event)
+	if s.shown[id] {
+		return outcomeDuplicate, 0
+	}
+	s.shown[id] = true
+	defer s.bound()
+	// A wait that tested the event already knows better.
+	if s.verdicts[id] == untested {
+		s.verdicts[id] = one.Verdict
+	}
+	e := ShownEvent{Author: one.Author, Text: one.Text, Link: one.Link, Traceparent: ev.Traceparent, id: id}
+	if e.Link != "" && s.links[e.Link] {
+		for i, p := range s.posts {
+			if j := slices.IndexFunc(p.Events, func(x ShownEvent) bool { return x.Link == e.Link }); j >= 0 {
+				old := p.Events[j]
+				e.had = old.had || s.verdicts[old.id] == returned
+				e.Fate = s.fate(e)
+				s.posts[i].Events[j] = e
+				r.changed(false)
+				return outcomeChanged, p.Number
+			}
+		}
+		return outcomeOld, 0
+	}
+	s.links[e.Link] = true
+	e.Fate = s.fate(e)
+	defer r.changed(false)
+	if i := slices.IndexFunc(s.posts, func(p ShownPost) bool { return one.Group != "" && p.group == one.Group }); i >= 0 {
+		p := &s.posts[i]
+		if len(p.Events) == maxShownEvents {
+			p.More++
+			return outcomeCounted, p.Number
+		}
+		p.Events = append(p.Events, e)
+		return outcomeShown, p.Number
+	}
+	if !now.Before(s.began.Add(time.Hour)) {
+		s.began, s.passed, s.refused, s.over = now, 0, 0, 0
+	}
+	count, most := &s.passed, maxPassedHourly
+	if e.Fate == ShownRefused {
+		count, most = &s.refused, maxRefusedHourly
+	}
+	if *count == most {
+		if i := slices.IndexFunc(s.posts, func(p ShownPost) bool { return p.Number == s.over }); i >= 0 {
+			s.posts[i].More++
+		} else {
+			s.over = s.add(ShownPost{More: 1})
+		}
+		return outcomeCounted, s.over
+	}
+	*count++
+	return outcomeShown, s.add(ShownPost{Events: []ShownEvent{e}, group: one.Group})
+}
+
+// add puts p after the other posts.
+func (s *shows) add(p ShownPost) int {
+	s.last++
+	p.Number = s.last
+	s.posts = append(s.posts, p)
+	return p.Number
+}
+
+// bound drops the oldest posts over the limits of a run's status.
+func (s *shows) bound() {
+	for len(s.posts) > maxShown || len(s.posts) > 1 && s.size() > maxShownBytes {
+		s.posts = slices.Clone(s.posts[1:])
+	}
+}
+
+func (s *shows) size() int {
+	data, _ := json.Marshal(s.posts)
+	return len(data)
+}
+
+func (s *shows) fate(e ShownEvent) ShownFate {
+	switch {
+	case s.verdicts[e.id] != refused:
+		return ""
+	case e.had:
+		return ShownChanged
+	}
+	return ShownRefused
+}
+
+// judge notes what a wait made of the event with id. What one wait returned stays that for the others.
+func (r *runner) judge(id string, v verdict) {
+	s := r.shows
+	if s == nil || s.verdicts[id] == returned {
+		return
+	}
+	s.verdicts[id] = v
+	for _, p := range s.posts {
+		for j, e := range p.Events {
+			if fate := s.fate(e); e.id == id && fate != e.Fate {
+				p.Events[j].Fate = fate
+				r.changed(false)
+			}
+		}
+	}
+}
+
+// shownPosts are the posts for StatusQuery.
+func (r *runner) shownPosts() []ShownPost {
+	if r.shows == nil {
+		return nil
+	}
+	return r.shows.posts
+}
+
+// traceShow says what became of an event in the thread, in the log, the counter and a span. The span is in the trace of
+// the event, so that somebody who knows the delivery finds it, and links to the run's.
+func (r *runner) traceShow(ctx workflow.Context, d dueEvent, outcome string, post int, failed bool) {
+	count(ctx, "kw_shown_events_total", map[string]string{"namespace": r.in.Definition.Namespace, "workflow": r.in.Definition.Name, "outcome": outcome})
+	if workflow.IsReplaying(ctx) {
+		return
+	}
+	id, run, parent := eventID(d.event.Event), workflowSpan(ctx), spanContext(d.event.Traceparent)
+	if !parent.IsValid() {
+		parent = run.SpanContext()
+	}
+	_, span := run.TracerProvider().Tracer(tracerName).Start(trace.ContextWithRemoteSpanContext(context.Background(), parent), "show event",
+		trace.WithTimestamp(workflow.Now(ctx)), trace.WithLinks(trace.Link{SpanContext: run.SpanContext()}), trace.WithAttributes(
+			namespaceAttr.String(r.in.Definition.Namespace), workflowAttr.String(r.in.Definition.Name), runAttr.String(r.id), stepAttr.String(d.step.Name),
+			eventAttr.String(id), attribute.String("kworkflow.shown.outcome", outcome), attribute.Int("kworkflow.shown.post", post)))
+	span.End(trace.WithTimestamp(workflow.Now(ctx)))
+	logger, line := workflow.GetLogger(ctx), []any{"step", d.step.Name, "event", id, "outcome", outcome, "post", post}
+	if failed {
+		logger.Warn("an event's show failed, and the evalShows activity's result says why", line...)
+		return
+	}
+	logger.Info("event for the run's chat thread", line...)
+}

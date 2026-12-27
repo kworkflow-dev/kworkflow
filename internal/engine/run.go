@@ -468,6 +468,7 @@ type runner struct {
 	passed    map[string]bool
 	free      map[string]int
 	news      news
+	shows     *shows
 	waits
 }
 
@@ -566,6 +567,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	if err := r.setTitle(ctx); err != nil {
 		return nil, err
 	}
+	r.startShows(ctx)
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
 	}
@@ -575,6 +577,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	} else {
 		err = r.runSteps(ctx, top, def.Steps)
 	}
+	r.endShows(ctx)
 	r.conclude(ctx)
 	if err != nil {
 		return nil, err

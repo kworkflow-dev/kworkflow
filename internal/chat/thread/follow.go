@@ -57,7 +57,11 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 
 // await waits for read, and notes when that takes unreadFor.
 func (t *thread) await(ctx workflow.Context, read workflow.Future, seen any) error {
-	if ok, err := workflow.AwaitWithTimeout(ctx, unreadFor, read.IsReady); err == nil && !ok {
+	// AwaitWithTimeout would leave its timer to fire after each read, which costs the thread history.
+	timing, stop := workflow.WithCancel(ctx)
+	defer stop()
+	late := workflow.NewTimer(timing, unreadFor)
+	if workflow.Await(ctx, func() bool { return read.IsReady() || late.IsReady() }) == nil && !read.IsReady() {
 		t.unread = true
 	}
 	return read.Get(ctx, seen)

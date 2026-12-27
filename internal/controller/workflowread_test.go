@@ -551,3 +551,39 @@ func TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan(t *testing.T) {
 		t.Errorf("in 3s the controllers looped: %d reconciles by the one that reads, %d failed reads by the other", updates, faults.failed.Load())
 	}
 }
+
+func TestTheAPIServerTakesALongCompileError(t *testing.T) {
+	_, kube := startAPIServer(t)
+	long := "a + b + c + d + e + f + g + h + '" + strings.Repeat("é", 7_000) + "'"
+	var wf v1alpha1.Workflow
+	if err := kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "ns", Name: "wf"}, &wf); err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Steps[0].If = long
+	if err := kube.Update(t.Context(), &wf); err != nil {
+		t.Fatal(err)
+	}
+	trig := trigger(long)
+	trig.Name, trig.Generation = "long", 0
+	if err := kube.Create(t.Context(), trig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&WorkflowReconciler{Client: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(&wf)}); err != nil {
+		t.Errorf("Workflow: %.300v", err)
+	}
+	if _, err := (&WorkflowTriggerReconciler{Client: kube, APIReader: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(trig)}); err != nil {
+		t.Errorf("WorkflowTrigger: %.300v", err)
+	}
+	for _, o := range []struct {
+		object     ctrlclient.Object
+		conditions *[]metav1.Condition
+	}{{&wf, &wf.Status.Conditions}, {trig, &trig.Status.Conditions}} {
+		if err := kube.Get(t.Context(), ctrlclient.ObjectKeyFromObject(o.object), o.object); err != nil {
+			t.Fatal(err)
+		}
+		cond := meta.FindStatusCondition(*o.conditions, "Compiled")
+		if cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "undeclared reference to 'a'") || strings.ContainsRune(cond.Message, '\uFFFD') {
+			t.Errorf("%s: got %.300v, want Compiled False with the start of the error", o.object.GetName(), cond)
+		}
+	}
+}

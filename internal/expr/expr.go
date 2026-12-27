@@ -1133,8 +1133,10 @@ func HasHole(text string) bool {
 	return strings.Contains(text, "${{")
 }
 
+const literalHint = "for the text ${{ in a template, write ${{ '$' }}{{"
+
 func unclosed(from string) error {
-	return fmt.Errorf("%.60q: this ${{ has no }} of its own; close it, or write ${{ '$' }}{{ for the text ${{", from)
+	return fmt.Errorf("%.60q: this ${{ has no }} of its own; close it, or "+literalHint, from)
 }
 
 // CheckTemplate validates every expression in a template.
@@ -1152,7 +1154,10 @@ func TemplateReads(tpl string, scope Scope) (map[string]bool, error) {
 			return nil, unclosed(m[0])
 		}
 		if err := check(m[1], scope, reads); err != nil {
-			return nil, fmt.Errorf("%q: %w", m[1], err)
+			if strings.Contains(err.Error(), "Syntax error") {
+				return nil, fmt.Errorf("%.60q (%s): %w", m[1], literalHint, err)
+			}
+			return nil, fmt.Errorf("%.60q: %w", m[1], err)
 		}
 	}
 	// The space keeps $${{ x }}{{ from joining into an opening (TestCheckTemplateRefusesAnUnclosedExpression).

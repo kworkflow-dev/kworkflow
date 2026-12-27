@@ -292,6 +292,20 @@ func TestCheckTemplateRefusesAnUnclosedExpression(t *testing.T) {
 	}
 }
 
+func TestATemplateErrorIsShortAndSaysHowToWriteALiteral(t *testing.T) {
+	err := CheckTemplate("${{ steps.nope.status +\n'"+strings.Repeat("x", 10_000)+"' }}", StepScope(nil))
+	if err == nil || len(err.Error()) > 200 || !strings.Contains(err.Error(), "steps.nope is not an earlier step") {
+		t.Errorf("got %.300v, want a short error that names the step", err)
+	}
+	err = CheckTemplate("Replace ${{ in the file.\nReply with {\"a\": {\"b\": 1}}", StepScope(nil))
+	if err == nil || !strings.Contains(err.Error(), "write ${{ '$' }}{{") {
+		t.Errorf("got %v, want the way to write a literal ${{", err)
+	}
+	if err := Check("input.a ==", StepScope(nil)); err == nil || strings.Contains(err.Error(), "'$'") {
+		t.Errorf("got %v, want a condition's error without the template's hint", err)
+	}
+}
+
 func TestCheckTemplateFindsTheBadExpression(t *testing.T) {
 	if err := CheckTemplate("ok ${{ input.a }} bad ${{ input. }}", StepScope(nil)); err == nil {
 		t.Error("expected an error")

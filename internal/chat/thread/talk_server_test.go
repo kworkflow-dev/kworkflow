@@ -40,6 +40,7 @@ func (s *service) signals(place chat.Place) {
 // TestATalkOnTheDevServer has two people talk with an agent that asks one of them something. Then the thread
 // ends, and each later message has it live a short while again.
 func TestATalkOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	s := newTalkService(t)
 	e := s.write(s.channel, alice, bot+"why is it red?")
 	s.write(e.Place, bob, "clean up, too")
@@ -65,6 +66,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 // TestMessagesWhileATalkEnds has each of many messages meet a thread that starts, works or ends, and an agent
 // that answers at once. Each gets to the agent once and gets one answer, in order.
 func TestMessagesWhileATalkEnds(t *testing.T) {
+	t.Parallel()
 	newTalkService(t).converses(40, func() {})
 }
 
@@ -115,6 +117,7 @@ func (s *service) converses(messages int, midway func()) chat.Place {
 
 // TestABusyAgentHoldsUpNobody has a read of its turns hang while somebody asks for a run, its status and a stop.
 func TestABusyAgentHoldsUpNobody(t *testing.T) {
+	t.Parallel()
 	s := newTalkService(t)
 	hold := make(chan struct{})
 	s.Fail("ReadTurns", chattest.Fault{Hold: hold})
@@ -140,6 +143,7 @@ func TestABusyAgentHoldsUpNobody(t *testing.T) {
 
 // TestTheWorkerDiesWhileTheAgentGetsAMessage, and before the thread knows its turn. Nothing comes twice.
 func TestTheWorkerDiesWhileTheAgentGetsAMessage(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	s.AgentAnswers()
 	stop := s.work()

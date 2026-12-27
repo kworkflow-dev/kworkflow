@@ -125,6 +125,7 @@ func (s *service) ends(place chat.Place) (out State) {
 
 // TestAThreadThatEndedKnowsItsMessages has messages come again to a thread that ended. Model: no-kept.
 func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	first := s.say(place, "first")
@@ -147,6 +148,7 @@ func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
 // TestAContinuedThreadKnowsItsMessages continues as new every few events, with a post that waits for the
 // chat service. Model: no-carry and no-keepOwed.
 func TestAContinuedThreadKnowsItsMessages(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 40)
 	place := s.begin(fixing())
 	began := s.runID(place)
@@ -184,6 +186,7 @@ func (s *service) answered() int {
 // TestAnEventWhileTheThreadEnds delivers messages to a thread that ends after each one that it answers.
 // Model: no-recheck.
 func TestAnEventWhileTheThreadEnds(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	s.close(place)
@@ -207,6 +210,7 @@ func TestAnEventWhileTheThreadEnds(t *testing.T) {
 
 // TestTwoOpenersOfOneRun has two bridges ask for one, at once and after it ended. Model: no-oneOpener.
 func TestTwoOpenersOfOneRun(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	var wg sync.WaitGroup
 	for range 4 {
@@ -228,6 +232,7 @@ func TestTwoOpenersOfOneRun(t *testing.T) {
 // an agent and the end. It records the history that TestReplayRecordedThreads replays when
 // KW_E2E_RECORD_DIR is set.
 func TestAWholeThreadOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	planning := runs(pushing(), "plan", clock(9, 0))
 	planning.Agent = "lead"
@@ -267,6 +272,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 
 // TestAnInterruptOnTheDevServer has the worker restart between the note and the press.
 func TestAnInterruptOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	run := takesMessages()
@@ -331,6 +337,7 @@ func (s *service) recordRun(id, run, name string) {
 
 // TestAnInvalidEvent doesn't reach Temporal, and the bridge that sent it hears so.
 func TestAnInvalidEvent(t *testing.T) {
+	t.Parallel()
 	at := channel
 	at.Thread = "m1"
 	for name, tt := range map[string]struct {
@@ -354,6 +361,7 @@ func TestAnInvalidEvent(t *testing.T) {
 // TestARestartRepeatsNothing stops the worker and its bridge after a private note, an answer and a refusal
 // to a stranger. The next bridge tells of every message again, while the thread runs and after it ended.
 func TestARestartRepeatsNothing(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	place := s.begin(fixing())
@@ -382,6 +390,7 @@ func TestARestartRepeatsNothing(t *testing.T) {
 
 // TestAChangeWhileOneIsOnItsWay shows the newest text, though the bridge still has the one before.
 func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	hold := make(chan struct{})
@@ -400,6 +409,7 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 
 // TestAnEditThatStartsTheThread reaches the answer that quotes the message, though the thread ended.
 func TestAnEditThatStartsTheThread(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(atWork())
 	e := s.say(place, "the token is hunter2")
@@ -429,6 +439,7 @@ func TestAnEditThatStartsTheThread(t *testing.T) {
 
 // TestTwoEditsOfAMessage each reach the thread, and Temporal takes neither for the other.
 func TestTwoEditsOfAMessage(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	// A read would find what no delivery brought.
@@ -447,6 +458,7 @@ func TestTwoEditsOfAMessage(t *testing.T) {
 // TestAReplyThatNobodyCanPlace comes before the opener told the thread its run, to a thread that the bot
 // may not read. The thread keeps it until it knows its run, also when it ended meanwhile.
 func TestAReplyThatNobodyCanPlace(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	run := fixing()
 	run.ID = s.id

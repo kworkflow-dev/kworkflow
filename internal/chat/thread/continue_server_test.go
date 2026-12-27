@@ -18,6 +18,7 @@ import (
 // TestTheOpenerRepeatsTheRunOnTheDevServer to a thread that has heard of it, which reads the run again. An
 // opener that continued as new does so, because the signals of that moment are lost.
 func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("ReadRun") >= 3 })
@@ -30,12 +31,14 @@ func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
 	s.eventually(func() bool { return len(s.Posts()) == 2 })
 	s.close(place)
 	s.ends(place)
-	require.NoError(t, s.Client.TerminateWorkflow(t.Context(), again.GetID(), "", "the test is over"))
+	// The opener ends by itself when it reads the closed run first.
+	_ = s.Client.TerminateWorkflow(t.Context(), again.GetID(), "", "the test is over")
 }
 
 // TestAStopWhileTheThreadContinues gets its question at once, though a message to the run hangs and the thread
 // waits for that before it continues as new. A status whose read of the run hangs doesn't hold it up either.
 func TestAStopWhileTheThreadContinues(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 40)
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("ReadRun") >= 2 })
@@ -62,6 +65,7 @@ func TestAStopWhileTheThreadContinues(t *testing.T) {
 // that says so, a status, a stop, and a thread that continues as new. It takes over two minutes, so it runs
 // only when KW_E2E_RECORD_DIR is set.
 func TestAStartThatWaitsOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("KW_E2E_RECORD_DIR") == "" {
 		t.Skip("it takes over two minutes, and only its history is of use")
 	}

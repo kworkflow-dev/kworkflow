@@ -261,7 +261,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 			continue
 		}
 		p, body := taskPost(run, item)
-		if size += sizeOf(p.Post); t.bounded && size > maxTexts && size > sizeOf(p.Post) {
+		if size += sizeOf(p.Post); size > maxTexts && size > sizeOf(p.Post) {
 			// The next look has the others.
 			break
 		}
@@ -387,7 +387,7 @@ func (t *thread) answerable(run inbox.RunDetail) []Reply {
 			continue
 		}
 		size += sizeOf(r.words)
-		if out = append(out, r); len(out) == maxAnswered || t.bounded && size > maxTexts {
+		if out = append(out, r); len(out) == maxAnswered || size > maxTexts {
 			break
 		}
 	}

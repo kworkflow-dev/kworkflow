@@ -175,7 +175,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 	if t.Rooted && !t.Read.IsZero() {
 		call.Since = t.Read.Add(-lagFor)
 	}
-	if t.Direct {
+	if t.Direct || t.First == t.in.Place.Thread {
 		call.Asked = time.Time{}
 	}
 	for _, q := range t.Queue {
@@ -248,7 +248,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		if last := len(seen.New) - 1; last >= 0 && !call.Since.IsZero() {
 			// The rest comes with a later read when there is no room for it or this one fails.
 			t.Behind = &Queued{Kind: chat.Written, Place: t.in.Place, Message: chat.Message{ID: seen.New[last].ID, At: seen.New[last].At}, Came: came, Cause: first.Cause}
-			if t.Ordered = began; t.bounded && !t.room() {
+			if t.Ordered = began; !t.room() {
 				break
 			}
 		}

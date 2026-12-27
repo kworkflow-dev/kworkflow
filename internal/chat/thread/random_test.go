@@ -183,6 +183,7 @@ func TestRandomThreads(t *testing.T) {
 			executions, behind := 3+r.IntN(5), 0
 			for i := range executions {
 				if i == 0 {
+					r.writes(alice, "before the thread's workflow", 0)
 					r.begins()
 				} else {
 					r.again(*state, time.Duration(1+r.IntN(30))*time.Second)

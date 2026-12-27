@@ -946,6 +946,12 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 | A reply, an edit or a deletion with no mention | Stored | Ignored, after one read of Temporal |
 | A click that answers a task or stops a run, which the bridge has taken to the inbox already | Stored | Ignored, after one read of Temporal |
 
+Someone can reply to a run's first message before the thread's workflow starts. The server ignores that reply,
+but the workflow reads the thread when it learns its run, and once more 10 seconds later. So the run still gets
+the reply, and gets it once (`TestAReplyBeforeTheThreadsWorkflow`, `TestAReplyWhileTheOpenersWorkerIsDead`).
+The reply is still lost when Slack refuses the read, as for a missing scope, or shows the reply late and the run
+ends within those 10 seconds. It is also lost when the worker was down for longer than the namespace's retention.
+
 | Threat | Effect | Control |
 |---|---|---|
 | The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |

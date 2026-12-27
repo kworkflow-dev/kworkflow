@@ -300,8 +300,8 @@ A real deployment must replace these:
 
 - Without [external storage](operations.md#large-payloads), an agent reply or request for
   input over 256 KiB fails its step with `OutputTooLarge`, a rendered step over 1.5 MiB
-  fails with `InputTooLarge`, and a run whose outputs pass 1.5 MiB fails with
-  `ResultTooLarge`.
+  fails with `InputTooLarge`, and a `spec.output` over 1.5 MiB fails the run with
+  `ResultTooLarge`. A step that no longer fits in 45 MiB of history fails the run with `RunTooLarge`.
 - Sessions stay after a step and expire at kagent's `sessions.idleTtl`, 7 days by default.
   If a session expires while a human task is open, the answer fails as `SessionLost`.
 - Each run pins its workflow definition, but each step uses the agent's latest revision.

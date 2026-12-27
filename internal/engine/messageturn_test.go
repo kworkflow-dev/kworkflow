@@ -239,9 +239,6 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 			if got, want := res.Steps["a"].Output["taskId"], fmt.Sprintf("task-%d", len(tt.replies)-1); got != want {
 				t.Errorf("taskId = %v, want %s", got, want)
 			}
-			if _, ok := res.Steps["a"].Output["replies"]; ok {
-				t.Error("the run's result repeats the text as replies")
-			}
 		})
 	}
 }
@@ -390,33 +387,6 @@ func TestAnApprovalInAParallelDoesNotOutliveAnUnreadMessage(t *testing.T) {
 	}
 	if len(told) != 1 || strings.HasPrefix(told[0], "Merge") {
 		t.Errorf("the message went to %q, want one of the checks when they run again", told)
-	}
-}
-
-// Six replies fill most of what a run keeps, and code's fits in the rest.
-func TestAReplyToAMessageCantPassTheRunsLimit(t *testing.T) {
-	fake := fakea2a.New(nil)
-	env := newEnv(t, fake)
-	var steps []ir.Step
-	for i := range 6 {
-		steps = append(steps, agentStep(fmt.Sprintf("big%d", i), "go"))
-	}
-	fake.Plan = func(i int) []fakea2a.Stage {
-		switch i {
-		case 6:
-			tell(env, 2*time.Second, "thanks")
-			return busy(reply("done"))
-		case 7:
-			return busy(reply(strings.Repeat("x", 40<<10)))
-		}
-		return []fakea2a.Stage{reply(strings.Repeat("x", 250<<10))}
-	}
-	res, err := run(t, env, definition(append(steps, agentStep("code", "go"))...), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := res.Steps["code"].Output["text"]; got != "done" || len(fake.Opens()) != 8 {
-		t.Errorf("code's text has %d bytes after %d turns, want the first turn's 4 after 8", len(got.(string)), len(fake.Opens()))
 	}
 }
 
@@ -665,7 +635,7 @@ func TestAMessageWhileTheAgentWorksOnTheDevServer(t *testing.T) {
 		return until(&said)(i)
 	}
 	stop := l.worker()
-	run := l.start(definition(agentStep("a", "go")), nil)
+	run := l.start(showSteps(definition(agentStep("a", "go"))), nil)
 	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
 	if err := l.message(run.GetID(), "m1", "use the helper"); err != nil {
 		t.Fatal(err)
@@ -698,7 +668,7 @@ func TestAFailedTurnForMessagesIsInTheTrace(t *testing.T) {
 		return until(&said)(i)
 	}
 	l.worker()
-	run := l.start(definition(agentStep("a", "go")), nil)
+	run := l.start(showSteps(definition(agentStep("a", "go"))), nil)
 	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
 	if err := l.message(run.GetID(), "m1", "use the helper"); err != nil {
 		t.Fatal(err)

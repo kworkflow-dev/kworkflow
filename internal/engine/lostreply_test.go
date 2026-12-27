@@ -501,7 +501,7 @@ func TestACrashDuringTheFollowUpSendsItOnce(t *testing.T) {
 		return true
 	})
 	stop := l.worker()
-	run := l.start(definition(agentStep("a", "go")), nil)
+	run := l.start(showSteps(definition(agentStep("a", "go"))), nil)
 	select {
 	case <-taken:
 	case <-t.Context().Done():

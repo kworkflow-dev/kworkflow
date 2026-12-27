@@ -915,6 +915,15 @@ and click to `POST /v1/chat/events`, and acknowledges it to Slack only once the 
 has it or that no thread needs it. The route takes only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
 token gets 401, and any other identity 403 (`internal/chat/intake`, tests `TestOnlyAServiceAccountIsAChatBridge` and `TestWhatABridgeMayNotSay`).
 
+The bridge calls two more routes as itself, under the same checks of who calls:
+
+- `GET /v1/chat/thread?run=<run ID>` says where a run shows, so that `/kw start` can link to a run that is already
+  open. It names a thread only in a channel that the bridge has a grant for (`TestWhereARunShows`).
+- `POST /v1/chat/missed` has the threads of a workspace look for messages that nobody delivered. Slack may send no event
+  for what people wrote while the bridge had no connection. The server asks the threads that are open, and those
+  whose last message is at most a day old, in the channels that the bridge has a grant for
+  (`TestWhoMayHaveThreadsLook`, `TestAThreadThatEndedIsReadForADay`).
+
 The server checks what the bridge says against RBAC grants in `inbox.kworkflow.dev`, with
 SubjectAccessReviews whose answers it keeps for 10 seconds:
 

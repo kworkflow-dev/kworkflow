@@ -21,13 +21,16 @@ const (
 	// eventSignal gives a thread something that a person did, and showSignal the run it shows.
 	eventSignal = "event"
 	showSignal  = "show"
+	// missedSignal has a thread look for messages that nobody delivered.
+	missedSignal = "missed"
+	// latestMemo is the memo of a thread that ended, with its State.Latest.
+	latestMemo = "latest"
 )
 
 const (
 	// slowRead is how soon a thread reads its run without a signal, for one that got lost
 	// (TestALostSignal). While nothing changes, each wait is twice the one before, up to slowestRead
-	// (TestAnIdleThreadReadsLessOften). The bridge reads the threads again, for events that it didn't
-	// deliver.
+	// (TestAnIdleThreadReadsLessOften).
 	slowRead    = 5 * time.Minute
 	slowestRead = 30 * time.Minute
 	// holdFor is how long a message waits for a thread that can't be read, to come after those before it.
@@ -99,7 +102,10 @@ type State struct {
 	// when the last one worked. Rooted says that the thread knows its first message, or gave up on it.
 	Read        time.Time `json:",omitzero"`
 	UnreadSince time.Time `json:",omitzero"`
-	Rooted      bool      `json:",omitempty"`
+	// Missed is since when the chat may have messages that nobody delivered, or zero. The thread doesn't end before it
+	// has looked for them (TestWhatNobodyDelivered).
+	Missed time.Time `json:",omitzero"`
+	Rooted bool      `json:",omitempty"`
 	// Direct is chat.Event.Direct.
 	Direct bool `json:",omitempty"`
 	// Blind says that it gave up, and Unplaced are the messages that came then. Nobody can say whom they
@@ -172,8 +178,8 @@ type Shows struct {
 type thread struct {
 	State
 	in Input
-	// events and shown have the signals that the thread hasn't taken.
-	events, shown workflow.ReceiveChannel
+	// events, shown and missed have the signals that the thread hasn't taken.
+	events, shown, missed workflow.ReceiveChannel
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
@@ -204,7 +210,7 @@ type thread struct {
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
-	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
+	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal), missed: workflow.GetSignalChannel(ctx, missedSignal),
 		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
 	if in.Carried != nil {
 		t.State = *in.Carried
@@ -231,7 +237,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		info := workflow.GetInfo(ctx)
 		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) &&
 			(t.room() || t.UnreadSince.IsZero() || t.Behind != nil || info.GetCurrentHistorySize() >= maxHistoryBytes)
-		return t.events.Len() == 0 && t.shown.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
+		return t.events.Len() == 0 && t.shown.Len() == 0 && t.missed.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
 	})
 	if err != nil {
 		return State{}, err
@@ -240,7 +246,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		giveUp(ctx, in.Place, lostEvents, chat.Full, "", "")
 	}
 	if t.finished() {
-		return t.State, nil
+		return t.State, workflow.UpsertMemo(ctx, map[string]any{latestMemo: t.Latest})
 	}
 	return State{}, workflow.NewContinueAsNewError(ctx, WorkflowName, Input{Place: in.Place, ContinueAfter: in.ContinueAfter, Carried: &t.State})
 }
@@ -264,7 +270,7 @@ func (t *thread) full() bool {
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.busy == 0 && len(t.Queue) == 0 && t.Behind == nil && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 
@@ -321,7 +327,7 @@ func (t *thread) readWhatIsOwed() {
 	t.readRun = true
 	t.readTurns = t.readTurns || t.firstTurn() != nil
 	t.readTalk = t.readTalk || len(t.Asked) > 0
-	t.readThread = !t.UnreadSince.IsZero()
+	t.readThread = t.readThread || !t.UnreadSince.IsZero() || !t.Missed.IsZero()
 }
 
 // begin waits until due says that there is work, and counts it as busy. It returns false when the

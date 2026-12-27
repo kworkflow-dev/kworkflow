@@ -521,3 +521,29 @@ func TestNoMessageTextInTheLog(t *testing.T) {
 	require.Equal(t, 2, strings.Count(log, `"msg":"chat event"`), log)
 	require.NotContains(t, log, secret)
 }
+
+// TestWhoMayHaveThreadsLook asks for the threads of one channel, as bridges with and without a grant for it.
+func TestWhoMayHaveThreadsLook(t *testing.T) {
+	r, fake, threads := serve(t)
+	r.place.Workspace = "T" + r.place.Channel
+	r.place.Thread = fake.Say(chat.Place{Service: "fake", Workspace: r.place.Workspace, Channel: r.place.Channel}, alice, "hi").Place.Thread
+	run, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: r.place.ThreadID(), TaskQueue: threads.Queue}, thread.WorkflowName,
+		thread.Input{Place: r.place, Carried: &thread.State{Latest: time.Now()}})
+	require.NoError(t, err)
+	require.NoError(t, run.Get(t.Context(), nil))
+	look := func(token, body string) int {
+		r.log.Reset()
+		code, _ := r.post(token, MissedPath, body)
+		return code
+	}
+	workspace := `{"service":"fake","workspace":"` + r.place.Workspace + `"}`
+	require.Equal(t, http.StatusUnauthorized, look("", workspace))
+	require.Equal(t, http.StatusBadRequest, look("good", `{"service":"fake"}`))
+	require.Eventually(t, func() bool {
+		require.Equal(t, http.StatusNoContent, look("good", workspace))
+		return strings.Contains(r.log.String(), `"threads":1`)
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "Temporal lists a thread late")
+	require.Equal(t, http.StatusNoContent, look("another", workspace))
+	require.Contains(t, r.log.String(), `"threads":0`)
+	require.Eventually(t, func() bool { return fake.Calls("ReadThread") > 0 }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+}

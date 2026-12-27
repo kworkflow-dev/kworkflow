@@ -253,6 +253,9 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			}
 		}
 	}
+	if !t.Missed.After(began) {
+		t.Missed = time.Time{}
+	}
 	if t.Read, t.UnreadSince = began, (time.Time{}); t.Behind != nil {
 		t.Read = t.Behind.Message.At
 	}
@@ -278,6 +281,12 @@ func (t *thread) catchUp(ctx workflow.Context) {
 func (t *thread) unreadable(ctx workflow.Context, first Queued, began time.Time, why chat.Reason) {
 	if t.UnreadSince.IsZero() {
 		t.UnreadSince = began
+	}
+	if expired := !workflow.Now(ctx).Before(t.Missed.Add(keepFor)); expired || why != chat.Unreadable {
+		if expired && !t.Missed.IsZero() {
+			giveUp(ctx, t.in.Place, lostEvents, why, "", "")
+		}
+		t.Missed = time.Time{}
 	}
 	if t.Behind != nil {
 		if workflow.Now(ctx).Before(t.UnreadSince.Add(keepFor)) {

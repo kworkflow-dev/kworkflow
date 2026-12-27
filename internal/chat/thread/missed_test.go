@@ -1,0 +1,76 @@
+package thread
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/client"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+)
+
+// TestWhatNobodyDelivered has a thread look for a reply that no event brought. Until a read works the thread stays,
+// also when its run is over, but not for a chat service that refuses the read.
+func TestWhatNobodyDelivered(t *testing.T) {
+	for name, tt := range map[string]struct {
+		fault chattest.Fault
+		sent  []string
+	}{
+		"the thread is there":  {chattest.Fault{}, []string{"use a channel"}},
+		"nobody can read it":   {chattest.Unreadable, nil},
+		"the bot may not read": {chattest.Refused, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, fixing())
+			w.begins()
+			w.then(func() {
+				w.Say(w.place, alice, "use a channel")
+				w.Always("ReadThread", tt.fault)
+				w.env.SignalWorkflow(missedSignal, nil)
+			})
+			w.then(func() { require.Equal(t, tt.sent, w.Sent(stubRun)) })
+			w.then(w.close)
+			w.after(time.Hour, func() {
+				require.Equal(t, tt.fault != chattest.Unreadable, w.env.IsWorkflowCompleted())
+				w.Always("ReadThread", chattest.Fault{})
+			})
+			w.lives()
+		})
+	}
+}
+
+// TestAThreadThatEndedIsReadForADay finds a reply to an agent whose thread ended, and leaves alone the threads of
+// other channels and one that nobody wrote in for a day.
+func TestAThreadThatEndedIsReadForADay(t *testing.T) {
+	s := newTalkService(t)
+	s.channel.Workspace = "T" + s.Queue
+	e := s.write(s.channel, alice, bot+"why is it red?")
+	s.answers(e.Place, 1, "The budget test fails.")
+	s.ends(e.Place)
+	old := e.Place
+	old.Thread += "9"
+	run, err := s.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: old.ThreadID(), TaskQueue: s.Queue}, WorkflowName,
+		Input{Place: old, Carried: &State{Rooted: true, Latest: time.Now().Add(-keepFor - time.Minute)}})
+	require.NoError(t, err)
+	require.NoError(t, run.Get(t.Context(), nil))
+
+	s.Say(e.Place, alice, "and now?")
+	missed := func(serves bool) (asked int) {
+		asked, err := s.Missed(t.Context(), s.channel.Service, s.channel.Workspace, func(_ context.Context, p chat.Place) (bool, error) {
+			require.Equal(t, s.channel.Channel, p.Channel)
+			return serves, nil
+		})
+		require.NoError(t, err)
+		return asked
+	}
+	require.Zero(t, missed(false))
+	s.eventually(func() bool { return missed(true) == 1 })
+	s.eventually(func() bool { return len(s.Asked()) == 2 })
+	s.answers(e.Place, 2, "Green.")
+	s.ends(e.Place)
+	require.Equal(t, run.GetRunID(), s.runID(old), "the old thread began anew")
+	require.Len(t, s.Asked(), 2)
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -204,4 +205,40 @@ func TestACommandForAnOpenRun(t *testing.T) {
 	require.Regexp(t, `^This is <\S+/archives/CREVIEW/p`+strings.ReplaceAll(first.ts, ".", "")+`\?thread_ts=`+first.ts+`&cid=CREVIEW\|already under way>, so I started nothing new\.$`, command())
 	lost = true
 	require.Equal(t, "This is already under way in the run `"+run.GetID()+"`, so I started nothing new.", command(), "a failed lookup costs the link alone")
+}
+
+// TestAReplyThatNoEventBrings is one that Slack sends no event for, because no bridge had a connection. A bridge
+// finds it once it connects and the server is there again.
+func TestAReplyThatNoEventBrings(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	bridge, stopBridge := p.connect()
+	stopWorker := p.work(bridge)
+	opens := len(p.agent.Opens())
+	p.ready.Store(true)
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+	p.untilAcked(m)
+	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
+	place := p.place(m.ts)
+	place.Channel = "CTALK"
+	p.eventually("the end of the thread", func() bool {
+		d, err := p.client.DescribeWorkflow(t.Context(), place.ThreadID(), "")
+		return err == nil && d.WorkflowCloseTime != nil
+	})
+	stopWorker()
+	stopBridge()
+	stopServer()
+	p.fs.add(post{channel: "CTALK", thread: m.ts, user: "UALICE", text: "And now?", bot: human})
+	calls := func(outcome string) float64 {
+		return metricstest.Value(t, "kw_slack_inbox_calls_total", map[string]string{"acting_for": "bridge", "outcome": outcome})
+	}
+	before := calls(failed)
+	bridge, stopBridge = p.connect()
+	defer stopBridge()
+	p.soon("a failed try", func() bool { return calls(failed) > before })
+	defer p.serve()()
+	defer p.work(bridge)()
+	p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
+	require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "And now?")
+	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
 }

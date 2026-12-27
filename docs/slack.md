@@ -1277,6 +1277,11 @@ arrive either.
   - The bridge doesn't look for messages outside these threads. A request for a run or a first message to an
     agent that gets no answer has to be sent again. A click, an edit or a deletion that Slack
     doesn't send has no effect either.
+  - With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the bridge has the server's threads do that
+    read, after each new connection and once the server is back after an event that nobody stored
+    (`TestAReplyThatNoEventBrings`). A thread reads what came since its last read, from 10 minutes before that on, and
+    also finds edits. It tries again for a day, and also when its run is over, but not after a refusal
+    (`TestWhatNobodyDelivered`). No read finds a first message that mentions the bot, or a click.
 - **Conversations and restarts.** The bridge stores nothing. Each part of a reply carries
   metadata that names its turn, so the bridge reads the thread to see what it already posted.
   When it starts, it asks the inbox for the conversations that had a turn in the last 24 hours

@@ -32,24 +32,29 @@ func (c *Chat) TakeEvent(ctx context.Context, event slackevents.EventsAPIEvent, 
 	span.SetAttributes(append(inThread(msg.Channel, threadOf(msg)), attribute.String("slack.message", msg.TimeStamp))...)
 	me, err := c.self(ctx)
 	if err != nil {
-		conclude(ctx, failed, causeOf(err))
-		return err
+		return c.lost(ctx, err)
 	}
 	e, ok := c.eventOf(me.TeamID, event.TeamID, msg)
 	if !ok {
 		conclude(ctx, ignored, "not_a_persons_message")
 		return nil
 	}
-	return deliver(ctx, to, e)
+	return c.deliver(ctx, to, e)
 }
 
-func deliver(ctx context.Context, to Events, e chat.Event) error {
+func (c *Chat) deliver(ctx context.Context, to Events, e chat.Event) error {
 	if err := to.Deliver(ctx, e); err != nil {
-		conclude(ctx, failed, causeOf(err))
-		return err
+		return c.lost(ctx, err)
 	}
 	conclude(ctx, accepted, "")
 	return nil
+}
+
+// lost records that nobody stored the event that ctx's span is about.
+func (c *Chat) lost(ctx context.Context, err error) error {
+	conclude(ctx, failed, causeOf(err))
+	c.logger.ErrorContext(ctx, "store a slack event", "error", err)
+	return err
 }
 
 // eventOf is msg as an event in the bot's own workspace. A person whose message has no workspace is in
@@ -97,9 +102,8 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	}
 	me, err := c.self(ctx)
 	if err != nil {
-		conclude(ctx, failed, causeOf(err))
 		c.tell(ctx, channel, thread, cb.User.ID, clickLost)
-		return err
+		return c.lost(ctx, err)
 	}
 	at := spot{channel: channel, ts: thread}
 	e := chat.Event{Kind: chat.Clicked, Direct: direct(channel), Click: &click,
@@ -114,7 +118,7 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	person, known := c.config.person(team, cb.User.ID)
 	click.Person.User = person.User
 	if asks := click.Action == chat.Answer || click.Action == chat.Stop; !asks {
-		err := deliverClick(ctx, to, e)
+		err := c.deliverClick(ctx, to, e)
 		if err != nil {
 			c.tell(ctx, channel, thread, cb.User.ID, clickLost)
 		}
@@ -138,13 +142,13 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	if !ok {
 		return nil
 	}
-	return deliverClick(ctx, to, e)
+	return c.deliverClick(ctx, to, e)
 }
 
-func deliverClick(ctx context.Context, to Events, e chat.Event) error {
+func (c *Chat) deliverClick(ctx context.Context, to Events, e chat.Event) error {
 	ctx, cancel := context.WithTimeout(ctx, clickWithin)
 	defer cancel()
-	return deliver(ctx, to, e)
+	return c.deliver(ctx, to, e)
 }
 
 // stopOnce stops at.run. When someone else did, this click isn't what stops it, and the person hears that. The

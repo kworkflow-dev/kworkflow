@@ -35,6 +35,8 @@ const (
 	// ThreadPath answers with the chat.Place of the thread of the query's run, which is empty when the run has
 	// none in a channel of the bridge's (TestWhereARunShows).
 	ThreadPath = "/v1/chat/thread"
+	// MissedPath takes a Missed, and has the bridge's threads look for what nobody delivered.
+	MissedPath = "/v1/chat/missed"
 
 	// maxID is Temporal's limit on a workflow's ID.
 	maxID = 1000
@@ -45,6 +47,8 @@ const (
 	maxBody = 4 * thread.MaxEvent
 	// storeFor is how long Temporal has to take an event. A bridge gives up sooner.
 	storeFor = 10 * time.Second
+	// missedFor is how long the threads of a workspace have to hear that they missed something.
+	missedFor = 25 * time.Second
 
 	// callsPerSec and callBurst bound one bridge's calls.
 	callsPerSec = 50
@@ -63,6 +67,12 @@ var events, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_chat_even
 type Outcome struct {
 	Stored bool   `json:"stored"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// Missed names the workspace whose bridge had no connection for a while.
+type Missed struct {
+	Service   string `json:"service"`
+	Workspace string `json:"workspace"`
 }
 
 // Handler takes events.
@@ -96,6 +106,7 @@ type limits struct {
 var (
 	errInvalid  = httpx.Error(http.StatusBadRequest, "the body must be an event of a person in a chat thread")
 	errRun      = httpx.Error(http.StatusBadRequest, "run must be the ID of a run")
+	errMissed   = httpx.Error(http.StatusBadRequest, "the body must name a service and a workspace")
 	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 256 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
 	errPerson   = httpx.Error(http.StatusForbidden, "not allowed to act for this person")
@@ -107,6 +118,7 @@ var (
 func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+EventsPath, httpx.Handler(h.Logger, h.takeEvent))
 	mux.HandleFunc("GET "+ThreadPath, httpx.Handler(h.Logger, h.findThread))
+	mux.HandleFunc("POST "+MissedPath, httpx.Handler(h.Logger, h.takeMissed))
 }
 
 // read decodes r's body into v, which a ServiceAccount sent.
@@ -173,6 +185,29 @@ func (h *Handler) findThread(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, at)
+	return nil
+}
+
+func (h *Handler) takeMissed(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), missedFor)
+	defer cancel()
+	var m Missed
+	bridge, err := h.read(w, r, &m)
+	if err != nil {
+		return err
+	}
+	if m.Service == "" || m.Workspace == "" {
+		return errMissed
+	}
+	if !h.limitsOf(bridge).calls.Allow() {
+		return errTooMany
+	}
+	asked, err := h.Threads.Missed(ctx, m.Service, m.Workspace, func(ctx context.Context, p chat.Place) (bool, error) { return h.serves(ctx, bridge, p, true) })
+	if err != nil {
+		return fmt.Errorf("have the chat threads look for missed messages: %w", err)
+	}
+	h.Logger.InfoContext(ctx, "chat threads look for missed messages", "bridge", bridge.User, "service", short(m.Service), "threads", asked)
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 

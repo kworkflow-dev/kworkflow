@@ -89,6 +89,47 @@ func (c *Chat) threadOf(ctx context.Context, run string) (at chat.Place, err err
 	return at, err
 }
 
+// findMissed has the server's threads look for messages that no event brought them, each time that the bridge connects
+// and after an event that nobody stored. Slack may send none for what people wrote while the bridge had no connection
+// (TestAReplyThatNoEventBrings).
+func (b *Bridge) findMissed(ctx context.Context) error {
+	for fails := 0; ; {
+		wait := b.interval
+		if fails == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-b.gaps:
+			}
+		}
+		if err := b.Chat().tellMissed(ctx); err == nil {
+			fails = 0
+		} else {
+			fails++
+			wait = b.pause(fails, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (c *Chat) tellMissed(ctx context.Context) error {
+	ctx, span := start(ctx, "slack missed messages")
+	defer span.End()
+	me, err := c.self(ctx)
+	if err == nil {
+		err = c.ask(ctx, http.MethodPost, intake.MissedPath, intake.Missed{Service: service, Workspace: me.TeamID}, nil)
+	}
+	if err != nil && ctx.Err() == nil {
+		fail(span, causeOf(err))
+		c.logger.ErrorContext(ctx, "have the threads look for missed messages", "error", err)
+	}
+	return err
+}
+
 // handOver acknowledges evt to Slack once the server has it, or nobody needs it. Slack sends an event again that
 // isn't acknowledged. It sends no click again and warns the person after three seconds, so a click that takes longer
 // is acknowledged before the server has it. handOver returns false for what isn't an event of a thread.
@@ -119,9 +160,12 @@ func (b *Bridge) handOver(ctx context.Context, sm *socketmode.Client, evt socket
 		}
 		err := take(ctx)
 		if err != nil {
-			b.logger.ErrorContext(ctx, "store a slack event", "error", err)
-			if ctx.Err() == nil && (click || !unconfirmedBy(err) && statusOf(err) != http.StatusTooManyRequests) {
+			switch later := unconfirmedBy(err) || statusOf(err) == http.StatusTooManyRequests; {
+			case ctx.Err() != nil:
+			case click || !later:
 				b.giveUp(ctx, lostEvent, causeOf(err))
+			default:
+				b.gaps.now()
 			}
 		}
 		if err == nil || click && ctx.Err() == nil {

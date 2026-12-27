@@ -350,7 +350,7 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 // onInbox starts a bridge on the real inbox handler, with alice of T1 mapped and watcher
 // reading channel C1 for the Workflow name, and a run of stages from the first, or of a
 // one-approval graph assigned to alice and watcher. The worker runs acts.
-func onInbox(t *testing.T, acts *engine.Activities, stages ...ir.Stage) (*Bridge, *fakeSlack, client.Client) {
+func onInbox(t *testing.T, acts *engine.Activities, messagesTo []string, stages ...ir.Stage) (*Bridge, *fakeSlack, client.Client) {
 	tracer, err := engine.NewTracingInterceptor(nil)
 	require.NoError(t, err)
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter(), Interceptors: []temporalinterceptor.ClientInterceptor{tracer}})
@@ -383,7 +383,7 @@ func onInbox(t *testing.T, acts *engine.Activities, stages ...ir.Stage) (*Bridge
 			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "One?"},
 			Next:     []ir.Transition{{To: ir.End}}}}
 	}
-	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: name, Digest: "sha256:test", Start: stages[0].Name, Stages: stages}
+	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: name, Digest: "sha256:test", MessagesTo: messagesTo, Start: stages[0].Name, Stages: stages}
 	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue},
 		engine.RunWorkflowName, engine.RunInput{Definition: def, Initiator: "dave", InitiatorSystem: engine.SystemKubernetes})
 	require.NoError(t, err)
@@ -393,7 +393,7 @@ func onInbox(t *testing.T, acts *engine.Activities, stages ...ir.Stage) (*Bridge
 // TestRunStartedBeforeTheBridge is a restart: the run started before the bridge and still
 // waits on a task, so the bridge opens its thread and posts the task.
 func TestRunStartedBeforeTheBridge(t *testing.T) {
-	b, fs, _ := onInbox(t, &engine.Activities{})
+	b, fs, _ := onInbox(t, &engine.Activities{}, nil)
 	b.started = time.Now().Add(time.Hour)
 	require.Eventually(t, func() bool {
 		b.pollOnce(t.Context())
@@ -414,7 +414,7 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 	}))
 	t.Cleanup(notify.Close)
 	defer close(release)
-	b, fs, _ := onInbox(t, &engine.Activities{NotifyURL: notify.URL})
+	b, fs, _ := onInbox(t, &engine.Activities{NotifyURL: notify.URL}, nil)
 
 	var mu sync.Mutex
 	var stored *post
@@ -447,7 +447,7 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 // the run's thread: a reply in it reaches the run, a click on the task posted before the
 // restart says in the thread who decided, and nothing is posted twice.
 func TestBridgeRestart(t *testing.T) {
-	old, fs, tc := onInbox(t, &engine.Activities{})
+	old, fs, tc := onInbox(t, &engine.Activities{}, nil)
 	require.Eventually(t, func() bool {
 		old.pollOnce(t.Context())
 		return slices.Contains(threadTexts(fs), "One?")
@@ -509,9 +509,9 @@ func TestADiscussionInTheThread(t *testing.T) {
 	step := ir.Stage{Name: "plan", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5,
 		Agent: &ir.AgentStep{Agent: "planner", Message: "Plan.", ContinueFrom: "plan"}, Next: []ir.Transition{{To: "ok"}}}
 	gate := ir.Stage{Name: "ok", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5,
-		Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "${{ steps.plan.output.text }}", DiscussWith: "plan"},
+		Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "${{ steps.plan.output.text }}"},
 		Next:     []ir.Transition{{To: ir.End}}}
-	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}}, step, gate)
+	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}}, []string{"plan"}, step, gate)
 	seen := func(want string) {
 		t.Helper()
 		require.Eventually(t, func() bool {
@@ -551,7 +551,7 @@ func TestAPersonTalksToTheAgentThatWorks(t *testing.T) {
 		}
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "I use the old helper now."}}
 	}
-	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}},
+	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}}, nil,
 		ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1, Description: "Write the fix",
 			Agent: &ir.AgentStep{Agent: "coder", Message: "Fix it."}, Report: "${{ steps.implement.output.text }}", Next: []ir.Transition{{To: "ok"}}},
 		ir.Stage{Name: "ok", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
@@ -591,7 +591,7 @@ func TestTheThreadCountsToolCalls(t *testing.T) {
 		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: done.Load}, {State: string(kagent.StateCompleted), Text: "Fixed."}}
 	})
 	t.Cleanup(agent.Close)
-	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}},
+	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}}, nil,
 		ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 2, Timeout: time.Hour, MaxVisits: 1, Description: "Write the fix",
 			Agent: &ir.AgentStep{Agent: "coder", Message: "Fix it."}, Next: []ir.Transition{{To: ir.End}}})
 	shows := func(what, row string, want bool) {

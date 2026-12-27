@@ -86,7 +86,7 @@ type Fake struct {
 	open     map[string]string
 	sent     map[string][]string
 	texts    map[string]string
-	// discussed are the messages that came while an approval with discussWith was open.
+	// discussed are the messages that came while a stage was open that a message ends.
 	discussed map[string]bool
 	turns     map[string][]engine.Turn
 }

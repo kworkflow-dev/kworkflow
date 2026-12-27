@@ -111,9 +111,6 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		if leaf.Agent != nil && leaf.Agent.ContinueFrom != "" {
 			errs = append(errs, fmt.Errorf("step %q: continueFrom is allowed only on a stage's agent step", leaf.Name))
 		}
-		if leaf.Approval != nil && leaf.Approval.DiscussWith != "" {
-			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
-		}
 	}
 	if c := wf.Spec.Conversation; c != nil && c.Title != "" {
 		def.Title = c.Title
@@ -127,6 +124,8 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			errs = append(errs, errors.New("conversation.place: none can't go with allowedStarters.requests, because the person who asks sees the run in their thread; use whenNeeded"))
 		}
 		def.Checklist = slices.Clone(c.Checklist)
+		def.MessagesTo = slices.Clone(c.MessagesTo)
+		errs = append(errs, checkMessagesTo(&wf.Spec))
 		if c.Agent != nil {
 			def.Agent = c.Agent.Name
 		}
@@ -161,6 +160,26 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	// Set after the digest, which covers the spec and not who wrote it.
 	def.AgentWritten = agentWritten(wf)
 	return def, nil
+}
+
+// checkMessagesTo refuses a list that no message could follow.
+func checkMessagesTo(spec *v1alpha1.WorkflowSpec) error {
+	to := spec.Conversation.MessagesTo
+	switch {
+	case to == nil:
+		return nil
+	case len(spec.Steps) > 0:
+		return errors.New("conversation.messagesTo: only a Workflow with stages may set it, because a run of steps can't go back to an agent; leave it out, or write the steps as stages")
+	case len(to) == 0:
+		return errors.New("conversation.messagesTo: the list is empty; name the agent stages that take the run's messages, or leave it out so that the next agent step takes them")
+	}
+	var errs []error
+	for _, name := range to {
+		if spec.Stages[name].Agent == nil {
+			errs = append(errs, fmt.Errorf("conversation.messagesTo: %q is not an agent stage; name a stage that sets agent, and not a step inside a parallel or forEach", name))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func agentWritten(wf *v1alpha1.Workflow) bool {
@@ -863,7 +882,7 @@ func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scop
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, DiscussWith: a.DiscussWith}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

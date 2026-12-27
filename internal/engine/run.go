@@ -450,14 +450,19 @@ type runner struct {
 	messages   queue
 	// stopping says that the run was canceled, and not only a fan-out in it.
 	stopping func() bool
-	// replies counts the messages that closed an approval. visited holds the stages visited
-	// since the last, and free how many of a stage's visits don't count toward its maxVisits.
-	replies int
-	visited map[string]bool
-	free    map[string]int
-	// discussing says that the stage that runs answers a message that closed an approval.
-	discussing bool
-	news       news
+	// receiver is the stage of MessagesTo that started last, and owes the one that messages last sent the run
+	// back to. historyFull says that they can't any more.
+	receiver    string
+	owes        string
+	historyFull bool
+	// back is the stage that messages sent the run back from, until the run reaches it again, and backEnded says
+	// that they ended a visit of it. passed holds the stages visited since. free is how many of a stage's visits
+	// count toward no limit.
+	back      string
+	backEnded bool
+	passed    map[string]bool
+	free      map[string]int
+	news      news
 	waits
 }
 
@@ -907,13 +912,17 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	if strings.TrimSpace(input.Message) == "" {
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
+	// A visit that answers a message keeps the result that the step had. That can be of a visit that its if
+	// skipped, which has nothing to add to.
+	earlier, answers := sc.steps[step.Name], r.owes == step.Name && r.messages.owed()
 	var had map[string]any
-	if earlier := sc.steps[step.Name]; r.discussing && earlier.Status == StatusSucceeded {
+	if answers && earlier.Status == StatusSucceeded {
 		had = earlier.Output
 	}
 	// The step still runs while its report is evaluated (TestAReportWaitsForNoMessage).
 	defer func() { r.now.messagesUntil = time.Time{} }()
 	var left *leftTurn
+	takes := r.takes(sc, step.Name)
 	for attempt := 1; ; attempt++ {
 		// Each attempt is a new child with a new messageId, and a retry opens a new session
 		// (TestARetriedContinuationOpensANewSession).
@@ -926,11 +935,13 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		var deadline time.Time
 		var err error
 		if err = r.endLeft(ctx, left); err == nil {
-			input.Data = r.takeMessages(ctx, input.Data)
+			if takes {
+				input.Data = r.takeMessages(ctx, input.Data)
+			}
 			deadline = workflow.Now(ctx).Add(input.Timeout)
 			// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
 			// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
-			if sc == r.top {
+			if takes && sc == r.top {
 				r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
 			}
 			res, left, err = r.turn(ctx, id, &input)
@@ -949,14 +960,14 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 				// An agent that only acts would act twice if it got its messages again
 				// (TestABlankFirstReplyLeavesTheMessagesForTheNextAgent).
 				r.returnMessages(input.Data)
-			} else if sc == r.top {
+			} else if takes && sc == r.top {
 				input.ContextID, input.Tenant, input.DeadlineAt, input.Asked = res.ContextID, res.Tenant, deadline, res.Asked
 				stopped = r.messageTurns(ctx, sc, step, id, input, output)
 			}
 			if sc.item != nil {
 				// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
 				delete(output, "replies")
-			} else if stopped != nil || len(r.messages.queued) > 0 {
+			} else if stopped != nil || takes && len(r.messages.queued) > 0 {
 				// A verdict from before a message that got no answer isn't the last one
 				// (TestAnApprovalDoesNotOutliveAnUnansweredMessage).
 				output["replies"] = append(output["replies"].([]map[string]any), map[string]any{"text": "", "data": map[string]any{}})
@@ -971,17 +982,17 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		}
 		input.Data = rendered.Data
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
-			if had == nil || temporal.IsCanceledError(err) {
+			if !answers || temporal.IsCanceledError(err) {
 				return StepResult{}, err
 			}
-			workflow.GetLogger(ctx).Warn("an agent could not answer a message that closed an approval, so its step keeps the result it had",
+			workflow.GetLogger(ctx).Warn("an agent could not answer a message that sent the run back, so its step keeps the result it had",
 				"step", step.Name, "attempt", attempt, "error", err)
 			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			// The next step's agent must not work beside this one (TestAFailedAnswerEndsItsTask).
 			if err := r.endLeft(ctx, left); err != nil {
 				return StepResult{}, err
 			}
-			return StepResult{Status: StatusSucceeded, Output: had}, nil
+			return StepResult{Status: earlier.Status, Output: earlier.Output}, nil
 		}
 		if err := r.waitToRetry(ctx, sc, step, id, attempt, err); err != nil {
 			return StepResult{}, err
@@ -1238,7 +1249,9 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
 		Item:              sc.index(),
-		DiscussWith:       r.discussWith(step),
+	}
+	if sc == r.top {
+		task.DiscussWith = r.messagesTo(step.Name)
 	}
 	execute := executeHumanTask
 	if task.DiscussWith != "" {
@@ -1255,19 +1268,23 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	status := StatusSucceeded
 	switch {
 	case d.Replied:
-		status, r.messages.discussed = StatusReplied, r.messages.accepted
+		status = StatusReplied
 	case !d.Approved:
 		if !step.Approval.ContinueOnReject {
 			return StepResult{}, finalError(ErrRejected, "rejected by %s", d.Responder)
 		}
 		status = StatusRejected
 	}
-	return StepResult{Status: status, Output: map[string]any{
+	return StepResult{Status: status, Output: approvalOutput(d)}, nil
+}
+
+func approvalOutput(d Decision) map[string]any {
+	return map[string]any{
 		"approved":  d.Approved,
 		"responder": d.Responder,
 		"reason":    d.Reason,
 		"timedOut":  d.TimedOut,
-	}}, nil
+	}
 }
 
 // discuss runs an approval that a message to the run ends, so an agent can answer it. A
@@ -1291,15 +1308,6 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 	var d Decision
 	err = task.Get(ctx, &d)
 	return d, err
-}
-
-// discussWith is the agent stage that a message to the run goes to while step's approval is open,
-// or "" when the message leaves it open.
-func (r *runner) discussWith(step ir.Step) string {
-	if step.Approval == nil || r.replies >= ir.MaxReplies {
-		return ""
-	}
-	return step.Approval.DiscussWith
 }
 
 func minPositive(values ...time.Duration) time.Duration {

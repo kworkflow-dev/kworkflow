@@ -427,7 +427,7 @@ func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
 	for i := range t.Answers {
 		a := &t.Answers[i]
 		if a.Discussed && !a.Final && (a.Number <= run.Messages || run.Close != nil) {
-			a.Fate, a.Final = became(run, []Reply{a.Reply}), run.Close != nil || !run.Waits(a.Number) && !asksAgain(run)
+			a.Fate, a.Final = became(run, []Reply{a.Reply}), run.Close != nil || !run.Waits(a.Number) && !run.AsksAgain()
 		}
 		if a.Agent && a.Words == "" && a.Did != deleted {
 			continue

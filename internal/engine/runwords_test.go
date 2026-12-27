@@ -282,9 +282,11 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		s.Status = engine.StatusRunning
 		return engine.RunView{Steps: []engine.StepState{s}, Messages: 3, Waiting: []int{3}}
 	}
-	works, approval := at(engine.StepState{Name: "code", Kind: ir.KindAgent, TakesMessages: true}), at(engine.StepState{Name: "ok", Kind: ir.KindApproval, Times: 2, DiscussWith: "plan"})
+	works, approval := at(engine.StepState{Name: "code", Kind: ir.KindAgent, TakesMessages: true}), at(engine.StepState{Name: "ok", Kind: ir.KindApproval, Times: 2, MessagesTo: "plan"})
 	stopping, closed, discussed := works, works, approval
 	discussed.Discussed = 3
+	review, usedUp := at(engine.StepState{Name: "review", Kind: ir.KindParallel, MessagesTo: "code"}), approval
+	usedUp.HistoryFull = true
 	stopping.Stopping, closed.Close = true, new(time.Now())
 	for name, tt := range map[string]struct {
 		run    engine.RunView
@@ -297,7 +299,9 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		"the agent that works takes messages": {works, 3, engine.FateTurnEnd, "when it finishes what it's doing, if there's time"},
 		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, engine.FateNextAgent, "An agent that already works doesn't see it."},
 		"no step runs":                        {engine.RunView{Messages: 3, Waiting: []int{3}}, 3, engine.FateNextAgent, "The next agent that starts"},
-		"it closes the approval":              {approval, 3, engine.FateDiscussed, "closes the open decision"},
+		"it closes the approval":              {approval, 3, engine.FateDiscussed, "ends the wait"},
+		"it goes back after this step":        {review, 3, engine.FateStepEnd, "when the current step is done"},
+		"no message sends the run back":       {usedUp, 3, engine.FateUsedUp, "can't send the run back"},
 		"it closed an earlier approval":       {discussed, 3, engine.FateUnanswered, "should answer this message couldn't"},
 		"the run stops":                       {stopping, 3, engine.FateNoAgent, "starts no more agents"},
 		"the run is over":                     {closed, 3, engine.FateNoAgent, "starts no more agents"},
@@ -329,7 +333,7 @@ func TestTheStateHoldsNoStepOutput(t *testing.T) {
 	const secret = "s3cret"
 	v := engine.RunView{ID: aboutRun, FailedStep: secret, FailureType: secret, Failure: secret, Workflow: secret,
 		Decisions: []engine.TaskDecision{{Task: secret, Step: secret, Outcome: secret}},
-		Steps:     []engine.StepState{{Name: "a", Status: engine.StatusFailed, DiscussWith: secret}}}
+		Steps:     []engine.StepState{{Name: "a", Status: engine.StatusFailed, MessagesTo: secret}}}
 	if got := asJSON(t, engine.Describe(v, time.Now())); strings.Contains(got, secret) {
 		t.Errorf("the state holds more than the run's title, steps and counts: %s", got)
 	}

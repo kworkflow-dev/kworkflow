@@ -69,9 +69,13 @@ type RunStatus struct {
 	// (TestTheStatusNamesTheMessagesThatWait).
 	Messages int   `json:"messages,omitempty"`
 	Waiting  []int `json:"waiting,omitempty"`
-	// Discussed is the number of the last message that the run had when a message last closed an
-	// approval. Those up to it close no other.
+	// Discussed is the number of the last message that the run had when a message last sent it back to
+	// an agent. Those up to it don't do that again.
 	Discussed int `json:"discussed,omitempty"`
+	// MessagesTo are the only stages whose agents take messages, or nil when every agent step does.
+	// HistoryFull says that the run has no room to go back to one for a message.
+	MessagesTo  []string `json:"messagesTo,omitempty"`
+	HistoryFull bool     `json:"historyFull,omitempty"`
 	// MessageReports are what came of the latest turns that agents had for messages, oldest first.
 	MessageReports []MessageReport `json:"messageReports,omitempty"`
 	// AgentAnswers count the questions that agents answered in place of a person, oldest first.
@@ -106,8 +110,8 @@ const (
 	OutcomeApproved = "approved"
 	OutcomeRejected = "rejected"
 	OutcomeTimedOut = "timed_out"
-	// OutcomeReplied says that a message to the run ended the approval, for the agent of its
-	// discussWith stage to answer. A message that waits already ends one before its task opens.
+	// OutcomeReplied says that a message to the run ended the approval, for the agent of a messagesTo
+	// stage to answer.
 	OutcomeReplied = "replied"
 )
 
@@ -128,7 +132,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		s := RunStatus{Workflow: def.Name, Title: r.title, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Stopping: r.stopping()}
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
 			// of time.Now. No history records what a query reads.
@@ -251,7 +255,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	v.Stopping = v.Stopping && !closed
 	if now := v.Current(); closed && now != nil {
 		// A run that Temporal ended never saw its last step end.
-		now.Status, now.Until, now.Ended, now.Agents, now.Retries, now.DiscussWith, now.TakesMessages = StatusCanceled, nil, v.Close, 0, nil, "", false
+		now.Status, now.Until, now.Ended, now.Agents, now.Retries, now.MessagesTo, now.TakesMessages = StatusCanceled, nil, v.Close, 0, nil, "", false
 	}
 	if d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
 		f, err := CloseFailure(ctx, c, id, run)

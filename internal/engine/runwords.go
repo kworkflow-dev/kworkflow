@@ -22,9 +22,11 @@ const runPreamble = ` You speak as "I" for one run of a workflow, in its chat th
 var deliveries = map[Fate]string{
 	FateTaken:      "An agent of a step has this message.",
 	FateTurnEnd:    "The agent that works now gets this message when it finishes what it's doing, if there's time. Until then it doesn't see it.",
-	FateDiscussed:  "This message closes the open decision. The agent that did the work gets it, and then people are asked for the decision again.",
+	FateDiscussed:  "This message ends the wait. The agent that did the work gets it now.",
+	FateStepEnd:    "An agent that did the work gets this message when the current step is done. The agent that works now doesn't see it.",
+	FateUsedUp:     "This message waits until an agent that takes messages starts again. Messages can't send the run back to one any more.",
 	FateNextAgent:  "The next agent that starts gets this message. An agent that already works doesn't see it.",
-	FateUnanswered: "The agent that should answer this message couldn't. The next agent that starts gets it.",
+	FateUnanswered: "The agent that should answer this message couldn't. The next agent that takes messages gets it.",
 	FateNoAgent:    "No agent of a step gets this message, because the run starts no more agents.",
 }
 
@@ -170,7 +172,7 @@ var cameBack = map[StepStatus]string{
 	StatusFailed:   "back here because a later step failed",
 	StatusTimedOut: "back here because a later step ran out of time",
 	StatusRejected: "back here because a later step wasn't approved",
-	StatusReplied:  "back here because someone asked for changes",
+	StatusReplied:  "back here because someone sent a message",
 }
 
 // words is the step's state at a time, such as "an agent works on it, started 4 minutes ago".

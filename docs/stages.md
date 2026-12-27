@@ -239,7 +239,8 @@ conversation:
 
 `steps.<stage>.visits` counts a stage's visits. In the stage's own `if`, templates and
 `next`, it counts the current visit, so it is 1 on the first. In another stage, it is the
-number of visits that have started. A step's result has `status` and `output`, and only a
+number of visits that have started. It leaves out the visits that
+[a message caused](#send-messages-to-one-agent). A step's result has `status` and `output`, and only a
 stage also has `visits`. The compiler rejects any other field of the result read as
 `steps.<name>.<field>`, so a misspelled `visits` fails the compile, not the run.
 
@@ -431,7 +432,8 @@ count either (test `TestAnApprovalDoesNotOutliveAnUnansweredMessage`).
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
 the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
 first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
-with "You're welcome!". That visit also gives the reviewer the messages it left unanswered. Reading a missing key is an error
+with "You're welcome!". After a message at the merge approval, the run goes back there instead, and the title
+shows what the reviewer said. The other visit also gives the reviewer the messages it left unanswered. Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
 without a verdict.
@@ -482,95 +484,146 @@ data:
 With a policy `deadline`, `onDeadline: reject` and `onReject: continue`, a task that times out
 also counts as a rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
-## Discuss an approval with an agent
+## Send messages to one agent
 
-By default, a [message](runtime.md#messages-to-a-run) sent while an approval waits stays
-queued until an agent step starts. After a plan's approval, that step is the coder. To let
-people ask the planner about the plan, and change it, name the planner's stage in
-`discussWith`:
+By default, the next agent step to start takes the [messages](runtime.md#messages-to-a-run) that people
+send, whoever it is. A message sent while an approval waits then goes to the step after it, and a reviewer
+can take a message that was for the coder. To say which agents take them, list their stages in
+`conversation.messagesTo`:
 
 ```yaml
-plan:
-  agent:
-    agentRef: {name: planner}
-    message: >-
-      Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"plan": "<the plan, in under
-      2,000 characters>"}. When the data has messages, reply with {"answer": "<a short answer>"}.
-      When they change the plan, add the whole new "plan".
-    continueFrom: plan
-  next: [{to: approvePlan}]
-approvePlan:
-  approval:
-    policy: maintainers
-    title: >-
-      ${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }}
-      ${{ steps.plan.output.replies.size() < 2 ? '' :
-      cel.bind(last, steps.plan.output.replies.last().value(),
-      last.data == {} ? last.text : last.data.?answer.orValue('')) }}
-    discussWith: plan
-  next: [{to: implement}]
+conversation:
+  messagesTo: [plan, implement]
+start: plan
+stages:
+  plan:
+    agent:
+      agentRef: {name: planner}
+      message: >-
+        Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"plan": "<the plan, in under
+        2,000 characters>"}. When the data has messages, reply with {"answer": "<a short answer>"}.
+        When they change the plan, add the whole new "plan".
+      continueFrom: plan
+    next: [{to: approvePlan}]
+  approvePlan:
+    approval:
+      policy: maintainers
+      title: >-
+        ${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }}
+        ${{ steps.plan.output.replies.size() < 2 ? '' :
+        cel.bind(last, steps.plan.output.replies.last().value(),
+        last.data == {} ? last.text : last.data.?answer.orValue('')) }}
+    next: [{to: implement}]
+  implement:
+    agent:
+      agentRef: {name: coder}
+      message: >-
+        Carry out the plan. ${{ steps.plan.output.text }}
+        Reply with JSON: {"sha": "<the full SHA of your latest commit>"}.
+      continueFrom: implement
+    next: [{to: review}]
+  # review isn't listed. It goes to implement, or to an approval before end
 ```
 
-A message to the run closes the open approval and sends the run to `plan`, whatever the
-approval's `next` says. The planner gets the message in `data.messages`, and the approval
-opens again as a new task with the plan and the planner's answer.
+Only the listed stages take messages. The one that started last is the receiver, here the planner until
+the coder starts. What a message does depends on the stage that runs:
 
-- **Decisions.** A message is never a decision, even one that says "approved". When a
-  message and a decision arrive together, the task takes the first. If that is the
-  decision, it stands, and the message waits for the next agent step. If it is the message,
-  the inbox refuses the decision. So a decision on an old plan never counts for a new one.
-  Test: `TestAMessageRacesADecision`.
-- **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
-  can close the approval this way. A reply in the run's Slack thread does too, also when the Workflow
-  names [an agent that answers](slack.md#an-agent-that-answers) there.
-- **The plan stays.** What the planner says to a message adds to its result, as a reply to
-  [a message while it works](runtime.md#a-message-while-an-agent-works) does. In `output.data`, only the
-  keys that it sends with a value change. `output.text` keeps the plan and has the new reply under it, and
-  `output.replies` lists each reply. So after `{"answer": "yes"}`, `output.data.plan` is still the plan,
-  in the next title and for the coder. When something other than a message sends the run back to the
-  planner, such as a rejection, its reply replaces the result. Tests:
-  `TestAnAnswerAtADecisionKeepsThePlan` and `TestARejectionAfterAnAnswerReplacesThePlan`.
-- **An agent that fails.** When the planner fails or says nothing, its result stays as it was, and the
-  approval opens again with the same plan. The message waits for the next agent step, and the thread
-  says "The agent couldn't answer your message. The next agent that starts gets it too." That needs a
-  result to keep, so a planner that never succeeded still fails the run. The run also fails when kagent
-  can't confirm that the failed planner's task is over. Tests: `TestAFailedAnswerAtADecisionKeepsThePlan`,
-  `TestAnAnswerThatCannotKeepThePlan` and `TestAFailedAnswerEndsItsTask`.
-- **Several messages.** The planner gets every message that arrived before its step starts,
-  in order. A message sent while it works goes to it
-  [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
-  after that. The title above then shows the plan and, after it, the planner's last answer. A
-  message that comes too late for a turn, or whose turn fails, closes the approval before it opens,
-  and the run goes back to the planner. So no one is asked about a plan that is about to change.
-  Test: `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
-- **A message that got no answer.** A message closes at most one approval. When the planner's stage was
-  skipped, or the planner gave only blank replies, the message keeps waiting, and the next approval opens
-  beside it. The next agent step gets it, and the run's status lists it. A new message closes that
-  approval, and the planner gets both. While waiting messages fill the
-  [run's queue](runtime.md#messages-to-a-run), the run refuses a new one, and only a decision, the
-  deadline or a stop ends the approval. Test: `TestAMessageClosesOneApproval`.
-- **Result.** The closed approval reads as `replied`, with `output.approved` false and the
-  sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
-- **Visits.** After a message closes an approval, the first visit to each stage doesn't count
-  toward its `maxVisits`. So an answer costs the rest of the graph no visits, even when it
-  passes through other stages on its way back to the approval. When the answer sends the run
-  around a loop, a stage's second visit counts. `steps.<stage>.visits` counts every visit, so
-  a transition on it still ends a loop. Test: `TestADiscussionTakesNoVisits`.
-- **The end of a discussion.** Messages can close approvals 10 times in one run. After that,
-  an approval stays open and a message waits for the next agent step. Test:
-  `TestAMessageLeavesTheApprovalOpen`.
-- **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
-  wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.
+| The run is in | What happens |
+|---|---|
+| The receiver | Its agent gets the message [when it finishes its turn](runtime.md#a-message-while-an-agent-works) |
+| An approval or a `waitEvent` stage | The stage ends at once, and the receiver gets the message |
+| Any other stage, such as reviewers in a `parallel` | The stage finishes and doesn't see the message. The receiver gets it before the next stage starts |
+| The last stage before `end` | The receiver gets the message before the run ends |
+
+`next` doesn't decide where the message goes. After the receiver's visit, its own `next` picks the way on.
+Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToTheReceiverBeforeTheEnd`.
+
+- **Decisions and events.** A message is never a decision, even one that says "approved". When a message
+  and a decision arrive together, the task takes the first. If that is the decision, it stands, and the
+  receiver gets the message before the next stage that isn't listed. If it is the message, the inbox refuses
+  the decision. So a decision on an old plan never counts for a new one. An event that is already there wins
+  over a message, and an event that comes while the receiver works waits for the `waitEvent` stage's next visit.
+  Tests: `TestAMessageRacesADecision`, `TestAMessageAndItsEventInOneTask`, `TestAMessageEndsAWaitOnTheDevServer`.
+- **The way back.** The stage that the message ended, or kept from starting, reads `replied`. That holds
+  during the receiver's visit and in its `next`, and then the stage has the status and the output again that it
+  had before the message. So an old `replied` can't be taken for a new one. Use it to go past the stages that
+  have nothing new to do, because the agent only answered a question. Compare the commit that the agent's last
+  reply names with the one that the checks saw. Here the coder goes on to `ci`, `review` and `approve`:
+
+  ```yaml
+  next:
+    - when: >-
+        steps.approve.status == 'replied' && steps.implement.output.replies.last().?data.?sha.orValue('') ==
+        steps.review.output.data.?sha.orValue('no review')
+      to: approve
+    - when: >-
+        steps.review.status == 'replied' && steps.implement.output.replies.last().?data.?sha.orValue('') ==
+        steps.ci.output.event.data.workflow_run.head_sha
+      to: review
+    - to: ci
+  ```
+
+  Without the two, a `waitEvent` stage would wait again for an event that it already took, until its
+  `timeout`. Ask the coder to name its latest commit in each reply, and the reviewer to name the one it read.
+  Read the last reply and not `output.data`, which still has the old commit when the agent answers in prose.
+  Test: `TestAQuestionGoesPastWhatSawTheCommit`.
+
+  An approval that reads `replied` has `output.approved` false and the sender in `output.responder`. Any other
+  stage has an empty output, so test the status before you read `steps.ci.output.event`. Tests:
+  `TestRepliedLastsForOneVisit`, `TestAStageKeptFromStartingKeepsItsResult`.
+- **The result stays.** What the agent says to a message that sent the run back adds to its result, as a
+  reply to [a message while it works](runtime.md#a-message-while-an-agent-works) does. In `output.data`, only
+  the keys that it sends change. `output.text` keeps the earlier text and has the new reply under it, and
+  `output.replies` lists each reply. So after `{"answer": "yes"}`, `output.data.plan` is still the plan, and a
+  coder's `output.data.sha` is still its commit. When something else sends the run back, such as a rejection,
+  the agent's reply replaces the result, unless the agent still owes an answer to such a message. Tests:
+  `TestAMessageKeepsTheCodersResult`, `TestAnAnswerAtADecisionKeepsThePlan`,
+  `TestARejectionAfterAnAnswerReplacesThePlan`, `TestARejectionAfterAFailedAnswerKeepsThePlan`.
+- **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was and
+  its `next` picks the way on, so the approval or the wait opens again. The message waits for the next listed
+  stage to start, and the thread says "The agent couldn't answer your message. The next agent that takes
+  messages gets it too." Tests: `TestAMessageKeepsTheCodersResult`,
+  `TestAFailedAnswerAtADecisionKeepsThePlan`.
+- **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message) can do this. A
+  reply in the run's Slack thread does too, also when the Workflow names
+  [an agent that answers](slack.md#an-agent-that-answers) there.
+- **Before a listed stage has started.** There is no receiver yet, so a message ends nothing and waits for the
+  first listed stage to start. Test: `TestAnUnlistedAgentLeavesTheMessages`.
+- **Several messages.** The receiver gets every message that arrived before its step starts, in order. A
+  message that comes too late for a turn, or whose turn fails, goes to the receiver before the next stage
+  starts. So no one is asked about a plan that is about to change. Test:
+  `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
+- **A message that got no answer.** A message sends the run back at most once. When the receiver's agent
+  failed or gave only blank replies, the message waits, and the run's status lists it. The next
+  listed stage to start gets it, and a new message takes it along. While waiting messages fill the
+  [run's queue](runtime.md#messages-to-a-run), the run refuses a new one. Test:
+  `TestAMessageClosesOneApproval`.
+- **Visits.** A message uses up no visits. After it sends the run back, the first visit to each stage is free,
+  up to the stage that the run came from. Free visits count neither toward `maxVisits` nor in
+  `steps.<stage>.visits`, so `visits` counts the rounds that the agents and decisions caused. When the
+  reviewer then asks for changes, the coder's next visit counts. Tests: `TestMessagesUseUpNoVisits`,
+  `TestARoundAfterAMessageCounts`.
+- **The receiver's `if`.** The visit that a message causes runs whatever the stage's `if` says, because the
+  person was told that the agent gets the message. Test: `TestAnIfDoesNotSkipAnAnswer`.
+- **The limit.** Before each stage, the run looks at its history. Past 25,600 events or 25 MiB, half of what
+  Temporal allows, messages don't send it back any more. Approvals and waits stay open, a message waits until a
+  listed stage starts, and the thread says so. The worker logs that at WARN, and the run's status says
+  `historyFull`. A return takes about 32 events, and more when a wait's mailbox holds events that its filter
+  refuses. Test: `TestAMessageLeavesTheApprovalOpen`.
+- **Deadlines.** Each new approval has the whole `deadline`, and each new wait the stage's whole `timeout`, so
+  messages can make a run wait longer. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
 The approver sees only the `title`, so show the plan and the answer there. Ask the planner for JSON, as
 above, because a new `plan` then replaces the old one. A title with `output.text` shows the plan first and
 then each reply, so a changed plan comes below the old one, and the title grows with each message. For a
 planner that writes the whole plan as text each time, use
-`${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`. An agent can also answer only in prose, and then the `plan` key keeps its old value. The title above shows
-that prose too. Give the coder `replies: ${{ steps.plan.output.replies }}` in its `data` beside the plan,
-and tell it that a later reply counts over the plan. An entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
+`${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`. An agent can also answer
+only in prose, and then the `plan` key keeps its old value. The title above shows that prose too.
+Give the coder `replies: ${{ steps.plan.output.replies }}` in its `data` beside the plan, and tell it that a
+later reply counts over the plan. An entry's `data` is empty when the reply isn't one JSON object, and then
+its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
-`approve` names `review`, and its title ends with the reviewer's `answer`.
+`messagesTo` lists `review`, and the title of `approve` ends with the reviewer's answer.
 
 ## Limits
 
@@ -579,11 +632,11 @@ and tell it that a later reply counts over the plan. An entry's `data` is empty 
   step of a stage on each visit, up to the stage's `maxVisits`, and at least one step for
   each branch of a `parallel`. An agent step counts 40 for each attempt its
   `retry.maxAttempts` allows, because each attempt is a new child workflow in the run's
-  history. When an approval sets `discussWith`, it adds 10 visits to every stage, because a
-  discussion can add that many. Measured on a dev server, a stage visit costs 1 event more than the same step in
-  a run of `steps`
+  history. Visits that messages cause aren't in the count, because the
+  [run looks at its history](#send-messages-to-one-agent) before it goes back for one.
+  Measured on a dev server, a stage visit costs 1 event more than the same step in a run of `steps`
   ([#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). The review loop counts
-  3,840: 46 step visits at the stages' `maxVisits`, and 50 for `discussWith`.
+  1,840, for 46 step visits at the stages' `maxVisits`.
 - **Stages and transitions.** A workflow has at most 200 stages, and a stage at most 50
   transitions in `next`. Each stage adds at least 40 events, so 200 stages at `maxVisits: 1`
   are the whole 8,000. The API server refuses more. The compiler checks these caps and the
@@ -653,14 +706,12 @@ implement:
 # stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder
 ```
 
-`discussWith` on a stage that is no agent, or that has no path to the approval through
-`next`:
+`messagesTo` with a stage that is no agent. An empty list and a Workflow with `steps` fail too:
 
 ```yaml
-approve:
-  approval: {policy: maintainers, title: "Merge?", discussWith: ci}
-  next: [{to: end}]
-# stage "approve": discussWith "ci" is not an agent stage with a path to this one
+conversation:
+  messagesTo: [implement, ci]
+# conversation.messagesTo: "ci" is not an agent stage; name a stage that sets agent, and not a step inside a parallel or forEach
 ```
 
 `askFirst` on a stage that is no agent, or that has no path to this one, and `askFirst` on the

@@ -2,8 +2,8 @@
 # repository's CI workflow checks the commit, and the reviewer agent reviews it. A CI run that
 # fails or times out, a review that asks for changes or a maintainer's rejection send the run
 # back to the coder, which continues its conversation. The coder can ask the reviewer what a finding
-# means, and a maintainer gets the question when the reviewer can't say. A maintainer's message at the merge
-# approval goes to the reviewer, and the approval opens again with its answer. After five rounds, or a CI run that
+# means, and a maintainer gets the question when the reviewer can't say. A maintainer's message while CI runs
+# goes to the coder. One at the merge approval goes to the reviewer, and the approval opens again with its answer. After five rounds, or a CI run that
 # ends any other way, a maintainer decides whether to take the issue over.
 #
 # The EventSource is the one in pr-review/ci.yaml plus the workflowRun key, so pr-review keeps
@@ -74,6 +74,9 @@ spec:
     allowedSenders:
       starter: true
       policies: [maintainers]
+    # The coder and the reviewer take what a maintainer writes, whichever of them worked last. At
+    # the merge approval that is the reviewer, and while CI runs it is the coder.
+    messagesTo: [implement, review]
   start: implement
   # The run's Slack thread shows each description where it would show the stage's name.
   stages:
@@ -90,14 +93,14 @@ spec:
           kw/issue-${{ input.issue }} and open or update its pull request. If the data
           below has feedback, address it first. Follow any requests in the data's
           messages that fit the task. Reply with JSON: {"sha": "<the full 40-character
-          SHA of the commit you pushed>"}. When people sent you messages, add "answer", a
+          SHA of your latest commit>"}. When people sent you messages, add "answer", a
           short string that answers them.
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:
           title: ${{ input.?title.orValue('') }}
           feedback: >-
-            ${{ steps.implement.visits == 1 ? '' :
+            ${{ steps.implement.visits == 1 || steps.ci.status == 'replied' ? '' :
             steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
             'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
             steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
@@ -121,7 +124,7 @@ spec:
         steps.implement.output.text) }}
       maxVisits: 6
       next:
-        - when: steps.implement.visits > 5
+        - when: steps.implement.visits > 5 || steps.stuck.status == 'replied'
           to: stuck
         - to: ci
     ci:
@@ -182,6 +185,9 @@ spec:
         # verdict then. So an approval counts only when the last reply gives it.
         - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
+        # A maintainer's message closed the approval, and the reviewer only answered it. The title shows the answer.
+        - when: steps.approve.status == 'replied'
+          to: approve
         # One more try for each round, because "You're welcome!" is no verdict either.
         - when: steps.review.visits < 2 * steps.implement.visits
           to: review
@@ -193,10 +199,9 @@ spec:
         # The reviewer's answer, when a maintainer's message sent the run back to it.
         title: >-
           Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          steps.review.output.replies.last().?data.?answer
-          .optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('') }}
+          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
+          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
         onReject: continue
-        discussWith: review
       next:
         - when: steps.approve.output.approved
           to: end

@@ -108,6 +108,11 @@ func (in *Conversation) DeepCopyInto(out *Conversation) {
 		*out = new(ConversationResult)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.MessagesTo != nil {
+		in, out := &in.MessagesTo, &out.MessagesTo
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.AllowedSenders != nil {
 		in, out := &in.AllowedSenders, &out.AllowedSenders
 		*out = new(Senders)

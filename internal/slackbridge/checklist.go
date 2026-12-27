@@ -42,7 +42,8 @@ type bits []chat.Piece
 func raw(text string) chat.Piece    { return chat.Piece{Text: text} }
 func strong(text string) chat.Piece { return chat.Piece{Text: text, Bold: true} }
 
-const dateFormat = "{date_short_pretty} at {time}"
+// dateFormat has no "Today", because Slack writes it with a capital and a date can stand within a sentence.
+const dateFormat = "{date_short} at {time}"
 
 func fallback(at time.Time) string { return at.UTC().Format("Jan 2 15:04 UTC") }
 

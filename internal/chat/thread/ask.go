@@ -116,7 +116,7 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	case asked.Reason == chat.NotShown || !forBot && !asked.Agent:
 		return "ignored"
 	case asked.Reason == chat.Unmapped || m.Person.User == "":
-		t.tellOne(ctx, m.Person.ID, words(noAccount), q.Cause)
+		t.tellWriter(ctx, q, words(noAccount))
 		return "unmapped"
 	case asked.Outcome != chat.Done:
 		t.tellOne(ctx, m.Person.ID, words(askUnread), q.Cause)

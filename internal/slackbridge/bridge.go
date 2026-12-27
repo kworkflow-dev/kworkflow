@@ -47,6 +47,8 @@ type Bridge struct {
 	updates *updates
 	// polls ends the wait for the next poll early.
 	polls wake
+	// gaps wakes findMissed.
+	gaps wake
 
 	mu sync.Mutex
 	// threads are the runs with a thread, by run ID, and runs the run ID of each thread, by
@@ -117,9 +119,9 @@ type apis struct {
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
 
-	contextMu sync.Mutex
-	// contextWait is when the bridge may read a thread as context again, after Slack asked it to wait.
-	contextWait time.Time
+	readMu sync.Mutex
+	// readWait is when the bridge may read a thread for a workflow or as context again, after Slack asked it to wait.
+	readWait time.Time
 }
 
 // spot is a thread in Slack, or a channel when ts is "", and the run that a post there is about.
@@ -200,7 +202,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger}, interval: interval, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, unread: map[string]time.Time{}, unlisted: map[Agent]time.Time{}, dealt: map[string]bool{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, unread: map[string]time.Time{}, unlisted: map[Agent]time.Time{}, dealt: map[string]bool{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1), gaps: make(wake, 1)}
 	b.updates = newUpdates(b.update)
 	return b
 }
@@ -2020,7 +2022,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	span.SetAttributes(attribute.String("kworkflow.run", started.ID))
 	if started.AlreadyOpen {
 		conclude(ctx, refused, "already_open")
-		reply(b.alreadyOpen(started.ID))
+		reply(b.alreadyOpen(ctx, started.ID))
 		return
 	}
 	conclude(ctx, accepted, "")

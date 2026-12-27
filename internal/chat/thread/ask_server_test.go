@@ -198,7 +198,7 @@ func TestASecondAskGetsTheOpenRun(t *testing.T) {
 	first := s.write(s.channel, alice, bot+"fix issue 78")
 	s.eventually(func() bool { return len(s.shown(first.Place)) == 1 })
 	s.eventually(func() bool {
-		at, err := s.threadOf(t.Context(), s.Started()[0])
+		at, err := s.ThreadOf(t.Context(), s.Started()[0])
 		return err == nil && at == first.Place
 	})
 	second := s.write(s.channel, bob, bot+"fix issue 78")

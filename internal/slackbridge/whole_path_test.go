@@ -1,10 +1,12 @@
 package slackbridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +21,9 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -83,7 +87,7 @@ func TestABridgeThatRestartsBeforeItAcknowledges(t *testing.T) {
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
 	defer p.work(bridge)()
-	p.again(m, m.envelope)
+	p.again(m, m.envelope, 1)
 	p.untilAcked(m)
 	p.handled(m, 2, "the event from both bridges")
 	p.shown(m)
@@ -167,6 +171,199 @@ spec:
 	}
 	require.LessOrEqual(t, signals, 2*agents+20, "one for each question and one for each answer, and those of the run")
 	t.Logf("%d questions were asked and answered with %d signals in %s", agents, signals, time.Since(began).Round(time.Second))
+}
+
+// TestACommandForAnOpenRun gets a link to the run's thread, which only the server knows.
+func TestACommandForAnOpenRun(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	run := p.begins("open", map[string]any{})
+	first := p.threadOf(run.GetID())
+	p.soon("the opener's memo", func() bool {
+		at, err := p.threads().ThreadOf(t.Context(), run.GetID())
+		return err == nil && at.Thread != ""
+	})
+	lost := false
+	p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/runs/"):
+			writeJSON(w, inbox.Started{ID: run.GetID(), AlreadyOpen: true})
+		case r.URL.Path == intake.ThreadPath && lost:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			return false
+		}
+		return true
+	}))
+	command := func() string {
+		before := len(p.fs.commandReplies())
+		p.fs.send("slash_commands", map[string]any{"command": "/kw", "text": "start team-a/" + p.workflow, "team_id": "T1",
+			"user_id": "UALICE", "trigger_id": "t1", "response_url": p.fs.server.URL + "/response"})
+		p.eventually("an answer to the command", func() bool { return len(p.fs.commandReplies()) == before+1 })
+		return p.fs.commandReplies()[before]
+	}
+	require.Regexp(t, `^This is <\S+/archives/CREVIEW/p`+strings.ReplaceAll(first.ts, ".", "")+`\?thread_ts=`+first.ts+`&cid=CREVIEW\|already under way>, so I started nothing new\.$`, command())
+	lost = true
+	require.Equal(t, "This is already under way in the run `"+run.GetID()+"`, so I started nothing new.", command(), "a failed lookup costs the link alone")
+}
+
+// TestAReplyThatNoEventBrings is one that Slack sends no event for, because no bridge had a connection. A bridge
+// finds it once it connects and the server is there again.
+func TestAReplyThatNoEventBrings(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	bridge, stopBridge := p.connect()
+	stopWorker := p.work(bridge)
+	opens := len(p.agent.Opens())
+	p.ready.Store(true)
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+	p.untilAcked(m)
+	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
+	place := p.place(m.ts)
+	place.Channel = "CTALK"
+	p.eventually("the end of the thread", func() bool {
+		d, err := p.client.DescribeWorkflow(t.Context(), place.ThreadID(), "")
+		return err == nil && d.WorkflowCloseTime != nil
+	})
+	stopWorker()
+	stopBridge()
+	stopServer()
+	p.fs.add(post{channel: "CTALK", thread: m.ts, user: "UALICE", text: "And now?", bot: human})
+	calls := func(outcome string) float64 {
+		return metricstest.Value(t, "kw_slack_inbox_calls_total", map[string]string{"acting_for": "bridge", "outcome": outcome})
+	}
+	before := calls(failed)
+	bridge, stopBridge = p.connect()
+	defer stopBridge()
+	p.soon("a failed try", func() bool { return calls(failed) > before })
+	defer p.serve()()
+	defer p.work(bridge)()
+	p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
+	require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "And now?")
+	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
+}
+
+// TestTheBridgeAsksAgainForWhatIsLeft names only the threads that the server couldn't ask, until a new connection has
+// it ask for all.
+func TestTheBridgeAsksAgainForWhatIsLeft(t *testing.T) {
+	e := newTraced(t)
+	var asked []intake.Missed
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m intake.Missed
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		switch asked = append(asked, m); len(asked) {
+		case 1:
+			_, _ = w.Write([]byte(`{"threads":["a","b"]}`))
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 3:
+			e.gaps.now()
+			_, _ = w.Write([]byte(`{"threads":["b"]}`))
+		default:
+			cancel()
+		}
+	}))
+	e.inbox.URL = srv.URL
+	e.config.Agents = map[string]Agent{DirectMessages: {}, "C3": {}}
+	e.config.Channels = []Channel{{Channel: "C1"}, {Channel: "C1"}}
+	e.gaps.now()
+	require.ErrorIs(t, e.findMissed(ctx), context.Canceled)
+	srv.Close()
+	var threads [][]string
+	for _, m := range asked {
+		threads = append(threads, m.Threads)
+		require.Equal(t, []string{"C1", "C3", "direct"}, m.Channels)
+	}
+	require.Equal(t, [][]string{nil, {"a", "b"}, {"a", "b"}, nil}, threads)
+}
+
+// TestAReplyWhileTheServerIsDown is one that no try of Slack's gets to the server. The bridge, whose connection stays,
+// finds it once the server is there again, so its writer hears nothing and it doesn't count as lost.
+func TestAReplyWhileTheServerIsDown(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.ready.Store(true)
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+	p.untilAcked(m)
+	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
+	stopServer()
+	before := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
+	reply := p.sayIn("CTALK", m.ts, "UALICE", "<@"+fakeBotUser+"> and now?")
+	p.unstored(reply)
+	p.again(reply, "the-last", lastRetry)
+	p.soon("the last try", func() bool {
+		tries := 0
+		for _, s := range p.spans.Ended() {
+			if s.Name() == "slack event" && attrsOf(s)["slack.message"] == reply.ts {
+				tries++
+			}
+		}
+		return tries == 2
+	})
+	defer p.serve()()
+	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
+	require.Empty(t, toldTo(p.fs, "UALICE"))
+	require.Equal(t, before, series(t, "kw_slack_gave_up_total", "kind", lostEvent))
+}
+
+// TestAMentionWhileTheServerIsDown tells the writer once, and counts as lost when Slack won't send it again. A mention
+// in a thread of people is the same, because the server doesn't know the thread. Someone who isn't in the config gets no
+// note, and their message doesn't count.
+func TestAMentionWhileTheServerIsDown(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	_, stopBridge := p.connect()
+	defer stopBridge()
+	stopServer()
+	lost := func() float64 { return series(t, "kw_slack_gave_up_total", "kind", lostEvent) }
+	before := lost()
+	stranger := p.say("", "UMALLORY", "<@"+fakeBotUser+"> ship it")
+	p.unstored(stranger)
+	p.again(stranger, "a-strangers-last", lastRetry)
+	m := p.ask()
+	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })
+	require.Equal(t, notNow, toldTo(p.fs, "UALICE")[0].text)
+	p.again(m, m.envelope, 1)
+	require.Equal(t, before, lost(), "the stranger's message counts")
+	p.again(m, "the-last", lastRetry)
+	p.soon("the count", func() bool { return lost() > before })
+	require.Equal(t, before+1, lost())
+	require.Len(t, toldTo(p.fs, "UALICE"), 1)
+	require.False(t, p.fs.acked(m.envelope))
+	people := p.fs.add(post{channel: "CREVIEW", user: "UBOB", text: "It's red.", bot: human})
+	p.say(people, "UALICE", "<@"+fakeBotUser+"> ship it")
+	p.soon("the second note", func() bool { return len(toldTo(p.fs, "UALICE")) == 2 })
+	require.Empty(t, toldTo(p.fs, "UMALLORY"))
+}
+
+// TestSlackSaysThatAnAgentWorks while one works on a run, and no longer once the run waits for a person.
+func TestSlackSaysThatAnAgentWorks(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.working.Steps[0].Description = "Fix <!channel> " + strings.Repeat("x", 50)
+	run := p.begins("status", map[string]any{})
+	p.soon("the status", func() bool {
+		return slices.Equal(p.fs.shownStatuses(), []string{"is working: Fix ‹!channel› " + strings.Repeat("x", 22) + "…"})
+	})
+	p.ready.Store(true)
+	first := p.threadOf(run.GetID())
+	p.soon("the task", func() bool { return len(p.in(first.ts, "Ship it?")) > 0 })
+	p.soon("no status", func() bool { return len(p.fs.shownStatuses()) == 0 })
+	p.press(p.in(first.ts, "Ship it?")[0], "Approve")
+	require.NoError(t, run.Get(t.Context(), nil))
+	p.soon("the end", func() bool { return len(p.in(first.ts, "I'm done.")) > 0 })
+	require.Empty(t, p.fs.shownStatuses())
 }
 
 // TestARequestWhileARunWaits has a long report in Markdown, an agent that refuses what a person asks of the run, and one that says nothing.

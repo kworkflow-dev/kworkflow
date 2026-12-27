@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,60 @@ func TestWhichEventsStartAThread(t *testing.T) {
 			require.Equal(t, out.Stored, has(t, threads.Client, e.Place.ThreadID()))
 		})
 	}
+}
+
+// TestWhereARunShows tells a bridge the threads of the channels that it serves, and of no others.
+func TestWhereARunShows(t *testing.T) {
+	r, _, threads := serve(t)
+	run := "run/team-a/fix/" + r.place.Channel
+	shows := func(run string, at chat.Place) {
+		opener, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.OpenerID(run), TaskQueue: threads.Queue, Memo: map[string]any{"thread": at}}, "Other")
+		require.NoError(t, err)
+		require.NoError(t, opener.Get(t.Context(), nil))
+	}
+	shows(run, r.place)
+	elsewhere := r.place
+	elsewhere.Channel, elsewhere.Thread = "D1", "100."+r.place.Channel
+	shows(run+"-direct", elsewhere)
+	begins := func(at chat.Place, direct bool) {
+		run, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: at.ThreadID(), TaskQueue: threads.Queue}, thread.WorkflowName,
+			thread.Input{Place: at, Carried: &thread.State{Direct: direct, Latest: time.Now()}})
+		require.NoError(t, err)
+		require.NoError(t, run.Get(t.Context(), nil))
+	}
+	begins(r.place, false)
+	begins(elsewhere, true)
+	ask := func(token, run string) (int, chat.Place) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, ThreadPath+"?run="+url.QueryEscape(run), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out chat.Place
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&out))
+		return w.Code, out
+	}
+	for _, c := range []struct {
+		name, token, run string
+		code             int
+		at               chat.Place
+	}{
+		{"its channel's", "good", run, http.StatusOK, r.place},
+		{"a direct message's", "good", run + "-direct", http.StatusOK, chat.Place{}},
+		{"none", "good", run + "-none", http.StatusOK, chat.Place{}},
+		{"no run", "good", "chat/fake", http.StatusBadRequest, chat.Place{}},
+		{"another ServiceAccount", "another", run, http.StatusOK, chat.Place{}},
+		{"nobody", "", run, http.StatusUnauthorized, chat.Place{}},
+	} {
+		code, at := ask(c.token, c.run)
+		require.Equal(t, c.code, code, c.name)
+		require.Equal(t, c.at, at, c.name)
+	}
+	r.rights = append(r.rights, "fake/direct")
+	_, at := ask("good", run+"-direct")
+	require.Equal(t, elsewhere, at)
+	r.rights = []string{"fake/direct"}
+	_, at = ask("good", run)
+	require.Empty(t, at, "a bridge for direct messages only")
 }
 
 // TestAThreadGetsWhatHappensInIt sends the events that start nothing to a thread that has a workflow, and to
@@ -476,4 +531,57 @@ func TestNoMessageTextInTheLog(t *testing.T) {
 	log := r.log.String()
 	require.Equal(t, 2, strings.Count(log, `"msg":"chat event"`), log)
 	require.NotContains(t, log, secret)
+}
+
+// TestWhoMayHaveThreadsLook asks for the threads of a channel and of a direct message, as bridges with and without a
+// grant for each.
+func TestWhoMayHaveThreadsLook(t *testing.T) {
+	r, fake, threads := serve(t)
+	r.place.Workspace = "T" + r.place.Channel
+	private := r.place
+	private.Channel = "D1"
+	for at, direct := range map[*chat.Place]bool{&r.place: false, &private: true} {
+		at.Thread = fake.Say(chat.Place{Service: "fake", Workspace: at.Workspace, Channel: at.Channel}, alice, "hi").Place.Thread
+		run, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: at.ThreadID(), TaskQueue: threads.Queue}, thread.WorkflowName,
+			thread.Input{Place: *at, Carried: &thread.State{Direct: direct, Latest: time.Now()}})
+		require.NoError(t, err)
+		require.NoError(t, run.Get(t.Context(), nil))
+	}
+	look := func(token, body string) int {
+		r.log.Reset()
+		code, _ := r.post(token, MissedPath, body)
+		return code
+	}
+	asks := func(channels string) string {
+		return `{"service":"fake","workspace":"` + r.place.Workspace + `","channels":[` + channels + `]}`
+	}
+	both := asks(`"` + r.place.Channel + `","direct","other"`)
+	require.Equal(t, http.StatusUnauthorized, look("", both))
+	require.Equal(t, http.StatusBadRequest, look("good", `{"service":"fake","channels":["direct"]}`))
+	require.Equal(t, http.StatusBadRequest, look("good", asks("")))
+	require.Equal(t, http.StatusForbidden, look("good", asks(`"direct","other"`)))
+	require.Equal(t, http.StatusForbidden, look("another", both))
+	for _, tt := range []struct {
+		rights []string
+		asked  string
+	}{
+		{[]string{"fake/" + r.place.Channel, "fake/direct"}, `"threads":2`},
+		{[]string{"fake/" + r.place.Channel}, `"threads":1`},
+		{[]string{"fake/direct"}, `"threads":1`},
+	} {
+		r.rights = tt.rights
+		require.Eventually(t, func() bool {
+			require.Equal(t, http.StatusOK, look("good", both))
+			return strings.Contains(r.log.String(), tt.asked)
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, "Temporal lists a thread late")
+	}
+	require.Eventually(t, func() bool { return fake.Calls("ReadThread") > 0 }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+}
+
+// TestNobodyScansWithoutAGrant has a server without a Temporal, which a refused call doesn't miss.
+func TestNobodyScansWithoutAGrant(t *testing.T) {
+	r := newRoom(t, thread.Threads{})
+	r.rights = nil
+	code, _ := r.post("good", MissedPath, `{"service":"fake","workspace":"T1","channels":["C1"]}`)
+	require.Equal(t, http.StatusForbidden, code)
 }

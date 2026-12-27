@@ -141,9 +141,7 @@ func (t *thread) hearAll(ctx workflow.Context) {
 		for t.shown.Len() > 0 {
 			var s Shows
 			if t.shown.ReceiveAsync(&s) {
-				if t.shows(ctx, s); t.Run == s.Run {
-					t.Opened = s.First
-				}
+				t.shows(ctx, s)
 			}
 		}
 	}

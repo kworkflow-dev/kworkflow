@@ -170,11 +170,11 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			return
 		}
 	}
-	call := ThreadCall{Cut: t.Cut, Asked: began, First: t.Opened}
+	call := ThreadCall{Cut: t.Cut, Asked: began}
 	if t.Rooted && !t.Read.IsZero() {
 		call.Since = t.Read.Add(-lagFor)
 	}
-	if t.Direct {
+	if t.Direct || t.First == t.in.Place.Thread {
 		call.Asked = time.Time{}
 	}
 	for _, q := range t.Queue {

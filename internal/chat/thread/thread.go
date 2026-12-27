@@ -114,8 +114,6 @@ type State struct {
 	Run    string    `json:",omitempty"`
 	First  string    `json:",omitempty"`
 	Closed time.Time `json:",omitzero"`
-	// Opened is the run's first message as the opener named it. First can also come from a read.
-	Opened string `json:",omitempty"`
 	// About is the Work that somebody asked for in the thread, and Since when the run took the thread
 	// over from what was there before. Shared says that others had written in it.
 	About  string    `json:",omitempty"`

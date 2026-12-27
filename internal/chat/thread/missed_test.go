@@ -38,11 +38,11 @@ func TestWhatNobodyDelivered(t *testing.T) {
 			})
 			w.then(func() { require.Equal(t, tt.sent, w.Sent(stubRun)) })
 			w.then(w.close)
-			w.after(time.Hour, func() {
-				require.Equal(t, tt.fault != chattest.Unreadable, w.env.IsWorkflowCompleted())
-				w.Always("ReadThread", chattest.Fault{})
-			})
+			// The clock stops when the workflow ends, and this doesn't run then.
+			waits := false
+			w.after(time.Hour, func() { waits = true; w.Always("ReadThread", chattest.Fault{}) })
 			w.lives()
+			require.Equal(t, tt.fault == chattest.Unreadable, waits)
 		})
 	}
 }
@@ -116,9 +116,10 @@ func TestAFullThreadHoldsUpNoOther(t *testing.T) {
 	require.ErrorIs(t, first.Why, ErrFull)
 	asked := s.missedBy(other)
 	require.Equal(t, first.Left, look(first.Left...).Left)
-	gone, elsewhere := full, full
+	gone, elsewhere := full, s.channel
 	gone.Thread += "9"
-	elsewhere.Workspace = "T2"
+	elsewhere.Workspace += "-other"
+	elsewhere = s.write(elsewhere, alice, bot+"and here?").Place
 	require.Equal(t, Look{}, look(gone.ThreadID(), elsewhere.ThreadID(), "none"))
 	require.Equal(t, asked, s.missedBy(other), "a thread was asked again for another")
 }

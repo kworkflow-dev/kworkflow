@@ -317,6 +317,7 @@ func TestAMentionWhileTheServerIsDown(t *testing.T) {
 	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })
 	require.Equal(t, notNow, toldTo(p.fs, "UALICE")[0].text)
 	p.again(m, m.envelope, 1)
+	require.Equal(t, before, lost(), "the stranger's message counts")
 	p.again(m, "the-last", lastRetry)
 	p.soon("the count", func() bool { return lost() > before })
 	require.Equal(t, before+1, lost())

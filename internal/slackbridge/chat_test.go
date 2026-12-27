@@ -233,7 +233,6 @@ func TestWhatTheInboxsAnswersMean(t *testing.T) {
 		403: {refused(chat.Forbidden), refused(chat.Forbidden)},
 		404: {refused(chat.Gone), refused(chat.Gone)},
 		409: {refused(chat.Over), refused(chat.Over)},
-		412: {refused(chat.ApprovalOver), refused(chat.ApprovalOver)},
 		413: {refused(chat.TooLarge), refused(chat.TooLarge)},
 		422: {refused(chat.Invalid), refused(chat.Invalid)},
 		429: {full, full},

@@ -22,39 +22,20 @@ func (w *world) forgets() {
 	w.again(th.State, time.Second)
 }
 
-// TestAHeldMessageThatTheThreadForgot has its writer send it by the button of the agent's answer. An edit brings its
-// text back.
-func TestAHeldMessageThatTheThreadForgot(t *testing.T) {
-	w, asked := held(t, discussed())
-	w.forgets()
-	press := func() { w.click(w.posts()[0], alice, passOn) }
-	w.after(time.Second, press)
-	w.then(func() {
-		require.Equal(t, []string{messageForgotten}, w.told(alice))
-		require.Empty(t, w.Sent(stubRun))
-		w.deliver(w.Edit(*asked, "is it safe? Add a test."))
-	})
-	w.then(press)
-	w.then(func() { require.Equal(t, []string{"is it safe? Add a test."}, w.Sent(stubRun)) })
-	w.then(w.close)
-	w.lives()
-	require.Contains(t, w.shown()[0], "I can't see the plan itself.", "the agent's answer stays")
-}
-
-// TestAnAnswerThatTheThreadForgot goes when its question does, and its button does nothing after the decision.
+// TestAnAnswerThatTheThreadForgot goes when its question does.
 func TestAnAnswerThatTheThreadForgot(t *testing.T) {
-	w, asked := held(t, discussed())
+	w := newWorld(t, atWork())
+	var asked chat.Event
+	w.begins()
+	w.then(func() { asked = w.say(alice, "is it safe?") })
+	w.after(5*time.Second, func() { w.reply(1, "I can't see the plan itself.") })
 	w.forgets()
-	w.after(time.Second, func() { w.show(atWork()) })
-	w.then(func() { w.click(w.posts()[0], alice, passOn) })
 	w.then(func() {
-		require.Equal(t, []string{decisionIsOver}, w.told(alice))
 		require.Contains(t, w.shown()[0], "I can't see the plan itself.")
 		w.deliver(w.Delete(w.place, asked.Message.ID))
 	})
 	w.then(w.close)
 	w.lives()
-	require.Empty(t, w.Sent(stubRun))
 	require.Contains(t, w.shown()[0], replyRemoved)
 	require.NotContains(t, w.shown()[0], "the plan itself")
 }

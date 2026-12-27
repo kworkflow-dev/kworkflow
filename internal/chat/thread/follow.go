@@ -255,7 +255,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	if !over {
 		posts = askedElsewhere(run)
 	}
-	if hiddenWait(run) && !over {
+	if hiddenWait(run) {
 		t.lookAgain(ctx, isOn(run.Current()), untilTold(*run.Current(), workflow.Now(ctx)))
 	}
 	size := 0
@@ -273,8 +273,8 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	replies := t.answerable(run, workflow.Now(ctx))
 	if run.Close != nil && !over {
-		refused := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool { return r.Number > 0 || r.Held != "" })
-		how := sentences(ending(run, t.Rejecters, t.Stopper), lost(run, len(t.Kept), replies), became(run, refused))
+		refused := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool { return r.Number > 0 })
+		how := sentences(ending(run, t.Rejecters, t.Stopper), lost(run, replies), became(run, refused))
 		posts = append(posts, answering(closingPost(run, how, t.Told), replies))
 	}
 	var did []post
@@ -289,7 +289,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	var own []Reply
 	if run.Close == nil || over {
 		together := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool {
-			alone := run.Close == nil && !run.Stopping && r.forAgent(run)
+			alone := run.Close == nil && !run.Stopping && (r.Discussed || r.forAgent(run))
 			if alone {
 				own = append(own, r)
 			}
@@ -303,18 +303,15 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	for _, r := range own {
 		// A post that goes out before this one comes between.
 		a := answerFor(run, r, len(t.Posts) == 0 && !t.Latest.After(r.At))
-		if a.PassOn == "" {
-			a.Text = ""
-		}
 		t.Answers = append(t.Answers, a)
 		t.queue(ctx, post{Post: a.post(t.Run), writers: []string{r.Person}}, r.Cause)
 	}
 	t.heardAll(ctx, replies)
 }
 
-// lookAgain has the thread decide again after d, once for what.
+// lookAgain has the thread decide again after d, once for what (TestALongWaitThatTheChecklistHides).
 func (t *thread) lookAgain(ctx workflow.Context, what string, d time.Duration) {
-	if d <= 0 || t.looks == what {
+	if t.looks == what {
 		return
 	}
 	t.looks = what
@@ -370,9 +367,6 @@ func (t *thread) answers(run inbox.RunDetail, did []post, replies []Reply) []pos
 // heardAll forgets replies, which a post answers.
 func (t *thread) heardAll(ctx workflow.Context, replies []Reply) {
 	for _, r := range replies {
-		if r.Held != "" {
-			t.Kept = append(t.Kept, r.ID)
-		}
 		switch {
 		case r.words != "":
 			count(ctx, answers, "outcome", "answered")
@@ -394,19 +388,16 @@ func (t *thread) answerable(run inbox.RunDetail, now time.Time) []Reply {
 	var out []Reply
 	waits, size := false, 0
 	for _, r := range t.Owed {
+		// An answer from before the interrupted agent had the message can say otherwise.
+		turn := t.turns[r.Turn]
+		r.quiet = !r.Pressed.IsZero() && run.Fate(r.Number) == engine.FateTaken || turn.State == engine.TurnDone && engine.SaidNothing(turn.Reply)
 		switch {
 		case run.Close != nil:
 		case r.Late:
 			if !run.Stopping && run.Messages < engine.MaxMessages {
 				continue
 			}
-		case !r.Pressed.IsZero() && r.Number <= run.Messages && run.Fate(r.Number, "") == engine.FateTaken:
-			// The answer was written before the agent had the message, and can say otherwise.
-			r.quiet = true
-		case now.Before(r.Pressed.Add(stopsWithin)) && run.Fate(r.Number, "") == engine.FateTurnEnd:
-			waits = waits || r.Turn > 0
-			continue
-		case r.Number > run.Messages || r.Turn > 0 && waits || !t.settle(&r, run.Stopping):
+		case r.Number > run.Messages || now.Before(r.Pressed.Add(stopsWithin)) && run.Fate(r.Number) == engine.FateTurnEnd || r.Turn > 0 && waits || !t.settle(&r, run.Stopping):
 			waits = waits || r.Turn > 0
 			continue
 		}
@@ -430,9 +421,7 @@ func (t *thread) settle(r *Reply, stopping bool) bool {
 		r.Did = edited
 	}
 	switch {
-	case r.Did == edited:
-	case turn.State == engine.TurnDone && engine.SaidNothing(turn.Reply):
-		r.quiet = true
+	case r.Did == edited || r.quiet:
 	case turn.State == engine.TurnDone:
 		r.words = strings.TrimSpace(turn.Reply)
 		if long := []rune(r.words); len(long) > maxAnswer {
@@ -446,12 +435,11 @@ func (t *thread) settle(r *Reply, stopping bool) bool {
 }
 
 // revise keeps the posts true that answer one message: what they quote, and what they say of a message
-// that an approval kept back (TestWhatAPersonDeletesGoes, TestAButtonIsForOneDecision).
+// that closes an approval (TestWhatAPersonDeletesGoes, TestAReplyThatLosesToADecision).
 func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
-	ends := run.Close != nil || run.Stopping
 	t.Answers = slices.DeleteFunc(t.Answers, func(a Answer) bool {
 		at := t.waiting(heardKey + a.ID)
-		if a.Did != deleted || at < 0 || !t.unsent(at) {
+		if a.Did != deleted || a.Discussed || at < 0 || !t.unsent(at) {
 			return false
 		}
 		t.Posts = slices.Delete(t.Posts, at, at+1)
@@ -459,18 +447,13 @@ func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
 	})
 	for i := range t.Answers {
 		a := &t.Answers[i]
-		switch {
-		case !a.Final && a.PassOn == "" && a.Number > 0 && (a.Number <= run.Messages || run.Close != nil):
-			// It can wait for the chat service, and the agent get the message meanwhile. Once people see the
-			// post, it stays (TestAnAnswerThatWaitsStaysTrue).
+		if !a.Final && (a.Number <= run.Messages || run.Close != nil) {
+			// People see an answer of the run's agent as it was when they got the post, which can be long after the
+			// agent wrote it (TestAnAnswerThatWaitsStaysTrue).
 			a.Fate, a.Final = became(run, []Reply{a.Reply}), a.Message != ""
-		case a.Final || a.PassOn == "" || a.Number > run.Messages && run.Close == nil:
-		case a.Number > 0:
-			a.Fate, a.Final = became(run, []Reply{{Number: a.Number}}), run.Close != nil || !run.Waits(a.Number)
-		case a.Did == deleted && run.Close == nil:
-			a.Fate, a.Final = words(notPassedOn), true
-		case ends || a.Held != run.Current().Discussed():
-			a.Fate, a.Final = became(run, []Reply{{Held: a.Held}}), true
+			if a.Discussed {
+				a.Final = run.Close != nil || !run.Waits(a.Number) && !asksAgain(run)
+			}
 		}
 		if a.Agent && a.Words == "" && a.Did != deleted {
 			continue

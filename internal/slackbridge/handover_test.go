@@ -583,6 +583,54 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		require.Error(t, run.Get(t.Context(), nil))
 	})
 
+	p.run("a reply at a decision goes to the agent that prepared it", func(t *testing.T) {
+		p.ready.Store(true)
+		opens := len(p.agent.Opens())
+		approvers := ir.Policy{Users: []string{"alice", "watcher"}}
+		def := ir.Definition{Version: ir.GraphVersion, Namespace: p.working.Namespace, Name: p.working.Name, Agent: p.workflow, Start: "plan", Stages: []ir.Stage{
+			{Name: "plan", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Agent: &ir.AgentStep{Agent: "planner", Message: "Plan.", ContinueFrom: "plan"}, Next: []ir.Transition{{To: "ship"}}},
+			{Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Approval: &ir.ApprovalStep{Policy: approvers, Title: "Ship it?", DiscussWith: "plan"}, Next: []ir.Transition{{To: ir.End}}},
+		}}
+		id := "run/team-a/" + p.working.Name + "/discussed"
+		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{}})
+		require.NoError(t, err)
+		root := ""
+		in := func(says string) []post {
+			return p.fs.sent(func(q post) bool {
+				return q.method == "chat.postMessage" && q.bot == "" && q.thread == root && strings.Contains(q.text, says)
+			})
+		}
+		p.soon("the decision", func() bool {
+			for _, q := range p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) }) {
+				root = q.ts
+			}
+			return root != "" && len(in("Ship it?")) == 1
+		})
+
+		p.ready.Store(false)
+		m := p.sayIn("CREVIEW", root, "UALICE", "is it safe?")
+		p.untilAcked(m)
+		p.soon("the reply at the planner", func() bool { return len(p.agent.Opens()) == opens+2 })
+		require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "is it safe?")
+		require.Equal(t, fmt.Sprintf("ctx-%d", opens), p.agent.Opens()[opens+1]["contextId"], "the planner goes on in its session")
+		p.soon("what the thread says of it", func() bool { return len(in(hasIt)) == 1 })
+		require.NotContains(t, fmt.Sprint(in("message")), "Send my message")
+		p.again(m, "again-"+m.envelope)
+		p.eventually("an acknowledgement of the same message", func() bool { return p.fs.acked("again-" + m.envelope) })
+
+		p.ready.Store(true)
+		p.soon("the next decision", func() bool { return len(in("Ship it?")) == 2 })
+		raw, err := json.Marshal(pressed(t, in("Ship it?")[1], "UALICE", "Approve"))
+		require.NoError(t, err)
+		p.fs.send("interactive", json.RawMessage(raw))
+		require.NoError(t, run.Get(t.Context(), nil))
+		p.soon("the end", func() bool { return len(in("done")) > 0 })
+		require.Len(t, p.agent.Opens(), opens+2, "the planner has the reply once")
+		_, err = p.client.DescribeWorkflow(t.Context(), engine.RunConversationKey("team-a", p.workflow, id).ID(), "")
+		require.ErrorContains(t, err, "not found", "the run's agent isn't asked")
+		require.Len(t, in("your message"), 1)
+	})
+
 	p.run("an agent's answer", func(t *testing.T) {
 		p.ready.Store(false)
 		opens := len(p.agent.Opens())

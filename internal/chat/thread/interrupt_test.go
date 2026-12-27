@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -134,9 +136,102 @@ func TestAnAgentThatDoesNotStop(t *testing.T) {
 	}
 }
 
+// TestTwoPressesAreOne has the writer press again while the agent goes on, and once more after hearing so.
+func TestTwoPressesAreOne(t *testing.T) {
+	w := newWorld(t, takesMessages())
+	w.begins()
+	w.then(func() { w.say(alice, "use a channel") })
+	w.then(func() {
+		w.Always("InterruptRun", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
+		w.cutIn(alice)
+	})
+	w.after(40*time.Second, func() { w.cutIn(alice) })
+	w.after(30*time.Second, func() {
+		require.Equal(t, []string{interrupting, interrupting, stillWorks}, w.told(alice)[1:])
+	})
+	w.after(time.Minute, func() {
+		require.Len(t, w.told(alice), 4)
+		w.cutIn(alice)
+	})
+	w.after(2*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, []string{interrupting, stillWorks}, w.told(alice)[4:])
+}
+
+// TestAPressWhenNobodyCanReadTheRun says nothing of whether the agent stopped, because the thread can't tell.
+func TestAPressWhenNobodyCanReadTheRun(t *testing.T) {
+	w := newWorld(t, takesMessages())
+	w.begins()
+	w.then(func() { w.say(alice, "use a channel") })
+	w.then(func() {
+		w.Always("InterruptRun", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
+		w.Always("ReadRun", chattest.Unreadable)
+		w.cutIn(alice)
+	})
+	w.after(5*time.Minute, func() {
+		require.Equal(t, []string{interrupting}, w.told(alice)[1:])
+		w.Always("ReadRun", chattest.Fault{})
+		w.close()
+	})
+	w.lives()
+}
+
+// TestAnEndAfterAPress counts only a message that got no answer and that no agent has.
+func TestAnEndAfterAPress(t *testing.T) {
+	const missed = "I didn't get to answer"
+	stops := func(d *inbox.RunDetail) { d.Stopping = true }
+	ends := func(d *inbox.RunDetail) { d.Status, d.Close = statusCompleted, clock(9, 0) }
+	taken := func(end func(*inbox.RunDetail)) func(*inbox.RunDetail) {
+		return func(d *inbox.RunDetail) { d.Waiting = nil; end(d) }
+	}
+	for name, tt := range map[string]struct {
+		reply  string
+		then   func(*inbox.RunDetail)
+		counts bool
+	}{
+		"the agent has it, and the run stops":    {"", taken(stops), false},
+		"the agent has it, and the run ends":     {"", taken(ends), false},
+		"it asked nothing, and the run stops":    {engine.NothingToSay, stops, false},
+		"it asked nothing, and the run ends":     {engine.NothingToSay, ends, false},
+		"nobody answered, and the run stops":     {"", stops, true},
+		"nobody answered, and the run ends":      {"", ends, true},
+		"nobody saw the answer, and it stops":    {"CI is green.", stops, true},
+		"nobody saw the answer, and the run end": {"CI is green.", ends, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := takesMessages()
+			run.Agent = "lead"
+			w := newWorld(t, run)
+			w.begins()
+			w.then(func() { w.say(alice, "is CI green?") })
+			w.after(10*time.Second, func() {
+				w.Always("InterruptRun", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
+				w.cutIn(alice)
+			})
+			w.after(10*time.Second, func() {
+				if tt.reply != "" {
+					w.reply(1, tt.reply)
+				}
+			})
+			w.after(10*time.Second, func() {
+				run := w.Run(stubRun)
+				tt.then(&run)
+				w.show(run)
+			})
+			w.after(10*time.Second, func() {
+				require.Equal(t, tt.counts, strings.Contains(strings.Join(w.shown(), "\n"), missed), "%q", w.shown())
+				if w.Run(stubRun).Close == nil {
+					w.close()
+				}
+			})
+			w.lives()
+		})
+	}
+}
+
 // TestOnlyAMessageForTheTurnsEndGetsTheButton leaves out those that reach an agent another way.
 func TestOnlyAMessageForTheTurnsEndGetsTheButton(t *testing.T) {
-	for name, run := range map[string]inbox.RunDetail{"the next agent": atWork(), "an approval": discussed()} {
+	for name, run := range map[string]inbox.RunDetail{"the next agent": atWork(), "an approval": deciding("lead")} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, run)
 			w.begins()

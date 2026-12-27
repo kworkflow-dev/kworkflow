@@ -200,64 +200,6 @@ func TestAnAnswerNobodyWaitsForAsksNoAgent(t *testing.T) {
 	}
 }
 
-func TestAMessageCanKeepTheApprovalOpen(t *testing.T) {
-	def := planned(5)
-	def.Agent = "lead"
-	fake := planner()
-	env := newEnv(t, fake)
-	keep := func(text string) engine.Message {
-		return engine.Message{From: "alice", Text: text, KeepApproval: true}
-	}
-	second := send(env, time.Hour, keep("is it safe?"))
-	var open engine.RunStatus
-	env.RegisterDelayedCallback(func() { open = queryStatus(t, env) }, time.Hour+time.Minute)
-	send(env, 2*time.Hour, engine.Message{From: "alice", Text: "is it safe?"})
-	var later engine.RunStatus
-	env.RegisterDelayedCallback(func() { later = queryStatus(t, env) }, 3*time.Hour)
-	_, _ = run(t, env, def, map[string]any{})
-
-	if got := engine.OpenApproval(second.rejected); got != "ok/1" {
-		t.Errorf("rejection = %v, want one that names the open approval", second.rejected)
-	}
-	if now := open.Current(); now == nil || now.Name != "ok" || now.Times != 1 || open.Messages != 0 || open.Agent != "lead" {
-		t.Errorf("after a second message the run is %+v, want its first approval open and no message", open)
-	}
-	if now := later.Current(); now == nil || now.Name != "ok" || now.Times != 2 || later.Messages != 1 {
-		t.Errorf("after the message the run is %+v, want a second approval", later)
-	}
-
-	t.Run("a run at any other step takes it", func(t *testing.T) {
-		_, outs := gated(t, nil, keep("use the helper"))
-		if outs[0].rejected != nil {
-			t.Errorf("the message was refused: %v", outs[0].rejected)
-		}
-	})
-}
-
-func TestAMessageForOneApproval(t *testing.T) {
-	env := newEnv(t, planner())
-	change := func(approval string) engine.Message {
-		return engine.Message{From: "alice", Text: "add a test", Approval: approval}
-	}
-	first := send(env, time.Hour, change("ok/1"))
-	var second engine.RunStatus
-	env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, 2*time.Hour)
-	stale := send(env, 3*time.Hour, change("ok/1"))
-	var later engine.RunStatus
-	env.RegisterDelayedCallback(func() { later = queryStatus(t, env) }, 4*time.Hour)
-	_, _ = run(t, env, planned(5), map[string]any{})
-
-	if first.rejected != nil {
-		t.Errorf("the open approval's message was refused: %v", first.rejected)
-	}
-	if got := rejectionType(t, stale); got != engine.ErrApprovalOver {
-		t.Errorf("rejection = %s, want %s", got, engine.ErrApprovalOver)
-	}
-	if a, b := second.Current().Discussed(), later.Current().Discussed(); a != "ok/2" || b != "ok/2" || later.Messages != 1 {
-		t.Errorf("open approvals = %s and %s after %d messages, want the second to stay open", a, b, later.Messages)
-	}
-}
-
 func TestDescribeARun(t *testing.T) {
 	now := second(100_000)
 	ago := func(d time.Duration) *time.Time { at := now.Add(-d); return &at }
@@ -304,6 +246,8 @@ func TestDescribeARun(t *testing.T) {
 		"an agent works on it, started 4 minutes ago":                                                                                         {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
 		"an agent asked a person something and waits for the answer, started 4 minutes ago":                                                   {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
 		"its agent failed, and the step tries again in 2 minutes, started 26 minutes ago":                                                     {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(26 * time.Minute), Retries: &engine.Retries{Count: 1, Next: *ago(-2 * time.Minute)}},
+		"makes sure that its last agent has stopped, before it goes on, started 26 minutes ago":                                               {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(26 * time.Minute), Ending: 1},
+		"under way, makes sure that 1 agent of failed tries stopped, started 1 hour ago, 1 of its 4 parts done and 0 failed":                  {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 1, Since: ago(time.Hour), Ending: 1, Of: 4, Done: 1},
 		"under way, 2 agents failed, and the first tries again in less than a minute, started 1 hour ago, 1 of its 4 parts done and 0 failed": {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 1, Since: ago(time.Hour), Retries: &engine.Retries{Count: 2, Next: *ago(-time.Second)}, Of: 4, Done: 1},
 		"an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago":                                               {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(17, 4*time.Minute)},
 		"an agent works on it, started 4 minutes ago, 1 tool call, the latest less than a minute ago":                                         {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute), ToolCalls: calls(1, time.Second)},
@@ -357,30 +301,25 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		return engine.RunView{Steps: []engine.StepState{s}, Messages: 3, Waiting: []int{3}}
 	}
 	works, approval := at(engine.StepState{Name: "code", Kind: ir.KindAgent, TakesMessages: true}), at(engine.StepState{Name: "ok", Kind: ir.KindApproval, Times: 2, DiscussWith: "plan"})
-	stopping, stopped, closed, discussed := works, approval, works, approval
+	stopping, closed, discussed := works, works, approval
 	discussed.Discussed = 3
-	stopping.Stopping, stopped.Stopping, closed.Close = true, true, new(time.Now())
+	stopping.Stopping, closed.Close = true, new(time.Now())
 	for name, tt := range map[string]struct {
 		run    engine.RunView
 		number int
-		held   string
 		want   engine.Fate
 	}{
-		"an agent took it":                    {works, 2, "", engine.FateTaken},
-		"an agent took it, and the run stops": {stopping, 2, "", engine.FateTaken},
-		"the agent that works takes messages": {works, 3, "", engine.FateTurnEnd},
-		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, "", engine.FateNextAgent},
-		"no step runs":                        {engine.RunView{Messages: 3, Waiting: []int{3}}, 3, "", engine.FateNextAgent},
-		"it closes the approval":              {approval, 3, "", engine.FateDiscussed},
-		"it closed an earlier approval":       {discussed, 3, "", engine.FateNextAgent},
-		"the run stops":                       {stopping, 3, "", engine.FateNoAgent},
-		"the run is over":                     {closed, 3, "", engine.FateNoAgent},
-		"held for the open approval":          {approval, 0, "ok/2", engine.FateHeld},
-		"held for an earlier approval":        {approval, 0, "ok/1", engine.FateHeldPast},
-		"held, and the run stops":             {stopped, 0, "ok/2", engine.FateHeldPast},
-		"held, and the run went on":           {works, 0, "ok/2", engine.FateHeldPast},
+		"an agent took it":                    {works, 2, engine.FateTaken},
+		"an agent took it, and the run stops": {stopping, 2, engine.FateTaken},
+		"the agent that works takes messages": {works, 3, engine.FateTurnEnd},
+		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, engine.FateNextAgent},
+		"no step runs":                        {engine.RunView{Messages: 3, Waiting: []int{3}}, 3, engine.FateNextAgent},
+		"it closes the approval":              {approval, 3, engine.FateDiscussed},
+		"it closed an earlier approval":       {discussed, 3, engine.FateUnanswered},
+		"the run stops":                       {stopping, 3, engine.FateNoAgent},
+		"the run is over":                     {closed, 3, engine.FateNoAgent},
 	} {
-		if got := tt.run.Fate(tt.number, tt.held); got != tt.want {
+		if got := tt.run.Fate(tt.number); got != tt.want {
 			t.Errorf("%s: fate %d, want %d", name, got, tt.want)
 		}
 	}
@@ -652,4 +591,16 @@ func TestARunsAgentOnTheDevServer(t *testing.T) {
 		t.Fatalf("the conversation can't replay: %v", err)
 	}
 	c.recordHistory(h, k.ID(), "conversation_run_v1")
+}
+
+func TestSaidNothing(t *testing.T) {
+	for reply, want := range map[string]bool{
+		"": true, " \n": true, engine.NothingToSay: true, "no question here": true, "**No questions here!**": true,
+		"\u201cNo question here.\u201d": true, "No question here. \U0001F44D": true,
+		"OK.": false, "\U0001F44D": false, "No.": false, "No question here. CI is green.": false, "No question here 2": false,
+	} {
+		if got := engine.SaidNothing(reply); got != want {
+			t.Errorf("SaidNothing(%q) = %v, want %v", reply, got, want)
+		}
+	}
 }

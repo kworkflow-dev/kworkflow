@@ -81,10 +81,9 @@ what the thread shows, such as the title of the merge approval. So it can say wh
 what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
 [an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
 
-At the merge approval, a maintainer can ask the reviewer about the change with a message. In
-the Slack thread, `coordinator` answers a reply first, and the button "Send my message to the agent"
-under its answer sends the reply on. `discussWith: review` closes the approval and sends
-the message to the reviewer, which continues its conversation. The approval opens again as a
+At the merge approval, a maintainer can ask the reviewer about the change with a message, such as a
+reply in the Slack thread. `coordinator` doesn't answer that one. `discussWith: review` closes the
+approval and sends the message to the reviewer, which continues its conversation. The approval opens again as a
 new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
 use up the visits that a rejection needs. After ten messages the approval stays open until

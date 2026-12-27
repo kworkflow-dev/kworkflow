@@ -111,33 +111,3 @@ func TestALateStop(t *testing.T) {
 	require.Equal(t, []string{"I've stopped, as <@UALICE> asked."}, w.told(bob))
 	require.Empty(t, w.told(alice))
 }
-
-// TestAButtonIsForOneDecision takes the button away when its decision is over.
-func TestAButtonIsForOneDecision(t *testing.T) {
-	for name, tt := range map[string]struct {
-		change func(*inbox.RunDetail)
-		want   string
-	}{
-		"the run went on": {func(d *inbox.RunDetail) { *d = atWork() }, tooLate},
-		"the next one":    {func(d *inbox.RunDetail) { d.Steps[1].Times = 2 }, tooLate},
-		"the run is over": {func(d *inbox.RunDetail) { d.Status, d.Close = statusCompleted, clock(8, 5) }, "I kept your message back, and this is over now."},
-		"a stop":          {func(d *inbox.RunDetail) { d.Stopping = true }, keptBack + " That decision is over now."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, _ := held(t, discussed())
-			w.then(func() {
-				run := discussed()
-				tt.change(&run)
-				w.show(run)
-			})
-			w.then(func() {
-				require.Equal(t, tt.want+"\n> I can't see the plan itself.", w.shown()[0])
-				if w.Run(stubRun).Close == nil {
-					w.close()
-				}
-			})
-			w.env.RegisterDelayedCallback(func() {}, w.now)
-			w.lives()
-		})
-	}
-}

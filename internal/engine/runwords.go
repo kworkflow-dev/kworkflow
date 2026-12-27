@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -15,13 +16,15 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
-// NothingToSay is what the agent answers to a message that asks it nothing. It can't be the answer to a
-// question, and a thread that shows it still reads right.
+// NothingToSay is what the agent answers to a message that asks it nothing. "OK" could
+// be the answer to a question.
 const NothingToSay = "No question here."
 
-// SaidNothing says that reply has no answer in it.
+var nothingToSay = regexp.MustCompile(`(?i)^[^\pL\pN]*no\s+questions?\s+here[^\pL\pN]*$`)
+
+// SaidNothing says that reply is blank or NothingToSay, whatever marks a model puts around that.
 func SaidNothing(reply string) bool {
-	return strings.TrimSpace(reply) == "" || strings.EqualFold(strings.Trim(reply, " \t\r\n.!*_`'\""), strings.TrimSuffix(NothingToSay, "."))
+	return strings.TrimSpace(reply) == "" || nothingToSay.MatchString(reply)
 }
 
 // runPreamble follows turnPreamble in a message about a run.
@@ -183,12 +186,17 @@ func (s StepState) words(at time.Time) string {
 			add("waits for this to happen")
 		case s.TriesAgain():
 			add("its agent failed, and the step tries again in %s", span(s.Retries.Next.Sub(at)))
+		case s.EndsLast():
+			add("makes sure that its last agent has stopped, before it goes on")
 		case s.Kind == ir.KindAgent && s.Agents == 0:
 			add("an agent asked a person something and waits for the answer")
 		case s.Kind == ir.KindAgent:
 			add("an agent works on it")
 		default:
 			add("under way")
+			if s.Ending > 0 {
+				add("makes sure that %s of failed tries stopped", plural(s.Ending, "agent"))
+			}
 			if s.Retries != nil {
 				add("%s failed, and the first tries again in %s", plural(s.Retries.Count, "agent"), span(s.Retries.Next.Sub(at)))
 			}

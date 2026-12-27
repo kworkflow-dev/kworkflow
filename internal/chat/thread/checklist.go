@@ -99,19 +99,14 @@ func now(run inbox.RunDetail) line {
 		return line{raw("Starting")}
 	}
 	out := line{raw(doing(run, *step)), strong(named(run.Descriptions, step.Name)), raw(again(*step))}
-	until := step.Until
-	for _, task := range run.Tasks {
-		if step.Kind == ir.KindAgent {
-			until = task.DeadlineAt
-		}
-	}
 	switch {
 	case step.TriesAgain():
 		out = append(out, raw(", "), when(step.Retries.Next))
-	case until != nil && step.Since != nil:
-		out = append(out, raw(", for at most "+howLong(until.Sub(*step.Since))))
 	case step.Since != nil:
 		out = append(out, raw(", since "), when(*step.Since))
+	}
+	if step.Kind != ir.KindAgent && step.Ending > 0 {
+		out = append(out, raw(", making sure "+countOf(step.Ending, "agent")+" stopped"))
 	}
 	if step.Kind != ir.KindAgent && step.Retries != nil {
 		out = append(out, chat.PartsTryAgain(*step.Retries)...)
@@ -140,6 +135,8 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 		return "Waiting for a decision: "
 	case step.AsksSomeone():
 		return "Waiting for an answer: "
+	case step.EndsLast():
+		return chat.EndsLast
 	case step.TriesAgain():
 		return chat.TriesAgain
 	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
@@ -244,10 +241,13 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
 		}
+		if step.EndsLast() {
+			note = strings.TrimPrefix(note+", "+chat.EndingLast, ", ")
+		}
 		if step.TriesAgain() {
 			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
 		}
-		if step.AsksSomeone() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
+		if step.AsksSomeone() || step.EndsLast() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
 			return waiting, note
 		}
 		return underWay, note

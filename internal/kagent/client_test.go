@@ -706,3 +706,19 @@ func TestToolCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestACancelThatDidNotEndTheTaskFails(t *testing.T) {
+	for state, over := range map[string]bool{
+		"TASK_STATE_CANCELED": true, "TASK_STATE_COMPLETED": true, "TASK_STATE_FAILED": true, "TASK_STATE_REJECTED": true,
+		"TASK_STATE_WORKING": false, "TASK_STATE_INPUT_REQUIRED": false, "": false,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":"cancel","result":{"id":"t","status":{"state":%q}}}`, state)
+		}))
+		err := (&Client{BaseURL: srv.URL}).CancelTask(t.Context(), "ns", "agent", "t")
+		srv.Close()
+		if (err == nil) != over {
+			t.Errorf("a cancel that left the task in %q returned %v", state, err)
+		}
+	}
+}

@@ -188,7 +188,7 @@ func TestALongWaitThatTheChecklistHides(t *testing.T) {
 		want  []string
 	}{
 		"most are short": {30 * time.Second, []string{"I'm done."}},
-		"a long one":     {5 * time.Minute, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 2 hours and 59 minutes.", "I'm done."}},
+		"a long one":     {5 * time.Minute, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.", "I'm done."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := pushing()
@@ -206,6 +206,30 @@ func TestALongWaitThatTheChecklistHides(t *testing.T) {
 			require.Equal(t, tt.want, w.shown())
 		})
 	}
+}
+
+// TestAHiddenWaitInALoop is told in the first round that takes over a minute, and not again.
+func TestAHiddenWaitInALoop(t *testing.T) {
+	run := pushing()
+	run.Steps[2].Unlisted = true
+	w := newWorld(t, runs(run, "implement", clock(8, 0)))
+	w.begins()
+	for i, lasts := range []time.Duration{30 * time.Second, 2 * time.Minute, 2 * time.Minute} {
+		w.then(func() {
+			now := w.env.Now()
+			run := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now)
+			run.Current().Times = i + 1
+			w.show(run)
+		})
+		w.after(lasts, func() {
+			require.Len(t, w.shown(), min(i, 1))
+			now := w.env.Now()
+			w.show(runs(ends(w.Run(stubRun), "pushed", engine.StatusSucceeded), "implement", &now))
+		})
+	}
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{"I'm on to {b:Wait for the new commit} (2nd time). I'll wait at most 3 hours.", "I'm done."}, w.shown())
 }
 
 // TestTheThreadOfAnIssueToPRRun is a run's whole thread, as people read it.
@@ -252,7 +276,7 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 			w.then(func() { require.Empty(t, w.posts(), "the decision isn't open yet, and may have the plan") })
 			w.then(func() { w.show(asked) })
 			w.after(20*time.Minute, func() {
-				require.Contains(t, w.first(), "Waiting for a decision: {b:Approve the plan}, for at most 3 hours. <Answer here: "+w.post(taskKey+gateTask(1)).ID+">")
+				require.Contains(t, w.first(), "Waiting for a decision: {b:Approve the plan}, since Jan 2 09:01 UTC. <Answer here: "+w.post(taskKey+gateTask(1)).ID+">")
 				w.click(w.post(taskKey+gateTask(1)), alice, "Approve")
 				w.show(ends(approved, "approve_plan", engine.StatusSucceeded))
 			})

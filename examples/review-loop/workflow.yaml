@@ -170,7 +170,7 @@ spec:
         ${{ cel.bind(review, steps.review.output.data, cel.bind(last, steps.review.output.replies.last().value(),
         last.data == {} && review.?verdict.orValue('') != 'changes' ?
         (last.text.matches('[{]|\\[\\s*"') ? "The reviewer's reply couldn't be read." : last.text) :
-        [review.?answer.orValue(''),
+        [last.data.?answer.orValue(''),
         review.?findings.orValue([]).size() > 0 ? review.findings.join(' ') :
         review.?verdict.orValue('') == 'approve' ? 'Nothing to change.' :
         review.?verdict.orValue('') == 'changes' ? "The reviewer asked for changes and didn't say which." : '']
@@ -193,8 +193,8 @@ spec:
         # The reviewer's answer, when a maintainer's message sent the run back to it.
         title: >-
           Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          has(steps.review.output.data.answer) && type(steps.review.output.data.answer) == string &&
-          steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
+          steps.review.output.replies.last().?data.?answer
+          .optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('') }}
         onReject: continue
         discussWith: review
       next:

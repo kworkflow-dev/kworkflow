@@ -118,7 +118,6 @@ var inboxReasons = map[int]chat.Reason{
 	http.StatusForbidden:             chat.Forbidden,
 	http.StatusNotFound:              chat.Gone,
 	http.StatusConflict:              chat.Over,
-	http.StatusPreconditionFailed:    chat.ApprovalOver,
 	http.StatusRequestEntityTooLarge: chat.TooLarge,
 }
 
@@ -434,7 +433,7 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	if !ok {
 		return chat.RunMessaged{Result: c.refuse(ctx, "message_run", at, chat.Unmapped)}
 	}
-	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "approval": call.Approval, "place": call.Place}
+	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "place": call.Place}
 	if call.Context {
 		around, _ := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
 		around.HowToStop = howToStop

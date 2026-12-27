@@ -129,13 +129,19 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Retries: retries(1)}
 	second, fanOut := agent, engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Agents: 1, Of: 5, Done: 2, Retries: retries(2)}
 	second.Times = 2
+	ending := agent
+	ending.Retries, ending.Ending = nil, 1
+	parts := fanOut
+	parts.Retries, parts.Ending = nil, 2
 	for name, tt := range map[string]struct {
 		step      engine.StepState
 		now, line string
 	}{
-		"an agent step":      {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
-		"on its second time": {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
-		"several parts":      {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
+		"an agent step":               {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
+		"it ends its last agent":      {ending, "Making sure the last agent has stopped: x, since Jan 2 09:00 UTC", "◷ x · making sure the last agent has stopped"},
+		"on its second time":          {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
+		"parts end their last agents": {parts, "Now: x, since Jan 2 09:00 UTC, making sure 2 agents stopped", "▸ x · 2 of 5 done"},
+		"several parts":               {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
 	} {
 		var run inbox.RunDetail
 		run.Steps = []engine.StepState{tt.step}
@@ -410,13 +416,16 @@ func TestCuts(t *testing.T) {
 
 func TestHowLongARunWaits(t *testing.T) {
 	for want, d := range map[string]time.Duration{
-		"1 minute":                      time.Second,
-		"30 minutes":                    30*time.Minute - 59*time.Second,
-		"3 hours":                       3 * time.Hour,
-		"1 hour and 30 minutes":         90 * time.Minute,
-		"1 day":                         24 * time.Hour,
-		"7 days and 1 minute":           7*24*time.Hour + time.Second,
-		"2 days, 1 hour and 15 minutes": 49*time.Hour + 15*time.Minute,
+		"1 minute":   time.Second,
+		"30 minutes": 30*time.Minute - 59*time.Second,
+		"59 minutes": 59 * time.Minute,
+		"1 hour":     59*time.Minute + time.Second,
+		"1½ hours":   61 * time.Minute,
+		"3 hours":    3*time.Hour - time.Minute,
+		"24 hours":   24 * time.Hour,
+		"47½ hours":  47*time.Hour + 30*time.Minute,
+		"2 days":     47*time.Hour + 31*time.Minute,
+		"8 days":     7*24*time.Hour + time.Second,
 	} {
 		require.Equal(t, want, howLong(d))
 	}

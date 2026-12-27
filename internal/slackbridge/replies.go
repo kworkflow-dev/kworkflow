@@ -28,8 +28,8 @@ type reply struct {
 	number int
 	// late says that the run was over, or took nothing more.
 	late bool
-	// missed says that a restarted bridge found the reply, or the button under its answer, so the
-	// bridge before it may have sent the reply to the run. old says that user may have had a refusal in private already.
+	// missed says that a restarted bridge found the reply, so the bridge before it may have sent the
+	// reply to the run. old says that user may have had a refusal in private already.
 	missed, old bool
 	// refusal says to user why the run didn't get the reply, or why user got no private note.
 	refusal string
@@ -217,9 +217,9 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, msg sla
 		sent, err := b.ask(ctx, run, channel, msg, person, thread)
 		if err == nil {
 			conclude(ctx, accepted, "")
-			r.number, r.asked = sent.Number, asked{turn: sent.Turn, held: sent.Held, by: time.Now().Add(engine.RunTurnTimeout), person: person, span: trace.SpanContextFromContext(ctx)}
+			r.number, r.asked = sent.Number, asked{turn: sent.Turn, discussed: sent.Discussed, by: time.Now().Add(engine.RunTurnTimeout), person: person, span: trace.SpanContextFromContext(ctx)}
 			// A bridge from 0.35.0 or older sent this reply and ticked it, and its receipt has no number.
-			if r.number == 0 && r.held == "" {
+			if r.number == 0 {
 				return
 			}
 		} else {
@@ -229,7 +229,7 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, msg sla
 			}
 		}
 	}
-	if r.number > 0 || r.held != "" || !r.old {
+	if r.number > 0 || !r.old {
 		b.owe(run, r)
 	}
 }
@@ -371,15 +371,12 @@ func (b *Bridge) answerable(t *thread, run inbox.RunDetail, turns map[int]engine
 }
 
 // heard records that a post answers replies, and forgets those that any post does or that their
-// writer deleted. The caller holds b.mu.
+// writer deleted, unless they close an approval. The caller holds b.mu.
 func (b *Bridge) heard(t *thread, replies []reply) {
 	for _, r := range replies {
 		t.posted[heardKey+r.ts] = true
-		if r.held != "" {
-			t.kept[r.ts] = true
-		}
 	}
-	b.owed[t.run] = slices.DeleteFunc(b.owed[t.run], func(r reply) bool { return t.posted[heardKey+r.ts] || t.changed[r.ts] == deleted })
+	b.owed[t.run] = slices.DeleteFunc(b.owed[t.run], func(r reply) bool { return t.posted[heardKey+r.ts] || t.changed[r.ts] == deleted && !r.discussed })
 	if len(b.owed[t.run]) == 0 {
 		delete(b.owed, t.run)
 	}
@@ -422,6 +419,8 @@ func standing(run inbox.RunDetail, stopper string) string {
 		return line + " A reply here doesn't decide it."
 	case step.Kind == ir.KindWaitEvent:
 		return "I'm waiting for an event: " + on + "."
+	case step.EndsLast():
+		return "I'm on " + on + chat.EndsLastNow
 	case step.TriesAgain():
 		return "I'm on " + on + chat.TriesSoon
 	case step.AsksSomeone() || len(run.Tasks) > 0:
@@ -435,11 +434,9 @@ func became(run inbox.RunDetail, replies []reply) string {
 	var out string
 	var read, waiting int
 	var late, lost bool
-	var held, waits engine.Fate
+	var waits engine.Fate
 	for _, r := range replies {
 		switch {
-		case r.held != "" && r.missed && run.Close != nil:
-			lost = true
 		case r.refusal != "":
 			if line := " <@" + r.user + ">, " + r.refusal; !strings.Contains(out, line) {
 				out += line
@@ -449,29 +446,15 @@ func became(run inbox.RunDetail, replies []reply) string {
 		case r.late:
 			late = true
 		default:
-			switch fate := run.Fate(r.number, r.held); fate {
-			case engine.FateHeld, engine.FateHeldPast:
-				held = fate
-			case engine.FateTaken:
+			if fate := run.Fate(r.number); fate == engine.FateTaken {
 				read++
-			default:
+			} else {
 				waiting, waits = waiting+1, fate
 			}
 		}
 	}
 	if late {
 		out = " " + noMore + out
-	}
-	const kept = " I kept your message back, to leave the decision open."
-	switch {
-	case held == engine.FateHeld:
-		out = kept + out
-	case held == engine.FateHeldPast && run.Close != nil:
-		out = " I kept your message back, and this is over now." + out
-	case held == engine.FateHeldPast && run.Stopping:
-		out = kept + " That decision is over now." + out
-	case held == engine.FateHeldPast:
-		out = kept + " That decision is over now. Reply again if you still want to say it." + out
 	}
 	if lost {
 		out = " " + unsure + out
@@ -489,7 +472,7 @@ func became(run inbox.RunDetail, replies []reply) string {
 	var had, next string
 	if read > 0 {
 		had = " The agent has " + yours(read) + "."
-		if step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping {
+		if asksAgain(run) {
 			had += askAgain
 		}
 	}
@@ -504,8 +487,17 @@ func became(run inbox.RunDetail, replies []reply) string {
 		next = " The agent gets " + yours(waiting) + " when it finishes what it's doing, if there's time."
 	case waits == engine.FateNextAgent:
 		next = " I'll pass " + yours(waiting) + " to the next agent that starts."
+	case waits == engine.FateUnanswered:
+		next = " The agent couldn't answer " + yours(waiting) + ". The next agent that starts gets it too."
 	}
 	return had + next + out
+}
+
+// asksAgain says that run is on the step that a message sent it back to, and asks for the decision again
+// after it. That step can still fail to answer.
+func asksAgain(run inbox.RunDetail) bool {
+	step := run.Current()
+	return step != nil && step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping && run.Close == nil
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.
@@ -531,20 +523,12 @@ func countOf(n int, what string) string {
 
 // lost says how many messages to a run that ended reached no agent of a step, and how many got no
 // answer, which can be the same ones (TestTheLastLineCountsAMessageOnce).
-func lost(run inbox.RunDetail, t *thread, replies []reply) string {
+func lost(run inbox.RunDetail, replies []reply) string {
 	unread, unanswered, both := len(run.Waiting), 0, 0
-	for ts := range t.kept {
-		if t.changed[ts] != deleted {
-			unread++
-		}
-	}
 	for _, r := range replies {
-		if r.held != "" {
-			unread++
-		}
 		if r.unanswered(run) {
 			unanswered++
-			if r.held != "" || run.Waits(r.number) {
+			if run.Waits(r.number) {
 				both++
 			}
 		}
@@ -571,14 +555,9 @@ func lost(run inbox.RunDetail, t *thread, replies []reply) string {
 }
 
 // closingPost says how run ended, and answers replies. A count is all it says of those that the run
-// took or kept back. It quotes no report that t has already.
+// took. It quotes no report that t has already.
 func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
-	others := slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 || r.held != "" })
-	for _, a := range t.answerPosts {
-		if a.line == unsure {
-			others = append(others, a.replies[0])
-		}
-	}
+	others := slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })
 	var says []string
 	if run.Result != nil {
 		if i := slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == run.Result.Quote && s.Report != "" }); i >= 0 {
@@ -589,7 +568,7 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 			result.Quote, run.Result = "", &result
 		}
 	}
-	p := resultPost(closedKey, ending(run, t.rejecters, t.stopper)+lost(run, t, replies)+became(run, others), run)
+	p := resultPost(closedKey, ending(run, t.rejecters, t.stopper)+lost(run, replies)+became(run, others), run)
 	p.replies, p.says = replies, says
 	return p
 }

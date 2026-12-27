@@ -201,11 +201,6 @@ const (
 	ErrInvalidResponse = "InvalidResponse"
 	// ErrNoMoreMessages refuses a message to a run that has accepted MaxMessages.
 	ErrNoMoreMessages = "NoMoreMessages"
-	// ErrApprovalOpen refuses a message with KeepApproval that would end an approval. Its detail is
-	// that approval's Visit.
-	ErrApprovalOpen = "ApprovalOpen"
-	// ErrApprovalOver refuses a message for an Approval that isn't open.
-	ErrApprovalOver = "ApprovalOver"
 	// ErrQueueFull refuses a message that doesn't fit beside those that wait for an agent step.
 	ErrQueueFull = "QueueFull"
 	// ErrNothingToInterrupt refuses an interrupt for a message that no agent would get when its turn ends.
@@ -337,6 +332,16 @@ type AgentStepInput struct {
 	Watcher string `json:",omitempty"`
 	// AskedBy is the step whose question this turn answers, on a colleague's turn.
 	AskedBy string `json:",omitempty"`
+	// Left has the workflow only end the task that an earlier run with this ID left. It is empty, and not
+	// nil, when that run didn't say what it left.
+	Left *Left `json:",omitempty"`
+}
+
+// Left is the task that a failed AgentStep couldn't end. Without a TaskID, kagent may have one for Opening,
+// whose Text and Data are left out when they are the step's own.
+type Left struct {
+	Opening SendOpeningInput
+	Task    TaskRef
 }
 
 // AgentStepResult is a completed agent task, or with Interrupted one that an interrupt cut off. Asked is

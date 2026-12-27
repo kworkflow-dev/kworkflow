@@ -42,7 +42,7 @@ type Offer struct {
 // (TestARefusedButtonIsNotSentAgain).
 func (t *thread) offer(ctx workflow.Context, run inbox.RunDetail) {
 	t.Offers = slices.DeleteFunc(t.Offers, func(o Offer) bool {
-		return !o.sending && o.Number <= run.Messages && run.Fate(o.Number, "") != engine.FateTurnEnd
+		return !o.sending && o.Number <= run.Messages && run.Fate(o.Number) != engine.FateTurnEnd
 	})
 	for i := range t.Offers {
 		o := &t.Offers[i]
@@ -102,9 +102,13 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 }
 
 // pressed notes that the run ends the turn of the agent for the message with number, and tells its writer who when
-// that takes longer than stopsWithin. shortcut: a thread that continues as new meanwhile says nothing, so keep the
-// press in State when that shows.
+// that takes longer than stopsWithin, once (TestAnAgentThatDoesNotStop). shortcut: when the thread continues as new
+// meanwhile, the note is lost and the answer can come 5 minutes late, so keep the press in State when that shows.
 func (t *thread) pressed(ctx workflow.Context, options workflow.ActivityOptions, who string, number int, cause string) {
+	if t.pressing[number] {
+		return
+	}
+	t.pressing[number] = true
 	for i := range t.Owed {
 		if r := &t.Owed[i]; r.Number == number {
 			r.Pressed = workflow.Now(ctx)
@@ -115,11 +119,10 @@ func (t *thread) pressed(ctx workflow.Context, options workflow.ActivityOptions,
 		if workflow.Sleep(ctx, stopsWithin) != nil {
 			return
 		}
-		t.busy++
-		if t.see(ctx, options) && t.run.Fate(number, "") == engine.FateTurnEnd {
+		delete(t.pressing, number)
+		if t.see(ctx, options) && t.run.Fate(number) == engine.FateTurnEnd {
 			t.tellOne(ctx, who, words(stillWorks), cause)
 		}
-		t.busy--
 	})
 }
 
@@ -129,7 +132,7 @@ func (t *thread) missedTurn(ctx workflow.Context, options workflow.ActivityOptio
 		return words(notInterrupted)
 	}
 	now := became(*t.run, []Reply{{Number: number}})
-	if t.run.Fate(number, "") == engine.FateTaken {
+	if t.run.Fate(number) == engine.FateTaken {
 		return words(alreadyHas)
 	}
 	return sentences(words(notInterrupted), now)

@@ -125,7 +125,7 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []h
 		}
 	}
 	var moved []happening
-	first, follow := now.Times < 2, !now.Unlisted || hiddenWait(run) && untilTold(*now, at) <= 0
+	first, follow := now.Times < 2, !now.Unlisted || hiddenWait(run) && untilTold(*now, at) <= 0 && !toldEarlier(*now, told)
 	for _, s := range run.Steps {
 		if s.Name == now.Name || s.Times == 0 {
 			continue
@@ -165,7 +165,7 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []h
 		lead = "I'm on to "
 	}
 	next := line{raw(lead), strong(named(run.Descriptions, now.Name)), raw(again(*now) + ".")}
-	if now.Kind == ir.KindWaitEvent && now.Until != nil && now.Until.After(at) {
+	if now.Kind == ir.KindWaitEvent && now.Until != nil {
 		next = append(next, raw(" I'll wait at most "+howLong(min(now.Until.Sub(at), now.Until.Sub(*now.Since)))+"."))
 	}
 	return append(moved, happening{at: *now.Since, says: isOn(now), line: next})
@@ -181,6 +181,16 @@ func hiddenWait(run inbox.RunDetail) bool {
 // before that.
 func untilTold(step engine.StepState, at time.Time) time.Duration {
 	return step.Since.Add(time.Minute).Sub(at)
+}
+
+// toldEarlier says that the thread was on step in an earlier round.
+func toldEarlier(step engine.StepState, told map[string]bool) bool {
+	for step.Times--; step.Times > 0; step.Times-- {
+		if told[isOn(&step)] {
+			return true
+		}
+	}
+	return false
 }
 
 // repeats says whether the report of s is what its agent answered to a message, which has a line of

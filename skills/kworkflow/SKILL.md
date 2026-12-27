@@ -389,9 +389,8 @@ Each rule prevents a failure that the schema alone does not catch.
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
    ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
-   without tool approvals, because everyone who may send can direct it. At an approval with
-   `discussWith`, a reply then leaves the approval open, and a button under the answer sends it to
-   the stage as a request for changes. A gate
+   without tool approvals, because everyone who may send can direct it. It doesn't answer a reply at
+   an approval with `discussWith`: the reply closes the approval and goes to the stage named there. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
@@ -475,10 +474,11 @@ Each rule prevents a failure that the schema alone does not catch.
 12. **Retry only agent steps whose work is safe to repeat.** `retry.maxAttempts` starts a
     new session for each attempt after `AgentFailed`, `SessionLost`, `SessionLocked`,
     `SessionBusy`, `TaskEnded`, `RequestChanged`, `OpeningRefused`, `OutputTooLarge` or
-    `StepTimedOut`. The step waits before each new attempt, about 10 seconds, then 30 seconds, 1, 2
-    and 5 minutes, except after `OutputTooLarge`. No field changes that, and the waits don't count
+    `StepTimedOut`, and after an attempt that couldn't reach kagent. The step waits
+    before each new attempt, about 10 seconds, then 30 seconds, 1, 2 and 5 minutes, except after `OutputTooLarge`. No field changes that, and the waits don't count
     toward the step's own `timeout`. Two or three attempts get past a short failure, not a long
-    outage. Around the step, give a `parallel`, `forEach` or `workflow` step a `timeout` with
+    outage. An attempt first makes sure that the last one's agent has stopped, for about 8 minutes at most.
+    If kagent can't confirm that, the attempt fails with `AgentFailed`, or with `OpeningRefused` when kagent refuses to say, and starts no agent. Around the step, give a `parallel`, `forEach` or `workflow` step a `timeout` with
     room for the attempts and the waits, because no attempt starts after it. A
     rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
@@ -1237,8 +1237,8 @@ spec:
         # The reviewer's answer, when a maintainer's message sent the run back to it.
         title: >-
           Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          has(steps.review.output.data.answer) && type(steps.review.output.data.answer) == string &&
-          steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
+          steps.review.output.replies.last().?data.?answer
+          .optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('') }}
         onReject: continue
         discussWith: review
       next:
@@ -1317,11 +1317,17 @@ spec:
   answers, and the approval opens again as a new task. Name an agent stage with a path to
   the approval, on a stage's own `approval`. For a plan, name the planner. Four things make
   it work:
-  - Put the agent's answer in the approval's `title`, such as
-    `title: ${{ steps.plan.output.text }}`, because that is all the approver sees. Ask for
-    under 3,000 characters, or Slack shows no buttons. When the title shows a `data` key, also show
-    the later entries of `output.replies`, and give them to the agent that does the approved
-    work. An answer only in prose, or in broken JSON, leaves the key as it was.
+  - Show the work and the agent's answer in the approval's `title`, because that is all the approver
+    sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
+    `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
+    [docs/stages.md](../../docs/stages.md#discuss-an-approval-with-an-agent) does. A reply to a
+    message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
+    and then every reply, so a title with it grows with each message, and a changed plan comes below the old
+    one. For a planner that writes the whole plan as text each time, use
+    `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`.
+    Keep the title under 3,000 characters, or Slack shows no buttons. An answer only in prose, or in
+    broken JSON, leaves the keys as they were, so give the agent that does the approved work
+    `output.replies` in its `data` too, and say that a later reply counts over the plan.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
   - Don't raise `maxVisits` for questions. After a message closes an approval, the first
@@ -1331,7 +1337,7 @@ spec:
     to every stage toward the 8,000 history events. Each new approval has the policy's whole
     `deadline`.
 
-  A message closes at most one approval. When the agent stage was skipped or gave no answer, the
+  A message closes at most one approval. When the agent stage was skipped, failed or gave no answer, the
   message waits for the next agent step, and the next approval stays open for a decision or a new message.
 
   A closed approval has status `replied`, with `output.approved` false and the sender in
@@ -1708,7 +1714,7 @@ modes.
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs this agent started with `startRun` of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. `incomplete: true` means the agent may have started runs that the list leaves out, because the search stopped after about 500 runs or could not read who started one. A run started a moment ago may not show yet. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
-| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `retries` while agents that failed wait to start again (their `count` and when the `next` one does), `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, `messages`, how many messages it has taken, `waiting`, the numbers of those that wait for an agent, and `discussed`, the number of the last message the run had when a message last closed an approval. Messages up to it close no other. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `ending` while the step makes sure that agents of failed attempts or turns have stopped, `retries` while agents that failed wait to start again (their `count` and when the `next` one does), `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, `messages`, how many messages it has taken, `waiting`, the numbers of those that wait for an agent, and `discussed`, the number of the last message the run had when a message last closed an approval. Messages up to it close no other. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
 | `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. With `alreadyOpen`, nothing started, because a run with the same `concurrencyKey` is open. Without an `id` in that answer, someone else started the run, and you can't follow or message it. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
 | `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for an open run this agent started. The agent that works on the run gets it when its turn ends, or the next agent step gets it. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, past the run's 200 messages, and while 50 messages or 32 KiB wait for an agent. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |

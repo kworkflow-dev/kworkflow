@@ -82,7 +82,7 @@ func excerpt(text string) string {
 	if len(all) <= maxReport {
 		return text
 	}
-	const closeCode = "\n```\n…"
+	const openCode, closeCode = "\n```\n", "\n```\n…"
 	longest := maxExcerpt - utf8.RuneCountInString(closeCode)
 	whole := func(end int) bool {
 		head := string(all[:end])
@@ -103,7 +103,19 @@ func excerpt(text string) string {
 		return all[i] == '\n' || all[i] == ' ' && strings.ContainsRune(".!?", all[i-1]) && !unicode.IsDigit(all[i-2])
 	}
 	word := func(i int) bool { return all[i] == ' ' || all[i] == '\n' }
-	end := cmp.Or(last(paragraph, whole), last(sentence, whole), last(word, whole), last(sentence, anywhere), last(word, anywhere), longest)
+	end := cmp.Or(last(paragraph, whole), last(sentence, whole), last(word, whole), last(sentence, anywhere), last(word, anywhere))
+	if end == 0 {
+		end = longest
+		// A link that lost its end goes somewhere else, so it shows as code.
+		head := string(all[:end-len(openCode)])
+		at := strings.LastIndexAny(head, " \n") + 1
+		if cut := head[at:]; strings.Contains(cut, "://") || strings.Contains(cut, "www.") {
+			if strings.Count(head, "```")%2 == 0 {
+				cut = openCode + cut
+			}
+			return strings.TrimSpace(head[:at]+cut) + closeCode
+		}
+	}
 	head := strings.TrimSpace(string(all[:end]))
 	switch {
 	case strings.Count(head, "```")%2 == 1:

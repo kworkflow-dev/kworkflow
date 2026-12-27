@@ -134,13 +134,11 @@ type State struct {
 	// Rejecters are who rejected a task in the chat, by task, and Stopper is who stopped the run there.
 	Rejecters map[string]string `json:",omitempty"`
 	Stopper   string            `json:",omitempty"`
-	// Owed are the messages that no post answers yet, and Answers the posts that each answer one. Kept
-	// are the messages that an approval kept from the run and that nobody passed on.
+	// Owed are the messages that no post answers yet, and Answers the posts that each answer one.
 	Owed    []Reply  `json:",omitempty"`
 	Answers []Answer `json:",omitempty"`
 	// Offers are the messages whose writers may still get the button that interrupts the agent.
-	Offers []Offer  `json:",omitempty"`
-	Kept   []string `json:",omitempty"`
+	Offers []Offer `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
@@ -179,6 +177,8 @@ type thread struct {
 	turns map[int]engine.Turn
 	// looks is what lookAgain last had a timer for.
 	looks string
+	// pressing are the messages for which pressed waits.
+	pressing map[int]bool
 	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
 	// readRun, readTurns, readTalk and readThread ask for a read, and decide for a look at what to say. A read that a
@@ -206,7 +206,7 @@ type thread struct {
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
-	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
+	t := &thread{in: in, pressing: map[int]bool{}, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
 		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
 	if in.Carried != nil {
 		t.State = *in.Carried

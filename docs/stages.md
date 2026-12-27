@@ -180,7 +180,8 @@ review:
   gets no such message.
 - A report can be Markdown, and keeps its line breaks. One of up to 500 characters shows in full. A longer
   one is cut to 350 characters or fewer, at the end of a paragraph, a sentence, a line or a word, and where
-  it can not inside code (test `TestALongReportEndsWell`).
+  it can not inside code. An address too long to keep whole shows as code, because a link that lost its end
+  leads somewhere else. Test: `TestALongReportEndsWell`.
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
@@ -497,21 +498,26 @@ plan:
   agent:
     agentRef: {name: planner}
     message: >-
-      Plan a fix for issue ${{ input.issue }} in under 2,500 characters. When the data has
-      messages, answer them first, and then give the whole plan, changed as they ask.
+      Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"plan": "<the plan, in under
+      2,000 characters>"}. When the data has messages, reply with {"answer": "<a short answer>"}.
+      When they change the plan, add the whole new "plan".
     continueFrom: plan
   next: [{to: approvePlan}]
 approvePlan:
   approval:
     policy: maintainers
-    title: ${{ steps.plan.output.text }}
+    title: >-
+      ${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }}
+      ${{ steps.plan.output.replies.size() < 2 ? '' :
+      cel.bind(last, steps.plan.output.replies.last().value(),
+      last.data == {} ? last.text : last.data.?answer.orValue('')) }}
     discussWith: plan
   next: [{to: implement}]
 ```
 
 A message to the run closes the open approval and sends the run to `plan`, whatever the
 approval's `next` says. The planner gets the message in `data.messages`, and the approval
-opens again as a new task with the new plan.
+opens again as a new task with the plan and the planner's answer.
 
 - **Decisions.** A message is never a decision, even one that says "approved". When a
   message and a decision arrive together, the task takes the first. If that is the
@@ -519,17 +525,28 @@ opens again as a new task with the new plan.
   the inbox refuses the decision. So a decision on an old plan never counts for a new one.
   Test: `TestAMessageRacesADecision`.
 - **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
-  can close the approval this way. When the Workflow names
-  [an agent that answers](slack.md#an-agent-that-answers) in the run's Slack thread, a reply there
-  leaves the approval open, and a button under the answer sends it on.
+  can close the approval this way. A reply in the run's Slack thread does too, also when the Workflow
+  names [an agent that answers](slack.md#an-agent-that-answers) there.
+- **The plan stays.** What the planner says to a message adds to its result, as a reply to
+  [a message while it works](runtime.md#a-message-while-an-agent-works) does. In `output.data`, only the
+  keys that it sends with a value change. `output.text` keeps the plan and has the new reply under it, and
+  `output.replies` lists each reply. So after `{"answer": "yes"}`, `output.data.plan` is still the plan,
+  in the next title and for the coder. When something other than a message sends the run back to the
+  planner, such as a rejection, its reply replaces the result. Tests:
+  `TestAnAnswerAtADecisionKeepsThePlan` and `TestARejectionAfterAnAnswerReplacesThePlan`.
+- **An agent that fails.** When the planner fails or says nothing, its result stays as it was, and the
+  approval opens again with the same plan. The message waits for the next agent step, and the thread
+  says "The agent couldn't answer your message. The next agent that starts gets it too." That needs a
+  result to keep, so a planner that never succeeded still fails the run. The run also fails when kagent
+  can't confirm that the failed planner's task is over. Tests: `TestAFailedAnswerAtADecisionKeepsThePlan`,
+  `TestAnAnswerThatCannotKeepThePlan` and `TestAFailedAnswerEndsItsTask`.
 - **Several messages.** The planner gets every message that arrived before its step starts,
   in order. A message sent while it works goes to it
   [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
-  after that. The title above then shows the plan and, below it, what the planner replied to the
-  message. A message that comes too late for a turn, or whose turn fails, closes the approval
-  before it opens, and the run goes back to the planner. So no one is asked about a plan that is about to
-  change. Test:
-  `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
+  after that. The title above then shows the plan and, after it, the planner's last answer. A
+  message that comes too late for a turn, or whose turn fails, closes the approval before it opens,
+  and the run goes back to the planner. So no one is asked about a plan that is about to change.
+  Test: `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
 - **A message that got no answer.** A message closes at most one approval. When the planner's stage was
   skipped, or the planner gave only blank replies, the message keeps waiting, and the next approval opens
   beside it. The next agent step gets it, and the run's status lists it. A new message closes that
@@ -549,12 +566,13 @@ opens again as a new task with the new plan.
 - **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
   wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
-The approver sees only the `title`, so put the agent's answer there. When a message can change a long
-plan, ask the planner for JSON and show a key such as `steps.plan.output.data.summary`, because a
-later reply replaces a key and only adds to `output.text`. An agent can also answer a message only in
-prose, and then the key keeps its old value. So show
-the later entries of `output.replies` too, and give them to the agent that does the approved work. An
-entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
+The approver sees only the `title`, so show the plan and the answer there. Ask the planner for JSON, as
+above, because a new `plan` then replaces the old one. A title with `output.text` shows the plan first and
+then each reply, so a changed plan comes below the old one, and the title grows with each message. For a
+planner that writes the whole plan as text each time, use
+`${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`. An agent can also answer only in prose, and then the `plan` key keeps its old value. The title above shows
+that prose too. Give the coder `replies: ${{ steps.plan.output.replies }}` in its `data` beside the plan,
+and tell it that a later reply counts over the plan. An entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

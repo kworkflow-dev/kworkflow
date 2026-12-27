@@ -457,8 +457,9 @@ feedback:
 
 An agent's JSON reply is in `steps.<stage>.output.data`. Ask for the JSON object alone. The
 object can also be in a code block fenced with three backticks. Prose may come before the
-block if it has no other fenced block and no `{`, and the reply must end with the block. Any
-other reply with prose leaves `data` empty. An agent with an output schema in kagent replies
+block, or before an object that starts on a line of its own, if that prose has no other fenced block
+and no `{`. The reply must end with the block or the object. Any other reply with prose leaves
+`data` empty. An agent with an output schema in kagent replies
 with JSON that matches the schema, so the reply has every key the schema requires. Ask for
 an explicit verdict, and give every verdict you expect a transition of its own:
 

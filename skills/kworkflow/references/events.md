@@ -13,7 +13,7 @@ only `type`, `source` and `data`.
 | `event.subject` | An optional subject. Empty for `github` and `genericHMAC` webhooks. |
 | `event.data` | The payload, usually a JSON object |
 
-A run doesn't remember which events its waits matched, so any two `waitEvent` waits in one
+Visits of one `waitEvent` stage never return the same event twice. Any two different `waitEvent` waits in one
 run on the same key value can both match one event. That includes sequential steps, parallel
 branches and forEach items. For sequential waits, add
 `(!has(steps.<earlier>.output.event) || event.id != steps.<earlier>.output.event.id)` to the

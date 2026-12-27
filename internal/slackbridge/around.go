@@ -218,21 +218,32 @@ func byWorth(msgs []*engine.ContextMessage) []*engine.ContextMessage {
 	return out
 }
 
-// readAround reads a thread for context, unless Slack asked the bridge to wait with that.
-func (b *apis) readAround(ctx context.Context, channel, ts string) ([]slack.Message, error) {
-	b.contextMu.Lock()
-	wait := time.Until(b.contextWait)
-	b.contextMu.Unlock()
+// readAround reads a thread for context.
+func (b *apis) readAround(ctx context.Context, channel, ts string) (all []slack.Message, err error) {
+	err = b.whenAllowed(func() error {
+		read, err := b.readThread(ctx, channel, ts)
+		all = read.all
+		return err
+	})
+	return all, err
+}
+
+// whenAllowed calls read, unless Slack asked the bridge to wait with reads of threads. All threads share that wait
+// (TestThreadsShareSlacksWait).
+func (b *apis) whenAllowed(read func() error) error {
+	b.readMu.Lock()
+	wait := time.Until(b.readWait)
+	b.readMu.Unlock()
 	if wait > 0 {
-		return nil, &slack.RateLimitedError{RetryAfter: wait}
+		return &slack.RateLimitedError{RetryAfter: wait}
 	}
-	read, err := b.readThread(ctx, channel, ts)
+	err := read()
 	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
-		b.contextMu.Lock()
-		b.contextWait = time.Now().Add(limited.RetryAfter)
-		b.contextMu.Unlock()
+		b.readMu.Lock()
+		b.readWait = time.Now().Add(limited.RetryAfter)
+		b.readMu.Unlock()
 	}
-	return read.all, err
+	return err
 }
 
 const kworkflow = "kworkflow"
@@ -332,6 +343,20 @@ func (b *apis) said(team string, msgs []slack.Message) []*engine.ContextMessage 
 	return out
 }
 
+// withoutBar is text without the quote bar, when all of its lines have it. In a run's thread the bar marks what
+// the agent said, and is none of its words.
+func withoutBar(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		said, quoted := strings.CutPrefix(l, "&gt;")
+		if !quoted {
+			return text
+		}
+		lines[i] = strings.TrimPrefix(said, " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
 // saidInPost puts into m what msg, which shows a chat.Post, says to an agent. It returns false when that
 // is nothing.
 func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessage) bool {
@@ -340,7 +365,7 @@ func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessa
 	m.Kind, m.Author, m.Text, m.Cut = marks.kind, kworkflow, body, marks.lost
 	switch marks.kind {
 	case engine.KindAgent:
-		m.Author = b.me.Load().UserID
+		m.Author, m.Text = b.me.Load().UserID, withoutBar(body)
 	case engine.KindNotice:
 		m.Text, m.Quote, _ = strings.Cut(b.withNames(team, body), "\n")
 		m.Quote = unescape(m.Quote)

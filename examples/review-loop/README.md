@@ -64,11 +64,16 @@ coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` 
 run's verified initiator, through `starter`, and the `maintainers` send. While the coder works, it
 gets the message as [another turn](../../docs/runtime.md#a-message-while-an-agent-works) when it
 finishes, and `ci` waits for the commit that this turn's reply names. When that reply names none,
-`ci` waits for the coder's first commit, and the approval names that one. Otherwise the next agent
-stage to start receives the messages in its data, as
-[messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
-for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
-`message` tells the coder to follow them.
+`ci` waits for the coder's first commit, and the approval names that one. While the run waits
+for CI, a message ends the wait and the coder gets it at once, because
+[`messagesTo`](../../docs/stages.md#send-messages-to-one-agent) lists `implement`. The run then waits for CI
+on the commit that the coder names, which is the same one when it only answered a question. Such a visit
+doesn't count as one of the five rounds.
+
+This example trusts the `sha` in the coder's reply. A coder that pushes a commit for a message and answers in
+prose leaves the old `sha` there, so CI's result and the review can be of an older commit than the branch has.
+In a workflow for a real repository, take the commit from GitHub's events. A `workflow_run` event has it in
+`workflow_run.head_sha`.
 
 A maintainer who can't wait until the coder finishes ends its turn with
 `POST /v1/runs/kagent/<id>/interrupt` and the message's number, as in `{"message": 1}`. The coder
@@ -81,15 +86,12 @@ what the thread shows, such as the title of the merge approval. So it can say wh
 what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
 [an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
 
-At the merge approval, a maintainer can ask the reviewer about the change with a message. In
-the Slack thread, `coordinator` answers a reply first, and the button "Send my message to the agent"
-under its answer sends the reply on. `discussWith: review` closes the approval and sends
-the message to the reviewer, which continues its conversation. The approval opens again as a
-new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a
+At the merge approval, a maintainer can ask the reviewer about the change with a message, such as a
+reply in the Slack thread. `coordinator` doesn't answer that one. `messagesTo` lists `review`, which
+worked last, so the message closes the approval and goes to the reviewer, which continues its conversation. The approval opens again as a
+new task, with what the reviewer said at the end of its title. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
-use up the visits that a rejection needs. After ten messages the approval stays open until
-someone decides, as
-[discuss an approval](../../docs/stages.md#discuss-an-approval-with-an-agent) describes.
+use up the visits that a rejection needs.
 
 [Stages](../../docs/stages.md) explains each part of this workflow.
 `TestReviewLoopThroughTheBinaries` in `test/e2e` applies `workflow.yaml` unchanged and runs

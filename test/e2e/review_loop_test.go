@@ -95,7 +95,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	// issue 3 it never gives a verdict.
 	var mu sync.Mutex
 	implemented := map[int]int{}
-	var interrupted atomic.Bool
+	var interrupted, asked atomic.Bool
 	fake := fakea2a.New(nil)
 	t.Cleanup(fake.Close)
 	fake.PlanText = func(text string) []fakea2a.Stage {
@@ -104,7 +104,12 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if strings.HasPrefix(text, "Fix issue 9 ") {
 			return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: interrupted.Load}, {State: string(kagent.StateCompleted), Text: fmt.Sprintf(`{"sha": %q}`, sha(9, 1))}}
 		}
-		if strings.HasPrefix(text, "People sent you the messages") {
+		if strings.HasPrefix(text, "Fix issue 10 ") {
+			return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: asked.Load}, {State: string(kagent.StateCompleted), Text: fmt.Sprintf(`{"sha": %q}`, sha(10, 1))}}
+		}
+		if strings.Contains(text, "People sent you the messages") && strings.Contains(text, "what are you doing?") {
+			reply = `{"answer": "I fixed it."}`
+		} else if strings.HasPrefix(text, "People sent you the messages") {
 			reply = fmt.Sprintf(`{"sha": %q, "answer": "I use the helper now."}`, sha(9, 2))
 		} else if _, err := fmt.Sscanf(text, "Fix issue %d", &issue); err == nil {
 			mu.Lock()
@@ -128,8 +133,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			}
 		} else if strings.HasPrefix(text, "Another agent") {
 			reply = `{"answer": "a new one"}`
-		} else if strings.Contains(text, `"text":"what is this waiting for?"`) && strings.Contains(text, `"now":{"step":"Approve the merge","state":"waits for a person`) {
-			reply = "I wait for a yes or no on the merge."
+		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"an agent works on it`) {
+			reply = "The coder writes the fix."
 		} else {
 			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
 		}
@@ -373,7 +378,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("a message sent while the run waits in ci reaches implement's next visit", func(t *testing.T) {
+	t.Run("a message sent while the run waits in ci goes to the coder at once, and ci waits for its new commit", func(t *testing.T) {
 		const message = "use the existing helper in pkg/foo"
 		run := labelled(t, 5)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
@@ -384,7 +389,6 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if status, body := alice.Message(run.GetID(), message); status != http.StatusAccepted {
 			t.Fatalf("send a message: %d %s, want 202", status, body)
 		}
-		ci(t, "YOUR-CI-WORKFLOW", sha(5, 1), "completed", "failure")
 		waitFor(t, time.Minute, "implement's second visit", func() bool { return len(opens("Fix issue 5 ")) == 2 })
 		implement := opens("Fix issue 5 ")
 		text := func(i int) string { return implement[i]["parts"].([]map[string]any)[0]["text"].(string) }
@@ -393,6 +397,11 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 		if !strings.Contains(text(1), `"from": "alice"`) || !strings.Contains(text(1), `"text": "`+message+`"`) {
 			t.Errorf("implement's second visit sent %q, want alice's message in its data", text(1))
+		}
+		ci(t, "YOUR-CI-WORKFLOW", sha(5, 2), "completed", "success")
+		decide(t, "Merge the fix for issue 5 at "+sha(5, 2)+"?", map[string]any{"approved": true})
+		if got, want := visits(finish(t, run)), map[string]int{"implement": 2, "ci": 2, "review": 1, "approve": 1}; !maps.Equal(got, want) {
+			t.Errorf("visits = %v, want %v", got, want)
 		}
 	})
 
@@ -457,15 +466,12 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("a maintainer cancels a run that waits in ci with a message no agent step read", func(t *testing.T) {
+	t.Run("a maintainer cancels a run that waits in ci", func(t *testing.T) {
 		run := labelled(t, 8)
 		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
 			v, status := alice.Run(run.GetID())
 			return status == http.StatusOK && current(v) == "ci"
 		})
-		if status, body := alice.Message(run.GetID(), "never mind"); status != http.StatusAccepted {
-			t.Fatalf("send a message: %d %s, want 202", status, body)
-		}
 		if status, body := alice.Cancel(run.GetID()); status != http.StatusAccepted {
 			t.Fatalf("cancel the run: %d %s, want 202", status, body)
 		}
@@ -474,8 +480,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			v, _ = alice.Run(run.GetID())
 			return v.Close != nil
 		})
-		if v.Status != "Canceled" || len(v.Waiting) != 1 {
-			t.Errorf("the run ended %s with %d unread messages, want Canceled with 1", v.Status, len(v.Waiting))
+		if v.Status != "Canceled" {
+			t.Errorf("the run ended %s, want Canceled", v.Status)
 		}
 		if want := (ir.Result{Text: "Issue #8: the work so far is on its branch. Take it from there, or label the issue again for a new try.", Quote: "review",
 			Links: []ir.Link{{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-8"}}}); !reflect.DeepEqual(v.Result, &want) {
@@ -522,46 +528,41 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("the run's agent answers a question at the merge approval, which stays open until the message is sent on", func(t *testing.T) {
+	t.Run("the run's agent answers a question while the coder works, and the reviewer one at the merge approval", func(t *testing.T) {
 		run := labelled(t, 10)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		waitFor(t, time.Minute, "the coder to work", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && v.Current() != nil && v.Current().Agents == 1 && v.Current().TakesMessages
+		})
+		if sent := alice.Ask(run.GetID(), "what are you doing?"); sent.Discussed || sent.Turn != 1 {
+			t.Fatalf("the question got %+v, want a first turn", sent)
+		}
+		waitFor(t, time.Minute, "the agent's answer", func() bool {
+			turns := alice.Answers(run.GetID(), 0)
+			return len(turns) == 1 && turns[0].Reply == "The coder writes the fix."
+		})
+		asked.Store(true)
 		ci(t, "YOUR-CI-WORKFLOW", sha(10, 1), "completed", "success")
-		var asked string
+		var first string
 		waitFor(t, time.Minute, "the merge approval", func() bool {
 			v, status := alice.Run(run.GetID())
 			if status != http.StatusOK || len(v.Tasks) != 1 {
 				return false
 			}
-			asked = v.Tasks[0].ID
+			first = v.Tasks[0].ID
 			return true
 		})
-		const question = "what is this waiting for?"
-		sent := alice.Ask(run.GetID(), question)
-		if sent.Held == "" || sent.Turn != 1 {
-			t.Fatalf("the question got %+v, want it held, with a first turn", sent)
-		}
-		var turn engine.Turn
-		waitFor(t, time.Minute, "the agent's answer", func() bool {
-			turns := alice.Answers(run.GetID(), sent.Turn-1)
-			if len(turns) != 1 || turns[0].State != engine.TurnDone && turns[0].State != engine.TurnFailed {
-				return false
-			}
-			turn = turns[0]
-			return true
-		})
-		if turn.Reply != "I wait for a yes or no on the merge." {
-			t.Errorf("the agent's turn is %+v, want its reply", turn)
-		}
-		if v, _ := alice.Run(run.GetID()); len(v.Tasks) != 1 || v.Tasks[0].ID != asked || v.Messages != 0 {
-			t.Errorf("after the question the run is %+v, want the same approval and no message", v)
-		}
-		if status, body := alice.Message(run.GetID(), question); status != http.StatusAccepted {
-			t.Fatalf("send the message on: %d %s, want 202", status, body)
+		if sent := alice.Ask(run.GetID(), "is it safe?"); !sent.Discussed || sent.Turn != 0 {
+			t.Fatalf("the question got %+v, want it to close the approval, and no turn of the run's agent", sent)
 		}
 		waitFor(t, time.Minute, "the approval to close and open again", func() bool {
 			v, _ := alice.Run(run.GetID())
-			return len(v.Tasks) == 1 && v.Tasks[0].ID != asked && len(v.Decisions) == 1 && v.Decisions[0].Outcome == engine.OutcomeReplied
+			return len(v.Tasks) == 1 && v.Tasks[0].ID != first && len(v.Decisions) == 1 && v.Decisions[0].Outcome == engine.OutcomeReplied
 		})
+		if turns := alice.Answers(run.GetID(), 1); len(turns) != 0 {
+			t.Errorf("the run's agent answered too: %+v", turns)
+		}
 	})
 
 	t.Run("a maintainer, and a bridge for one, start the workflow by API with the trigger in place", func(t *testing.T) {

@@ -99,6 +99,18 @@ func TestACorrelatedEventReachesOneMailboxPerKeyValue(t *testing.T) {
 	}
 }
 
+func TestAnEmptyListKeyReachesNoMailbox(t *testing.T) {
+	src := ciSource(0)
+	src.Spec.Correlation.Keys = map[string]string{"pr": "${{ event.data.sender.login in ['alice'] ? [7] : [] }}"}
+	starter := &fakeStarter{}
+	h := newServer(t, starter, src)
+	for i, sender := range []string{"stranger", "alice"} {
+		if w := ciHook(h, sender, "issue_comment", `{"action":"created","issue":{},"comment":{},"sender":{"login":"`+sender+`"}}`); w.Code >= 300 || len(starter.starts) != i {
+			t.Errorf("%s: %d %s and %d dispatches, want one for alice alone", sender, w.Code, w.Body, len(starter.starts))
+		}
+	}
+}
+
 // A signed payload can hold a list as long as its body allows. The event keeps its first
 // maxKeyValues values, and its dispatch input stays under Temporal's 2 MB payload limit,
 // so the gateway can start it.

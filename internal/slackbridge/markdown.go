@@ -74,6 +74,9 @@ type piece struct {
 	cells [][]span
 	align []slack.ColumnSetting
 	head  *piece
+
+	// border is 1 for an item or a code block in a quote.
+	border int
 }
 
 // pieces reads a reply's Markdown. The parser is another project's and the text is the
@@ -127,6 +130,39 @@ func markdown(text string) [][]piece {
 		}
 	}
 	return nodes
+}
+
+// inQuote is nodes as one quote. A quote has no tables, so their rows are lines of text, and no
+// rules. Neither has a bar, so either could pass for a line of kworkflow's (TestAQuoteHasItsBarEverywhere).
+func inQuote(nodes [][]piece) [][]piece {
+	var out []piece
+	for _, node := range nodes {
+		for _, p := range node {
+			first := p.first
+			p.first, p.border = false, 1
+			switch p.kind {
+			case rule:
+				continue
+			case row:
+				p = piece{kind: quote, spans: p.line()}
+			case paragraph:
+				p.kind = quote
+			}
+			if last := len(out) - 1; p.kind == quote && last >= 0 && out[last].kind == quote {
+				gap := "\n"
+				if first {
+					gap = "\n\n"
+				}
+				out[last].spans = merged(slices.Concat(out[last].spans, []span{{text: gap}}, p.spans))
+				continue
+			}
+			out = append(out, p)
+		}
+	}
+	if len(out) > 0 {
+		out[0].first = true
+	}
+	return [][]piece{out}
 }
 
 // tooManyCells says whether a table in text could have more cells than the posts have
@@ -499,9 +535,15 @@ func (p piece) line() []span {
 
 // text is p without its styles.
 func (p piece) text() string {
+	text := p.unquoted()
+	if p.kind == quote || p.border > 0 {
+		return "> " + strings.ReplaceAll(text, "\n", "\n> ")
+	}
+	return text
+}
+
+func (p piece) unquoted() string {
 	switch p.kind {
-	case quote:
-		return "> " + strings.ReplaceAll(plain(p.spans), "\n", "\n> ")
 	case item:
 		mark := "• "
 		if p.ordered {
@@ -734,7 +776,7 @@ func rendered(part []piece) []slack.Block {
 		case quote:
 			text.Elements = append(text.Elements, &slack.RichTextQuote{Type: slack.RTEQuote, Elements: section.Elements})
 		case codeBlock:
-			text.Elements = append(text.Elements, &slack.RichTextPreformatted{Type: slack.RTEPreformatted, Elements: section.Elements})
+			text.Elements = append(text.Elements, &slack.RichTextPreformatted{Type: slack.RTEPreformatted, Elements: section.Elements, Border: p.border})
 		case item:
 			if !opens && p.follows(part[i-1]) {
 				list := text.Elements[len(text.Elements)-1].(*slack.RichTextList)
@@ -742,6 +784,7 @@ func rendered(part []piece) []slack.Block {
 				continue
 			}
 			list := slack.NewRichTextList(slack.RTEListBullet, p.indent, section)
+			list.Border = p.border
 			if p.ordered {
 				list.Style, list.Offset = slack.RTEListOrdered, max(p.number-1, 0)
 			}

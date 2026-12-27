@@ -168,7 +168,7 @@ spec:
 	grants := &inbox.Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
-			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK"}}[review.Spec.ResourceAttributes.Resource]
+			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
@@ -247,7 +247,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
-		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}},
+		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
 	}, 100*time.Millisecond, p.logger())
 	b.ServerThreads = true
 	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())
@@ -255,13 +255,13 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	done := make(chan error, 1)
 	go func() { done <- b.Run(ctx, p.fs.client()) }()
 	p.eventually("a connection", func() bool { return p.fs.connects() > before && p.fs.connected() })
-	return chat.NewClient(srv.URL, p.token, time.Minute), func() { cancel(); <-done; srv.Close() }
+	return chat.NewClient(srv.URL, p.token, time.Minute, p.logger()), func() { cancel(); <-done; srv.Close() }
 }
 
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
 	p.t.Helper()
 	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
-	engine.Register(w, &engine.Activities{ChatThreads: true, Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{ChatThreads: true, Temporal: onQueue{p.client, p.queue}, Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys)
 	chatthread.Register(w, &chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
 	require.NoError(p.t, w.Start())
 	return sync.OnceFunc(w.Stop)
@@ -315,16 +315,16 @@ func (p *wholePath) untilAcked(m humanSaid) {
 	p.eventually("an acknowledgement of "+m.envelope, func() bool {
 		if time.Now().After(next) {
 			next = time.Now().Add(3 * time.Second)
-			p.again(m, m.envelope)
+			p.again(m, m.envelope, 1)
 		}
 		return p.fs.acked(m.envelope)
 	})
 }
 
-func (p *wholePath) again(m humanSaid, envelope string) {
+func (p *wholePath) again(m humanSaid, envelope string, attempt int) {
 	p.fs.mu.Lock()
 	defer p.fs.mu.Unlock()
-	p.fs.push(p.fs.conn, envelope, "events_api", m.payload)
+	p.fs.push(p.fs.conn, envelope, "events_api", m.payload, attempt)
 }
 
 func (p *wholePath) place(ts string) chat.Place {
@@ -392,6 +392,21 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.oneTrace(t, m)
 	})
 
+	// On a slow machine a click can take ackWithin to reach the server, but hardly each of ten.
+	p.run("one of ten clicks is acknowledged in under 2.5 seconds", func(t *testing.T) {
+		for range 10 {
+			m := p.ask()
+			p.untilAcked(m)
+			card := p.shown(m)
+			sent := time.Now()
+			p.press(card, "Approve")
+			if time.Since(sent) < ackWithin {
+				return
+			}
+		}
+		t.Fatalf("none was acknowledged within %s", ackWithin)
+	})
+
 	p.run("nothing for the bot", func(t *testing.T) {
 		m := p.say("", "UALICE", "hunter lunch?")
 		p.untilAcked(m)
@@ -406,7 +421,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.fs.mu.Lock()
 		p.fs.acks[m.envelope] = false
 		p.fs.mu.Unlock()
-		p.again(m, m.envelope)
+		p.again(m, m.envelope, 1)
 		p.untilAcked(m)
 		p.handled(m, 2, "the same message twice")
 		p.shown(m)
@@ -485,14 +500,15 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return true
 			}))
+			sent := time.Now()
 			click := p.fs.send("interactive", json.RawMessage(raw))
+			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			require.GreaterOrEqual(t, time.Since(sent), ackWithin)
 			p.eventually("the end of the run", func() bool {
 				run, err := p.client.DescribeWorkflow(t.Context(), strings.Fields(id)[0], "")
 				return err == nil && run.RawResponse.GetWorkflowExecutionInfo().GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
 			})
-			require.Never(t, func() bool { return p.fs.acked(click) }, time.Second, 20*time.Millisecond)
 			p.broken.Store(nil)
-			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
 			p.handled(m, 2, "the message and the click on "+label)
 		}
 	})
@@ -583,6 +599,54 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		require.Error(t, run.Get(t.Context(), nil))
 	})
 
+	p.run("a reply at a decision goes to the agent that prepared it", func(t *testing.T) {
+		p.ready.Store(true)
+		opens := len(p.agent.Opens())
+		approvers := ir.Policy{Users: []string{"alice", "watcher"}}
+		def := ir.Definition{Version: ir.GraphVersion, Namespace: p.working.Namespace, Name: p.working.Name, Agent: p.workflow, MessagesTo: []string{"plan"}, Start: "plan", Stages: []ir.Stage{
+			{Name: "plan", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Agent: &ir.AgentStep{Agent: "planner", Message: "Plan.", ContinueFrom: "plan"}, Next: []ir.Transition{{To: "ship"}}},
+			{Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5, Approval: &ir.ApprovalStep{Policy: approvers, Title: "Ship it?"}, Next: []ir.Transition{{To: ir.End}}},
+		}}
+		id := "run/team-a/" + p.working.Name + "/discussed"
+		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{}})
+		require.NoError(t, err)
+		root := ""
+		in := func(says string) []post {
+			return p.fs.sent(func(q post) bool {
+				return q.method == "chat.postMessage" && q.bot == "" && q.thread == root && strings.Contains(q.text, says)
+			})
+		}
+		p.soon("the decision", func() bool {
+			for _, q := range p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) }) {
+				root = q.ts
+			}
+			return root != "" && len(in("Ship it?")) == 1
+		})
+
+		p.ready.Store(false)
+		m := p.sayIn("CREVIEW", root, "UALICE", "is it safe?")
+		p.untilAcked(m)
+		p.soon("the reply at the planner", func() bool { return len(p.agent.Opens()) == opens+2 })
+		require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "is it safe?")
+		require.Equal(t, fmt.Sprintf("ctx-%d", opens), p.agent.Opens()[opens+1]["contextId"], "the planner goes on in its session")
+		p.soon("what the thread says of it", func() bool { return len(in(hasIt)) == 1 })
+		require.NotContains(t, fmt.Sprint(in("message")), "Send my message")
+		p.again(m, "again-"+m.envelope, 1)
+		p.eventually("an acknowledgement of the same message", func() bool { return p.fs.acked("again-" + m.envelope) })
+
+		p.ready.Store(true)
+		p.soon("the next decision", func() bool { return len(in("Ship it?")) == 2 })
+		raw, err := json.Marshal(pressed(t, in("Ship it?")[1], "UALICE", "Approve"))
+		require.NoError(t, err)
+		p.fs.send("interactive", json.RawMessage(raw))
+		require.NoError(t, run.Get(t.Context(), nil))
+		p.soon("the end", func() bool { return len(in("done")) > 0 })
+		require.Len(t, p.agent.Opens(), opens+2, "the planner has the reply once")
+		_, err = p.client.DescribeWorkflow(t.Context(), engine.RunConversationKey("team-a", p.workflow, id).ID(), "")
+		require.ErrorContains(t, err, "not found", "the run's agent isn't asked")
+		require.Len(t, in("your message"), 1)
+	})
+
 	p.run("an agent's answer", func(t *testing.T) {
 		p.ready.Store(false)
 		opens := len(p.agent.Opens())
@@ -608,7 +672,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.eventually("a second connection", func() bool { return p.conn() != first })
 		m := p.ask()
 		p.fs.mu.Lock()
-		p.fs.push(first, "to-the-first", "events_api", m.payload)
+		p.fs.push(first, "to-the-first", "events_api", m.payload, 0)
 		p.fs.mu.Unlock()
 		p.eventually("both acknowledge", func() bool { return p.fs.acked("to-the-first") && p.fs.acked(m.envelope) })
 		p.handled(m, 2, "the message from both bridges")

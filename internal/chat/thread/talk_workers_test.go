@@ -2,6 +2,7 @@ package thread
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -108,7 +109,7 @@ func TestAWorkerProcess(t *testing.T) {
 	}
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "killed"})
 	w := worker.New(c, args[2], options)
-	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": chat.NewClient(args[0], args[1], time.Minute)}, Threads: Threads{Client: c, Queue: args[2]}, Retention: 24 * time.Hour})
+	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": chat.NewClient(args[0], args[1], time.Minute, slog.New(slog.DiscardHandler))}, Threads: Threads{Client: c, Queue: args[2]}, Retention: 24 * time.Hour})
 	require.NoError(t, w.Run(nil))
 }
 
@@ -145,19 +146,23 @@ func TestAKilledWorker(t *testing.T) {
 			t.Cleanup(kill)
 
 			e := s.Say(s.channel, alice, bot+"one")
-			events := []chat.Event{e, s.Say(e.Place, bob, "two"), s.Say(e.Place, bob, bot)}
+			second := s.Say(e.Place, bob, "two")
 			var delivered sync.WaitGroup
 			delivered.Go(func() {
-				for i, event := range events {
-					if i == 2 && step != "tell" {
-						// A note that the kill cuts off goes out twice, which only the last step is about.
-						<-dead
-					}
-					// The bridge gives a delivery that got no answer again.
+				// The bridge gives a delivery that got no answer again.
+				deliver := func(event chat.Event) {
 					for s.Deliver(t.Context(), event) != nil && t.Context().Err() == nil {
 						time.Sleep(100 * time.Millisecond)
 					}
 				}
+				deliver(e)
+				deliver(second)
+				if step != "tell" {
+					// A note that the kill cuts off goes out twice, which only the last step is about. The
+					// worker would also find this message when it reads the thread.
+					<-dead
+				}
+				deliver(s.Say(e.Place, bob, bot))
 			})
 			// until has the agent answer what it gets until is.
 			until := func(is func() bool) {
@@ -183,7 +188,14 @@ func TestAKilledWorker(t *testing.T) {
 			until(func() bool { return s.answered() == 2 && len(s.told(bob)) > 0 })
 			delivered.Wait()
 			s.ends(e.Place)
-			require.Equal(t, []string{"answer 1\n~ " + hintCalled, "answer 2"}, s.shown(e.Place))
+			shown := s.shown(e.Place)
+			for _, person := range []chat.Person{alice, bob} {
+				// Temporal needs most of the minute after which a writer hears that their message waits.
+				if i := slices.Index(shown, "<@"+person.ID+">"+late); i >= 0 {
+					shown = slices.Delete(shown, i, i+1)
+				}
+			}
+			require.Equal(t, []string{"answer 1\n~ " + hintCalled, "answer 2"}, shown)
 			asked := s.Asked()
 			require.Len(t, asked, 2)
 			require.Equal(t, []string{"one", "two"}, []string{asked[0].Text, asked[1].Text})

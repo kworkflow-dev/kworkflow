@@ -220,7 +220,7 @@ spec:
         - name: AUTHORING_NAMESPACE
           value: {{ .Values.authoring.namespace | default .Release.Namespace | quote }}
         {{- end }}
-        {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+        {{- if .Values.slack.enabled }}
         - name: CHAT_BRIDGES
           value: slack=http://{{ .Release.Name }}-slack:8080
         - name: CHAT_TOKEN_FILE
@@ -236,7 +236,7 @@ spec:
         - name: response-keys
           mountPath: /etc/response-keys
           readOnly: true
-        {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+        {{- if .Values.slack.enabled }}
         - name: slack-token
           mountPath: /var/run/slack
           readOnly: true
@@ -256,7 +256,7 @@ spec:
     - name: response-keys
       configMap:
         name: {{ .Release.Name }}-response-keys
-    {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+    {{- if .Values.slack.enabled }}
     - name: slack-token
       projected:
         sources:

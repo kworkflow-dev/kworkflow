@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/slack-go/slack"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -118,7 +119,6 @@ var inboxReasons = map[int]chat.Reason{
 	http.StatusForbidden:             chat.Forbidden,
 	http.StatusNotFound:              chat.Gone,
 	http.StatusConflict:              chat.Over,
-	http.StatusPreconditionFailed:    chat.ApprovalOver,
 	http.StatusRequestEntityTooLarge: chat.TooLarge,
 }
 
@@ -241,6 +241,22 @@ func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 	return c.ended(ctx, "change", at, err, true)
 }
 
+// Status shows call.Text after the bot's name in Slack's status line.
+func (c *Chat) Status(ctx context.Context, call chat.StatusCall) chat.Result {
+	at := spotOf(call.Place, "")
+	if r, ok := c.serves(ctx, "status", at, call.Place); !ok {
+		return r
+	}
+	text := truncate(unbracket(call.Text), maxStatus)
+	ctx, span := start(ctx, "slack status", append(at.attributes(), attribute.String("slack.status", text))...)
+	defer span.End()
+	err := c.slack.SetAssistantThreadsStatusContext(ctx, slack.AssistantThreadsSetStatusParameters{ChannelID: at.channel, ThreadTS: at.ts, Status: text})
+	if err != nil {
+		fail(span, causeOf(err))
+	}
+	return c.ended(ctx, "status", at, err, true)
+}
+
 func (c *Chat) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 	at := spotOf(call.Place, call.Post.Run)
 	if r, ok := c.serves(ctx, "tell", at, call.Place); !ok {
@@ -270,6 +286,10 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 	if !byPerson(m.BotID, m.User, m.SubType) {
 		msg := slack.Message{Msg: m}
 		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
+			if !strings.HasPrefix(out.Run, "run/") {
+				// Older bridges put the thread there in a conversation without a run.
+				out.Run = ""
+			}
 			if marks := marksOf(msg); marks != nil {
 				out.Part = marks.part
 			}
@@ -307,7 +327,12 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 	if r, ok := c.serves(ctx, "read_thread", at, call.Place); !ok {
 		return chat.Thread{Result: r}
 	}
-	msgs, next, err := c.page(ctx, at, oldest, cursor)
+	var msgs []slack.Message
+	var next string
+	err := c.whenAllowed(func() (err error) {
+		msgs, next, err = c.page(ctx, at, oldest, cursor)
+		return err
+	})
 	if err != nil {
 		return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
 	}
@@ -434,7 +459,7 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	if !ok {
 		return chat.RunMessaged{Result: c.refuse(ctx, "message_run", at, chat.Unmapped)}
 	}
-	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "approval": call.Approval, "place": call.Place}
+	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "place": call.Place}
 	if call.Context {
 		around, _ := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
 		around.HowToStop = howToStop

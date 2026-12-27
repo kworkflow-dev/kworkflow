@@ -26,10 +26,9 @@ import (
 )
 
 const (
-	passedOn = "I'll pass your message to the next agent that starts."
-	keptBack = "I kept your message back, to leave the decision open."
-	isOver   = " That decision is over now."
-	tooLate  = keptBack + isOver + " Reply again if you still want to say it."
+	passedOn   = "I'll pass your message to the next agent that starts."
+	discussing = "The agent for plan gets your message. After that, I'll ask for the decision again."
+	hasIt      = "The agent has your message. After that, I'll ask for the decision again."
 	// askedAgain is for Alice, who changed her message too early.
 	askedAgain = "<@UALICE>, you changed your message before I answered, and I got only the old text. Send the new text as a new message."
 )
@@ -51,7 +50,7 @@ func (s *stubInbox) answer(n int, reply string) {
 func (s *stubInbox) decide() {
 	s.change(func(d *inbox.RunDetail) {
 		next := atStage("approve_plan", ir.KindApproval, 1)
-		next.Steps[0].DiscussWith, next.Agent, next.Messages, next.Waiting = "plan", d.Agent, d.Messages, d.Waiting
+		next.Steps[0].MessagesTo, next.Agent, next.Messages, next.Waiting = "plan", d.Agent, d.Messages, d.Waiting
 		*d = next
 	})
 }
@@ -318,146 +317,93 @@ func TestALongAnswerIsOnePost(t *testing.T) {
 	require.Equal(t, []string{wordsCut, passedOn}, []string{contextOf(post{blocks: slack.Blocks{BlockSet: blocks[:len(blocks)-1]}}), contextOf(lastPost(fs))})
 }
 
-// held is a reply at an approval that the run's agent answered, and the post with its button.
-func held(t *testing.T) (s *stubInbox, b *Bridge, fs *fakeSlack, ts string, p post) {
-	s, b, fs, root := talking(t)
-	s.decide()
-	b.pollOnce(t.Context())
-	ts = write(t, b, fs, "C1", root, "UALICE", "is it safe?")
-	s.answer(1, "I can't see the plan itself.")
-	b.pollOnce(t.Context())
-	require.Empty(t, s.texts[stubRun], "the run didn't get it")
-	require.Equal(t, []string{"I can't see the plan itself.\n\n" + keptBack}, said(fs))
-	p = lastPost(fs)
-	require.Equal(t, "Send my message to the agent", stopOn(p).Text.Text)
-	return s, b, fs, ts, p
+// planning puts the stub's run back at the planner, which has all messages.
+func (s *stubInbox) planning() {
+	s.change(func(d *inbox.RunDetail) {
+		n := d.Messages
+		*d = atWork("plan", 2)
+		d.Agent, d.Messages, d.Steps[0].Back = "lead", n, &engine.Return{From: "approve_plan", Status: engine.StatusReplied}
+		d.Steps = append(d.Steps, engine.StepState{Name: "approve_plan", Kind: ir.KindApproval, Status: engine.StatusReplied, Times: 1})
+	})
 }
 
-func TestAskingForChanges(t *testing.T) {
-	s, b, fs, ts, p := held(t)
-	clickStop(t, b, p, "UBOB")
-	require.Equal(t, "Only <@UALICE> can pass that message on. Reply with your own.", toldTo(fs, "UBOB")[0].text)
-	require.Empty(t, s.texts[stubRun])
-
-	// Alice edits her message before she presses the button.
-	fs.mu.Lock()
-	fs.posts[slices.IndexFunc(fs.posts, func(p post) bool { return p.ts == ts })].text = "is it safe? Add a test."
-	fs.mu.Unlock()
-	for range 2 {
-		clickStop(t, b, p, "UALICE")
-	}
-	require.Equal(t, map[string]string{"C1/" + ts: "is it safe? Add a test."}, s.texts[stubRun], "once, and as it reads now")
-	require.Equal(t, 1, s.details[stubRun].Messages)
-	s.change(func(d *inbox.RunDetail) {
-		*d = atWork("plan", 2)
-		d.Agent, d.Messages, d.Steps[0].Back = "lead", 1, &engine.Return{From: "approve_plan", Status: engine.StatusReplied}
-	})
+// looks has the bridge read the run and make its changes.
+func (b *Bridge) looks(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
-	require.Equal(t, []string{"I can't see the plan itself.\n\nThe agent has your message. After that, I'll ask for the decision again."}, said(fs))
-	require.Nil(t, stopOn(lastPost(fs)))
 }
 
-func TestTheButtonSaysWhatItDoes(t *testing.T) {
-	s, b, fs, root := talking(t)
-	s.decide()
-	s.change(func(d *inbox.RunDetail) { d.Descriptions = map[string]string{"plan": strings.Repeat("d", 80)} })
-	write(t, b, fs, "C1", root, "UALICE", "approve it "+strings.Repeat("x", 100))
-	b.late()
-	b.pollOnce(t.Context())
-	confirm := stopOn(lastPost(fs)).Confirm
-	require.Equal(t, "Ask for changes?", confirm.Title.Text)
-	require.Equal(t, "The agent for "+strings.Repeat("d", 80)+" gets your message as it reads now. After that, I'll ask for the decision again. This doesn't approve anything.", confirm.Text.Text)
+// Two quick replies at a decision, with and without an agent for the run.
+func TestAReplyGoesToTheAgentOfTheDecision(t *testing.T) {
+	for _, agent := range []string{"lead", ""} {
+		t.Run("agent "+agent, func(t *testing.T) {
+			s, b, fs, root := talking(t)
+			s.change(func(d *inbox.RunDetail) { d.Agent = agent })
+			s.decide()
+			b.pollOnce(t.Context())
+			first := write(t, b, fs, "C1", root, "UALICE", "is it safe?")
+			second := write(t, b, fs, "C1", root, "UALICE", "and add a test")
+			b.looks(t)
+			require.Equal(t, []string{discussing, discussing}, said(fs))
+			require.Nil(t, stopOn(lastPost(fs)), "no button")
+			require.Equal(t, map[string]string{"C1/" + first: "is it safe?", "C1/" + second: "and add a test"}, s.texts[stubRun])
+			require.Empty(t, s.asked, "the run's agent has nothing to answer")
+			s.planning()
+			b.looks(t)
+			require.Equal(t, []string{hasIt, hasIt}, said(fs))
+			restart(b).looks(t)
+			require.Equal(t, []string{hasIt, hasIt}, said(fs))
+			require.Equal(t, 2, s.details[stubRun].Messages)
+		})
+	}
 }
 
-// The button goes when the decision it was for is over, whoever ended it, and a press before then
-// ends no other decision.
-func TestAButtonIsForOneDecision(t *testing.T) {
-	for name, after := range map[string]func(*inbox.RunDetail){
-		"the run went on":  func(d *inbox.RunDetail) { *d = atWork("implement", 1) },
-		"the next one":     func(d *inbox.RunDetail) { d.Steps[0].Times = 2 },
-		"another approval": func(d *inbox.RunDetail) { d.Steps[0].Name = "approve_merge" },
-		"the run is over":  func(d *inbox.RunDetail) { *d = closedAt(time.Now()) },
-		"a stop":           func(d *inbox.RunDetail) { d.Stopping = true },
+// The reply comes just as somebody presses Approve, so the message goes to the next agent.
+func TestAReplyThatLosesToADecision(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*inbox.RunDetail)
+		want   string
+	}{
+		"the next agent has it":         {func(d *inbox.RunDetail) { *d = atWork("implement", 1); d.Messages = 1 }, "The agent has your message."},
+		"no agent has started":          {func(d *inbox.RunDetail) { *d = atStage("ci", ir.KindWaitEvent, 1); d.Messages, d.Waiting = 1, []int{1} }, passedOn},
+		"somebody stops the run":        {func(d *inbox.RunDetail) { d.Stopping = true }, "I start no more agents, so none will read your message."},
+		"the run ends without an agent": {func(d *inbox.RunDetail) { d.Status, d.Close = string(completed), new(time.Now()) }, "I may have ended before an agent read your message."},
 	} {
-		line := map[string]string{"the run is over": "I kept your message back, and this is over now.", "a stop": keptBack + isOver}[name]
-		if line == "" {
-			line = tooLate
-		}
-		for _, restarts := range []bool{false, true} {
-			if restarts && name == "the run is over" {
-				line = unsure
-			}
-			t.Run(fmt.Sprintf("%s, restarts=%t", name, restarts), func(t *testing.T) {
-				s, b, fs, _, p := held(t)
-				s.change(func(d *inbox.RunDetail) { after(d); d.Agent = "lead" })
-				if restarts {
-					b = restart(b)
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, root := talking(t)
+			s.decide()
+			write(t, b, fs, "C1", root, "UALICE", "is it safe?")
+			b.looks(t)
+			require.Equal(t, []string{discussing}, said(fs))
+			s.change(tt.change)
+			b.looks(t)
+			require.Equal(t, tt.want, said(fs)[0])
+		})
+	}
+}
+
+// The change comes too late, before the bridge answered or after.
+func TestAChangeAfterTheAgentGotTheReply(t *testing.T) {
+	const secret = "xoxb-SECRET"
+	for _, posted := range []bool{false, true} {
+		for text, late := range map[string]string{"": deletedLate, "the token is wrong": editedLate} {
+			t.Run(fmt.Sprintf("posted=%t, edited=%t", posted, text != ""), func(t *testing.T) {
+				s, b, fs, root := talking(t)
+				s.decide()
+				ts := write(t, b, fs, "C1", root, "UALICE", "the token is "+secret)
+				write(t, b, fs, "C1", root, "UALICE", "hm")
+				if posted {
+					b.looks(t)
+					require.True(t, fs.has(t, secret), "the answer says whom it is for")
 				}
-				if name != "a stop" {
-					clickStop(t, b, p, "UALICE")
-					require.Empty(t, s.texts[stubRun])
-					require.Len(t, toldTo(fs, "UALICE"), 1)
-				}
-				fs.refuse(func(p post) bool { return p.method == "chat.update" })
-				b.pollOnce(t.Context())
-				b.settleUpdates(t)
-				fs.refuse(nil)
-				b.settleUpdates(t)
-				now := fs.sent(func(q post) bool { return q.method == "chat.postMessage" && q.ts == p.ts })[0]
-				require.Nil(t, stopOn(now), "it goes, though Slack refused the first change")
-				require.Equal(t, "I can't see the plan itself.\n\n"+line, now.text)
-				require.Equal(t, line, contextOf(now))
-				restart(b).pollOnce(t.Context())
-				require.Len(t, answered(fs), 1, "the changed post still answers the reply")
+				fs.change(t, b, ts, text)
+				s.planning()
+				b.looks(t)
+				require.Equal(t, hasIt+"\n<@UALICE>"+late, said(fs)[0])
+				require.False(t, fs.has(t, secret))
+				require.Equal(t, "the token is "+secret, s.texts[stubRun]["C1/"+ts])
 			})
 		}
-	}
-}
-
-// The bridge restarts, and a person presses the button before it reads the run.
-func TestTheButtonRightAfterARestart(t *testing.T) {
-	s, b, fs, ts, p := held(t)
-	b = restart(b)
-	clickStop(t, b, p, "UALICE")
-	require.Equal(t, map[string]string{"C1/" + ts: "is it safe?"}, s.texts[stubRun])
-	s.change(func(d *inbox.RunDetail) { *d = atWork("plan", 2); d.Agent, d.Messages = "lead", 1 })
-	b.pollOnce(t.Context())
-	b.settleUpdates(t)
-	require.Equal(t, "I can't see the plan itself.\n\nThe agent has your message.", last(said(fs)))
-}
-
-// Alice presses the button, and the bridge that took the press never gets to say so: it restarts, or
-// the inbox's answer is lost. A second reply waits under the same decision.
-func TestAPressIsSaid(t *testing.T) {
-	for name, restarts := range map[string]bool{"a restart": true, "a lost answer": false} {
-		t.Run(name, func(t *testing.T) {
-			s, b, fs, ts, p := held(t)
-			write(t, b, fs, "C1", p.thread, "UALICE", "also rename the flag")
-			s.answer(2, "I can't.")
-			b.pollOnce(t.Context())
-			if restarts {
-				clickStop(t, b, p, "UALICE")
-				b = restart(b)
-			} else {
-				s.change(func(d *inbox.RunDetail) { d.Messages = 1 })
-				s.update(func() { s.texts[stubRun] = map[string]string{"C1/" + ts: "is it safe?"} })
-			}
-			s.change(func(d *inbox.RunDetail) { *d = atWork("plan", 2); d.Agent, d.Messages = "lead", 1 })
-			for range 3 {
-				b.pollOnce(t.Context())
-				b.settleUpdates(t)
-			}
-			require.Equal(t, []string{"I can't see the plan itself.\n\nThe agent has your message.", "I can't.\n\n" + tooLate}, said(fs))
-			require.Len(t, s.asked, 2, "the bridge asks no agent again")
-			require.Equal(t, map[string]string{"C1/" + ts: "is it safe?"}, s.texts[stubRun])
-
-			s.close(completed)
-			b.pollOnce(t.Context())
-			require.Equal(t, "I'm done. 1 message still waited for an agent.", last(said(fs)))
-			restart(b).pollOnce(t.Context())
-			require.Len(t, said(fs), 3)
-		})
 	}
 }
 
@@ -505,7 +451,6 @@ func TestWhatAPersonDeletesGoes(t *testing.T) {
 			for _, down := range []bool{false, true} {
 				t.Run(fmt.Sprintf("edited=%t, posted=%t, down=%t", text != "", posted, down), func(t *testing.T) {
 					s, b, fs, root := talking(t)
-					s.decide()
 					b.pollOnce(t.Context())
 					ts := write(t, b, fs, "C1", root, "UALICE", "why does login fail? The token is "+secret)
 					write(t, b, fs, "C1", root, "UALICE", "how far are you?")
@@ -536,21 +481,14 @@ func TestWhatAPersonDeletesGoes(t *testing.T) {
 					}
 					require.Len(t, posts, 2)
 					if text == "" {
-						line := notPassedOn
-						if down {
-							line = maybePassedOn
-						}
-						require.Equal(t, replyRemoved+"\n\n"+line, posts[0].text)
-						require.Nil(t, stopOn(posts[0]))
+						require.Equal(t, replyRemoved+"\n\n"+"<@UALICE>: "+passedOn, posts[0].text)
 						return
 					}
 					if posted {
 						require.Equal(t, "<@UALICE>, this is about your message from before you changed it.", quoteOf(posts[0]))
 					} else {
-						require.Equal(t, askedAgain+"\n\n"+keptBack, posts[0].text)
+						require.Equal(t, askedAgain+"\n\n"+passedOn, posts[0].text)
 					}
-					clickStop(t, b, posts[0], "UALICE")
-					require.Equal(t, map[string]string{"C1/" + ts: text}, s.texts[stubRun])
 				})
 			}
 		}
@@ -661,87 +599,6 @@ func TestALateEditOfADeletedMessage(t *testing.T) {
 	require.Empty(t, said(fs))
 }
 
-// Alice deletes her message at an approval, and may have pressed the button before that.
-func TestADeletionAfterAPress(t *testing.T) {
-	const gets = "The agent for *plan* gets your message. After that, I'll ask for the decision again."
-	for _, c := range []struct {
-		pressed, restarts bool
-		line              string
-	}{
-		{false, false, notPassedOn},
-		{true, false, gets},
-		{false, true, maybePassedOn},
-		{true, true, maybePassedOn},
-	} {
-		t.Run(fmt.Sprintf("pressed=%t, restarts=%t", c.pressed, c.restarts), func(t *testing.T) {
-			_, b, fs, ts, p := held(t)
-			if c.pressed {
-				clickStop(t, b, p, "UALICE")
-			}
-			fs.change(t, b, ts, "")
-			if c.restarts {
-				b = restart(b)
-			}
-			for range 2 {
-				b.pollOnce(t.Context())
-				b.settleUpdates(t)
-				require.Equal(t, []string{replyRemoved + "\n\n" + unbold(c.line)}, said(fs))
-				require.Equal(t, c.line, contextOf(lastPost(fs)))
-				require.Nil(t, stopOn(lastPost(fs)))
-				b = restart(b)
-			}
-		})
-	}
-	t.Run("the press ends while the bridge asks the run", func(t *testing.T) {
-		_, b, fs, ts, p := held(t)
-		posts, pressing, asked, pressed := 0, make(chan struct{}), make(chan struct{}), make(chan struct{})
-		wrapInbox(t, b, func(r *http.Request) int {
-			if r.Method != http.MethodPost {
-				return 0
-			}
-			switch posts++; posts {
-			case 1:
-				close(pressing)
-				<-asked
-			case 2:
-				close(asked)
-				<-pressed
-				return http.StatusPreconditionFailed
-			}
-			return 0
-		})
-		go func() {
-			defer close(pressed)
-			clickStop(t, b, p, "UALICE")
-		}()
-		<-pressing
-		fs.change(t, b, ts, "")
-		for range 2 {
-			b.pollOnce(t.Context())
-			b.settleUpdates(t)
-		}
-		require.Equal(t, gets, contextOf(lastPost(fs)))
-	})
-	t.Run("the inbox still takes the press", func(t *testing.T) {
-		_, b, fs, ts, p := held(t)
-		once := false
-		wrapInbox(t, b, func(r *http.Request) int {
-			if r.Method == http.MethodPost && !once {
-				once = true
-				fs.change(t, b, ts, "")
-				b.pollOnce(t.Context())
-				b.settleUpdates(t)
-				require.Equal(t, notPassedOn, contextOf(lastPost(fs)))
-			}
-			return 0
-		})
-		clickStop(t, b, p, "UALICE")
-		b.pollOnce(t.Context())
-		b.settleUpdates(t)
-		require.Equal(t, gets, contextOf(lastPost(fs)))
-	})
-}
-
 // Alice deletes her message while the bridge sends it to the run, and while Slack takes the answer.
 func TestADeletionInTheMiddle(t *testing.T) {
 	const secret = "xoxb-SECRET"
@@ -790,9 +647,9 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 			s.change(func(d *inbox.RunDetail) { d.Waiting = nil })
 			write("two")
 		},
-		" 1 message still waited for an agent, and I didn't get to answer it.": func(s *stubInbox, write func(string)) {
+		" 1 message still waited for an agent.": func(s *stubInbox, write func(string)) {
 			s.decide()
-			write("held")
+			write("is it safe?")
 		},
 	} {
 		t.Run(want, func(t *testing.T) {
@@ -804,32 +661,6 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 			require.Equal(t, []string{done + want}, said(fs))
 		})
 	}
-	t.Run("one answered and kept back, one waiting", func(t *testing.T) {
-		s, b, fs, _, p := held(t)
-		write(t, b, fs, "C1", p.thread, "UALICE", "and rename it")
-		s.close(completed)
-		b.pollOnce(t.Context())
-		require.Equal(t, done+" 2 messages still waited for an agent, and I didn't get to answer 1 of them.", last(said(fs)))
-	})
-	t.Run("kept back before a stop", func(t *testing.T) {
-		s, b, fs, root := talking(t)
-		s.decide()
-		write(t, b, fs, "C1", root, "UALICE", "is it safe?")
-		s.change(func(d *inbox.RunDetail) { d.Stopping = true })
-		b.pollOnce(t.Context())
-		s.close(completed)
-		b.pollOnce(t.Context())
-		require.Equal(t, done+" 1 message still waited for an agent.", last(said(fs)))
-	})
-	t.Run("pressed just before a restart and the end", func(t *testing.T) {
-		s, b, fs, _, p := held(t)
-		clickStop(t, b, p, "UALICE")
-		b = restart(b)
-		s.close(completed)
-		b.pollOnce(t.Context())
-		b.settleUpdates(t)
-		require.Equal(t, []string{"I can't see the plan itself.\n\n" + unsure, done + " 1 message still waited for an agent. " + unsure}, said(fs))
-	})
 	t.Run("a run that leaves a result", func(t *testing.T) {
 		s, b, fs, root := talking(t)
 		write(t, b, fs, "C1", root, "UALICE", "one")
@@ -838,42 +669,11 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		b.pollOnce(t.Context())
 		require.Equal(t, done+" 1 message still waited for an agent, and I didn't get to answer it. text Merge it. [View the pull request · github.com]", last(visible(fs)))
 	})
-	t.Run("pressed just before the end", func(t *testing.T) {
-		s, b, fs, _, p := held(t)
-		clickStop(t, b, p, "UALICE")
-		s.close(completed)
-		b.pollOnce(t.Context())
-		b.settleUpdates(t)
-		require.Equal(t, []string{"I can't see the plan itself.\n\nI may have ended before an agent read your message.", done + " 1 message still waited for an agent."}, said(fs))
-	})
-}
-
-// Slack refuses the blocks with the agent's words.
-func TestAHeldReplyKeepsItsButton(t *testing.T) {
-	s, b, fs, root := talking(t)
-	s.decide()
-	fs.mu.Lock()
-	fs.refusal = func(p post) string {
-		if p.thread != "" && slices.ContainsFunc(p.blocks.BlockSet, func(b slack.Block) bool { return b.BlockType() == slack.MBTRichText }) {
-			return "invalid_blocks"
-		}
-		return ""
-	}
-	fs.mu.Unlock()
-	write(t, b, fs, "C1", root, "UALICE", "is it safe?")
-	s.answer(1, "**Yes.** <!here> *I'm done.*")
-	b.pollOnce(t.Context())
-	p := lastPost(fs)
-	require.Equal(t, plainText("Yes. <!here> I'm done."), p.blocks.BlockSet[0].(*slack.SectionBlock).Text)
-	require.Equal(t, keptBack, contextOf(p))
-	clickStop(t, b, p, "UALICE")
-	require.Len(t, s.texts[stubRun], 1)
 }
 
 // Slack takes only text, and formats nothing in it: not the agent's words, and not after a change.
 func TestAnAnswerWithoutBlocks(t *testing.T) {
 	s, b, fs, root := talking(t)
-	s.decide()
 	fs.mu.Lock()
 	fs.refusal = func(p post) string {
 		if p.thread != "" && len(p.blocks.BlockSet) > 0 {
@@ -885,56 +685,13 @@ func TestAnAnswerWithoutBlocks(t *testing.T) {
 	ts := write(t, b, fs, "C1", root, "UALICE", "is it safe?")
 	s.answer(1, `Yes. \*I'm done.\* <!here>`)
 	b.pollOnce(t.Context())
-	require.Equal(t, "Yes. *I'm done.* &lt;!here&gt;\n\n"+keptBack, lastPost(fs).text)
+	require.Equal(t, "Yes. *I'm done.* &lt;!here&gt;\n\n"+passedOn, lastPost(fs).text)
 	require.True(t, lastPost(fs).plain)
 	fs.change(t, b, ts, "")
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
-	require.Equal(t, replyRemoved+"\n\n"+notPassedOn, lastPost(fs).text)
+	require.Equal(t, replyRemoved+"\n\n"+passedOn, lastPost(fs).text)
 	require.True(t, lastPost(fs).plain)
-}
-
-func TestTheButtonOfADeletedMessage(t *testing.T) {
-	for name, deletes := range map[string]func(fs *fakeSlack, b *Bridge, ts string){
-		"no event came": func(fs *fakeSlack, _ *Bridge, ts string) { fs.remove(ts) },
-		"Slack still returns it": func(fs *fakeSlack, b *Bridge, ts string) {
-			gone := fs.sent(func(p post) bool { return p.ts == ts })
-			fs.change(t, b, ts, "")
-			fs.mu.Lock()
-			fs.posts = append(fs.posts, gone...)
-			fs.mu.Unlock()
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, b, fs, ts, p := held(t)
-			deletes(fs, b, ts)
-			clickStop(t, b, p, "UALICE")
-			require.Equal(t, 1, toldAlice(fs, "That message is gone, so I didn't pass it on."))
-			require.Empty(t, s.texts[stubRun])
-		})
-	}
-}
-
-func TestAHeldReplyWithoutAnAnswer(t *testing.T) {
-	s, b, fs, root := talking(t)
-	s.decide()
-	write(t, b, fs, "C1", root, "UALICE", "is it safe?")
-	b.late()
-	b.pollOnce(t.Context())
-	require.Equal(t, []string{"I couldn't answer that. I'm waiting for a decision: approve_plan.\n\n" + keptBack}, said(fs))
-	require.NotNil(t, stopOn(lastPost(fs)))
-
-	write(t, b, fs, "C1", root, "UALICE", "hello?")
-	s.answer(2, "I'm here.")
-	s.change(func(d *inbox.RunDetail) { *d = atWork("implement", 1); d.Agent = "lead" })
-	b.pollOnce(t.Context())
-	require.Equal(t, "I'm here.\n\n"+tooLate, last(said(fs)))
-	require.Nil(t, stopOn(lastPost(fs)))
-
-	write(t, b, fs, "C1", root, "UALICE", "bye")
-	s.close(completed)
-	b.pollOnce(t.Context())
-	require.Equal(t, "I'm done. 3 messages still waited for an agent, and I didn't get to answer 1 of them.", last(said(fs)))
 }
 
 func TestRunAnswersAreCounted(t *testing.T) {
@@ -1004,14 +761,12 @@ func TestTheRunsAgentGetsWhatTheThreadShows(t *testing.T) {
 	s, b, fs, root := talking(t)
 	step := func(d inbox.RunDetail) {
 		d.Agent = "lead"
-		s.update(func() { s.details[stubRun] = d })
+		s.change(func(was *inbox.RunDetail) { d.Messages = was.Messages; *was = d })
 		b.pollOnce(t.Context())
 		b.pollOnce(t.Context())
 	}
 	at := func(visit int, title string) inbox.RunDetail {
-		d := atStage("approve_plan", ir.KindApproval, visit, approval(gateTask(visit), title))
-		d.Steps[0].DiscussWith, d.Tasks[0].DiscussWith = "plan", "plan"
-		return d
+		return atStage("approve_plan", ir.KindApproval, visit, approval(gateTask(visit), title))
 	}
 	step(at(1, "Plan A: drop a <table>"))
 	write(t, b, fs, "C1", root, "UALICE", "why?")
@@ -1057,7 +812,7 @@ func TestTheRunsAgentGetsReportsAsQuotes(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "why?")
 	require.Equal(t, []string{"kworkflow notice: Review the fix is done: | > " + lie + "\nAfter Review the fix, I've gone back to Write the fix."}, brief(heardBy(s)))
 	elsewhere := atStage("approve_plan", ir.KindApproval, 1)
-	elsewhere.Elsewhere, elsewhere.Agent, elsewhere.Steps[0].DiscussWith = true, "lead", "plan"
+	elsewhere.Elsewhere, elsewhere.Agent = true, "lead"
 	s.update(func() { s.details[stubRun] = elsewhere })
 	b.pollOnce(t.Context())
 	write(t, b, fs, "C1", root, "UALICE", "and now?")

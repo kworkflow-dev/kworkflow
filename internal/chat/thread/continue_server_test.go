@@ -31,7 +31,7 @@ func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
 	s.eventually(func() bool { return len(s.Posts()) == 2 })
 	s.close(place)
 	s.ends(place)
-	// The opener ends by itself when it reads the closed run first.
+	// The opener may have seen the end of the run by now, and ended too.
 	_ = s.Client.TerminateWorkflow(t.Context(), again.GetID(), "", "the test is over")
 }
 

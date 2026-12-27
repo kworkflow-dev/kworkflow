@@ -42,18 +42,6 @@ const (
 	minCallBytes = 1 << 10
 )
 
-var (
-	// loadBound is how long a called run tries to read and compile its Workflow.
-	loadBound = time.Hour
-	// cancelBound is how long a cancelled call waits for its run to close. A run that fails its
-	// workflow tasks, such as one a new release can't replay, stays open
-	// (TestACancelDoesNotWaitForAStuckCall).
-	cancelBound = 10 * time.Minute
-	// backstop is how far past the step's timeout Temporal ends a called run that didn't end
-	// itself (TestAStuckCallTimesOut).
-	backstop = 30 * time.Minute
-)
-
 var loadRetry = &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute}
 
 var countOptions = workflow.ActivityOptions{
@@ -202,6 +190,9 @@ func emptyOutput(step ir.Step) map[string]any {
 	if step.Kind == ir.KindWorkflow {
 		return map[string]any{"run": ""}
 	}
+	if step.Kind == ir.KindWaitEvent {
+		return map[string]any{"events": []any{}}
+	}
 	return map[string]any{}
 }
 
@@ -227,7 +218,7 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 		WorkflowID:               id,
 		ParentClosePolicy:        enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-		WorkflowExecutionTimeout: step.Timeout + backstop,
+		WorkflowExecutionTimeout: step.Timeout + r.bounds.Backstop,
 	})
 	run := workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, RunInput{
 		Definition:        ir.Definition{Namespace: def.Namespace, Name: step.Workflow.Workflow, SessionIdleBudget: def.SessionIdleBudget},
@@ -246,8 +237,8 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 	if cerr := workflow.Await(ctx, run.IsReady); cerr != nil {
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()
-		if ended, err := workflow.AwaitWithTimeout(dctx, cancelBound, run.IsReady); err != nil || !ended {
-			workflow.GetLogger(ctx).Error("a called run did not close after its cancel, so it is left open", "run", id, "waited", cancelBound)
+		if ended, err := workflow.AwaitWithTimeout(dctx, r.bounds.Cancel, run.IsReady); err != nil || !ended {
+			workflow.GetLogger(ctx).Error("a called run did not close after its cancel, so it is left open", "run", id, "waited", r.bounds.Cancel)
 			return StepResult{Output: map[string]any{"run": id}}, cerr
 		}
 	}
@@ -317,7 +308,7 @@ func (r *runner) called(ctx workflow.Context) (*RunResult, error) {
 	if r.deadline = deadline; !call.EndsBy.IsZero() && call.EndsBy.Before(deadline) {
 		r.deadline = call.EndsBy
 	}
-	if err := r.load(ctx, min(loadBound, left())); err != nil {
+	if err := r.load(ctx, min(r.bounds.Load, left())); err != nil {
 		return nil, err
 	}
 	cctx, cancel := workflow.WithCancel(ctx)

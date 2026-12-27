@@ -99,19 +99,14 @@ func now(run inbox.RunDetail) line {
 		return line{raw("Starting")}
 	}
 	out := line{raw(doing(run, *step)), strong(named(run.Descriptions, step.Name)), raw(again(*step))}
-	until := step.Until
-	for _, task := range run.Tasks {
-		if step.Kind == ir.KindAgent {
-			until = task.DeadlineAt
-		}
-	}
 	switch {
 	case step.TriesAgain():
 		out = append(out, raw(", "), when(step.Retries.Next))
-	case until != nil:
-		out = append(out, raw(", until "), when(*until))
 	case step.Since != nil:
 		out = append(out, raw(", since "), when(*step.Since))
+	}
+	if step.Kind != ir.KindAgent && step.Ending > 0 {
+		out = append(out, raw(", making sure "+countOf(step.Ending, "agent")+" stopped"))
 	}
 	if step.Kind != ir.KindAgent && step.Retries != nil {
 		out = append(out, chat.PartsTryAgain(*step.Retries)...)
@@ -140,6 +135,8 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 		return "Waiting for a decision: "
 	case step.AsksSomeone():
 		return "Waiting for an answer: "
+	case step.EndsLast():
+		return chat.EndsLast
 	case step.TriesAgain():
 		return chat.TriesAgain
 	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
@@ -244,10 +241,13 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
 		}
+		if step.EndsLast() {
+			note = strings.TrimPrefix(note+", "+chat.EndingLast, ", ")
+		}
 		if step.TriesAgain() {
 			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
 		}
-		if step.AsksSomeone() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
+		if step.AsksSomeone() || step.EndsLast() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
 			return waiting, note
 		}
 		return underWay, note
@@ -316,18 +316,14 @@ func askedElsewhere(run inbox.RunDetail) []post {
 		what = "a decision"
 	}
 	p := linePost("elsewhere/"+step.Visit(), line{raw("I'm waiting for " + what + ": "), strong(named(run.Descriptions, step.Name)), raw(again(*step) + ". Nobody can give it in this channel, so give it in the inbox.")})
-	if step.DiscussWith != "" {
-		p.Parts = append(p.Parts, chat.Part{Line: discussHint(run, step.DiscussWith)})
+	if step.Kind == ir.KindApproval && step.MessagesTo != "" {
+		p.Parts = append(p.Parts, chat.Part{Line: discussHint(run, step.MessagesTo)})
 	}
 	return []post{p}
 }
 
 func discussHint(run inbox.RunDetail, with string) line {
-	name := strong(named(run.Descriptions, with))
-	if run.Agent != "" {
-		return line{raw("Not ready to decide? Ask me about it here. To change it, reply with what you want, and press the button under my answer. Then I'll go back to "), name, raw(".")}
-	}
-	return line{raw("Not ready to decide? Reply here with a question or a change, and I'll go back to "), name, raw(".")}
+	return line{raw("Not ready to decide? Reply here with a question or a change, and I'll go back to "), strong(named(run.Descriptions, with)), raw(".")}
 }
 
 // maxGist is how much of a report a row of the checklist shows. With a short description, the row
@@ -335,9 +331,11 @@ func discussHint(run inbox.RunDetail, with string) line {
 const maxGist = 60
 
 // gist is the start of a report in quotation marks, cut between two words where it can be. The
-// report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist).
+// report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist). A row
+// shows its text as typed, so the usual marks of Markdown go.
 func gist(report string) string {
-	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'").Replace(report)
+	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'", "**", "", "`", "").Replace(strings.TrimLeft(report, "# "))
+	out = strings.Join(strings.Fields(out), " ")
 	if r := []rune(out); len(r) > maxGist {
 		out = string(r[:maxGist-1])
 		if i := strings.LastIndexByte(out, ' '); i > maxGist/2 {

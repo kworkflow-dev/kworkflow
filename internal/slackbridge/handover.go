@@ -3,6 +3,8 @@ package slackbridge
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +27,12 @@ const (
 	// sendAgain is how long the bridge waits before it sends an event to the server again.
 	sendAgain = 250 * time.Millisecond
 
+	// lookEvery is the shortest time between two looks for missed messages.
+	lookEvery = time.Second
+	// lastRetry is the RetryAttempt of an event that Slack sends for the last time.
+	lastRetry = 3
+
+	notNow    = "I can't take your message right now. If I haven't answered in ten minutes, send it again."
 	clickLost = "I don't know whether I got your click. If nothing comes of it, press the button again."
 
 	tooLong = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
@@ -43,8 +51,7 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	}
 	for {
 		var out intake.Outcome
-		err := c.inbox.send(ctx, http.MethodPost, intake.EventsPath, Person{}, e, &out)
-		countCall(ctx, inboxCalls, err, attribute.String("acting_for", "bridge"))
+		err := c.ask(ctx, http.MethodPost, intake.EventsPath, e, &out)
 		if err == nil {
 			if !out.Stored {
 				because(out.Reason)
@@ -57,12 +64,7 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 		}
 		if statusOf(err) == http.StatusRequestEntityTooLarge && who != nil {
 			because("too_large")
-			thread := e.Place.Thread
-			if thread == e.Message.ID {
-				// Slack hides such a note in a thread without replies.
-				thread = ""
-			}
-			c.tell(ctx, e.Place.Channel, thread, who.ID, tooLong)
+			c.tellWriter(ctx, e, who.ID, tooLong)
 			return nil
 		}
 		if !unconfirmedBy(err) {
@@ -76,19 +78,131 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	}
 }
 
+// tellWriter tells user something about e that nobody else sees.
+func (c *Chat) tellWriter(ctx context.Context, e chat.Event, user, text string) {
+	thread := e.Place.Thread
+	if thread == e.Message.ID {
+		// Slack hides such a note in a thread without replies.
+		thread = ""
+	}
+	c.tell(ctx, e.Place.Channel, thread, user, text)
+}
+
+// ask calls the server as the bridge itself, about the threads that the server keeps.
+func (c *Chat) ask(ctx context.Context, method, path string, body, out any) error {
+	err := c.inbox.send(ctx, method, path, Person{}, body, out)
+	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "bridge"))
+	return err
+}
+
+// threadOf is where run shows, or no place.
+func (c *Chat) threadOf(ctx context.Context, run string) (at chat.Place, err error) {
+	err = c.ask(ctx, http.MethodGet, intake.ThreadPath+"?run="+url.QueryEscape(run), nil, &at)
+	return at, err
+}
+
+// findMissed has the server's threads look for messages that no event brought them, each time that the bridge connects
+// (TestAReplyThatNoEventBrings) and after an event that nobody stored (TestAReplyWhileTheServerIsDown). It asks again
+// for the threads that the server couldn't ask.
+func (b *Bridge) findMissed(ctx context.Context) error {
+	var left []string
+	for fails := 0; ; {
+		select {
+		case <-b.gaps:
+			left = nil
+		default:
+			if fails > 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-b.gaps:
+			}
+		}
+		again, err := b.Chat().tellMissed(ctx, left)
+		if err == nil {
+			left = again
+		}
+		if err == nil && len(left) == 0 {
+			fails = 0
+		} else {
+			fails++
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause(lookEvery, max(fails, 1), err)):
+		}
+	}
+}
+
+// tellMissed has the server ask threads, or all when there are none, and returns those to ask again.
+func (c *Chat) tellMissed(ctx context.Context, threads []string) ([]string, error) {
+	ctx, span := start(ctx, "slack missed messages")
+	defer span.End()
+	var left intake.Left
+	me, err := c.self(ctx)
+	if err == nil {
+		err = c.ask(ctx, http.MethodPost, intake.MissedPath, intake.Missed{Service: service, Workspace: me.TeamID, Channels: c.config.served(), Threads: threads}, &left)
+	}
+	if err != nil && ctx.Err() == nil {
+		fail(span, causeOf(err))
+		c.logger.ErrorContext(ctx, "have the threads look for missed messages", "error", err)
+	}
+	return left.Threads, err
+}
+
+type deliver func(context.Context, chat.Event) error
+
+func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx, e) }
+
+// notStored tells a person from the config who wrote e to the bot that nobody has it yet, when Slack sends it for the
+// first time, and counts it as lost after the last (TestAMentionWhileTheServerIsDown). It does neither for a reply that
+// findMissed finds (TestAReplyWhileTheServerIsDown).
+func (c *Chat) notStored(ctx context.Context, e chat.Event, r *socketmode.Request, err error) {
+	who, forBot := e.Message.Person, e.Direct || e.Message.Mention
+	if e.Kind != chat.Written || !forBot || who == nil || who.User == "" {
+		return
+	}
+	if between := r.RetryAttempt > 0 && r.RetryAttempt < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {
+		return
+	}
+	if r.RetryAttempt == 0 {
+		c.tellWriter(ctx, e, who.ID, notNow)
+	} else {
+		c.giveUp(ctx, lostEvent, causeOf(err), inThread(e.Place.Channel, e.Place.Thread)...)
+	}
+}
+
+// answersIn says that message is a reply in the thread at place and that the bot wrote there. The server knows such a
+// thread.
+func (c *Chat) answersIn(ctx context.Context, place chat.Place, message string) bool {
+	if place.Thread == message {
+		return false
+	}
+	// shortcut: only the first page, so a bot that came into a thread after 1,000 messages isn't seen.
+	seen := c.ReadThread(ctx, chat.ReadCall{Place: place})
+	return slices.ContainsFunc(seen.Messages, func(m chat.Message) bool { return m.Key != "" || m.Unmarked })
+}
+
 // handOver acknowledges evt to Slack once the server has it, or nobody needs it. Slack sends an event again that
 // isn't acknowledged. It sends no click again and warns the person after three seconds, so a click that takes longer
 // is acknowledged before the server has it. handOver returns false for what isn't an event of a thread.
 func (b *Bridge) handOver(ctx context.Context, sm *socketmode.Client, evt socketmode.Event) bool {
 	c := b.Chat()
 	var take func(context.Context) error
+	var e chat.Event
 	ack, click := func() { b.acknowledge(ctx, sm, evt) }, false
 	switch data := evt.Data.(type) {
 	case slackevents.EventsAPIEvent:
 		take = func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, ackWithin)
 			defer cancel()
-			if err := c.TakeEvent(ctx, data, c); err != nil {
+			if err := c.TakeEvent(ctx, data, deliver(func(ctx context.Context, taken chat.Event) error {
+				e = taken
+				return c.Deliver(ctx, e)
+			})); err != nil {
 				return err
 			}
 			return ctx.Err()
@@ -106,9 +220,13 @@ func (b *Bridge) handOver(ctx context.Context, sm *socketmode.Client, evt socket
 		}
 		err := take(ctx)
 		if err != nil {
-			b.logger.ErrorContext(ctx, "store a slack event", "error", err)
-			if ctx.Err() == nil && (click || !unconfirmedBy(err) && statusOf(err) != http.StatusTooManyRequests) {
+			switch later := unconfirmedBy(err) || statusOf(err) == http.StatusTooManyRequests; {
+			case ctx.Err() != nil:
+			case click || !later:
 				b.giveUp(ctx, lostEvent, causeOf(err))
+			default:
+				b.gaps.now()
+				c.notStored(ctx, e, evt.Request, err)
 			}
 		}
 		if err == nil || click && ctx.Err() == nil {

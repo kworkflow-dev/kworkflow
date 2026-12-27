@@ -35,8 +35,9 @@ What the bridge does:
   one line replaces the buttons and says how the task ended. When the inbox fails before it
   confirms a click's answer, the bridge tells the person who clicked that it doesn't know
   whether the answer went through. An approval's `body` shows as Markdown under the title, with a quote bar. The
-  thread shows at most 700 characters of a body over 1,000, up to the end of a paragraph where it can, and says
-  "The rest is in the inbox." Once the task is over, a body over 500 characters is cut to 350. Test:
+  thread shows at most 700 characters of a body over 1,000, up to the end of a paragraph where it can. Above the buttons it then says "This is only
+  the start. Read the rest in the inbox before you decide." Once the task is over, a body over 500 characters is cut to
+  350, and the post still says when people saw only the start. Test:
   `TestADecisionWithABody`. A task that one click can't answer, such as a free-text question,
   several questions or a question with an empty choice, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
@@ -355,7 +356,7 @@ reply ends the approval or the wait, and the thread says so at once:
 ```text
 kworkflow  Go ahead with this plan for issue 12?
            | The login page keeps the session cookie, so a reload doesn't sign people out.
-           | The whole plan (https://github.com/acme/shop/issues/12#issuecomment-1)
+           | The whole plan: issue 12 (https://github.com/acme/shop/issues/12)
            [Approve] [Reject]
            Or reply here with a question or a change.
 @alice     Does the plan touch the API?

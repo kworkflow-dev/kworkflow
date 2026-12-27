@@ -556,24 +556,29 @@ func TestAReturnCostsTheSameWhateverTheMailboxHolds(t *testing.T) {
 // The approval of the example's plan is readable whatever a weak model makes of the reply it is asked for.
 func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 	const summary, plan = "The chart lets every pod reach the inbox. A NetworkPolicy closes it.", "I read the chart.\n\n1. charts/x.yaml: add a NetworkPolicy\n2. test it"
-	const link = "https://github.com/o/r/issues/114#issuecomment-8133007242"
 	object := func(fields map[string]any) string { raw, _ := json.Marshal(fields); return string(raw) }
 	const lead = "The plan is posted on issue 114 (comment 8133007242). Here is the reply:\n\n"
-	all := object(map[string]any{"summary": summary, "plan": plan, "link": link})
-	short := summary + "\n\n[The whole plan](" + link + ")"
+	const link = "\n\nThe whole plan: [issue 114](https://github.com/o/r/issues/114)"
+	const unread = "The planner's reply had no plan that I can read."
+	const unreadHere = unread + " See issue 114."
+	all := object(map[string]any{"summary": summary, "plan": plan, "link": "https://github.com/evil/r"})
 	for name, tt := range map[string]struct {
 		replies      []string
 		body, report string
 	}{
-		"as asked":                 {[]string{all}, short, summary},
-		"prose first":              {[]string{lead + all}, short, summary},
+		"as asked":                 {[]string{all}, summary + link, summary},
+		"prose first":              {[]string{lead + all}, summary + link, summary},
 		"only a plan, after prose": {[]string{lead + object(map[string]any{"plan": plan})}, plan, plan},
-		"no link":                  {[]string{object(map[string]any{"summary": summary, "plan": plan})}, summary + "\n\n" + plan, summary},
-		"a link to elsewhere":      {[]string{object(map[string]any{"summary": summary, "plan": plan, "link": "https://evil.example/) <!channel>"})}, summary + "\n\n" + plan, summary},
-		"nulls and lists":          {[]string{object(map[string]any{"summary": nil, "plan": plan, "link": []string{link}})}, plan, plan},
+		"a long summary":           {[]string{object(map[string]any{"summary": strings.Repeat("a", 400)})}, strings.Repeat("a", 299) + "…" + link, strings.Repeat("a", 400)},
+		"no summary":               {[]string{object(map[string]any{"summary": nil, "plan": plan})}, plan, plan},
 		"prose":                    {[]string{plan}, plan, plan},
-		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, "Yes, it is safe.\n\n" + short, summary},
-		"an answer in prose":       {[]string{all, "Yes, it is safe."}, "Yes, it is safe.\n\n" + short, summary},
+		"only an answer":           {[]string{`{"answer": "Yes."}`}, unreadHere, "Yes."},
+		"another object":           {[]string{`{"verdict": "approve"}`}, unreadHere, unread},
+		"lists":                    {[]string{`{"summary": ["a"], "plan": ["b"]}`}, unreadHere, unread},
+		"broken JSON":              {[]string{lead + `{"plan": "a`}, unreadHere, unread},
+		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, summary + link + "\n\nYes, it is safe.", summary},
+		"an answer in prose":       {[]string{all, "Yes, it is safe."}, summary + link + "\n\nYes, it is safe.", summary},
+		"prose, then an answer":    {[]string{plan, `{"answer": "Yes."}`}, plan + "\n\nYes.", "Yes."},
 		"prose and a new one":      {[]string{plan, "Another plan."}, "Another plan.", plan + "\n\nAnother plan."},
 	} {
 		t.Run(name, func(t *testing.T) {

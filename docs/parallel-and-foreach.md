@@ -353,8 +353,8 @@ unchanged. `TaskMemo` gains `item`, the index, which the inbox shows next to the
 `kw_human_tasks_total` counts each item's task under the inner step name, with no item
 label.
 
-A person tells the tasks apart by the title. The compiler rejects an `approval` title inside
-a body that reads nothing that varies per item, meaning `item`, `index` or an earlier body
+A person tells the tasks apart by the title or the `body`. The compiler rejects an `approval` inside
+a `forEach` when neither reads anything that varies per item, meaning `item`, `index` or an earlier body
 step. An agent's question has a fixed title, so the item index in the inbox is what tells
 those apart.
 

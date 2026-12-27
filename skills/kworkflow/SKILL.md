@@ -320,7 +320,8 @@ Each rule prevents a failure that the schema alone does not catch.
    engine parses a reply that is only a JSON object, or only one fenced code block
    holding one, into `output.data`. It also accepts prose before the block, or before an object
    that starts on a line of its own, when that prose has no other fenced block and no `{`, and the
-   reply ends with the block or the object. Any other prose
+   reply ends with the block or the object. An object without a fence is no data right after a line
+   that starts with `>`, `[` or a list marker, or ends with an open HTML tag. Any other prose
    leaves `data` empty, so ask for the JSON object alone. The object can be untrusted text
    the agent quoted, so keep an approval before a step that merges, deploys or deletes. Read `data` fields behind `has()` and fall back to
    `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning.
@@ -1359,8 +1360,8 @@ spec:
     `body`, because the approver sees nothing else. Keep it short by asking for JSON such as
     `{"summary": ..., "plan": ..., "answer": ...}`, with `summary` in at most two short sentences for
     people and the whole `plan` for the next agent, both only when they change. Link to the whole plan when it
-    has a page. Show the `answer` of the last of `output.replies` and then the summary, and fall back to the
-    plan and then to `output.text`, as
+    has a page, with an address built from `input` and not from the reply, and before any text that can be long. Show the `answer` of the last of `output.replies` and then the summary, and fall back to the
+    plan, then to a reply in prose, and last to a sentence of your own, never to raw JSON, as
     [docs/stages.md](../../docs/stages.md#send-messages-to-one-agent) does. A reply to a
     message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
     and then every reply, so a body with it grows with each message, and a changed plan comes below the old
@@ -1639,7 +1640,7 @@ spec:
 An approval inside a `forEach` whose title is the same for every item:
 
 ```yaml invalid
-# error: title reads nothing that changes per item
+# error: title and body read nothing that changes per item
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:

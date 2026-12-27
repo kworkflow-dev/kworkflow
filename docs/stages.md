@@ -458,8 +458,10 @@ feedback:
 An agent's JSON reply is in `steps.<stage>.output.data`. Ask for the JSON object alone. The
 object can also be in a code block fenced with three backticks. Prose may come before the
 block, or before an object that starts on a line of its own, if that prose has no other fenced block
-and no `{`. The reply must end with the block or the object. Any other reply with prose leaves
-`data` empty. An agent with an output schema in kagent replies
+and no `{`. The reply must end with the block or the object. An object without a fence is a quote, and no data, when the
+last line of prose before it starts with `>`, `[` or a list marker, or ends with an open HTML tag. Any other
+reply with prose leaves `data` empty. `data` never has the prose. `output.text` does, so show that where a
+person should read why an agent couldn't do its task. An agent with an output schema in kagent replies
 with JSON that matches the schema, so the reply has every key the schema requires. Ask for
 an explicit verdict, and give every verdict you expect a transition of its own:
 
@@ -688,9 +690,9 @@ the coder starts. What a message does depends on the stage that runs:
 
 The approver sees only the approval's `title` and `body`. Make the title one short question. Put the answer and
 a summary of the plan in the body, and the whole plan where people can open it, such as in a comment on the
-issue, with a link. [`pull-request-feedback`](../examples/pull-request-feedback/) does this. The body is
+issue. Build the link from the run's input, because an agent can repeat an address that somebody put in the issue. [`pull-request-feedback`](../examples/pull-request-feedback/) does this. The body is
 Markdown. [Slack](slack.md#the-slack-bridge) shows all of one up to 1,000 characters. Of a longer one it shows up
-to 700, and the inbox has the rest. Ask the planner for JSON, as
+to 700 and says that the inbox has the rest, so put a link before a text that can be long. Ask the planner for JSON, as
 above, because a new `summary` or `plan` then replaces the old one. A body with `output.text` shows the plan first and
 then each reply, so a changed plan comes below the old one, and the body grows with each message. For a
 planner that writes the whole plan as text each time, use

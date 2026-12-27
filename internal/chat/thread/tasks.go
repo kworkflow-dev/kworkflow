@@ -60,13 +60,14 @@ func taskPost(run inbox.RunDetail, task inbox.TaskItem) (p post, body []chat.Par
 		p.Buttons = append(p.Buttons, chat.Button{Action: chat.Answer, Label: label, Answer: &a})
 	}
 	p.Parts = slices.Clone(body)
+	cut := false
 	if task.Body != "" {
 		start := engine.Excerpt(task.Body, maxBody, maxStart)
 		p.Parts = append(p.Parts, chat.Part{Markdown: start, Quote: true})
-		if start != task.Body {
-			p.Parts = append(p.Parts, chat.Part{Line: words("The rest is in the inbox."), Small: true})
-		}
 		body = append(body, chat.Part{Markdown: engine.Excerpt(task.Body, maxKept, keptStart), Quote: true})
+		if cut = start != task.Body; cut {
+			body = append(body, chat.Part{Line: words("That was only the start. The inbox had the rest."), Small: true})
+		}
 	}
 	switch {
 	case task.Kind == engine.KindApproval || task.Kind == engine.KindToolApproval:
@@ -82,6 +83,9 @@ func taskPost(run inbox.RunDetail, task inbox.TaskItem) (p post, body []chat.Par
 	}
 	if task.DiscussWith != "" {
 		p.Parts = append(p.Parts, chat.Part{Line: words(discussHint), Small: true})
+	}
+	if cut {
+		p.Parts = append(p.Parts, chat.Part{Line: words("This is only the start. Read the rest in the inbox before you decide.")})
 	}
 	return p, body
 }

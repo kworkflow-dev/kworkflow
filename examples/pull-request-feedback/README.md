@@ -13,8 +13,9 @@ flowchart LR
 ```
 
 - **A short question.** The approval's `title` asks, and its `body` shows two sentences that `planner` wrote for
-  people, with a link to the whole plan. A weak model can leave out the summary, and then the body shows the
-  plan, or whatever `planner` said. `coder` gets the whole reply. `TestWhatTheApproverOfAPlanReads` has the replies.
+  people, with a link to the issue, where `planner` posts the whole plan. The Workflow builds that link itself. A
+  weak model can leave out the summary, and then the body shows the plan, or what `planner` said in prose, or
+  that it had no plan. A `planner` that posts no comment leaves the plan only in the run. `coder` gets the whole reply. `TestWhatTheApproverOfAPlanReads` has the replies.
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
   `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait

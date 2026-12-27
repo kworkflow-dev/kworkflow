@@ -754,6 +754,15 @@ func TestShowIsLowered(t *testing.T) {
 	}
 }
 
+func TestABodyTellsTheItemsApart(t *testing.T) {
+	wf := fanOut()
+	ask := wf.Spec.Steps[3].ForEach.Steps[1].Approval
+	ask.Title, ask.Body = "Merge it?", "${{ item.number }}"
+	if _, err := Compile(wf, 0); err != nil {
+		t.Error(err)
+	}
+}
+
 func leaf(name, message string) v1alpha1.LeafStep {
 	return v1alpha1.LeafStep{Name: name, Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: message}}
 }
@@ -829,7 +838,7 @@ func TestCompileFanOutErrors(t *testing.T) {
 		{"a step after a forEach reads a body step", func(s []v1alpha1.Step) { s[4].Agent.Message = "${{ steps.review.output.text }}" }, "steps.review is not an earlier step"},
 		{"retry on a parallel", func(s []v1alpha1.Step) { s[2].Retry = &v1alpha1.RetryPolicy{MaxAttempts: 2} }, "retry is not allowed on a parallel or forEach"},
 		{"retry on a forEach", func(s []v1alpha1.Step) { s[3].Retry = &v1alpha1.RetryPolicy{MaxAttempts: 2} }, "retry is not allowed on a parallel or forEach"},
-		{"an approval title that is the same for every item", func(s []v1alpha1.Step) { s[3].ForEach.Steps[1].Approval.Title = "Merge ${{ input.pr }}?" }, "title reads nothing that changes per item"},
+		{"an approval title that is the same for every item", func(s []v1alpha1.Step) { s[3].ForEach.Steps[1].Approval.Title = "Merge ${{ input.pr }}?" }, "title and body read nothing that changes per item"},
 		{"unknown onFailure", func(s []v1alpha1.Step) { s[3].ForEach.OnFailure = "wait" }, `unknown onFailure "wait"`},
 		{"a negative concurrency", func(s []v1alpha1.Step) { s[3].ForEach.Concurrency = -1 }, "concurrency is -1, must be from 1 to 50"},
 		{"a concurrency over the CRD's maximum", func(s []v1alpha1.Step) { s[3].ForEach.Concurrency = 51 }, "concurrency is 51"},

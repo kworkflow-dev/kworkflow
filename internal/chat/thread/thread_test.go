@@ -368,10 +368,10 @@ func TestADecisionWithABody(t *testing.T) {
 	const link = "\n\n[The whole plan](https://github.com/o/r/issues/12#issuecomment-1)"
 	planning := runs(issueToPR(), "plan", clock(9, 0))
 	paragraph := strings.TrimSpace(strings.Repeat("Then a **test**. ", 12))
-	for name, tt := range map[string]struct{ body, shown, kept string }{
-		"a summary": {planned + link, "> " + planned + link, planned + link},
-		"a plan": {planned + "\n\n" + strings.Repeat(paragraph+"\n\n", 9), "> " + planned + strings.Repeat("\n\n"+paragraph, 3) + " …\n~ The rest is in the inbox.",
-			planned + "\n\n" + paragraph + " …"},
+	for name, tt := range map[string]struct{ body, shown, warned, kept string }{
+		"a summary": {planned + link, "> " + planned + link, "", planned + link},
+		"a plan": {planned + "\n\n" + strings.Repeat(paragraph+"\n\n", 9), "> " + planned + strings.Repeat("\n\n"+paragraph, 3) + " …", "\nThis is only the start. Read the rest in the inbox before you decide.",
+			planned + "\n\n" + paragraph + " …\n~ That was only the start. The inbox had the rest."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			asking := with(moves(planning, "plan", planned, "approve_plan"), "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" })
@@ -382,7 +382,7 @@ func TestADecisionWithABody(t *testing.T) {
 			w.begins()
 			w.then(func() { w.show(asking) })
 			w.then(func() {
-				require.Equal(t, []string{"{b:Go ahead with this plan?}\n" + tt.shown + "\n~ Or reply here with a question or a change.\n[Approve]\n[Reject]"}, w.shown(), "and no news of the plan")
+				require.Equal(t, []string{"{b:Go ahead with this plan?}\n" + tt.shown + "\n~ Or reply here with a question or a change." + tt.warned + "\n[Approve]\n[Reject]"}, w.shown(), "and no news of the plan")
 				w.click(w.post(taskKey+task.ID), alice, "Approve")
 				w.show(moves(asking, "approve_plan", "", "implement"))
 			})

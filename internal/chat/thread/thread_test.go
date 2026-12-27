@@ -1,13 +1,17 @@
 package thread
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
@@ -57,6 +61,27 @@ func (w *world) starts(suite *testsuite.WorkflowTestSuite, at time.Time) {
 	w.env.SetStartTime(at)
 	w.env.SetTestTimeout(time.Minute)
 	Register(w.env, w.activities)
+	w.waitsForCancelledStatuses()
+}
+
+// waitsForCancelledStatuses reports a cancelled ShowStatus once its attempt is over, as a server does with
+// WaitForCancellation. The test environment reports it at once, and the attempt could show the old text later.
+func (w *world) waitsForCancelledStatuses() {
+	var mu sync.Mutex
+	cancelled := map[string]bool{}
+	w.env.OnActivity(w.activities.ShowStatus, mock.Anything, mock.Anything).Return(func(ctx context.Context, c Call[chat.StatusCall]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if cancelled[activity.GetInfo(ctx).ActivityID] {
+			return temporal.NewCanceledError()
+		}
+		return w.activities.ShowStatus(ctx, c)
+	}).Maybe()
+	w.env.SetOnActivityCanceledListener(func(info *activity.Info) {
+		mu.Lock()
+		defer mu.Unlock()
+		cancelled[info.ActivityID] = true
+	})
 }
 
 // then has do happen a minute after the step before.

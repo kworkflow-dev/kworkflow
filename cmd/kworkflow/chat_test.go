@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,28 +35,10 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-// TestABridgeThatServesNobody has no Kubernetes config, and needs one only for --chat-caller. Its context is
-// over, so it doesn't call Slack.
-func TestABridgeThatServesNobody(t *testing.T) {
-	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "none"))
-	t.Setenv("KUBERNETES_SERVICE_HOST", "")
-	file := func(name, content string) string {
-		path := filepath.Join(t.TempDir(), name)
-		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-		return path
-	}
-	taken, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = taken.Close() }()
-	args := []string{"--inbox-url", "http://127.0.0.1:1", "--inbox-token", file("inbox", "a"), "--slack-bot-token", file("bot", "xoxb-a"), "--slack-app-token", file("app", "xapp-a"),
-		"--slack-config", file("config", `{"agents":{"C1":{"namespace":"team-a","name":"coder"}}}`), "--metrics-addr", "127.0.0.1:0", "--listen", taken.Addr().String()}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	err = run(ctx, slog.New(slog.DiscardHandler), "slack", args)
-	if err != nil {
-		require.ErrorIs(t, err, context.Canceled)
-	}
-	require.ErrorContains(t, run(ctx, slog.New(slog.DiscardHandler), "slack", append(args, "--chat-caller", "system:serviceaccount:kw:worker")), "no Kubernetes config")
+// TestABridgeThatKnowsNoWorker is of a bridge that would leave every thread without a post.
+func TestABridgeThatKnowsNoWorker(t *testing.T) {
+	args := []string{"--inbox-url", "http://127.0.0.1:1", "--inbox-token", "a", "--slack-bot-token", "a", "--slack-app-token", "a", "--slack-config", "a"}
+	require.ErrorContains(t, run(t.Context(), slog.New(slog.DiscardHandler), "slack", args), "--chat-caller are required")
 }
 
 // TestTheBridgeServesOnlyTheWorker checks callers' tokens as the bridge's ServiceAccount, with the access that
@@ -73,7 +54,7 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 		require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{Name: ns}))
 	}
 	caller := installPart(t, admin, "slack", "CHAT_CALLER",
-		"slack.enabled=true,slack.serveWorker=true,slack.tokensSecret=slack,slack.agents.C1.namespace=team-a,slack.agents.C1.name=coder,slack.people.slack:T1/U1.user=alice",
+		"slack.enabled=true,slack.tokensSecret=slack,slack.agents.C1.namespace=team-a,slack.agents.C1.name=coder,slack.people.slack:T1/U1.user=alice",
 		"server.inboxTokenReview.enabled=true,responseSigning.publicKeys={k}")
 	token := func(ns, name string, audiences ...string) string { return mintToken(t, admin, ns, name, audiences...) }
 

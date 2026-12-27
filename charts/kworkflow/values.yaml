@@ -455,15 +455,14 @@ slack:
   # Mode, so it needs no inbound route. It signs in to the inbox with a projected
   # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
   # impersonate on the users and groups that people and channels name, and on no one else.
-  # See docs/slack.md.
+  # Temporal keeps the threads: the bridge hands the server what people do in Slack, and the worker
+  # posts through the bridge on port 8080, which a NetworkPolicy opens to the worker's pods alone. So it
+  # needs worker.enabled and server.enabled too. See docs/slack.md, and
+  # docs/auth.md#who-may-call-the-slack-bridge for the grants.
   enabled: false
   # -- The Secret holding the Slack app's bot token under botToken (xoxb-) and its app-level
   # token with connections:write under appToken (xapp-).
   tokensSecret: ""
-  # -- How often the bridge reads each channel's runs, and the conversations it follows, from
-  # the inbox, as a Go duration. The bridge misses a stage that starts and ends between two
-  # reads.
-  pollInterval: 5s
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
   # server.oidc.groupsPrefix. The inbox takes at most 32 groups for one person. Anyone else
@@ -485,14 +484,6 @@ slack:
   # and Temporal and kagent keep copies of it. With none, it gets only the messages sent to it.
   # See docs/slack.md.
   agents: {}
-  # -- Keeps the threads in Temporal. The bridge then hands the server what people do in Slack, and
-  # the worker posts through the bridge on port 8080. pollInterval then has no effect.
-  # It gives the bridge's ServiceAccount create on
-  # tokenreviews, get on /openid/v1/jwks, and create on chatevents in inbox.kworkflow.dev for the
-  # channels that this config names. A NetworkPolicy lets only the worker's pods reach the port. In a
-  # conversation with an agent that began before you turn it on, people mention the bot again. See
-  # docs/auth.md#who-may-call-the-slack-bridge.
-  serveWorker: false
   # -- The bridge's container resources.
   resources:
     requests: {cpu: 10m, memory: 32Mi}

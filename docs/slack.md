@@ -12,8 +12,9 @@ What the bridge does:
   the run is about, what it does now, and which steps are done and which are left. The bridge
   changes that message as the run goes on, and posts a short message when the run moves on. While an
   agent works, the thread also shows Slack's own status line, such as "kworkflow is working:
-  Write the plan". The bridge reads runs by polling the inbox every `slack.pollInterval`,
-  5 seconds by default. See [what a run's thread says](#what-a-runs-thread-says) and
+  Write the plan". Temporal keeps the thread, and the run
+  [tells it](runtime.md#how-a-run-tells-its-chat-thread) when something changes. See
+  [what a run's thread says](#what-a-runs-thread-says) and
   [the status line](#the-status-line).
 - **Replies.** A reply in a run's thread goes to the run as a
   [message](runtime.md#messages-to-a-run) from the person who wrote it, and the bridge answers it
@@ -205,8 +206,7 @@ a mention of the bot, a period or a question mark. "What's the status?" goes to 
 
 ### Interrupt an agent
 
-With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, which it isn't by default, whoever
-writes to an agent that is at work also gets a private note with a button:
+Whoever writes to an agent that is at work also gets a private note with a button:
 
 ```text
 @alice     Use a channel instead of the mutex.
@@ -371,8 +371,6 @@ without `conversation.agent` does the same.
 | A reply once the run's history has [no room to go back](stages.md#send-messages-to-one-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
 | A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
 
-Without `slack.serveWorker`, a bridge that restarts no longer changes the lines it posted before.
-
 Tests: `TestAReplyGoesToTheAgentOfTheDecision`, `TestAReplyThatLosesToADecision`,
 `TestAChangeAfterTheAgentGotTheReply`, `TestTheLineOfAReplyStaysTrue` and
 `TestAReplyAfterTheLastDiscussion`.
@@ -465,11 +463,8 @@ has none when the agent's runtime saves no tool calls. When kworkflow can't read
 while kagent doesn't answer, the line stays for up to two minutes. A long time
 since the latest call doesn't prove a hang, because one tool or the model can take that long.
 
-New tool calls change the message at most once a minute for each run, and the bridge never posts
-about them. A count that is lower than the one in the message, or that comes back, shows at the next
-poll. With more than about 30 busy runs, the count of each changes less often, because
-[other changes go first](#limits). With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge)
-on, the count is at most 5 minutes old (`TestToolCallsWithoutASignal`). The line gives a clock time, because "40 seconds ago" would be wrong before the next
+The bridge never posts about tool calls. The count is at most 5 minutes old
+(`TestToolCallsWithoutASignal`). The line gives a clock time, because "40 seconds ago" would be wrong before the next
 change. The channel sees the number and the time. It never sees a tool's name, its arguments or
 result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
 `TestToolCallsChangeTheFirstMessageOnceAMinute`, `TestTheThreadCountsToolCalls` and
@@ -600,9 +595,7 @@ before it posts there again (`TestALostAnswerPostsNoNewsTwice`). A restarted bri
 did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothing from before it
 (`TestNothingOldShowsUpAsNew`).
 
-#### What differs with `slack.serveWorker`
-
-With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts read differently:
+#### Waits, answers and reports
 
 - **How long a run waits.** The line says "I'll wait at most 3 hours." and gives no time of day. It rounds up what
   is left, to a minute under an hour, to half an hour under two days, and to a day above that. The run's first
@@ -862,7 +855,7 @@ line stays while another agent works. A run that
 agents. The called run's own thread does, if it has one. Tests:
 `TestAThreadSaysWhatItWorksOn`, `TestAConversationsStatus` and `TestGetRunCountsTheAgentsAtWork`.
 
-The line follows what the bridge last read, so it can be a poll late. Slack removes a status
+Slack removes a status
 two minutes after the app set it, and when the app posts in the thread. The bridge sets it
 again each minute and after each post, and after a restart (`TestAStatusOutlastsSlacksTimeout`,
 `TestAPostKeepsTheStatus`, `TestARestartBringsTheStatusBack`). When the bridge can't read a run
@@ -873,8 +866,7 @@ No post, answer or poll waits for a status call. After a failed call the bridge 
 ever less often, and after a 429 it makes no status call for as long as Slack asks. Tests:
 `TestAStuckStatusHoldsUpNothing`, `TestARefusedStatus` and `TestALimitedStatusWaits`.
 
-With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the thread's workflow sets the
-line, through the same bridge. These things differ:
+The thread's workflow sets the line, through the bridge:
 
 - In a run's thread, the line says "kworkflow is working on a reply..." while the agent answers a
   message (`TestWhatTheStatusSays`).
@@ -1193,7 +1185,7 @@ timestamp.
 | No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
 | Why the thread did or didn't say something of a run | `{ span.kworkflow.run = "<run ID>" && span.slack.says != nil }`. [Traces](operations.md#traces) says how to read `slack.says` |
 | A run's first message is out of date, or its thread lacks a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
-| No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it. With `slack.serveWorker` on, a later try that failed is `{ name = "chat thread status" && status = error }` |
+| No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it. A later try that failed is `{ name = "chat thread status" && status = error }` |
 | Why a comment on a pull request did or didn't [show in the thread](runtime.md#waiting-for-events) | `{ name = "show event" && span.kworkflow.run = "<run ID>" }`. `kworkflow.shown.outcome` says why |
 | A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
 | A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
@@ -1207,7 +1199,7 @@ timestamp.
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
 | The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
-| The bridge stopped trying something | `{ name = "slack give up" }`. `slack.gave_up` is [what](operations.md#slack-alerts). With `slack.serveWorker` on, `{ name = "chat give up" }` and `chat.gave_up` |
+| The bridge stopped trying something | `{ name =~ "slack give up\|chat give up" }`. `slack.gave_up` or `chat.gave_up` is [what](operations.md#slack-alerts) |
 | The bridge crashed | `{ name = "slack panic" }` |
 
 In the trace, `slack.outcome` and `slack.reason` on the first span say how it ended.
@@ -1355,8 +1347,7 @@ arrive either.
   - The bridge doesn't look for messages outside these threads. A request for a run or a first message to an
     agent that gets no answer has to be sent again. A click, an edit or a deletion that Slack
     doesn't send has no effect either.
-  - With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the bridge has the server's threads do that
-    read, after each new connection (`TestAReplyThatNoEventBrings`) and once the server is back after an event
+  - The bridge has the server's threads do that read, after each new connection (`TestAReplyThatNoEventBrings`) and once the server is back after an event
     that nobody stored (`TestAReplyWhileTheServerIsDown`). When the server can't ask a thread, the bridge asks again
     for that one alone (`TestAFullThreadHoldsUpNoOther`). A thread reads what came since its last read, from
     10 minutes before that on, and also finds edits. It tries again for a day, and also when its run is over, but not after a refusal

@@ -593,7 +593,8 @@ the coder starts. What a message does depends on the stage that runs:
 | The last stage before `end` | The receiver gets the message before the run ends |
 
 `next` doesn't decide where the message goes. After the receiver's visit, its own `next` picks the way on.
-Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToTheReceiverBeforeTheEnd`.
+[`examples/review-panel`](../examples/review-panel/) is a whole review with two reviewers. Tests:
+`TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToTheReceiverBeforeTheEnd`.
 
 - **Decisions and events.** A message is never a decision, even one that says "approved". When a message
   and a decision arrive together, the task takes the first. If that is the decision, it stands, and the

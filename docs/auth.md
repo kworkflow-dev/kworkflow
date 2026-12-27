@@ -873,9 +873,8 @@ starts new ones.
 
 ### Who may call the Slack bridge
 
-`slack.serveWorker` is off by default. With it on, Temporal keeps
-the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
-Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs and
+Temporal keeps the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
+Slack, and the worker calls the bridge to post. Runs and
 agents' conversations [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
 changes. The bridge answers calls on port 8080 for the worker's
 ServiceAccount alone:
@@ -894,13 +893,9 @@ To check tokens, the bridge's ServiceAccount gets `create` on `tokenreviews` and
 `/openid/v1/jwks`, and its pod mounts a Kubernetes token. The bridge gets no Temporal address,
 certificate or payload key.
 
-Threads that began before you turn it on change in two ways:
-
-- An agent's conversation goes on only when someone mentions the bot again. A reply without a mention
-  is ignored. The same holds for a thread that Temporal no longer keeps, because its workflow ended
-  longer ago than the namespace's retention.
-- A message that the bridge already answered can get one more answer, if its writer edits it and it
-  mentions the bot.
+An agent's conversation that Temporal no longer keeps, because its workflow ended longer ago than the
+namespace's retention, goes on only when someone mentions the bot again. A reply without a mention is
+ignored.
 
 | Threat | Effect | Control |
 |---|---|---|
@@ -909,7 +904,7 @@ Threads that began before you turn it on change in two ways:
 
 ### What the Slack bridge may tell the server
 
-The bridge has no access to Temporal. With `slack.serveWorker` on, it sends each message, edit, deletion
+The bridge has no access to Temporal. It sends each message, edit, deletion
 and click to `POST /v1/chat/events`, and acknowledges it to Slack only once the server says that Temporal
 has it or that no thread needs it. The route takes only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
 token gets 401, and any other identity 403 (`internal/chat/intake`, tests `TestOnlyAServiceAccountIsAChatBridge` and `TestWhatABridgeMayNotSay`).
@@ -1413,7 +1408,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
-| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name. With `slack.serveWorker`, also `create` on `chatevents` in the inbox for the channels that the config names, and a second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`, and only then a Kubernetes token in the pod. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

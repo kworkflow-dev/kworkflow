@@ -84,6 +84,7 @@ type Fake struct {
 	started  map[string]string
 	starts   []string
 	open     map[string]string
+	clicked  time.Time
 	sent     map[string][]string
 	texts    map[string]string
 	statuses map[chat.Place]string
@@ -266,7 +267,8 @@ func (f *Fake) Delete(place chat.Place, id string) chat.Event {
 }
 
 // Click has person press the button of on that says label. As a bridge does, it has the inbox take a
-// Stop or an Answer to the channel's agent first.
+// Stop or an Answer to the channel's agent first. Each press has its own time, because a thread tells one person's
+// presses apart by it, and a computer's clock can read the same twice.
 func (f *Fake) Click(on Message, person chat.Person, label string) chat.Event {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -278,7 +280,12 @@ func (f *Fake) Click(on Message, person chat.Person, label string) chat.Event {
 	if button.Action == chat.Answer {
 		f.answered(talk(on.Place, ""), button.Answer.Task)
 	}
-	return chat.Event{Kind: chat.Clicked, Place: on.Place, Message: on.Message, Click: &chat.Click{Person: person, At: f.now(), Action: button.Action, Value: button.Value, Answer: button.Answer}}
+	at := f.now()
+	if !at.After(f.clicked) {
+		at = f.clicked.Add(time.Microsecond)
+	}
+	f.clicked = at
+	return chat.Event{Kind: chat.Clicked, Place: on.Place, Message: on.Message, Click: &chat.Click{Person: person, At: at, Action: button.Action, Value: button.Value, Answer: button.Answer}}
 }
 
 // Posts are the bot's messages that the service has stored by now, oldest first.

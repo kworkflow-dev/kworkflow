@@ -212,7 +212,7 @@ func checkStarters(s *v1alpha1.Starters) error {
 			switch {
 			case slices.Contains(p.Names(), name):
 				errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].input: text sets %q too", i, name))
-			case strings.Contains(r.Input[name], "${{"):
+			case expr.HasHole(r.Input[name]):
 				errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].input: %q is a fixed text and can't hold an expression", i, name))
 			}
 		}
@@ -625,7 +625,7 @@ func lowerResult(r *v1alpha1.ConversationResult, top []ir.Step, scope expr.Scope
 	out := &ir.Result{Text: r.Text, Quote: r.Quote}
 	errs := []error{checkTemplate("conversation.result.text", r.Text, scope)}
 	for i, link := range r.Links {
-		if strings.Contains(link.Text, "${{") {
+		if expr.HasHole(link.Text) {
 			errs = append(errs, fmt.Errorf("conversation.result.links[%d].text: it is plain text, so it can't hold a ${{ }} expression; say what the link opens in every run", i))
 		}
 		errs = append(errs, checkTemplate(fmt.Sprintf("conversation.result.links[%d].url", i), link.URL, scope))
@@ -670,7 +670,7 @@ func (l *lowerer) common(s v1alpha1.LeafStep, scope expr.Scope) (ir.Step, []erro
 		errs = append(errs, errors.New("the name is used by another step; step names are unique across the workflow"))
 	}
 	l.names[s.Name] = true
-	if strings.Contains(s.Description, "${{") {
+	if expr.HasHole(s.Description) {
 		errs = append(errs, errors.New("description: it is plain text, so it can't hold a ${{ }} expression; describe what the step does in every run"))
 	}
 	if s.If != "" {

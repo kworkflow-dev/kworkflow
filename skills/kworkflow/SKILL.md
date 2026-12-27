@@ -147,9 +147,13 @@ most common compile error.
   values and `output` values are templates. A template that is exactly one hole keeps the
   value's type, so `${{ input.count }}` stays a number. Any other template is text. A
   whole number prints without a decimal point, and a map or list prints as JSON.
-- A hole ends at the first `}}`, so an expression inside a hole cannot contain `}}`.
-- A hole must fit on one line. In a `|` block, a hole split across lines compiles but is
-  sent as literal text. Folded `>-` blocks join lines, so they are safe.
+- A hole ends at the first `}}`, so an expression inside a hole cannot contain `}}`, not
+  even in a string. Close nested maps with a space, as in `{'a': {'b': 1} }`.
+- A hole can run over several lines, in a `|` or a `>-` block. A quoted string inside it
+  has to end on the line where it starts.
+- A `${{` without its own `}}` doesn't compile. For the text `${{`, as in a prompt about
+  GitHub Actions, write `${{ '$' }}{{`: `${{ '$' }}{{ github.sha }}` renders as
+  `${{ github.sha }}`.
 - Reading a field that does not exist is an error, not null. Test optional fields with
   `has(x.field)` first. CEL's `&&` and `||` skip the error when the other side decides
   the result, and `cond ? a : b` evaluates only the branch it takes.
@@ -1440,6 +1444,23 @@ spec:
         agentRef:
           name: coder
         message: Fix issue ${{ input.issue }}.
+```
+
+A `${{` that nothing closes:
+
+```yaml invalid
+# error: this ${{ has no }} of its own
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: unclosed
+spec:
+  steps:
+    - name: fix
+      agent:
+        agentRef:
+          name: coder
+        message: Replace each ${{ in the workflow files of ${{ input.repo }}.
 ```
 
 A condition wrapped in a template:

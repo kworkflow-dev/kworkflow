@@ -45,7 +45,7 @@ var EvalTimeout = time.Second
 const unbounded = costLimit + 1
 
 var (
-	templateRE    = regexp.MustCompile(`\$\{\{\s*(.*?)\s*\}\}`)
+	templateRE    = regexp.MustCompile(`(?s)\$\{\{\s*(.*?)\s*\}\}`)
 	variables     = []string{"input", "steps", "event", "run", "item", "index"}
 	stepVariables = variables[:4]
 	jsonValueType = reflect.TypeFor[*structpb.Value]()
@@ -1054,7 +1054,7 @@ func Check(src string, scope Scope) error {
 }
 
 func check(src string, scope Scope, reads map[string]bool) error {
-	if strings.Contains(src, "${{") {
+	if HasHole(src) {
 		return errors.New("a condition is bare CEL, without ${{ }}")
 	}
 	ast, err := compile(src)
@@ -1128,6 +1128,15 @@ func (s Scope) checkResultField(step, field string) error {
 	return fmt.Errorf("steps.%s has no field %s (only status, output and, on a stage, visits)", step, field)
 }
 
+// HasHole reports whether the text opens a hole, closed or not.
+func HasHole(text string) bool {
+	return strings.Contains(text, "${{")
+}
+
+func unclosed(from string) error {
+	return fmt.Errorf("%.60q: this ${{ has no }} of its own; close it, or write ${{ '$' }}{{ for the text ${{", from)
+}
+
 // CheckTemplate validates every expression in a template.
 func CheckTemplate(tpl string, scope Scope) error {
 	_, err := TemplateReads(tpl, scope)
@@ -1139,9 +1148,16 @@ func CheckTemplate(tpl string, scope Scope) error {
 func TemplateReads(tpl string, scope Scope) (map[string]bool, error) {
 	reads := map[string]bool{}
 	for _, m := range templateRE.FindAllStringSubmatch(tpl, -1) {
+		if HasHole(m[1]) {
+			return nil, unclosed(m[0])
+		}
 		if err := check(m[1], scope, reads); err != nil {
 			return nil, fmt.Errorf("%q: %w", m[1], err)
 		}
+	}
+	// The space keeps $${{ x }}{{ from joining into an opening (TestCheckTemplateRefusesAnUnclosedExpression).
+	if text := templateRE.ReplaceAllLiteralString(tpl, " "); HasHole(text) {
+		return nil, unclosed(text[strings.Index(text, "${{"):])
 	}
 	return reads, nil
 }
@@ -1200,7 +1216,7 @@ func (b *Budget) Value(tpl string, vars map[string]any) (any, error) {
 		}
 		v, err := b.eval(templateRE.FindStringSubmatch(m)[1], vars)
 		if err != nil {
-			firstErr = fmt.Errorf("%s: %w", m, err)
+			firstErr = fmt.Errorf("%s: %w", strings.Join(strings.Fields(m), " "), err)
 			return ""
 		}
 		return Format(v)

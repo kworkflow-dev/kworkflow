@@ -243,7 +243,6 @@ var flagEnv = map[string]string{
 	"oidc-username-claim":         "OIDC_USERNAME_CLAIM",
 	"oidc-username-prefix":        "OIDC_USERNAME_PREFIX",
 	"payload-keys-dir":            "PAYLOAD_KEYS_DIR",
-	"poll-interval":               "POLL_INTERVAL",
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
@@ -362,6 +361,17 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 	driver, _ := s3driver.NewDriver(s3driver.Options{Client: awssdkv2.NewClient(s3c), Bucket: s3driver.StaticBucket(c.bucket)})
 	opts.ExternalStorage = converter.ExternalStorage{Drivers: []converter.StorageDriver{driver}, PayloadSizeThreshold: c.threshold}
 	return opts, nil
+}
+
+// dial connects to Temporal before the process serves /healthz. The SDK's limit of 5 seconds is too short for a busy
+// Temporal (TestADialWaitsForASlowTemporal), and the chart's liveness probe can stop the process after 20 seconds.
+func dial(opts client.Options) (client.Client, error) {
+	opts.ConnectionOptions.GetSystemInfoTimeout = 15 * time.Second
+	tc, err := client.Dial(opts)
+	if err != nil {
+		return nil, fmt.Errorf("dial temporal: %w", err)
+	}
+	return tc, nil
 }
 
 // idleBudgetFlag registers the engine's session idle budget, which every process that
@@ -528,9 +538,9 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tc, err := client.Dial(opts)
+	tc, err := dial(opts)
 	if err != nil {
-		return fmt.Errorf("dial temporal: %w", err)
+		return err
 	}
 	defer tc.Close()
 
@@ -587,7 +597,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
 	if len(bridges) > 0 {
-		if err := registerChat(ctx, w, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
+		if err := registerChat(ctx, logger, w, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
 			return err
 		}
 		logger.InfoContext(ctx, "running chat threads", "bridges", f.chatBridges)
@@ -599,14 +609,14 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 }
 
 // registerChat has w run the chat threads of bridges, the URL of each chat service's bridge.
-func registerChat(ctx context.Context, w worker.Registry, tc client.Client, namespace string, bridges map[string]string, tokenFile string) error {
+func registerChat(ctx context.Context, logger *slog.Logger, w worker.Registry, tc client.Client, namespace string, bridges map[string]string, tokenFile string) error {
 	ns, err := tc.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: namespace})
 	if err != nil {
 		return fmt.Errorf("read the retention of temporal namespace %q: %w", namespace, err)
 	}
 	clients := map[string]*chat.Client{}
 	for service, url := range bridges {
-		clients[service] = chat.NewClient(url, tokenFile, time.Minute)
+		clients[service] = chat.NewClient(url, tokenFile, time.Minute, logger)
 	}
 	thread.Register(w, &thread.Activities{Bridges: clients, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue},
 		Retention: ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()})
@@ -886,9 +896,9 @@ func (f *authoringFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tc, err := client.Dial(opts)
+	tc, err := dial(opts)
 	if err != nil {
-		return fmt.Errorf("dial temporal: %w", err)
+		return err
 	}
 	defer tc.Close()
 	kube, err := ctrlclient.New(ctrl.GetConfigOrDie(), ctrlclient.Options{Scheme: v1alpha1.Scheme})
@@ -975,7 +985,6 @@ func (f *gitOpsFlags) run(ctx context.Context, logger *slog.Logger) error {
 // HTTP, so it takes no Temporal flags.
 type slackFlags struct {
 	metricsAddr, inboxURL, inboxToken, config, botToken, appToken, listen, chatCaller string
-	interval                                                                          time.Duration
 }
 
 func (f *slackFlags) register(fs *flag.FlagSet) {
@@ -986,13 +995,12 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
 	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
 	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
-	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. With it, the server keeps the threads, and the bridge hands it what people do in Slack. Empty means that the bridge keeps them, and doesn't listen on --listen")
-	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs, and the conversations it follows, from the inbox")
+	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker")
 }
 
 func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
-	if f.inboxURL == "" || f.inboxToken == "" || f.config == "" || f.botToken == "" || f.appToken == "" {
-		return errors.New("--inbox-url, --inbox-token, --slack-config, --slack-bot-token and --slack-app-token are required")
+	if f.inboxURL == "" || f.inboxToken == "" || f.config == "" || f.botToken == "" || f.appToken == "" || f.chatCaller == "" {
+		return errors.New("--inbox-url, --inbox-token, --slack-config, --slack-bot-token, --slack-app-token and --chat-caller are required")
 	}
 	config, err := slackbridge.LoadConfig(f.config)
 	if err != nil {
@@ -1008,20 +1016,19 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(slackbridge.SlackClient(30*time.Second)), slack.OptionRetry(1))
 	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: slackbridge.HTTPClient(30 * time.Second)}
-	bridge := slackbridge.New(api, ib, config, f.interval, logger)
-	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
-	if bridge.ServerThreads = f.chatCaller != ""; bridge.ServerThreads {
-		cfg, err := ctrl.GetConfig()
-		if err != nil {
-			return fmt.Errorf("with --chat-caller the bridge checks tokens with the Kubernetes API, and has no Kubernetes config: %w", err)
-		}
-		h, err := chatHandler(ctx, cfg, logger, f.chatCaller, bridge.Chat())
-		if err != nil {
-			return err
-		}
-		g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, h) })
+	bridge := slackbridge.New(api, ib, config, 5*time.Second, logger)
+	bridge.ServerThreads = true
+	cfg, err := ctrl.GetConfig()
+	if err != nil {
+		return fmt.Errorf("the bridge checks the worker's tokens with the Kubernetes API, and has no Kubernetes config: %w", err)
 	}
+	g, ctx := errgroup.WithContext(ctx)
+	h, err := chatHandler(ctx, cfg, logger, f.chatCaller, bridge.Chat())
+	if err != nil {
+		return err
+	}
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, h) })
 	g.Go(func() error { return bridge.Run(ctx, socketmode.New(api)) })
 	return g.Wait()
 }

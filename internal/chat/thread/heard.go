@@ -11,6 +11,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // Heard is a message as the thread last heard of it.
@@ -128,10 +129,11 @@ func (t *thread) unhear(q Queued) {
 	t.Heard = slices.DeleteFunc(t.Heard, func(h Heard) bool { return h.ID == q.Message.ID })
 }
 
-// hearAll takes each event and each run to show from its signal. It doesn't wait in a Receive, because Workflow looks at
-// the length of the channel before it ends, and a signal that a Receive just got no longer counts there.
+// hearAll takes each event, each run to show and each word of missed messages from its signal. It doesn't wait in a
+// Receive, because Workflow looks at the length of the channel before it ends, and a signal that a Receive just got no
+// longer counts there.
 func (t *thread) hearAll(ctx workflow.Context) {
-	for workflow.Await(ctx, func() bool { return t.events.Len() > 0 || t.shown.Len() > 0 }) == nil {
+	for workflow.Await(ctx, func() bool { return t.events.Len() > 0 || t.shown.Len() > 0 || t.missed.Len() > 0 }) == nil {
 		for t.events.Len() > 0 {
 			var d Delivered
 			if t.events.ReceiveAsync(&d) && t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause}) {
@@ -143,6 +145,9 @@ func (t *thread) hearAll(ctx workflow.Context) {
 			if t.shown.ReceiveAsync(&s) {
 				t.shows(ctx, s)
 			}
+		}
+		for t.missed.ReceiveAsync(nil) {
+			t.Missed, t.readThread = workflow.Now(ctx), true
 		}
 	}
 }
@@ -236,7 +241,6 @@ func (t *thread) trim() {
 	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
 	t.Answers = t.Answers[max(0, len(t.Answers)-maxAnswers):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
-	t.Kept = t.Kept[max(0, len(t.Kept)-maxHeard):]
 	if t.Run == "" {
 		clear(t.Rejecters)
 		maps.DeleteFunc(t.Told, func(key string, _ bool) bool {
@@ -285,6 +289,9 @@ func (t *thread) trim() {
 	for _, a := range t.Answers {
 		changes[a.Message] = true
 	}
+	for _, message := range t.EventPosts {
+		changes[message] = true
+	}
 	maps.DeleteFunc(t.Shown, func(message, _ string) bool { return !changes[message] })
 }
 
@@ -297,11 +304,8 @@ func (t *thread) shorten(room int) {
 	}
 	t.Unplaced = t.Unplaced[cut:]
 	t.Cards = t.Cards[over(t.Cards, room):]
-	for i := range over(t.Owed, room) {
-		t.Owed[i].Text = ""
-	}
 	for i := range over(t.Answers, room) {
-		t.Answers[i].Words, t.Answers[i].Text = "", ""
+		t.Answers[i].Words = ""
 	}
 	for i := range over(t.Asked, room) {
 		// The writer doesn't hear that the agent got the text from before an edit.
@@ -315,7 +319,7 @@ func (t *thread) shorten(room int) {
 	cut = over(t.Changes, room)
 	t.Changes = slices.Concat(slices.DeleteFunc(slices.Clone(t.Changes[:cut]), func(s Sending) bool {
 		// The post keeps the agent's whole answer, and what became of the message is missing under it.
-		return slices.ContainsFunc(s.Post.Parts, func(p chat.Part) bool { return p.Markdown != "" })
+		return s.Post.Kind == engine.KindAgent
 	}), t.Changes[cut:])
 	for i := range over(t.Changes, room) {
 		if post := &t.Changes[i].Post; len(post.Parts) > 0 {

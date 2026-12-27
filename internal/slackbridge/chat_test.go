@@ -233,7 +233,6 @@ func TestWhatTheInboxsAnswersMean(t *testing.T) {
 		403: {refused(chat.Forbidden), refused(chat.Forbidden)},
 		404: {refused(chat.Gone), refused(chat.Gone)},
 		409: {refused(chat.Over), refused(chat.Over)},
-		412: {refused(chat.ApprovalOver), refused(chat.ApprovalOver)},
 		413: {refused(chat.TooLarge), refused(chat.TooLarge)},
 		422: {refused(chat.Invalid), refused(chat.Invalid)},
 		429: {full, full},
@@ -308,16 +307,22 @@ func TestNothingLooksLikeALine(t *testing.T) {
 	for name, part := range map[string]chat.Part{"an agent": {Markdown: text}, "a person": {Typed: text}} {
 		t.Run(name, func(t *testing.T) {
 			e, c, place := chatting(t)
-			for _, parts := range [][]chat.Part{{lineOf(text)}, {small}, {part}, {part, lineOf(text)}} {
+			for _, parts := range [][]chat.Part{{lineOf(text)}, {small}, {part}, {part, lineOf(text)}, {lineOf(text), part}, {{Markdown: text, Quote: true}, lineOf(text)}} {
 				require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: chat.Post{Key: "news/1", Parts: parts}}, nil).Outcome)
 			}
 			looks := func(b slack.Block) string { raw, err := json.Marshal(b); require.NoError(t, err); return string(raw) }
 			line, hint := looks(e.posted()[0].blocks.BlockSet[0]), looks(e.posted()[1].blocks.BlockSet[0])
 			alone, beside := e.posted()[2].blocks.BlockSet, e.posted()[3].blocks.BlockSet
+			quote := e.posted()[5].blocks.BlockSet
+			require.NotContains(t, []string{line, hint}, looks(quote[0]))
+			require.Equal(t, line, looks(quote[1]), "a quote has its bar, so kworkflow's line stays as it is")
 			if part.Markdown != "" {
 				require.Len(t, alone, 1, "an agent's reply has no line of kworkflow's")
 				require.NotEqual(t, hint, looks(alone[0]))
-				require.Equal(t, hint, looks(beside[len(beside)-1]), "kworkflow's line is small beside it")
+				require.Equal(t, hint, looks(beside[len(beside)-1]), "kworkflow's line is small after it")
+				first := e.posted()[4].blocks.BlockSet
+				require.Equal(t, line, looks(first[0]), "kworkflow's line is as large as any before it")
+				require.Equal(t, looks(alone[0]), looks(first[1]))
 				return
 			}
 			require.NotContains(t, []string{line, hint}, looks(alone[0]))
@@ -404,9 +409,10 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	apart := chat.Post{Key: "answer/3", Kind: engine.KindDecision, Parts: []chat.Part{lineOf("Ship it?"), lineOf("Rejected.")}}
 	for _, p := range []chat.Post{
 		{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("The checklist")}},
-		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{lineOf("Review is done:"), {Typed: "All good.\nShip <it>.", Quote: true}}},
-		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), {Markdown: "Because.\n\nReally."}, lineOf("I kept your message."), small("Ask again.")}},
+		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{lineOf("Review is done:"), {Markdown: "All good.\nShip <it>.", Quote: true}}},
+		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), lineOf("I kept your message."), {Markdown: "Because.\n\nReally."}, lineOf("The rest is too long."), small("Ask again.")}},
 		{Key: "heard/2", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I couldn't answer that.")}},
+		{Key: "heard/3", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I'll pass it on."), {Markdown: "No.\n\nIt runs.", Quote: true}}},
 		over, apart,
 		func() chat.Post { p := approve("Deploy it?"); p.Key = "task/2"; return p }(),
 	} {
@@ -425,6 +431,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 		{"person", "alice", "<@UKWORKFLOW> hello", ""},
 		{"notice", kworkflow, "Review is done:", "> All good.\n> Ship <it>."},
 		{"agent", fakeBotUser, "Because.\n\nReally.", ""},
+		{"agent", fakeBotUser, "No.\n\nIt runs.", ""},
 		{"decision", kworkflow, "Merge it?", "bob approved."},
 		{"decision", kworkflow, "Ship it?", "Rejected."},
 		{"decision", kworkflow, "Deploy it?", "No answer yet. The buttons that answer it are on this post."},
@@ -461,6 +468,33 @@ func TestPostsWithoutTheirMarks(t *testing.T) {
 	read := c.ReadThread(t.Context(), chat.ReadCall{Place: place})
 	require.Equal(t, chat.Done, read.Outcome)
 	require.Equal(t, []bool{false, true}, []bool{read.Messages[0].Unmarked, read.Messages[1].Unmarked}, "a person's message has no marks to miss")
+}
+
+// TestThreadsShareSlacksWait has Slack limit the read of one thread. Until the wait is over, the bridge asks
+// Slack for no other.
+func TestThreadsShareSlacksWait(t *testing.T) {
+	e, c, place := chatting(t)
+	other := place
+	other.Thread = e.slack.add(post{channel: "C1", user: "UALICE", text: "and this?", bot: human})
+	limit := func(on bool) {
+		e.slack.mu.Lock()
+		defer e.slack.mu.Unlock()
+		e.slack.limited = func(p post) bool { return on && p.method == "conversations.replies" }
+	}
+	limit(true)
+	reads := e.slack.reads()
+	first := c.ReadThread(t.Context(), chat.ReadCall{Place: place})
+	require.Equal(t, chat.Limited, first.Reason)
+	limit(false)
+	second := c.ReadThread(t.Context(), chat.ReadCall{Place: other})
+	require.Equal(t, chat.Limited, second.Reason)
+	require.Greater(t, second.Wait, first.Wait-time.Second)
+	require.LessOrEqual(t, second.Wait, first.Wait)
+	require.Equal(t, reads+1, e.slack.reads())
+	c.readMu.Lock()
+	c.readWait = time.Now()
+	c.readMu.Unlock()
+	require.Equal(t, chat.Done, c.ReadThread(t.Context(), chat.ReadCall{Place: other}).Outcome)
 }
 
 // TestPagesOfAChannel reads the messages that begin a thread once each, though Slack's pages don't end where

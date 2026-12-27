@@ -27,20 +27,17 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 	for i := range 3 * maxHeard {
 		th.hear(Queued{Kind: chat.Written, Message: chat.Message{ID: "old" + fmt.Sprint(i), At: at(i)}})
 	}
-	for _, h := range th.Heard {
-		th.Kept = append(th.Kept, h.ID)
-	}
 	th.Queue = nil
 	for i := range 2 * maxQueue {
 		m := chat.Message{ID: fmt.Sprint(i), At: at(3*maxHeard + i), Person: &alice, Text: wide(i, long)}
 		th.hear(Queued{Kind: chat.Written, Message: m})
 		if i < maxOwed {
-			r := Reply{ID: m.ID, Person: alice.ID, At: m.At, Held: "approve", Number: i}
+			r := Reply{ID: m.ID, Person: alice.ID, At: m.At, Discussed: true, Number: i}
 			r.wrote(m.Text)
 			th.Owed = append(th.Owed, r)
 		}
 		if i < maxAnswers {
-			th.Answers = append(th.Answers, Answer{ID: m.ID, Text: m.Text, Lead: firstLine(m.Text), Message: "m" + m.ID, Words: wide(i, maxAnswer), Agent: true})
+			th.Answers = append(th.Answers, Answer{ID: m.ID, Lead: firstLine(m.Text), Message: "m" + m.ID, Words: wide(i, maxAnswer), Agent: true})
 			th.Changes = append(th.Changes, Sending{Message: "m" + m.ID, Post: chat.Post{Key: heardKey + m.ID, Parts: []chat.Part{{Markdown: wide(i, maxAnswer)}}}})
 		}
 		if i < maxCards {
@@ -65,7 +62,6 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 	th.trim()
 	require.Less(t, sizeOf(Input{Carried: &th.State}), temporalTakes)
 	require.Len(t, th.Owed, maxOwed)
-	require.Len(t, th.Kept, maxHeard)
 	require.Len(t, th.Posts, posts)
 	require.Len(t, th.Asked, maxCards)
 	require.Len(t, th.Tasks, maxCards)

@@ -371,12 +371,13 @@ step path, such as `reviews/3/ci`, and the first wait on a key makes the subscri
 run copies each forward to every wait on that key, each event ID once. The wait that wakes
 first moves every pending forward into its mailbox's feed, and the others wake on their feed
 growing. A later wait whose bound outlasts the subscription subscribes again to extend
-`Until`. The last wait on the key to end unsubscribes. A wait that joins a subscription
+`Until`. The last wait on the key to end unsubscribes, unless the run can come
+[back to the stage](runtime.md#stages). A wait that joins a subscription
 reads every event the run has received on that key since it subscribed.
 
 A mailbox forwards its whole buffer, up to 100 events or 1 MB, to each new subscriber. With
-one subscription per item, 200 items that wait on one commit would receive up to 20,000
-forwards and pass the hard limits. With one per key they receive the buffer once.
+one subscription per item, 200 items that wait on one commit would receive up to 200 MB
+and pass the hard limits. With one per key they receive the buffer once.
 
 **Early subscription happens when the forEach starts.** A body wait whose key reads only
 `input`, `run`, `item`, `index` and the steps before the `forEach` is marked `Early`. The

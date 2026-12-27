@@ -64,8 +64,6 @@ const (
 	NotShown Reason = "not_shown"
 	// Over means that the run is over or takes no more messages.
 	Over Reason = "over"
-	// ApprovalOver means that the approval the message was for has ended.
-	ApprovalOver Reason = "approval_over"
 	// TooLarge means that the message or the input is too long.
 	TooLarge Reason = "too_large"
 	// Full means that too many messages wait for the agent.
@@ -81,7 +79,7 @@ const (
 var (
 	outcomes = []Outcome{Done, Later, Refused, Uncertain}
 	reasons  = []Reason{Limited, Unavailable, Expired, Unsettled, Unreadable, NoAnswer, Content, Access, Gone, Unmapped, Forbidden, NoAgent,
-		NotShown, Over, ApprovalOver, TooLarge, Full, Invalid, Caller, Other}
+		NotShown, Over, TooLarge, Full, Invalid, Caller, Other}
 )
 
 // Result is how a call ended.
@@ -150,7 +148,10 @@ func (c ChangeCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("chat.post", c.Post.Key), attribute.String("chat.message", c.Message))
 }
 
-func (c TellCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
+func (c TellCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
+func (c StatusCall) attributes() []attribute.KeyValue {
+	return append(attributesOf(c.Place), attribute.String("chat.status", c.Text))
+}
 func (c ReadCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
 func (c RequestsCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
 

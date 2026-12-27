@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,12 +35,13 @@ func planned(maxVisits int) ir.Definition {
 	gate := approvalStep(true)
 	gate.Timeout = 24 * time.Hour
 	gate.Approval.Title = "${{ steps.plan.output.text }}"
-	gate.Approval.DiscussWith = "plan"
-	return graph("plan",
+	def := graph("plan",
 		stage(plan, maxVisits, to("ok")),
 		stage(gate, maxVisits, when("steps.ok.output.approved", "code"), to(ir.End)),
 		stage(agentStep("code", "Code it."), 1, to(ir.End)),
 	)
+	def.MessagesTo = []string{"plan", "code"}
+	return def
 }
 
 // planner replies "plan 1" to the first task it gets, "plan 2" to the second, and so on.
@@ -135,7 +137,7 @@ func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
 	if got, want := continued(fake), []any{"", "ctx-0", ""}; !slices.Equal(got, want) {
 		t.Errorf("sessions = %v, want %v", got, want)
 	}
-	if got := []string{g.opened[gateID(1)].Title, g.opened[gateID(2)].Title}; !slices.Equal(got, []string{"plan 1", "plan 2"}) {
+	if got := []string{g.opened[gateID(1)].Title, g.opened[gateID(2)].Title}; !slices.Equal(got, []string{"plan 1", "plan 1\n\nplan 2"}) {
 		t.Errorf("approval titles = %q", got)
 	}
 	if first.rejected != nil || stale.rejected == nil {
@@ -164,7 +166,7 @@ func TestARepliedApprovalIsNoRejection(t *testing.T) {
 			env := newEnv(t, fake)
 			g := watchGates(env)
 			def := planned(10)
-			def.Stages[0].Agent.Message = "${{ steps.plan.visits == 1 ? 'first' : steps.ok.status + ' ' + json.encode(steps.ok.output) }}"
+			def.Stages[0].Agent.Message = "${{ steps.ok.status == 'pending' ? 'first' : steps.ok.status + ' ' + json.encode(steps.ok.output) }}"
 			def.Stages[1].Approval.ContinueOnReject = continueOnReject
 			send(env, time.Minute, engine.Message{From: "bob", Text: "approve"})
 			g.answer(time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
@@ -183,14 +185,14 @@ func TestARepliedApprovalIsNoRejection(t *testing.T) {
 }
 
 // Nobody is asked about a plan that is about to change. The planner gets a message in its next
-// turn, and one past its last turn ends the approval before it opens.
+// turn, and one past its last turn sends the run back before the approval opens.
 func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testing.T) {
 	for name, tt := range map[string]struct {
-		messages, visit int
-		title           string
+		messages, visits int
+		title            string
 	}{
 		"in another turn": {1, 1, "plan 1\n\nplan 2"},
-		"in a new visit":  {6, 2, "plan 7"},
+		"in a new visit":  {6, 2, "plan 1\n\nplan 2\n\nplan 3\n\nplan 4\n\nplan 5\n\nplan 6\n\nplan 7"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(nil)
@@ -203,8 +205,8 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 			}
 			g := watchGates(env)
 			def := planned(10)
-			def.Stages[0].Agent.Message = "${{ steps.plan.visits > 1 ? steps.ok.output.responder : 'nobody' }} replied."
-			g.answer(2*time.Hour, tt.visit, engine.Response{Responder: "alice"})
+			def.Stages[0].Agent.Message = "${{ steps.ok.status == 'replied' ? steps.ok.output.responder : 'nobody' }} replied."
+			g.answer(2*time.Hour, 1, engine.Response{Responder: "alice"})
 			if _, err := run(t, env, def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
@@ -213,55 +215,214 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 				want = append(want, fmt.Sprintf("ctx-0 %d", i))
 			}
 			wantOpenings(t, fake, want...)
-			if got := messages(fake)[tt.messages]; strings.HasPrefix(got, "alice replied.") != (tt.visit > 1) {
-				t.Errorf("visit %d of the planner was told %q, want the sender only in a new visit", tt.visit, got)
+			if got := messages(fake)[tt.messages]; strings.HasPrefix(got, "alice replied.") != (tt.visits > 1) {
+				t.Errorf("visit %d of the planner was told %q, want the sender only in a new visit", tt.visits, got)
 			}
-			if got := slices.Collect(maps.Keys(g.opened)); !slices.Equal(got, []string{gateID(tt.visit)}) || g.opened[gateID(tt.visit)].Title != tt.title {
-				t.Errorf("tasks = %+v, want one at visit %d for %s", g.opened, tt.visit, tt.title)
-			}
-			for i, d := range queryStatus(t, env).Decisions[:tt.visit-1] {
-				if want := (engine.TaskDecision{Task: gateID(i + 1), Step: "ok", Outcome: engine.OutcomeReplied}); d != want {
-					t.Errorf("decision %d = %+v, want %+v", i, d, want)
-				}
+			if got := slices.Collect(maps.Keys(g.opened)); !slices.Equal(got, []string{gateID(1)}) || g.opened[gateID(1)].Title != tt.title {
+				t.Errorf("tasks = %+v, want one for %s", g.opened, tt.title)
 			}
 		})
 	}
 }
 
-// The button sends a held message and ends the approval. While the planner answers it, one more message
-// goes to the planner too, also from a bridge that keeps approvals open.
-func TestAMessageAfterAHeldOne(t *testing.T) {
+// jsonPlanned is planned with a planner that replies in JSON, and the title that docs/stages.md recommends.
+func jsonPlanned() ir.Definition {
+	def := planned(10)
+	def.Stages[1].Approval.Title = "${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }} ${{ steps.plan.output.replies.size() < 2 ? '' : cel.bind(last, steps.plan.output.replies.last().value(), last.data == {} ? last.text : last.data.?answer.orValue('')) }}"
+	def.Stages[2].Agent.Message = "Code ${{ steps.plan.output.data.plan }}."
+	return def
+}
+
+// Messages, one after the other, each close an approval. A planner in text has the plan and every
+// answer in the title.
+func TestAnAnswerAtADecisionKeepsThePlan(t *testing.T) {
+	text := planned(10)
+	text.Stages[2].Agent.Message = "Code ${{ steps.plan.output.text }}."
+	whole := planned(10)
+	whole.Stages[1].Approval.Title = "${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}"
+	whole.Stages[2].Agent.Message = "Code ${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}."
+	for name, tt := range map[string]struct {
+		def     ir.Definition
+		replies []string
+		titles  []string
+		code    string
+	}{
+		"in JSON":                {jsonPlanned(), []string{`{"plan": "A"}`, `{"answer": "yes"}`, "It is safe.", `{"plan": "B", "answer": "changed"}`, `{"plan": "", "answer": "no"}`, `{"plan": "C"}`}, []string{"A ", "A yes", "A It is safe.", "B changed", "B no", "C "}, "Code C."},
+		"the whole plan in text": {whole, []string{"A", "A, safe", "B"}, []string{"A", "A, safe", "B"}, "Code B."},
+		"in text":                {text, []string{"A", "yes", "yes", "B"}, []string{"A", "A\n\nyes", "A\n\nyes", "A\n\nyes\n\nB"}, "Code A\n\nyes\n\nB."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage { return []fakea2a.Stage{reply(append(tt.replies, "done")[i])} })
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			for i := range len(tt.replies) - 1 {
+				send(env, time.Duration(i+1)*time.Hour, engine.Message{From: "bob", Text: fmt.Sprint(i)})
+			}
+			g.answer(10*time.Hour, len(tt.replies), engine.Response{Responder: "alice", Approved: true})
+			if _, err := run(t, env, tt.def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			var titles []string
+			for i := range tt.titles {
+				titles = append(titles, g.opened[gateID(i+1)].Title)
+			}
+			if !slices.Equal(titles, tt.titles) {
+				t.Errorf("titles = %q, want %q", titles, tt.titles)
+			}
+			if got := messages(fake)[len(tt.replies)]; !strings.HasPrefix(got, tt.code) {
+				t.Errorf("the coder was told %q, want %q", got, tt.code)
+			}
+		})
+	}
+}
+
+// After an answer, a rejection sends the run back to the planner. Its reply is the whole new result.
+func TestARejectionAfterAnAnswerReplacesThePlan(t *testing.T) {
+	fake := planner()
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	def := planned(10)
+	def.Stages[1].Next = []ir.Transition{when("steps.ok.output.approved", "code"), to("plan")}
+	send(env, time.Hour, engine.Message{From: "bob", Text: "why?"})
+	g.answer(2*time.Hour, 2, engine.Response{Responder: "alice", Reason: "use X"})
+	g.answer(3*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.opened[gateID(3)].Title; got != "plan 3" {
+		t.Errorf("the title after the rejection = %q, want plan 3", got)
+	}
+}
+
+// The planner failed to answer, and the message still waits when a rejection sends the run back. The planner
+// answers both, so its reply adds to the plan too.
+func TestARejectionAfterAFailedAnswerKeepsThePlan(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		return []fakea2a.Stage{[]fakea2a.Stage{reply(`{"plan": "A"}`), {State: failed}, reply(`{"answer": "yes"}`), reply("done")}[i]}
+	})
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	def := jsonPlanned()
+	def.Stages[1].Next = []ir.Transition{when("steps.ok.output.approved", "code"), to("plan")}
+	send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+	g.answer(2*time.Hour, 2, engine.Response{Responder: "alice", Reason: "answer bob"})
+	g.answer(3*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.opened[gateID(3)].Title; got != "A yes" {
+		t.Errorf("the title after the rejection = %q, want the plan and the answer", got)
+	}
+}
+
+// The agent that gets the message can't answer. The approval opens again as it was, and the message
+// goes on to the coder.
+func TestAFailedAnswerAtADecisionKeepsThePlan(t *testing.T) {
+	for name, stage := range map[string]fakea2a.Stage{"it fails": {State: failed}, "it says nothing": reply("")} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				return []fakea2a.Stage{[]fakea2a.Stage{reply(`{"plan": "A"}`), stage, reply("done")}[i]}
+			})
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			def := jsonPlanned()
+			send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+			open := statusAt(t, env, 90*time.Minute)
+			g.answer(2*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+			if _, err := run(t, env, def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			if first, second := g.opened[gateID(1)].Title, g.opened[gateID(2)].Title; first != "A " || second != first {
+				t.Errorf("titles = %q and %q, want the plan twice", first, second)
+			}
+			if got := (engine.RunView{RunStatus: *open}).Fate(1); got != engine.FateUnanswered {
+				t.Errorf("fate = %v, want %v", got, engine.FateUnanswered)
+			}
+			if got := messages(fake)[2]; !strings.HasPrefix(got, "Code A.") || !slices.Equal(texts(t, fake.Opens()[2]), []string{"is it safe?"}) {
+				t.Errorf("the coder was told %q with %q", got, texts(t, fake.Opens()[2]))
+			}
+		})
+	}
+}
+
+// The planner fails while its task may still run. The approval opens again only once that task is over.
+func TestAFailedAnswerEndsItsTask(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		t.Run(fmt.Sprintf("kagent ends the task %t", back), func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				return []fakea2a.Stage{[]fakea2a.Stage{reply(`{"plan": "A"}`), {State: string(kagent.StateAuthRequired)}, reply("done")}[i]}
+			})
+			var up atomic.Bool
+			onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, r *http.Request) bool {
+				return !up.Load() && unavailable(0, w, r)
+			})
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			onceOver(env, "/s/plan/v2/a1", func() { up.Store(back) })
+			send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+			g.answer(20*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+			_, err := run(t, env, jsonPlanned(), map[string]any{})
+			if _, again := g.opened[gateID(2)]; again != back || (err == nil) != back {
+				t.Errorf("the approval opened again: %t, and the run ended with %v", again, err)
+			}
+		})
+	}
+}
+
+// Only a failure of the planner keeps its result. A stop still cancels its step.
+func TestAStopDuringAnAnswerCancelsTheStep(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage { return []fakea2a.Stage{reply("plan"), {State: working}}[i : i+1] }))
+	g := watchGates(env)
+	def := planned(3)
+	def.Result = &ir.Result{Text: "${{ steps.plan.status }}"}
+	send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Hour+5*time.Second)
+	if _, err := run(t, env, def, map[string]any{}); err == nil {
+		t.Fatal("the run completed")
+	}
+	if got := queryStatus(t, env).Result.Text; got != "canceled" || len(g.opened) != 1 {
+		t.Errorf("the planner's step is %s after %d approvals, want canceled after 1", got, len(g.opened))
+	}
+}
+
+// While the planner answers a message that closed the approval, one more message goes to the planner too. Only the
+// first receipt says that the planner answers.
+func TestAMessageAfterOneThatClosedTheApproval(t *testing.T) {
 	fake := fakea2a.New(nil)
 	env := newEnv(t, fake)
 	var during, open engine.RunStatus
-	var second *outcome
+	var receipts [2]engine.MessageReceipt
+	say := func(i int, d time.Duration, text string) {
+		env.RegisterDelayedCallback(func() {
+			env.UpdateWorkflow(engine.MessageUpdate, text, receipt{capture{&outcome{}}, &receipts[i]}, engine.Message{From: "alice", Text: text})
+		}, d)
+	}
 	fake.Plan = func(i int) []fakea2a.Stage {
 		if i == 1 {
-			second = send(env, 2*time.Second, engine.Message{From: "alice", Text: "and the docs", KeepApproval: true})
+			say(1, 2*time.Second, "and the docs")
 			env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 3*time.Second)
 		}
 		return busy(reply(fmt.Sprintf("plan %d", i+1)))
 	}
 	g := watchGates(env)
-	held := send(env, time.Hour, engine.Message{From: "alice", Text: "add a test", KeepApproval: true})
-	send(env, time.Hour+time.Minute, engine.Message{From: "alice", Text: "add a test", Approval: "ok/1"})
+	say(0, time.Hour, "add a test")
 	env.RegisterDelayedCallback(func() { open = queryStatus(t, env) }, 2*time.Hour)
 	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice"})
 	if _, err := run(t, env, planned(5), map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	if engine.OpenApproval(held.rejected) != "ok/1" || second.rejected != nil {
-		t.Errorf("the messages got %v and %v, want the first held and the second taken", held.rejected, second.rejected)
+	if want := [2]engine.MessageReceipt{{Number: 1, Discussed: true}, {Number: 2}}; receipts != want {
+		t.Errorf("receipts = %+v, want %+v", receipts, want)
 	}
 	wantOpenings(t, fake, "", "ctx-0 add a test", "ctx-0 and the docs")
-	fate := func(s engine.RunStatus, number int, held string) engine.Fate {
-		return engine.RunView{RunStatus: s}.Fate(number, held)
+	fate := func(s engine.RunStatus, number int) engine.Fate {
+		return engine.RunView{RunStatus: s}.Fate(number)
 	}
-	if got, want := []engine.Fate{fate(during, 1, ""), fate(during, 2, ""), fate(during, 0, "ok/1"), fate(open, 2, "")}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateHeldPast, engine.FateTaken}; !slices.Equal(got, want) {
+	if got, want := []engine.Fate{fate(during, 1), fate(during, 2), fate(open, 2)}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateTaken}; !slices.Equal(got, want) {
 		t.Errorf("fates = %v, want %v", got, want)
 	}
-	if now := open.Current(); now.Discussed() != "ok/2" || g.opened[gateID(2)].Title != "plan 2\n\nplan 3" {
-		t.Errorf("the run is at %+v with the title %q, want the second approval with both answers", now, g.opened[gateID(2)].Title)
+	if now := open.Current(); now.Visit() != "ok/2" || !now.EndsOnMessage() || g.opened[gateID(2)].Title != "plan 1\n\nplan 2\n\nplan 3" {
+		t.Errorf("the run is at %+v with the title %q, want the second approval with the plan and both answers", now, g.opened[gateID(2)].Title)
 	}
 }
 
@@ -278,11 +439,11 @@ func (r receipt) Complete(v any, err error) {
 	r.capture.Complete(v, err)
 }
 
-// Without discussWith, and once a run has had its ir.MaxReplies replies, a message leaves the
+// Without messagesTo, and once a run has had its room for replies, a message leaves the
 // approval open.
 func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 	plain := planned(1)
-	plain.Stages[1].Approval.DiscussWith = ""
+	plain.MessagesTo = nil
 	for _, tt := range []struct {
 		name  string
 		def   ir.Definition
@@ -290,8 +451,8 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 		// first is what the run's status says of a reply to its first approval.
 		first string
 	}{
-		{"without discussWith", plain, 1, ""},
-		{"after the last reply", planned(1), ir.MaxReplies + 1, "plan"},
+		{"without messagesTo", plain, 1, ""},
+		{"once the history is long", planned(1), 3, "plan"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := planner()
@@ -299,7 +460,7 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 			g := watchGates(env)
 			got := make([]engine.MessageReceipt, tt.visit+1)
 			for i := range got {
-				at := time.Duration(i+1) * time.Hour
+				at := time.Duration(i+1) * 20 * time.Minute
 				if i == tt.visit {
 					// The coder works from the decision at 20h for 15 seconds.
 					at = 20*time.Hour + 5*time.Second
@@ -314,17 +475,21 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 				}
 				return []fakea2a.Stage{{State: completed, Text: "a plan"}}
 			}
+			if tt.first != "" {
+				// The approval that is open then has promised to take one more.
+				env.RegisterDelayedCallback(func() { env.SetCurrentHistoryLength(25_601) }, 30*time.Minute)
+			}
 			g.answer(20*time.Hour, tt.visit, engine.Response{Responder: "alice", Approved: true})
-			first, last := statusAt(t, env, 30*time.Minute), statusAt(t, env, 19*time.Hour)
+			first, last := statusAt(t, env, 10*time.Minute), statusAt(t, env, 19*time.Hour)
 			if _, err := run(t, env, tt.def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
-			if first, last := first.Current().DiscussWith, last.Current().DiscussWith; first != tt.first || last != "" {
+			if first, last := first.Current().MessagesTo, last.Current().MessagesTo; first != tt.first || last != "" {
 				t.Errorf("the status says a reply goes to %q, then %q, want %q, then none", first, last, tt.first)
 			}
 			want := make([]engine.MessageReceipt, tt.visit+1)
 			for i := range want {
-				want[i].Number = i + 1
+				want[i] = engine.MessageReceipt{Number: i + 1, Discussed: i < tt.visit-1}
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("receipts = %+v, want %+v", got, want)
@@ -346,67 +511,54 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 // A message that no agent read after it closed an approval waits beside the next one, which a newer
 // message still closes.
 func TestAMessageClosesOneApproval(t *testing.T) {
-	for name, tt := range map[string]struct {
-		skip  bool
-		opens []string
-	}{
-		"the agent is skipped":   {true, []string{"", "why?,and tests"}},
-		"the agent says nothing": {false, []string{"", "ctx-0 why?", "ctx-0 why?,and tests", "why?,and tests"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			def := planned(3)
-			def.Stages[1].Approval.Title = "Go ahead?"
-			if tt.skip {
-				def.Stages[0].If = "steps.plan.visits < 2"
-			}
-			fake := fakea2a.New(func(i int) []fakea2a.Stage {
-				if i == 0 || i == len(tt.opens)-1 {
-					return []fakea2a.Stage{reply("ok")}
-				}
-				return []fakea2a.Stage{reply(" ")}
-			})
-			env := newEnv(t, fake)
-			g := watchGates(env)
-			tell(env, time.Hour, "why?")
-			first := statusAt(t, env, 90*time.Minute)
-			tell(env, 2*time.Hour, "and tests")
-			second := statusAt(t, env, 150*time.Minute)
-			g.answer(3*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
-			if _, err := run(t, env, def, map[string]any{}); err != nil {
-				t.Fatal(err)
-			}
-			for i, s := range []*engine.RunStatus{first, second} {
-				if now := s.Current(); now.Visit() != fmt.Sprintf("ok/%d", i+2) || now.DiscussWith != "plan" || len(s.Decisions) != i+1 || len(s.Waiting) != i+1 {
-					t.Errorf("after message %d the run is at %s, discussed with %q, with %d approvals closed and %d messages unread", i+1, now.Visit(), now.DiscussWith, len(s.Decisions), len(s.Waiting))
-				}
-				if got := (engine.RunView{RunStatus: *s}).Fate(i+1, ""); got != engine.FateNextAgent {
-					t.Errorf("the fate of message %d is %d, want that the next agent gets it", i+1, got)
-				}
-			}
-			if got := g.opened[gateID(2)].DiscussWith; got != "plan" {
-				t.Errorf("the second approval's task says that a message goes to %q, want plan", got)
-			}
-			wantOpenings(t, fake, tt.opens...)
-		})
+	def := planned(3)
+	def.Stages[1].Approval.Title = "Go ahead?"
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 || i == 3 {
+			return []fakea2a.Stage{reply("ok")}
+		}
+		return []fakea2a.Stage{reply(" ")}
+	})
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	tell(env, time.Hour, "why?")
+	first := statusAt(t, env, 90*time.Minute)
+	tell(env, 2*time.Hour, "and tests")
+	second := statusAt(t, env, 150*time.Minute)
+	g.answer(3*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
 	}
+	for i, s := range []*engine.RunStatus{first, second} {
+		if now := s.Current(); now.Visit() != fmt.Sprintf("ok/%d", i+2) || now.MessagesTo != "plan" || len(s.Decisions) != i+1 || len(s.Waiting) != i+1 {
+			t.Errorf("after message %d the run is at %s, discussed with %q, with %d approvals closed and %d messages unread", i+1, now.Visit(), now.MessagesTo, len(s.Decisions), len(s.Waiting))
+		}
+		if got := (engine.RunView{RunStatus: *s}).Fate(i + 1); got != engine.FateUnanswered {
+			t.Errorf("the fate of message %d is %d, want that nobody answered it", i+1, got)
+		}
+	}
+	if got := g.opened[gateID(2)].DiscussWith; got != "plan" {
+		t.Errorf("the second approval's task says that a message goes to %q, want plan", got)
+	}
+	wantOpenings(t, fake, "", "ctx-0 why?", "ctx-0 why?,and tests", "why?,and tests")
 }
 
-// Every stage here may run twice, and the check between the planner and the approval once.
-// After ten questions, a rejection still gets its new plan and approval, and the next
-// rejection fails the run as it does without the questions.
+// Every stage here may run twice. The planner goes straight back to the approval that a question closed, so
+// its check runs only on a new plan. After 50 questions, a rejection still gets its new plan and
+// approval, and the next rejection fails the run as it does without the questions.
 func TestADiscussionTakesNoVisits(t *testing.T) {
-	for _, questions := range []int{0, ir.MaxReplies} {
+	for _, questions := range []int{0, 50} {
 		for rejections, want := range map[int]string{1: "", 2: engine.ErrMaxVisits} {
 			t.Run(fmt.Sprintf("%d questions and %d rejections", questions, rejections), func(t *testing.T) {
 				fake := planner()
 				env := newEnv(t, fake)
 				g := watchGates(env)
 				def := planned(2)
-				def.Stages[0].Next = []ir.Transition{to("check")}
+				def.Stages[0].Next = []ir.Transition{when("steps.ok.status == 'replied'", "ok"), to("check")}
 				def.Stages[1].Next = []ir.Transition{when("steps.ok.output.approved", "code"), to("plan")}
 				def.Stages = append(def.Stages, stage(agentStep("check", "Check it."), 2, to("ok")))
 				for i := range questions {
-					send(env, time.Duration(i+1)*time.Hour, engine.Message{From: "mallory", Text: fmt.Sprint(i)})
+					send(env, time.Duration(i+1)*10*time.Minute, engine.Message{From: "mallory", Text: fmt.Sprint(i)})
 				}
 				for i := range 2 {
 					g.answer(time.Duration(12+i)*time.Hour, questions+1+i, engine.Response{Responder: "alice", Approved: i >= rejections, Reason: "use X"})
@@ -514,7 +666,7 @@ func TestAReplyStopsTheReminders(t *testing.T) {
 func (c liveTemporal) startWorkerFor(queue string, fake *fakea2a.Server) worker.Worker {
 	c.t.Helper()
 	w := worker.New(c.Client, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Temporal: c.Client, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)
 	}

@@ -21,13 +21,18 @@ const (
 	// eventSignal gives a thread something that a person did, and showSignal the run it shows.
 	eventSignal = "event"
 	showSignal  = "show"
+	// missedSignal has a thread look for messages that nobody delivered.
+	missedSignal = "missed"
+	// latestMemo is the memo of a thread that ended, with its State.Latest.
+	latestMemo = "latest"
+	// directMemo is the memo of a thread in a person's direct messages with the bot.
+	directMemo = "direct"
 )
 
 const (
 	// slowRead is how soon a thread reads its run without a signal, for one that got lost
-	// (TestALostSignal). While nothing changes, each wait is twice the one before, up to slowestRead
-	// (TestAnIdleThreadReadsLessOften). The bridge reads the threads again, for events that it didn't
-	// deliver.
+	// (TestALostSignal). While nothing changes and no agent works, each wait is twice the one before, up to
+	// slowestRead (TestAnIdleThreadReadsLessOften).
 	slowRead    = 5 * time.Minute
 	slowestRead = 30 * time.Minute
 	// holdFor is how long a message waits for a thread that can't be read, to come after those before it.
@@ -99,7 +104,10 @@ type State struct {
 	// when the last one worked. Rooted says that the thread knows its first message, or gave up on it.
 	Read        time.Time `json:",omitzero"`
 	UnreadSince time.Time `json:",omitzero"`
-	Rooted      bool      `json:",omitempty"`
+	// Missed is since when the chat may have messages that nobody delivered, or zero. The thread doesn't end before it
+	// has looked for them (TestWhatNobodyDelivered).
+	Missed time.Time `json:",omitzero"`
+	Rooted bool      `json:",omitempty"`
 	// Direct is chat.Event.Direct.
 	Direct bool `json:",omitempty"`
 	// Blind says that it gave up, and Unplaced are the messages that came then. Nobody can say whom they
@@ -127,6 +135,10 @@ type State struct {
 	Cards []Card `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.
 	Told map[string]bool `json:",omitempty"`
+	// Showed is the number of the last post about events that the thread took from the run, and EventPosts has the
+	// messages of those that can still change, by number.
+	Showed     int            `json:",omitempty"`
+	EventPosts map[int]string `json:",omitempty"`
 	// Tasks are those whose end the thread doesn't show yet.
 	Tasks []Task `json:",omitempty"`
 	// Decided are tasks whose posts show how they ended and not yet by whom.
@@ -134,13 +146,11 @@ type State struct {
 	// Rejecters are who rejected a task in the chat, by task, and Stopper is who stopped the run there.
 	Rejecters map[string]string `json:",omitempty"`
 	Stopper   string            `json:",omitempty"`
-	// Owed are the messages that no post answers yet, and Answers the posts that each answer one. Kept
-	// are the messages that an approval kept from the run and that nobody passed on.
+	// Owed are the messages that no post answers yet, and Answers the posts that each answer one.
 	Owed    []Reply  `json:",omitempty"`
 	Answers []Answer `json:",omitempty"`
 	// Offers are the messages whose writers may still get the button that interrupts the agent.
-	Offers []Offer  `json:",omitempty"`
-	Kept   []string `json:",omitempty"`
+	Offers []Offer `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
@@ -172,11 +182,15 @@ type Shows struct {
 type thread struct {
 	State
 	in Input
-	// events and shown have the signals that the thread hasn't taken.
-	events, shown workflow.ReceiveChannel
+	// events, shown and missed have the signals that the thread hasn't taken.
+	events, shown, missed workflow.ReceiveChannel
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
+	// looks is what lookAgain last had a timer for.
+	looks string
+	// pressing are the messages for which pressed waits.
+	pressing map[int]bool
 	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
 	// readRun, readTurns, readTalk and readThread ask for a read, and decide for a look at what to say. A read that a
@@ -188,12 +202,17 @@ type thread struct {
 	digest                    string
 	// cause is the trace of what the last signal of the run was about.
 	cause string
+	// unread says that the last read of the run or the agent failed, or that it takes long.
+	unread bool
 	// stirred says that something happened since the last slow read.
 	stirred bool
 	// busy counts what is under way and can't be carried to another run. posting is the key of
 	// the post that the chat service may be getting now.
 	busy    int
 	posting string
+	// status says that the chat may show what an agent does, and sent counts the posts, each of which takes that away.
+	status bool
+	sent   int
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
 	// dropped counts the clicks and deletions that the queue had no room for.
@@ -204,7 +223,7 @@ type thread struct {
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
-	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
+	t := &thread{in: in, pressing: map[int]bool{}, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal), missed: workflow.GetSignalChannel(ctx, missedSignal),
 		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
 	if in.Carried != nil {
 		t.State = *in.Carried
@@ -221,7 +240,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.tick} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.tick, t.noteDirect} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -231,7 +250,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		info := workflow.GetInfo(ctx)
 		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) &&
 			(t.room() || t.UnreadSince.IsZero() || t.Behind != nil || info.GetCurrentHistorySize() >= maxHistoryBytes)
-		return t.events.Len() == 0 && t.shown.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
+		return t.events.Len() == 0 && t.shown.Len() == 0 && t.missed.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
 	})
 	if err != nil {
 		return State{}, err
@@ -240,7 +259,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		giveUp(ctx, in.Place, lostEvents, chat.Full, "", "")
 	}
 	if t.finished() {
-		return t.State, nil
+		return t.State, workflow.UpsertMemo(ctx, map[string]any{latestMemo: t.Latest})
 	}
 	return State{}, workflow.NewContinueAsNewError(ctx, WorkflowName, Input{Place: in.Place, ContinueAfter: in.ContinueAfter, Carried: &t.State})
 }
@@ -251,6 +270,9 @@ func (t *thread) fill() {
 	}
 	if t.Shown == nil {
 		t.Shown = map[string]string{}
+	}
+	if t.EventPosts == nil {
+		t.EventPosts = map[int]string{}
 	}
 	if t.Rejecters == nil {
 		t.Rejecters = map[string]string{}
@@ -264,7 +286,7 @@ func (t *thread) full() bool {
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.busy == 0 && len(t.Queue) == 0 && t.Behind == nil && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && !t.status && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 
@@ -298,6 +320,13 @@ func readSoon(ctx workflow.Context, read *bool) {
 	})
 }
 
+// noteDirect lets the server see that the thread is in direct messages, which only some bridges may hear of.
+func (t *thread) noteDirect(ctx workflow.Context) {
+	if workflow.Await(ctx, func() bool { return t.Direct }) == nil {
+		_ = workflow.UpsertMemo(ctx, map[string]any{directMemo: true})
+	}
+}
+
 // tick asks for the slow reads.
 func (t *thread) tick(ctx workflow.Context) {
 	for every := slowRead; ; {
@@ -305,8 +334,13 @@ func (t *thread) tick(ctx workflow.Context) {
 		if err != nil {
 			return
 		}
-		if every = min(2*every, slowestRead); t.stirred {
+		// Nobody signals an agent's tool calls, which the first message counts (TestToolCallsWithoutASignal).
+		// A read that is refused stays so for long, and a failed one doesn't (TestARefusedRead).
+		failing := t.unread && t.refusedAt.IsZero()
+		if working, _ := t.atWork(); t.stirred || failing || t.Run != "" && working != "" {
 			every = slowRead
+		} else {
+			every = min(2*every, slowestRead)
 		}
 		t.stirred = false
 		if !sooner {
@@ -321,7 +355,7 @@ func (t *thread) readWhatIsOwed() {
 	t.readRun = true
 	t.readTurns = t.readTurns || t.firstTurn() != nil
 	t.readTalk = t.readTalk || len(t.Asked) > 0
-	t.readThread = !t.UnreadSince.IsZero()
+	t.readThread = t.readThread || !t.UnreadSince.IsZero() || !t.Missed.IsZero()
 }
 
 // begin waits until due says that there is work, and counts it as busy. It returns false when the

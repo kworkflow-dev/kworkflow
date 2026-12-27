@@ -1,5 +1,70 @@
 # Changelog
 
+## [0.39.0-alpha.7](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.6...v0.39.0-alpha.7) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chart:** take slack.serveWorker and slack.pollInterval out of your values. With helm upgrade --reuse-values, add --set slack.serveWorker=null,slack.pollInterval=null. If serveWorker was true, nothing else changes. If it was false or unset, let open runs finish before the upgrade, because their Slack threads get no more posts and their later tasks are only in the inbox. In a conversation with an agent that began before the upgrade, mention the bot again. The bridge's ServiceAccount gets create on chatevents in inbox.kworkflow.dev, create on tokenreviews and get on /openid/v1/jwks, and the worker gets a token for the bridge. The chart adds them. Without the chart, add them yourself and set --chat-caller, --chat-bridges and --chat-token-file. To roll back, set slack.serveWorker to true in the older release's values.
+* **engine:** let open runs with a waitEvent step finish, or cancel them, and then terminate the open EventMailbox_v1 workflows before the upgrade. A stage that a run comes back to must read output.events, because one visit takes all the events that wait. A wait that was skipped or timed out has the output
+
+### Features
+
+* **chart:** keep every Slack thread in Temporal ([8ca3c39](https://github.com/kworkflow-dev/kworkflow/commit/8ca3c390e931ffbe29a77e550e721386a8893ae4))
+* **engine:** collect events that come close together ([d0fc3e7](https://github.com/kworkflow-dev/kworkflow/commit/d0fc3e7d6828172bd0e54ec79a03e21e8596fc93))
+* **engine:** return every waiting event from a wait ([c18f159](https://github.com/kworkflow-dev/kworkflow/commit/c18f159f1ca251d2fb18be683e4ea2cb16fa746b))
+* **engine:** show events in the run's thread ([2197fd9](https://github.com/kworkflow-dev/kworkflow/commit/2197fd971b2d4b3fca68286b416be805634c8be0))
+* show a wait's events in the run's chat thread ([ca9b81d](https://github.com/kworkflow-dev/kworkflow/commit/ca9b81d4739692311cdd90c2426d83165261f1e1))
+
+
+### Bug Fixes
+
+* **authoring:** log why the server can't read a run ([c2388d0](https://github.com/kworkflow-dev/kworkflow/commit/c2388d05719c14dc5197357b167a462ab0d0edfe))
+* **engine:** fail a run whose message or output is too long, instead of hanging it ([8903d66](https://github.com/kworkflow-dev/kworkflow/commit/8903d661323b7af4e2e2756c3d217b2b8f7d55dc))
+* **engine:** link a given-back event to the run's trace once ([77cdd6c](https://github.com/kworkflow-dev/kworkflow/commit/77cdd6c183fa3c10a41acba8f664d68de77e92e1))
+* **engine:** mark and order what a run shows of its events ([5c11724](https://github.com/kworkflow-dev/kworkflow/commit/5c11724c420dd969bbdfcad0cb05b39506638216))
+* **engine:** refuse a message once the run has decided to end ([1393605](https://github.com/kworkflow-dev/kworkflow/commit/1393605f0fce347d22d363a14ad5818445f40f29))
+* **engine:** refuse messages to a run that failed before its first step ([11c60f4](https://github.com/kworkflow-dev/kworkflow/commit/11c60f41bcb642e316b35a4be87bb6e50ed64891))
+* **engine:** show events with the scope of the wait's latest visit ([073c5c6](https://github.com/kworkflow-dev/kworkflow/commit/073c5c6a05ec01bd402303196e46999e2a4edee7))
+* **slackbridge:** answer in conversations that an older bridge began ([cc222ff](https://github.com/kworkflow-dev/kworkflow/commit/cc222ff5f9e6ebf1d717b891b390275fc02e3ffc))
+
+## [0.39.0-alpha.6](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.5...v0.39.0-alpha.6) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** An empty string in a reply to a message no longer changes a key of `output.data`. A title with `output.text` grows with each reply, and over 3,000 characters Slack shows no buttons for it. For a planner that returns the whole plan as text each time, use `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`.
+* **chat:** the thread of an open run in which somebody interrupts an agent, or which waits in a step that the checklist leaves out, may not replay. Such runs must finish or be cancelled before the upgrade.
+* **engine:** After a reply at an approval with discussWith, the agent's `output.text` has the plan and then each reply, and `output.data` keeps the keys that the reply doesn't send. Both had only the last reply before. POST /v1/runs/{namespace}/{id}/messages ignores `approval`. A client that still sends it gets no refusal any more, and its message closes whichever approval is open.
+* **chat:** a report keeps its line breaks in the inbox API, and one of over 500 characters is cut to 350 characters or fewer.
+* **engine:** three kinds of open runs can't replay. Let them finish or cancel them before the upgrade. An older worker ended an agent step with attempts left at once, after a failure whose type kworkflow doesn't list, such as a connection to kagent that failed, and the run went on. An older worker tried a step again after it had tried for 30 minutes to deliver an answer, and kagent or a proxy had answered with an HTTP error such as 502 or 503. Somebody terminated the AgentStep_v1 workflow of an attempt or of a turn for messages, and the run went on.
+* **slack:** POST /v1/runs/{namespace}/{id}/messages no longer returns `held` and no longer reads `approval`. It returns `discussed` instead. The button under an answer from before the upgrade does nothing, and the run never got the message above it, so send that message again. Upgrade the bridge together with the inbox. Open runs replay. With slack.serveWorker on, let each open ChatThread_v1 workflow end, or terminate it, before the upgrade.
+* **engine:** three kinds of open runs can't replay. Let them finish or cancel them before the upgrade. An older worker ended an agent step with attempts left at once, after a failure whose type kworkflow doesn't list, such as a connection to kagent that failed, and the run went on. An older worker tried a step again after it couldn't deliver an answer because kagent answered with HTTP 503 for 30 minutes. Somebody terminated the AgentStep_v1 workflow of an attempt or of a turn for messages, and the run went on.
+* **engine:** an open run can't replay when somebody terminated an attempt's AgentStep_v1 workflow and the step then tried again. Let such runs finish or cancel them before the upgrade.
+
+### Features
+
+* **slack:** send a reply at a decision straight to the agent that prepared it ([b22b65a](https://github.com/kworkflow-dev/kworkflow/commit/b22b65a928b9166b0374b99d1b8cf880745a61cc))
+* **tools:** add a process that calls MCP tools for the worker ([8ffd041](https://github.com/kworkflow-dev/kworkflow/commit/8ffd041a0daf73c64fdf6b5f830b5082452c2a1f))
+
+
+### Bug Fixes
+
+* **chat:** drop an answer that an interrupt overtakes ([146a8f9](https://github.com/kworkflow-dev/kworkflow/commit/146a8f91f153755d66c2cdff7eecc27a7fa79b59))
+* **chat:** keep each line of a run's thread true and whole ([c70eec5](https://github.com/kworkflow-dev/kworkflow/commit/c70eec5f38d8ce432fdff8ad05cc6c3c652e8b10))
+* **chat:** quote a report with its Markdown ([db9a225](https://github.com/kworkflow-dev/kworkflow/commit/db9a2259a116fbf6070a3d8ba7bdc8d77b872b55))
+* **chat:** say how long a run waits, and not until when ([073a636](https://github.com/kworkflow-dev/kworkflow/commit/073a636eed2c6ac7ee9abefedb092d6fc5db7a58))
+* **chat:** say what becomes of a message before the agent answers it ([8137f0a](https://github.com/kworkflow-dev/kworkflow/commit/8137f0abaf5f6e401dbcb5f173ee1370bea60000))
+* **engine:** end every old task, and say so while it takes time ([23e0e3a](https://github.com/kworkflow-dev/kworkflow/commit/23e0e3a0b8ff9d4169b8cd7d8442985fdfe9c3f7))
+* **engine:** end the last attempt's task before the next one starts ([4c433d3](https://github.com/kworkflow-dev/kworkflow/commit/4c433d3c4974dbe3fe4e36e7866064ee8d375feb))
+* **engine:** keep the plan when a reply sends it empty ([0f1a407](https://github.com/kworkflow-dev/kworkflow/commit/0f1a407d8616e9d9c2ea85df1182b68a9e050f7b))
+* **engine:** keep the plan when its agent answers a reply at a decision ([3d3a656](https://github.com/kworkflow-dev/kworkflow/commit/3d3a65670697c486a4883b1dc69f872fee1f5db3))
+* **engine:** look for a task after a refused opening too ([eba7952](https://github.com/kworkflow-dev/kworkflow/commit/eba7952dcab192c4a538bc9c4a49ab4e8d18ea30))
+* **examples:** don't repeat an old answer in the review's report ([2db992a](https://github.com/kworkflow-dev/kworkflow/commit/2db992ac1d4720dbef45e8226b9e310d916f6e54))
+* **tools:** answer the pings of a server during a call ([5829f3f](https://github.com/kworkflow-dev/kworkflow/commit/5829f3f5c8478daa7d34a8c67818075f3f435cbd))
+* **tools:** bound what one server or one list entry can do ([b756823](https://github.com/kworkflow-dev/kworkflow/commit/b756823104aa45e47c95f1d82c9ddafd40c18421))
+* **tools:** keep trouble on the server stream away from the call ([b78f2b1](https://github.com/kworkflow-dev/kworkflow/commit/b78f2b122f8fe5adb4e4f532e0edf70434c29d4d))
+
 ## [0.39.0-alpha.5](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.4...v0.39.0-alpha.5) (2026-12-27)
 
 

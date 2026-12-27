@@ -30,6 +30,8 @@ type StepState struct {
 	// Agents is how many agents work on the step now. ReadRun counts one that waits for a
 	// person, and Asked takes it off.
 	Agents int `json:"agents,omitempty"`
+	// Ending is how many agents of failed attempts and turns the step makes sure have stopped, before it goes on.
+	Ending int `json:"ending,omitempty"`
 	// Retries are the agents that failed and start again after a wait.
 	Retries *Retries `json:"retries,omitempty"`
 	// ToolCalls are those of the agents at work. Only ReadToolCalls sets it.
@@ -39,8 +41,9 @@ type StepState struct {
 	Of     int `json:"of,omitempty"`
 	Done   int `json:"done,omitempty"`
 	Failed int `json:"failed,omitempty"`
-	// DiscussWith is the stage that a message to the run goes to while this approval waits.
-	DiscussWith string `json:"discussWith,omitempty"`
+	// MessagesTo is the stage whose agent gets a message to the run that comes while this step runs, or "". A
+	// step that isn't an approval or a wait ends first, and when the next stage takes messages, that one gets it.
+	MessagesTo string `json:"messagesTo,omitempty"`
 	// TakesMessages says that a message to the run goes to this step's agent when its turn ends,
 	// if that is before messagesUntil.
 	TakesMessages bool `json:"takesMessages,omitempty"`
@@ -65,19 +68,19 @@ type Retries struct {
 // Visit names the step's latest start, such as "approve_plan/2".
 func (s *StepState) Visit() string { return fmt.Sprintf("%s/%d", s.Name, s.Times) }
 
-// Discussed is the Visit of an open approval that a message to the run would end, or "" for any
-// other step and for nil.
-func (s *StepState) Discussed() string {
-	if s == nil || s.DiscussWith == "" {
-		return ""
-	}
-	return s.Visit()
+// EndsOnMessage says that a message to the run ends s at once: an open approval or a wait of a run with
+// MessagesTo.
+func (s *StepState) EndsOnMessage() bool {
+	return s != nil && s.MessagesTo != "" && (s.Kind == ir.KindApproval || s.Kind == ir.KindWaitEvent)
 }
 
 // AsksSomeone says whether s waits for a person: an approval, or an agent whose question is open.
 func (s *StepState) AsksSomeone() bool {
-	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Retries == nil
+	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Ending == 0 && s.Retries == nil
 }
+
+// EndsLast says whether s makes sure that its last agent has stopped.
+func (s *StepState) EndsLast() bool { return s.Kind == ir.KindAgent && s.Ending > 0 }
 
 // TriesAgain says whether s waits after its agent failed, to start it again.
 func (s *StepState) TriesAgain() bool { return s.Kind == ir.KindAgent && s.Retries != nil }
@@ -203,9 +206,17 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	switch step.Kind {
 	case ir.KindApproval:
 		next.Until = new(now.Add(minPositive(step.Approval.Policy.Deadline, step.Timeout)))
-		next.DiscussWith = r.discussWith(step)
 	case ir.KindWaitEvent:
 		next.Until = new(now.Add(step.Timeout))
+	}
+	if info := workflow.GetInfo(ctx); !r.historyFull && r.in.Definition.MessagesTo != nil &&
+		(info.GetCurrentHistoryLength() > maxReturnEvents || info.GetCurrentHistorySize() > maxReturnBytes) {
+		r.historyFull = true
+		workflow.GetLogger(ctx).Warn("the run's history has no room for messages to send the run back, so they wait until a stage that takes them starts",
+			"run", r.id, "events", info.GetCurrentHistoryLength(), "bytes", info.GetCurrentHistorySize())
+	}
+	if next.MessagesTo = r.messagesTo(step.Name); slices.Contains(r.in.Definition.MessagesTo, step.Name) {
+		r.receiver = step.Name
 	}
 	*row, r.now = next, row
 	r.changed(false)
@@ -217,7 +228,7 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 		r.round = append(r.round, step)
 	}
 	row := r.row(step)
-	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
+	row.Status, row.Until, row.Ended, row.Agents, row.MessagesTo = status, nil, new(workflow.Now(ctx)), 0, ""
 	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
 	r.changed(false)
 	endedWell := status == StatusSucceeded && row.Failed == 0

@@ -103,13 +103,14 @@ type Post struct {
 }
 
 // Part is a line in kworkflow's words, or an agent's text as Markdown, or a text that shows as typed.
-// It has one of the three. A bridge lets nothing in Markdown or Typed mention anyone, and shows a Line in a
-// post with Markdown in a way that the agent's text can't look like.
+// It has one of the three. A bridge lets nothing in Markdown or Typed mention anyone, and shows a Line after
+// Markdown without Quote in a way that the agent's text can't look like. A Line before Markdown shows as any
+// other, because the agent's text begins only after it.
 type Part struct {
 	Line     []Piece `json:"line,omitempty"`
 	Markdown string  `json:"markdown,omitempty"`
 	Typed    string  `json:"typed,omitempty"`
-	// Quote marks Typed as someone else's words.
+	// Quote has the bridge mark all of Markdown as someone else's words, whatever the Markdown says.
 	Quote bool `json:"quote,omitempty"`
 	// Small shows Line smaller, as a hint under the rest.
 	Small bool `json:"small,omitempty"`
@@ -147,8 +148,6 @@ const (
 	// Start starts what the message with the ID Value asked for, and Cancel withdraws the offer.
 	Start  Action = "start"
 	Cancel Action = "cancel"
-	// PassOn sends the run the message with the ID Value.
-	PassOn Action = "pass_on"
 	// Interrupt ends the turn of the run's agent, so that it gets the message with the number Value now.
 	Interrupt Action = "interrupt"
 	// Open opens the page at Value. A bridge without such buttons writes the URL out.
@@ -226,6 +225,14 @@ type TellCall struct {
 	Post   Post   `json:"post"`
 }
 
+// StatusCall has a thread show Text after the bot's name while the bot works, or nothing when Text is "". The
+// service takes it away when the bot posts there. So that no text outlives its worker, it also does so two minutes
+// after the last call.
+type StatusCall struct {
+	Place Place  `json:"place"`
+	Text  string `json:"text,omitempty"`
+}
+
 // ReadCall reads the messages of a thread, oldest first, or those that begin one in a channel, in any
 // order. Since, when set, leaves out older ones. Cursor is the Next of the page before.
 type ReadCall struct {
@@ -300,18 +307,17 @@ type Started struct {
 }
 
 // RunMessageCall sends a person's message to a run. A repeat with the same Message sends nothing new
-// (TestSendMessage in internal/inbox). Answer and Approval are as in
+// (TestSendMessage in internal/inbox). Answer is as in
 // POST /v1/runs/{namespace}/{id}/messages. Context has the bridge add what the thread says around the
 // message.
 type RunMessageCall struct {
-	Place    Place  `json:"place"`
-	Person   string `json:"person"`
-	Message  string `json:"message"`
-	Text     string `json:"text"`
-	Run      string `json:"run"`
-	Answer   bool   `json:"answer,omitempty"`
-	Approval string `json:"approval,omitempty"`
-	Context  bool   `json:"context,omitempty"`
+	Place   Place  `json:"place"`
+	Person  string `json:"person"`
+	Message string `json:"message"`
+	Text    string `json:"text"`
+	Run     string `json:"run"`
+	Answer  bool   `json:"answer,omitempty"`
+	Context bool   `json:"context,omitempty"`
 }
 
 // RunMessaged is what became of a RunMessageCall.
@@ -382,6 +388,7 @@ type Bridge interface {
 	Post(ctx context.Context, call PostCall, have []string) Posted
 	Change(ctx context.Context, call ChangeCall) Result
 	Tell(ctx context.Context, call TellCall) Result
+	Status(ctx context.Context, call StatusCall) Result
 	ReadThread(ctx context.Context, call ReadCall) Thread
 	ReadRun(ctx context.Context, call RunCall) RunRead
 	Requests(ctx context.Context, call RequestsCall) Requests

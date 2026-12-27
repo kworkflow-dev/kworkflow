@@ -70,7 +70,7 @@ func regressionVerdict(passed bool, threshold float64) engine.WaitEvent {
 	if passed {
 		status, score = "PASSED", 1
 	}
-	return engine.WaitEvent{Step: "verdict", Event: map[string]any{
+	return forwarded("verdict", map[string]any{
 		"id": "ctx-0/cluster-check", "type": "agentevals.verdict", "source": "agentevals-scorer", "subject": "ctx-0",
 		"data": map[string]any{
 			"session_id": "ctx-0", "agent": "kagent/cluster-check", "eval_set": "cluster-check",
@@ -78,7 +78,7 @@ func regressionVerdict(passed bool, threshold float64) engine.WaitEvent {
 			"passed":     passed, "scores": map[string]any{"tool_trajectory_avg_score": score},
 			"details": map[string]any{"tool_trajectory_avg_score": map[string]any{"status": status, "threshold": threshold}},
 		},
-	}}
+	})
 }
 
 func TestAgentevalsRegressionExample(t *testing.T) {

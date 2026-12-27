@@ -73,10 +73,11 @@ func TestDeliverAnswerCountsAnOutageBetweenAttemptsAsOneRetryDelay(t *testing.T)
 	}
 }
 
+var deliveryBudget = productBounds().Delivery
+
 const timeScale = 60
 
-// scaledBudget is the delivery budget while a hungKagent test runs. The tests run in
-// parallel, so they share it.
+// scaledBudget is the delivery budget of hungKagent's activities.
 var scaledBudget = deliveryBudget / timeScale
 
 // hungKagent starts a DeliverAnswer workflow against a kagent that accepts requests and
@@ -85,7 +86,6 @@ var scaledBudget = deliveryBudget / timeScale
 // has no timeout, so only the attempt's own deadline ends an attempt.
 func hungKagent(t *testing.T, stc time.Duration) (client.Client, client.WorkflowRun, *Activities, string, *atomic.Int32) {
 	t.Helper()
-	share(t, &deliveryBudget, scaledBudget)
 	opts := deliverAnswerOptions
 	policy := *opts.RetryPolicy
 	policy.InitialInterval /= timeScale
@@ -108,7 +108,9 @@ func hungKagent(t *testing.T, stc time.Duration) (client.Client, client.Workflow
 	tc := testutil.Temporal(t, client.Options{})
 	queue := testutil.Queue(t)
 	workflows := worker.New(tc, queue, worker.Options{LocalActivityWorkerOnly: true})
-	a := &Activities{Kagent: &kagent.Client{BaseURL: hung.URL, HTTP: &http.Client{}}}
+	within := productBounds()
+	within.Delivery = scaledBudget
+	a := &Activities{Kagent: &kagent.Client{BaseURL: hung.URL, HTTP: &http.Client{}}, bounds: &within}
 	workflows.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
 		return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, opts), a.DeliverAnswer, DeliverInput{
 			Namespace: "ns", Agent: "agent", TaskID: "t1", ContextID: "c1", MessageID: "m1", RequestKey: "k",

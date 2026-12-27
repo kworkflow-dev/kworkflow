@@ -34,16 +34,12 @@ const (
 	// editedAfter and editedBefore follow a person's name.
 	editedAfter  = ", this is about your message from before you changed it."
 	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
+	// editedLate and deletedLate follow the name of somebody whose message closes an approval.
+	editedLate   = ", you changed your message after I took it, so the change doesn't count. Send the new text as a new message."
+	deletedLate  = ", you deleted your message after I took it, so it still counts."
 	replyRemoved = "The message I replied to was deleted, so I removed my reply."
 	lostTrack    = "So many messages waited here that I lost track of some, and I can't read this thread to find them. Send again what I haven't answered."
-	notPassedOn  = "I didn't pass your message on."
 	answerCut    = "The rest of my answer is too long to show here."
-
-	messageGone   = "That message is gone, so I didn't pass it on."
-	messageUnread = "I couldn't read your message. Try again in a minute."
-	// messageForgotten is for a message whose text a thread that grew too large forgot.
-	messageForgotten = "I no longer have that message. Reply here with it again."
-	decisionIsOver   = "That decision is over, so I didn't pass your message on. Reply here if you still want to say it."
 
 	// maxAnswered bounds the messages that one post answers.
 	maxAnswered = 100
@@ -82,36 +78,39 @@ type Reply struct {
 	ID     string
 	Person string
 	At     time.Time
-	// Digest is that of what the person wrote, as it reads now, and Lead its first line. Text is all of it, for a
-	// message that an approval kept from the run. It is "" when a thread that grew too large forgot it.
+	// Digest is that of what the person wrote, as it reads now, and Lead its first line. Text is all of it, until
+	// the run has it.
 	Digest string `json:",omitempty"`
 	Lead   string `json:",omitempty"`
-	Text   string `json:",omitempty"`
+	Text   string `json:"-"`
 	// Number is the message's in the run, when the run took it. Late says that the run was over, or
 	// took nothing more.
 	Number int  `json:",omitempty"`
 	Late   bool `json:",omitempty"`
 	// Refusal says to Person why the run didn't get the message, or why they got no private note.
 	Refusal []chat.Piece `json:",omitempty"`
+	// Discussed is engine.MessageReceipt.Discussed.
+	Discussed bool `json:",omitempty"`
 	// Turn is the agent's turn that answers the message, or 0 when no agent does, and By when the thread
-	// says where the run is instead. Held names the approval for which the run kept the message out.
+	// says where the run is instead.
 	Turn int       `json:",omitempty"`
 	By   time.Time `json:",omitzero"`
-	Held string    `json:",omitempty"`
 	Did  change    `json:",omitempty"`
 	// Cause is the trace of the message.
 	Cause string `json:",omitempty"`
 
-	// words are the agent's answer, once there is one.
+	// Pressed is when the run took the writer's press on Interrupt now.
+	Pressed time.Time `json:",omitzero"`
+
+	// words are the agent's answer, once there is one. quiet says that none is missing: the agent had
+	// nothing to say, or the agent that the writer interrupted has the message.
 	words string
+	quiet bool
 }
 
 // wrote notes what the person's message says now.
 func (r *Reply) wrote(text string) {
 	r.Digest, r.Lead, r.Text = digestOf(text), firstLine(strings.TrimSpace(text)), ""
-	if r.Held != "" {
-		r.Text = text
-	}
 }
 
 // Answer is a post that answers one Reply, with all that it takes to change it.
@@ -119,8 +118,8 @@ type Answer struct {
 	Reply
 	// Message is the post's, once it is there.
 	Message string `json:",omitempty"`
-	// Words are the agent's, or "" for a post that Said says. Agent says that they were an agent's also
-	// when a thread that grew too large forgot them.
+	// Words are the agent's, or "" for a post in which Said follows Fate. Agent says that they were an
+	// agent's also when a thread that grew too large forgot them.
 	Words string       `json:",omitempty"`
 	Agent bool         `json:",omitempty"`
 	Said  []chat.Piece `json:",omitempty"`
@@ -129,8 +128,6 @@ type Answer struct {
 	// Fate says what became of the message. Final says that it won't change any more.
 	Fate  []chat.Piece
 	Final bool `json:",omitempty"`
-	// PassOn is the name of the step whose agent gets the message by the post's button, or "".
-	PassOn string `json:",omitempty"`
 }
 
 // messageRefusal says why a run didn't get a message. Everyone in the thread reads it, so it names no
@@ -168,12 +165,14 @@ func standing(run inbox.RunDetail, stopper string) line {
 	on := line{strong(named(run.Descriptions, step.Name)), raw(again(*step))}
 	about := func(before, after string) line { return append(append(words(before), on...), raw(after)) }
 	switch {
-	case step.Kind == ir.KindApproval && step.DiscussWith != "":
+	case step.Kind == ir.KindApproval && step.MessagesTo != "":
 		return about("I'm waiting for a decision: ", ".")
 	case step.Kind == ir.KindApproval:
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
+	case step.EndsLast():
+		return about("I'm on ", chat.EndsLastNow)
 	case step.TriesAgain():
 		return about("I'm on ", chat.TriesSoon)
 	case step.AsksSomeone() || len(run.Tasks) > 0:
@@ -187,7 +186,7 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	var refusals []line
 	var read, waiting int
 	var late bool
-	var held, waits engine.Fate
+	var waits engine.Fate
 	for _, r := range replies {
 		switch {
 		case len(r.Refusal) > 0:
@@ -198,12 +197,9 @@ func became(run inbox.RunDetail, replies []Reply) line {
 		case r.Late:
 			late = true
 		default:
-			switch fate := run.Fate(r.Number, r.Held); fate {
-			case engine.FateHeld, engine.FateHeldPast:
-				held = fate
-			case engine.FateTaken:
+			if fate := run.Fate(r.Number); fate == engine.FateTaken {
 				read++
-			default:
+			} else {
 				waiting, waits = waiting+1, fate
 			}
 		}
@@ -218,10 +214,10 @@ func became(run inbox.RunDetail, replies []Reply) line {
 		return fmt.Sprintf("your %d messages", n)
 	}
 	step := cmp.Or(run.Current(), &engine.StepState{})
-	var had, next, kept, over line
+	var had, next, over line
 	if read > 0 {
 		said := "The agent has " + yours(read) + "."
-		if step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping {
+		if run.AsksAgain() {
 			said += askAgain
 		}
 		had = words(said)
@@ -232,37 +228,38 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateNoAgent:
 		next = words("I start no more agents, so none will read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
-		next = line{raw("The agent for "), strong(named(run.Descriptions, step.DiscussWith)), raw(" gets " + yours(waiting) + "." + askAgain)}
+		said := " gets " + yours(waiting) + " now."
+		if step.Kind == ir.KindApproval {
+			said = " gets " + yours(waiting) + "." + askAgain
+		}
+		next = line{raw("The agent for "), strong(named(run.Descriptions, step.MessagesTo)), raw(said)}
+	case waits == engine.FateStepEnd:
+		next = line{raw("An agent gets " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
+	case waits == engine.FateUsedUp:
+		next = words("I can't go back to an agent for messages any more, so I'll keep " + yours(waiting) + " for the next step that takes messages.")
 	case waits == engine.FateTurnEnd:
 		next = words("The agent gets " + yours(waiting) + " when it finishes what it's doing, if there's time.")
+	case waits == engine.FateNextAgent && run.MessagesTo != nil:
+		next = words("I'll pass " + yours(waiting) + " to the next agent that takes messages.")
 	case waits == engine.FateNextAgent:
 		next = words("I'll pass " + yours(waiting) + " to the next agent that starts.")
-	}
-	const leaveOpen = "I kept your message back, to leave the decision open."
-	switch {
-	case held == engine.FateHeld:
-		kept = words(leaveOpen)
-	case held == engine.FateHeldPast && run.Close != nil:
-		kept = words("I kept your message back, and this is over now.")
-	case held == engine.FateHeldPast && run.Stopping:
-		kept = words(leaveOpen + " That decision is over now.")
-	case held == engine.FateHeldPast:
-		kept = words(leaveOpen + " That decision is over now. Reply again if you still want to say it.")
+	case waits == engine.FateUnanswered:
+		next = words("The agent couldn't answer " + yours(waiting) + ". The next agent that takes messages gets it too.")
 	}
 	if late {
 		over = words(noMore)
 	}
-	return sentences(append([]line{had, next, kept, over}, refusals...)...)
+	return sentences(append([]line{had, next, over}, refusals...)...)
 }
 
-// forAgent says whether run got r and has an agent to answer it.
+// forAgent says whether run got r and its agent has to answer it.
 func (r Reply) forAgent(run inbox.RunDetail) bool {
-	return run.Agent != "" && (r.Number > 0 || r.Held != "")
+	return run.Agent != "" && r.Number > 0 && !r.Discussed
 }
 
 // unanswered says that run's agent should have answered r and didn't.
 func (r Reply) unanswered(run inbox.RunDetail) bool {
-	return r.forAgent(run) && r.words == ""
+	return r.forAgent(run) && r.words == "" && !r.quiet
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.
@@ -280,17 +277,13 @@ func missed(run inbox.RunDetail, replies []Reply) line {
 }
 
 // lost says how many messages to a run that ended reached no agent of a step, and how many got no
-// answer, which can be the same ones (TestTheLastLineCountsAMessageOnce). kept is how many answered
-// messages an approval kept from the run.
-func lost(run inbox.RunDetail, kept int, replies []Reply) line {
-	unread, unanswered, both := len(run.Waiting)+kept, 0, 0
+// answer, which can be the same ones (TestTheLastLineCountsAMessageOnce).
+func lost(run inbox.RunDetail, replies []Reply) line {
+	unread, unanswered, both := len(run.Waiting), 0, 0
 	for _, r := range replies {
-		if r.Held != "" {
-			unread++
-		}
 		if r.unanswered(run) {
 			unanswered++
-			if r.Held != "" || run.Waits(r.Number) {
+			if run.Waits(r.Number) {
 				both++
 			}
 		}
@@ -317,8 +310,7 @@ func lost(run inbox.RunDetail, kept int, replies []Reply) line {
 }
 
 // answerFor is the post that answers r alone. When it won't be right under r, it says whose message it
-// answers (TestWhichReplyAnAnswerIsFor). Its small line tells what happened to r, and not where the
-// run is.
+// answers (TestWhichReplyAnAnswerIsFor).
 func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	a := Answer{Reply: r, Fate: became(run, []Reply{r}), Said: standing(run, "")}
 	switch {
@@ -326,11 +318,10 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 		a.Said = line{person(r.Person), raw(editedBefore)}
 	case r.words != "":
 		a.Words, a.Agent, a.Said = r.words, true, nil
+	case r.quiet:
+		a.Said = nil
 	case r.unanswered(run):
 		a.Said = sentences(words("I couldn't answer that."), a.Said)
-	}
-	if now := run.Current(); r.Held != "" && r.Held == now.Discussed() {
-		a.PassOn = named(run.Descriptions, now.DiscussWith)
 	}
 	if r.Did == "" && !under && r.Lead != "" {
 		a.Quote = `"` + r.Lead + `"`
@@ -338,10 +329,29 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	return a
 }
 
-// post is a as it reads after what its writer did to the message. It quotes no words that a person
-// changed or deleted. The agent's answer to a deleted message can repeat it, so that goes too.
+func (a Answer) quoted() chat.Part {
+	return chat.Part{Line: line{person(a.Person), raw(": " + a.Quote)}, Small: true}
+}
+
+// post is a as it reads after what its writer did to the message. It says what became of the message before the
+// agent's words, which can say otherwise (TestWhatBecomesOfAMessageComesFirst). A quote bar marks those, so that
+// they don't pass for kworkflow's. It quotes no words that a person changed or deleted. The agent's answer to a
+// deleted message can repeat it, so that goes too.
 func (a Answer) post(run string) chat.Post {
 	p := chat.Post{Key: heardKey + a.ID, Run: run, Answers: []string{a.ID}}
+	if a.Discussed {
+		if a.Quote != "" && a.Did == "" {
+			p.Parts = append(p.Parts, a.quoted())
+		}
+		p.Parts = append(p.Parts, chat.Part{Line: a.Fate})
+		switch a.Did {
+		case edited:
+			p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(editedLate)}})
+		case deleted:
+			p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(deletedLate)}})
+		}
+		return p
+	}
 	gone := a.Did == deleted && (a.Agent || a.Quote != "")
 	switch {
 	case gone:
@@ -349,25 +359,19 @@ func (a Answer) post(run string) chat.Post {
 	case a.Quote != "" && a.Did == edited:
 		p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(editedAfter)}, Small: true})
 	case a.Quote != "":
-		p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(": " + a.Quote)}, Small: true})
+		p.Parts = append(p.Parts, a.quoted())
 	}
+	p.Parts = append(p.Parts, chat.Part{Line: a.Fate})
 	switch {
 	case gone:
 	case a.Agent:
 		p.Kind = engine.KindAgent
-		p.Parts = append(p.Parts, chat.Part{Markdown: truncate(a.Words, maxAnswer)})
+		p.Parts = append(p.Parts, chat.Part{Markdown: truncate(a.Words, maxAnswer), Quote: true})
 		if len([]rune(a.Words)) > maxAnswer {
 			p.Parts = append(p.Parts, chat.Part{Line: words(answerCut), Small: true})
 		}
-	default:
+	case len(a.Said) > 0:
 		p.Parts = append(p.Parts, chat.Part{Line: a.Said})
-	}
-	p.Parts = append(p.Parts, chat.Part{Line: a.Fate, Small: true})
-	if a.PassOn != "" && a.Number == 0 && !a.Final {
-		p.Buttons = []chat.Button{{Action: chat.PassOn, Label: "Send my message to the agent", Value: a.ID, Confirm: &chat.Confirm{
-			Title: "Ask for changes?",
-			Text:  fmt.Sprintf("The agent for %s gets your message as it reads now. After that, I'll ask for the decision again. This doesn't approve anything.", a.PassOn),
-			Yes:   "Send", No: "Don't send"}}}
 	}
 	return p
 }

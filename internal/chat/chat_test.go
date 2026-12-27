@@ -1,6 +1,9 @@
 package chat_test
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -19,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
 type clock struct {
@@ -387,7 +392,7 @@ func TestAClick(t *testing.T) {
 func clientOf(t *testing.T, url string) *chat.Client {
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte("secret\n"), 0o600))
-	return chat.NewClient(url, token, 10*time.Second)
+	return chat.NewClient(url, token, 10*time.Second, slog.New(slog.DiscardHandler))
 }
 
 func TestAnAnswerIsBounded(t *testing.T) {
@@ -429,6 +434,35 @@ func TestAnAnswerIsBounded(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
 	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, clientOf(t, gone.URL).Post(t.Context(), chat.PostCall{}).Result, "nothing was sent")
+}
+
+// TestWhyNoAnswerCame is what an operator needs, and has no token in it.
+func TestWhyNoAnswerCame(t *testing.T) {
+	spans := tracetest.NewInMemoryExporter()
+	old := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
+	t.Cleanup(func() { otel.SetTracerProvider(old) })
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer proxy.Close()
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("secret"), 0o600))
+	for _, c := range []struct{ url, token, cause string }{
+		{proxy.URL, token + "-gone", "no such file"}, {proxy.URL, token, "status 502"}, {gone.URL, token, "connection refused"},
+	} {
+		spans.Reset()
+		var log bytes.Buffer
+		chat.NewClient(c.url, c.token, 10*time.Second, slog.New(tracing.LogHandler(slog.NewJSONHandler(&log, nil)))).Tell(t.Context(), chat.TellCall{})
+		all := spans.GetSpans()
+		span := all[len(all)-1]
+		require.Equal(t, "chat tell", span.Name)
+		require.Equal(t, codes.Error, span.Status.Code)
+		require.Contains(t, fmt.Sprint(span.Events), c.cause)
+		require.Contains(t, log.String(), c.cause)
+		require.Contains(t, log.String(), `"TraceID":"`+span.SpanContext.TraceID().String())
+		require.NotContains(t, log.String()+fmt.Sprint(all), "secret")
+	}
 }
 
 func TestACallHasOneTraceAndBoundedLabels(t *testing.T) {

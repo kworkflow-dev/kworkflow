@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // TestWhatAPersonWrites has Slack's own IDs and times, as a read of the thread gives them.
@@ -89,13 +88,11 @@ func pressed(t *testing.T, p post, who, label string) slack.InteractionCallback 
 func TestAClickSaysWhatTheButtonHeld(t *testing.T) {
 	question := approve("Which one?")
 	question.Buttons = []chat.Button{{Action: chat.Answer, Label: "Blue", Answer: &chat.TaskAnswer{Task: "1", Approved: true, Choice: "blue; or so"}}}
-	pass := chat.Post{Key: "heard/7", Run: stubRun, Kind: engine.KindAgent, Answers: []string{"7"}, Parts: []chat.Part{{Markdown: "No."}},
-		Buttons: []chat.Button{{Action: chat.PassOn, Label: "Send", Value: "7", Confirm: &chat.Confirm{Title: "Send it?", Text: "Really?", Yes: "Yes", No: "No"}}}}
 	stop := chat.Post{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("A run")}, Buttons: []chat.Button{{Action: chat.Stop, Label: "Stop", Value: stubRun}, {Action: chat.Open, Label: "View", Value: "https://example.com"}}}
 	for _, tt := range []struct {
 		post  chat.Post
 		label string
-	}{{approve("Merge it?"), "Approve"}, {approve("Merge it?"), "Reject"}, {question, "Blue"}, {pass, "Send"}, {card(), "Start"}, {card(), "Cancel"}, {stop, "Stop"}, {stop, "View"}} {
+	}{{approve("Merge it?"), "Approve"}, {approve("Merge it?"), "Reject"}, {question, "Blue"}, {card(), "Start"}, {card(), "Cancel"}, {stop, "Stop"}, {stop, "View"}} {
 		t.Run(tt.label, func(t *testing.T) {
 			e, c, place := chatting(t)
 			e.runs.open(running("review"))

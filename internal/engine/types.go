@@ -45,7 +45,7 @@ const (
 	StatusSkipped   StepStatus = "skipped"
 	StatusRejected  StepStatus = "rejected"
 	StatusTimedOut  StepStatus = "timed_out"
-	// StatusReplied is an approval that a message to the run ended.
+	// StatusReplied is a stage that a message to the run ended, or kept from starting.
 	StatusReplied StepStatus = "replied"
 	// A step reads as failed or canceled only inside a parallel or forEach with
 	// onFailure: continue. Elsewhere its failure ends the run.
@@ -126,6 +126,11 @@ const MaxReplyBytes = 256 << 10
 // namespace's limit but doesn't expose it; read it here once it does.
 const maxValueBytes = 1536 << 10
 
+// maxStoredValueBytes is maxValueBytes for a rendered step and the declared output with external
+// storage. The SDK refuses a local activity's result over 2 MiB before the bucket gets it, and
+// 16 KiB are room for the envelope (TestAValueOverTheLimitFailsTheRunWithExternalStorage).
+const maxStoredValueBytes = 2<<20 - 16<<10
+
 const ErrOpeningRefused = "OpeningRefused"
 
 // ErrForwardsToken fails a step whose agent would forward our kagent token to an MCP server or a model.
@@ -201,11 +206,6 @@ const (
 	ErrInvalidResponse = "InvalidResponse"
 	// ErrNoMoreMessages refuses a message to a run that has accepted MaxMessages.
 	ErrNoMoreMessages = "NoMoreMessages"
-	// ErrApprovalOpen refuses a message with KeepApproval that would end an approval. Its detail is
-	// that approval's Visit.
-	ErrApprovalOpen = "ApprovalOpen"
-	// ErrApprovalOver refuses a message for an Approval that isn't open.
-	ErrApprovalOver = "ApprovalOver"
 	// ErrQueueFull refuses a message that doesn't fit beside those that wait for an agent step.
 	ErrQueueFull = "QueueFull"
 	// ErrNothingToInterrupt refuses an interrupt for a message that no agent would get when its turn ends.
@@ -337,6 +337,16 @@ type AgentStepInput struct {
 	Watcher string `json:",omitempty"`
 	// AskedBy is the step whose question this turn answers, on a colleague's turn.
 	AskedBy string `json:",omitempty"`
+	// Left has the workflow only end the task that an earlier run with this ID left. It is empty, and not
+	// nil, when that run didn't say what it left.
+	Left *Left `json:",omitempty"`
+}
+
+// Left is the task that a failed AgentStep couldn't end. Without a TaskID, kagent may have one for Opening,
+// whose Text and Data are left out when they are the step's own.
+type Left struct {
+	Opening SendOpeningInput
+	Task    TaskRef
 }
 
 // AgentStepResult is a completed agent task, or with Interrupted one that an interrupt cut off. Asked is
@@ -439,6 +449,8 @@ type DispatchInput struct {
 	Targets           []Target        `json:",omitempty"`
 	Retention         time.Duration   `json:",omitempty"`
 	Mailboxes         []MailboxKey    `json:",omitempty"`
+	// Accepted is MailboxEvent's. EventDispatch sets it.
+	Accepted time.Time `json:",omitzero"`
 }
 
 // Target is one run to start, with its Definition's index in DispatchInput.Definitions.

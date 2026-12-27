@@ -33,11 +33,12 @@ const (
 	notYet = "not_yet"
 )
 
-// urgent says that q needs nothing of what came before it. A status or a stop has to work also behind a
-// message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait).
+// urgent says that q needs nothing of what came before it. A status, a stop or an interrupt has to work also behind a
+// message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait,
+// TestAnInterruptDoesNotWait).
 func (t *thread) urgent(q Queued) bool {
 	if q.Kind == chat.Clicked {
-		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop
+		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop || q.Click.Action == chat.Interrupt
 	}
 	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != ""
 }
@@ -174,7 +175,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 	if t.Rooted && !t.Read.IsZero() {
 		call.Since = t.Read.Add(-lagFor)
 	}
-	if t.Direct {
+	if t.Direct || t.First == t.in.Place.Thread {
 		call.Asked = time.Time{}
 	}
 	for _, q := range t.Queue {
@@ -247,7 +248,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		if last := len(seen.New) - 1; last >= 0 && !call.Since.IsZero() {
 			// The rest comes with a later read when there is no room for it or this one fails.
 			t.Behind = &Queued{Kind: chat.Written, Place: t.in.Place, Message: chat.Message{ID: seen.New[last].ID, At: seen.New[last].At}, Came: came, Cause: first.Cause}
-			if t.Ordered = began; t.bounded && !t.room() {
+			if t.Ordered = began; !t.room() {
 				break
 			}
 		}
@@ -394,7 +395,7 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 // more to post (TestAStopInAFullThread).
 func (t *thread) answerAlone(ctx workflow.Context, r Reply, l, refusal line, buttons ...chat.Button) string {
 	switch {
-	case t.tellOne(ctx, r.Person, l, r.Cause, buttons...):
+	case t.tellOne(ctx, r.Person, l, r.Cause, buttons...) == chat.Done:
 	case t.full():
 		giveUp(ctx, t.in.Place, lostPost, chat.Full, heardKey+r.ID, r.Cause)
 		return "unanswered"
@@ -420,10 +421,11 @@ func (t *thread) where(ctx workflow.Context) (where line, ends bool) {
 	return standing(*t.run, t.Stopper), t.run.Stopping || t.Stopper != ""
 }
 
-// tellOne shows l to one person, and says whether they can have seen it. The chat keeps no trace of such a
-// note. When its answer is lost it goes out once more, because to say it twice is better than to seem to
-// ignore them (TestANoteWhoseAnswerIsLost).
-func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string, buttons ...chat.Button) bool {
+// tellOne shows l to one person. It returns Done when they can have seen it, Refused when the chat service won't
+// show it, and Later when an outage outlasts its tries. The chat keeps no trace of such a note. When its answer is
+// lost it goes out once more, because to say it twice is better than to seem to ignore them
+// (TestANoteWhoseAnswerIsLost).
+func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string, buttons ...chat.Button) chat.Outcome {
 	var a *Activities
 	place := t.in.Place
 	if len(t.Told) == 0 && !slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != place.Thread }) {
@@ -431,24 +433,26 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 		place.Thread = ""
 	}
 	call := chat.TellCall{Place: place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
-	lost := false
+	told := chat.Later
 	for try := range 6 {
 		var out chat.Result
 		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.TellPerson, Call[chat.TellCall]{Place: t.in.Place, Call: call, Cause: cause}).Get(ctx, &out); err != nil {
 			out = lostAnswer
 		}
 		switch {
-		case out.Outcome == chat.Uncertain && !lost:
-			lost = true
+		case out.Outcome == chat.Uncertain && told != chat.Done:
+			told = chat.Done
 			continue
+		case out.Outcome == chat.Refused && told != chat.Done:
+			return chat.Refused
 		case out.Outcome != chat.Later:
-			return lost || out.Outcome != chat.Refused
+			return chat.Done
 		}
 		if workflow.Sleep(ctx, min(max(out.Wait, time.Second<<try), time.Minute)) != nil {
 			break
 		}
 	}
-	return lost
+	return told
 }
 
 // pass gives r, which q wrote, to the run and its agent.
@@ -467,6 +471,9 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		r.Number, r.Held, r.Turn, r.By = sent.Sent.Number, sent.Sent.Held, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
 		r.wrote(r.Text)
 		t.Owed = append(t.Owed, r)
+		if r.Number > 0 {
+			t.Offers = append(t.Offers, Offer{Number: r.Number, Person: r.Person, Cause: r.Cause})
+		}
 		t.expect(ctx, r)
 		return "taken"
 	case sent.Reason == chat.Unmapped:

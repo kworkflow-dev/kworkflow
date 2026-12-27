@@ -70,13 +70,18 @@ stage to start receives the messages in its data, as
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
 `message` tells the coder to follow them.
 
+A maintainer who can't wait until the coder finishes ends its turn with
+`POST /v1/runs/kagent/<id>/interrupt` and the message's number, as in `{"message": 1}`. The coder
+then reads the message at once and
+[goes on with its task](../../docs/runtime.md#interrupt-an-agent).
+
 A reply in the run's Slack thread is such a message too. `conversation.agent` names the
 `coordinator`, which answers it in the thread, from where the run is, each stage's `report` and
 what the thread shows, such as the title of the merge approval. So it can say whether CI passed and
 what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
 [an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
 
-At the merge approval, a maintainer can ask the reviewer about the change with the same call. In
+At the merge approval, a maintainer can ask the reviewer about the change with a message. In
 the Slack thread, `coordinator` answers a reply first, and the button "Send my message to the agent"
 under its answer sends the reply on. `discussWith: review` closes the approval and sends
 the message to the reviewer, which continues its conversation. The approval opens again as a

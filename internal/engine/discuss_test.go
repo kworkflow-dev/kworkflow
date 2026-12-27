@@ -523,9 +523,12 @@ func (c liveTemporal) startWorkerFor(queue string, fake *fakea2a.Server) worker.
 
 // message sends text to a run as the inbox does, with key as its update ID.
 func (c liveTemporal) message(id, key, text string) error {
+	return c.update(id, key, engine.MessageUpdate, engine.Message{From: "bob", Text: text})
+}
+
+func (c liveTemporal) update(id, key, name string, arg any) error {
 	h, err := c.UpdateWorkflow(c.t.Context(), client.UpdateWorkflowOptions{
-		WorkflowID: id, UpdateID: key, UpdateName: engine.MessageUpdate, WaitForStage: client.WorkflowUpdateStageCompleted,
-		Args: []any{engine.Message{From: "bob", Text: text}},
+		WorkflowID: id, UpdateID: key, UpdateName: name, WaitForStage: client.WorkflowUpdateStageCompleted, Args: []any{arg},
 	})
 	if err == nil {
 		err = h.Get(c.t.Context(), nil)

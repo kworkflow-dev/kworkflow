@@ -1447,10 +1447,10 @@ out of the run's result, which only counts them.
 
 ### A message while an agent works
 
-A message doesn't interrupt an agent. When the agent finishes its turn, the step gives it the
+A message alone doesn't interrupt an agent. When the agent finishes its turn, the step gives it the
 messages that arrived meanwhile, as another turn in the same kagent session. The run moves on after
 that. So "use the helper instead" reaches the coder that is writing the code, and not only the
-reviewer after it. Test: `TestAMessageReachesTheAgentThatWorks`.
+reviewer after it. A person who can't wait for the turn's end [interrupts the agent](#interrupt-an-agent). Test: `TestAMessageReachesTheAgentThatWorks`.
 
 The first turn's reply is the step's result. A turn for messages can add to it or change it. It
 can't erase it, fail the step or start the task over.
@@ -1530,12 +1530,53 @@ is an object with the changed keys.
   the message fails, the next one to start gets it.
 - **Questions and tool approvals.** A turn that waits for a person hasn't ended. The message comes
   after the answer, and it doesn't answer the question. Test:
-  `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.
+  `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`. An interrupt withdraws the question.
 - **Stopping.** A run that is stopping gives its agents no more messages, and lists those that
   wait in `waiting`. Test: `TestACanceledTurnForMessages`. When the stop comes during a turn for messages,
   the step reads as `canceled` and keeps the replies it had, with a blank entry last in `output.replies`.
   So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
   `TestAStopDuringATurnForMessagesKeepsTheReply`.
+
+### Interrupt an agent
+
+`POST /v1/runs/{namespace}/{id}/interrupt` with `{"message": 3}` ends the turn of the agent that works, so
+that it gets message 3 now. `message` is the `number` that the inbox answered when the run took the
+message. Anyone who may send the run a message may do so, for anyone's message.
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the writer
+[gets a button for it](slack.md#interrupt-an-agent) in the run's Slack thread.
+
+The answer is 202 with the run's ID when the agent gets the message next. It is 409 when there is nothing to
+interrupt. That is so when an agent has the message already, no agent works, the agent works in a `parallel` or
+`forEach`, the run stops, or the agent has no turn left for messages. A second press does nothing more, whoever
+it comes from. While the first one still ends the turn, the second gets a 202 too. Tests: `TestInterruptRun`,
+`TestAnInterruptWithoutATurnToEndIsRefused`, `TestRepeatedPressesAddNothingToTheHistory`.
+
+The step cancels the agent's kagent task and starts the next turn in the same session. That turn gets the
+interrupted turn's message and `data` again, with every message that waits. Fixed text before it says
+that a person interrupted, that nobody refused the call that was cut off, and that the agent should finish the rest of its
+task. The task goes along each time, because a turn that is canceled in its first second leaves the
+session empty. Tests: `TestAnInterruptGivesTheAgentItsMessageNow`, `TestAnInterruptBeforeTheTurnHasBegun`.
+
+- **The result.** The interrupted turn has no reply, so the next turn's reply takes its place. An
+  interrupt isn't a failure and uses up no attempt. Tests: `TestAnInterruptUsesUpNoAttempt`,
+  `TestAnInterruptOfATurnForMessagesKeepsTheReply`.
+- **An agent that finishes first.** Its reply counts, and it gets the message as it would without an interrupt.
+  Test: `TestAReplyThatBeatsTheInterrupt`.
+- **An open question or tool approval.** It closes without an answer, and the agent is told to ask again if it
+  still needs one. An answer that somebody gives in the same moment can be lost, and then the agent can ask again.
+  Tests: `TestAnInterruptWithdrawsAnOpenQuestion`, `TestAnAnswerToATaskThatAnInterruptCanceled`.
+- **A command that was running.** The agent's tool call is cut off, but a program that it started can run on
+  in the sandbox. kworkflow can't see or stop it. The text tells the agent to check for one.
+- **A step that the agent skips.** An agent can read the cut-off call as one that it shouldn't make, and leave out
+  that part of its task. The text asks it not to. When a part has to happen, check for it in a
+  later step, as [the review loop](stages.md) does with CI.
+- **Limits.** The next turn is one of the [five](#a-message-while-an-agent-works) that an attempt has past its first, and
+  ends with the step's `timeout`. A press that the run accepted gets its turn also when the first one ends in
+  the last five minutes. Tests: `TestAnAgentIsInterruptedFiveTimesAtMost`,
+  `TestAnInterruptAtTheLastMinuteGetsItsTurn`.
+- **When kagent doesn't take the cancel.** The step asks again until the turn ends or the step times out. A stop or a
+  timeout works as it does without an interrupt, and so does a worker that restarts. Tests: `TestAnInterruptThatKagentTakesLate`,
+  `TestAnInterruptDoesNotOutliveItsStep`, `TestACrashDuringAnInterrupt`.
 
 ## Conversations with an agent
 

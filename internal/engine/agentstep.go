@@ -121,6 +121,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		return nil, err
 	}
 	var opened TaskRef
+	turn := listen(ctx, in, &opened, deadline)
 	// maybeSent says that kagent may have a task for the opening.
 	var maybeSent, askedAgain bool
 	send := func(ctx workflow.Context) error {
@@ -137,7 +138,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		if askedAgain {
 			outcome := "recovered"
 			switch {
-			case temporal.IsCanceledError(err):
+			case temporal.IsCanceledError(err), res != nil && res.Interrupted:
 				outcome = "canceled"
 			case err != nil:
 				outcome = "failed"
@@ -247,7 +248,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		if remaining <= 0 {
 			return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 		}
-		awaitCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		awaitCtx := workflow.WithActivityOptions(turn.ctx, workflow.ActivityOptions{
 			ScheduleToCloseTimeout: remaining,
 			StartToCloseTimeout:    time.Minute,
 			RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, BackoffCoefficient: 1.5, MaximumInterval: time.Minute},
@@ -261,6 +262,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			LastKey:   lastKey,
 		}).Get(ctx, &snap)
 		if err != nil {
+			if turn.cut(ctx) {
+				continue
+			}
 			if ctx.Err() != nil {
 				return nil, temporal.NewCanceledError()
 			}
@@ -303,6 +307,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			}
 			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant, Asked: asks.asked, Answered: asks.answered}, nil
 		case OutcomeEnded:
+			if turn.heard && snap.State == kagent.StateCanceled {
+				return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Tenant: opened.Tenant, Asked: asks.asked, Answered: asks.answered, Interrupted: true}, nil
+			}
 			workflow.GetLogger(ctx).Warn("agent task ended without a reply", "task", opened.TaskID, "session", opened.ContextID, "state", snap.State)
 			return nil, finalError(ErrAgentFailed, "agent task ended in %s", snap.State)
 		case OutcomeNeedsHuman:
@@ -314,20 +321,23 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 
 		key := snap.Request.Key()
-		answer, err := asks.ask(ctx, id, in, snap.Request, key, opened.ContextID, deadline)
-		if err != nil {
-			return nil, err
+		answer, err := asks.ask(turn.ctx, id, in, snap.Request, key, opened.ContextID, deadline)
+		if err == nil {
+			err = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, deliverAnswerOptions), a.DeliverAnswer, DeliverInput{
+				Namespace:  in.Namespace,
+				Agent:      in.Agent,
+				TaskID:     opened.TaskID,
+				Tenant:     opened.Tenant,
+				ContextID:  opened.ContextID,
+				MessageID:  deterministicID(id + "/answer/" + key),
+				RequestKey: key,
+				Answer:     answer,
+			}).Get(ctx, nil)
 		}
-		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, deliverAnswerOptions), a.DeliverAnswer, DeliverInput{
-			Namespace:  in.Namespace,
-			Agent:      in.Agent,
-			TaskID:     opened.TaskID,
-			Tenant:     opened.Tenant,
-			ContextID:  opened.ContextID,
-			MessageID:  deterministicID(id + "/answer/" + key),
-			RequestKey: key,
-			Answer:     answer,
-		}).Get(ctx, nil); err != nil {
+		// The answer can find the task canceled before the cancel's own answer comes
+		// (TestAnAnswerToATaskThatAnInterruptCanceled).
+		cut := turn.cut(ctx) || turn.heard && ErrorType(err) == ErrTaskEnded
+		if err != nil && !cut {
 			return nil, err
 		}
 		lastKey = key

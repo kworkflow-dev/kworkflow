@@ -1,14 +1,17 @@
 package thread
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
@@ -147,4 +150,94 @@ func TestAnEditThatComesAfterTheDeletion(t *testing.T) {
 	require.False(t, th.hear(Queued{Kind: chat.Edited, Message: edited}))
 	require.False(t, th.hear(Queued{Kind: chat.Deleted, Message: chat.Message{ID: w.ID}}))
 	require.Empty(t, th.Queue)
+}
+
+// TestAReplyBeforeTheThreadsWorkflow has the server drop a reply that comes between the opener's post and the start of
+// the thread's workflow. The run gets it once, also when its event comes again.
+func TestAReplyBeforeTheThreadsWorkflow(t *testing.T) {
+	for name, also := range map[string]func(w *world, e chat.Event){
+		"nobody delivers it": func(*world, chat.Event) {},
+		"a read shows it late": func(w *world, _ chat.Event) {
+			w.Lag(5 * time.Second)
+		},
+		"the run ends soon": func(w *world, _ chat.Event) {
+			w.after(clickWait/2, w.close)
+		},
+		"the first message shows its marks late": func(w *world, _ chat.Event) {
+			show := w.Unmark(w.place.Thread)
+			w.env.SetStartTime(w.env.Now().Add(time.Second))
+			w.after(2*time.Second, show)
+		},
+		"its event comes too": func(w *world, e chat.Event) {
+			w.after(0, func() { w.deliver(e) })
+			w.after(time.Minute, func() { w.deliver(e) })
+		},
+		"its event comes between the reads": func(w *world, e chat.Event) {
+			w.after(clickWait/2, func() { w.deliver(e) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, fixing())
+			e := w.Say(w.place, alice, "use a channel")
+			w.begins()
+			also(w, e)
+			w.then(w.close)
+			w.lives()
+			require.Equal(t, []string{"use a channel"}, w.Sent(stubRun))
+			require.Equal(t, 1, w.Calls("MessageRun"))
+			require.Equal(t, "I'm done. 1 message still waited for an agent.", w.shown()[1])
+		})
+	}
+}
+
+// TestAThreadReadsForEarlyRepliesOnce has the opener tell the thread its run three times, as it does when a signal finds
+// no thread.
+func TestAThreadReadsForEarlyRepliesOnce(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	for range 2 {
+		w.then(w.hearsOfItsRun)
+	}
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, 2, w.Calls("ReadThread"), "at once and after clickWait")
+}
+
+// TestAReplyWhileTheOpenersWorkerIsDead has the worker die after the chat service took the thread's first message.
+// Somebody replies before another worker finds that message and starts the thread's workflow.
+func TestAReplyWhileTheOpenersWorkerIsDead(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.Delete(w.place, w.place.Thread)
+	died := false
+	w.env.OnActivity(w.activities.PostMessage, mock.Anything, mock.Anything).Return(func(ctx context.Context, c Call[chat.PostCall]) (chat.Posted, error) {
+		out, err := w.activities.PostMessage(ctx, c)
+		if !died {
+			died = true
+			w.place = w.Posts()[0].Place
+			w.Say(w.place, alice, "use a channel")
+			return chat.Posted{}, errors.New("the worker died")
+		}
+		return out, err
+	})
+	w.after(10*time.Minute, w.env.CancelWorkflow)
+	told := w.runs(Opening{Run: stubRun, Place: channel}, nil)
+	require.Len(t, told, 1)
+	require.Equal(t, w.place, told[0].Place)
+
+	w.starts(&testsuite.WorkflowTestSuite{}, w.env.Now())
+	w.after(0, func() { w.opened(told[0].Call) })
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{"use a channel"}, w.Sent(stubRun))
+}
+
+// TestARunInAThreadThatWasThere takes nothing that people wrote in the thread before the run.
+func TestARunInAThreadThatWasThere(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.place = w.Say(channel, bob, "main is red").Place
+	w.Say(w.place, alice, "since noon")
+	w.after(0, func() { w.opened(Shows{Run: stubRun}) })
+	w.then(w.close)
+	w.lives()
+	require.Empty(t, w.Sent(stubRun))
 }

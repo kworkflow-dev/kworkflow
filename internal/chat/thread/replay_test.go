@@ -15,8 +15,7 @@ import (
 )
 
 // TestReplayRecordedThreads replays histories of real runs of the workflows. A change to the commands that
-// they issue fails it, and then hack/record-histories.sh records new ones. The unbounded one is from before the bound on
-// what a thread carries, so that a thread that got stuck for want of it goes on.
+// they issue fails it, and then hack/record-histories.sh records new ones.
 func TestReplayRecordedThreads(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.json")
 	require.NoError(t, err)

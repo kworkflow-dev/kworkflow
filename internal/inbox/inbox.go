@@ -647,7 +647,7 @@ var errNoTask = httpx.Error(http.StatusConflict, "this is already over, or it do
 func classify(err error) *httpx.StatusError {
 	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
 		switch app.Type() {
-		case engine.ErrAlreadyDecided:
+		case engine.ErrAlreadyDecided, engine.ErrNothingToInterrupt:
 			return httpx.Error(http.StatusConflict, app.Message())
 		case engine.ErrIneligible:
 			return httpx.Error(http.StatusForbidden, app.Message())

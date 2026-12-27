@@ -324,7 +324,8 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
-`POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/cancel`,
+`POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/interrupt`,
+`POST /v1/runs/{namespace}/{id}/cancel`,
 `POST /v1/runs/{namespace}/{workflow}`, `GET /v1/requests/{namespace}`,
 `GET /v1/conversations/{namespace}/{agent}`,
 `GET /v1/conversations/{namespace}/{agent}/{key}` and
@@ -543,6 +544,16 @@ The inbox logs each request that passes check 2, with `audit`, the run, its `wor
 
 The run's history has a cancel request whose cause names the person and `via`.
 `kw_inbox_requests_total{route="cancel"}` counts the requests by outcome.
+
+#### Who may interrupt an agent
+
+Whoever may send a run a message may [interrupt its agent](runtime.md#interrupt-an-agent), for their own
+message or someone else's. The inbox runs the same checks as for a stop. An interrupt changes nothing that a
+message doesn't, except that the agent gets it sooner and that an open question or tool approval closes
+without an answer. The agent can ask it again.
+
+The inbox logs `agent interrupted` or `agent not interrupted` with `audit`, the run, the message's number,
+the person and `via`. A refusal has its reason. Test: `TestInterruptRun`.
 
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its
 ServiceAccount, which the kubelet rotates. Turn on `server.inboxTokenReview.enabled`, and
@@ -934,6 +945,12 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 | A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal | Ignored |
 | A reply, an edit or a deletion with no mention | Stored | Ignored, after one read of Temporal |
 | A click that answers a task or stops a run, which the bridge has taken to the inbox already | Stored | Ignored, after one read of Temporal |
+
+Someone can reply to a run's first message before the thread's workflow starts. The server ignores that reply,
+but the workflow reads the thread when it learns its run, and once more 10 seconds later. So the run still gets
+the reply, and gets it once (`TestAReplyBeforeTheThreadsWorkflow`, `TestAReplyWhileTheOpenersWorkerIsDead`).
+The reply is still lost when Slack refuses the read, as for a missing scope, or shows the reply late and the run
+ends within those 10 seconds. It is also lost when the worker was down for longer than the namespace's retention.
 
 | Threat | Effect | Control |
 |---|---|---|

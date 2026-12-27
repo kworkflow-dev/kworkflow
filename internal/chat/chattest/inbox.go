@@ -89,6 +89,23 @@ func (f *Fake) ask(place chat.Place, run, person, message, text string) int {
 	return n
 }
 
+// InterruptRun gives the run's agent its messages, as if it had ended its turn at once.
+func (f *Fake) InterruptRun(ctx context.Context, call chat.InterruptCall) chat.Result {
+	fault, r, stop := f.begin(ctx, "InterruptRun")
+	if stop {
+		return r
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	run := f.runs[call.Run]
+	if run.Fate(call.Message, "") != engine.FateTurnEnd {
+		return chat.Result{Outcome: chat.Refused, Reason: chat.Over}
+	}
+	run.Waiting = nil
+	f.runs[call.Run] = run
+	return fault.end()
+}
+
 // Again is what Calls counts the messages under that a run got when it had them.
 const Again = "MessageRun again"
 

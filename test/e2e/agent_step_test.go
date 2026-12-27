@@ -59,6 +59,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		"reject":  {{toolApproval, completed("kept")}},
 		"retry":   {{failed}, {completed("second try")}},
 		"fail":    {{failed}},
+		"long":    {{{State: "TASK_STATE_WORKING", Until: func() bool { return false }}}},
 	}
 	var released sync.Map
 	called := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
@@ -84,6 +85,9 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 	fake.PlanText = func(text string) []fakea2a.Stage {
 		mu.Lock()
 		defer mu.Unlock()
+		if strings.HasPrefix(text, "The person interrupted you") {
+			return []fakea2a.Stage{completed("used a channel")}
+		}
 		if len(sessions[text]) == 0 {
 			unplanned[text]++
 			return []fakea2a.Stage{failed}
@@ -117,7 +121,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: name, Digest: "sha256:" + name, Steps: []ir.Step{{
 			Name: "a", Kind: ir.KindAgent, MaxAttempts: maxAttempts, Timeout: 2 * time.Minute,
 			Agent: &ir.AgentStep{Agent: "agent", Message: name, Policy: &ir.Policy{Users: []string{"alice"}}},
-		}}}
+		}}, Starters: &ir.Senders{Users: []string{"alice"}}}
 		run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "run/ns/" + name, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 		if err != nil {
 			t.Fatal(err)
@@ -204,6 +208,43 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		reads("the run to end", engine.StatusSucceeded, 0, 0, nil)
+	})
+
+	t.Run("an interrupt gives the agent its message now", func(t *testing.T) {
+		alice := inboxClient{t, serverURL, aliceToken}
+		opens := len(fake.Opens())
+		run := start(t, "long", 1)
+		waitFor(t, 30*time.Second, "the agent to work", func() bool { return len(fake.Opens()) == opens+1 })
+		if status, body := alice.Interrupt(run.GetID(), 1); status != http.StatusConflict {
+			t.Fatalf("an interrupt without a message: %d %s, want 409", status, body)
+		}
+		if status, body := alice.Message(run.GetID(), "Use a channel."); status != http.StatusAccepted {
+			t.Fatalf("message: %d %s", status, body)
+		}
+		if status, body := alice.Interrupt(run.GetID(), 1); status != http.StatusAccepted {
+			t.Fatalf("interrupt: %d %s", status, body)
+		}
+		var res engine.RunResult
+		if err := run.Get(ctx, &res); err != nil {
+			t.Fatal(err)
+		}
+		if text, _ := res.Steps["a"].Output["text"].(string); text != "used a channel" {
+			t.Errorf("the run's output is %q, want the reply of the turn after the interrupt", text)
+		}
+		if fake.TaskState(fmt.Sprintf("task-%d", opens)) != string(kagent.StateCanceled) || len(fake.Opens()) != opens+2 {
+			t.Fatalf("kagent canceled %v and opened %d tasks, want the first of two canceled", fake.Cancels(), len(fake.Opens())-opens)
+		}
+		next := fake.Opens()[opens+1]
+		text := fmt.Sprint(next["parts"])
+		if next["contextId"] != fmt.Sprintf("ctx-%d", opens) || !strings.Contains(text, "Use a channel.") || !strings.Contains(text, "long") {
+			t.Errorf("the next turn got %v, want the message and the task on the first turn's session", next)
+		}
+		if status, body := alice.Interrupt(run.GetID(), 1); status != http.StatusConflict {
+			t.Errorf("an interrupt after the run: %d %s, want 409", status, body)
+		}
+		if n := metric(t, workerMetrics, "kw_agent_interrupts_total", map[string]string{"namespace": "ns", "agent": "agent", "outcome": "interrupted"}); n != 1 {
+			t.Errorf("kw_agent_interrupts_total = %v, want 1", n)
+		}
 	})
 
 	t.Run("a failed attempt opens a new task", func(t *testing.T) {

@@ -445,6 +445,19 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	return out
 }
 
+func (c *Chat) InterruptRun(ctx context.Context, call chat.InterruptCall) chat.Result {
+	at := spotOf(call.Place, call.Run)
+	if r, ok := c.serves(ctx, "interrupt_run", at, call.Place); !ok {
+		return r
+	}
+	person, ok := c.config.who(call.Place, call.Person)
+	if !ok {
+		return c.refuse(ctx, "interrupt_run", at, chat.Unmapped)
+	}
+	err := c.inbox.call(ctx, http.MethodPost, runPath(call.Run)+"/interrupt", person, map[string]any{"message": call.Message}, nil)
+	return c.ended(ctx, "interrupt_run", at, err, true)
+}
+
 func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (out chat.AgentMessaged) {
 	at := spotOf(call.Place, "")
 	agent, ok := c.config.agent(at.channel)

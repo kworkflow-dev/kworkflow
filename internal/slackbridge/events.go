@@ -174,6 +174,8 @@ func clickOf(button *slack.BlockAction) (click chat.Click, ok bool) {
 		click.Action = chat.Cancel
 	case passOnKey:
 		click.Action = chat.PassOn
+	case string(chat.Interrupt):
+		click.Action = chat.Interrupt
 	default:
 		var a answer
 		if !strings.HasPrefix(button.ActionID, answerAction) || json.Unmarshal([]byte(button.Value), &a) != nil || a.ID == "" {

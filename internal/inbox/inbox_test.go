@@ -327,6 +327,7 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 		{http.MethodPost, "/v1/tasks/respond"},
 		{http.MethodPost, "/v1/runs/team-a/t/abc/messages"},
 		{http.MethodPost, "/v1/runs/team-a/t/abc/cancel"},
+		{http.MethodPost, "/v1/runs/team-a/t/abc/interrupt"},
 		{http.MethodPost, "/v1/runs/team-a/wf"},
 		{http.MethodPost, "/v1/conversations/team-a/coder/k/messages"},
 		{http.MethodGet, "/v1/conversations/team-a/coder"},

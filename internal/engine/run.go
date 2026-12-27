@@ -997,7 +997,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 				return StepResult{}, err
 			}
 			// The agent may have changed something before it failed, and its last reply doesn't say what
-			// (TestTheReviewPanelReviewsWhatAFailedCoderPushed).
+			// (TestAQuestionGoesPastWhatSawTheCommit).
 			had["replies"] = append(had["replies"].([]map[string]any), silent())
 			return StepResult{Status: StatusSucceeded, Output: had}, nil
 		}

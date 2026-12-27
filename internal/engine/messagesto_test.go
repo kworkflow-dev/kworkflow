@@ -571,15 +571,16 @@ func TestAQuestionGoesPastWhatSawTheCommit(t *testing.T) {
 	const last = "steps.code.output.replies.last().?data.?sha.orValue('') == "
 	for name, tt := range map[string]struct {
 		at     time.Duration
-		second string
+		second fakea2a.Stage
 		want   map[string]int
 	}{
-		"a question at the approval":       {30 * time.Minute, `{"sha": "c1"}`, map[string]int{"code": 2, "ci": 1, "review": 1, "ok": 2}},
-		"a question while the review runs": {40 * time.Second, `{"sha": "c1"}`, map[string]int{"code": 2, "ci": 1, "review": 1, "ok": 1}},
-		"a new commit, in prose":           {30 * time.Minute, "I pushed c2.", map[string]int{"code": 2, "ci": 2, "review": 2, "ok": 2}},
+		"a question at the approval":       {30 * time.Minute, reply(`{"sha": "c1"}`), map[string]int{"code": 2, "ci": 1, "review": 1, "ok": 2}},
+		"a question while the review runs": {40 * time.Second, reply(`{"sha": "c1"}`), map[string]int{"code": 2, "ci": 1, "review": 1, "ok": 1}},
+		"a new commit, in prose":           {30 * time.Minute, reply("I pushed c2."), map[string]int{"code": 2, "ci": 2, "review": 2, "ok": 2}},
+		"a failure":                        {30 * time.Minute, fakea2a.Stage{State: failed}, map[string]int{"code": 2, "ci": 2, "review": 2, "ok": 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := newEnv(t, answering(reply(tt.second)))
+			env := newEnv(t, answering(tt.second))
 			watchMailboxes(env)
 			g := watchGates(env)
 			for visit := range 2 {

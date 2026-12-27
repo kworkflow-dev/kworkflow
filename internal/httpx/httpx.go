@@ -23,6 +23,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
+	authenticationv1 "k8s.io/api/authentication/v1"
 )
 
 // MaxHeaderBytes bounds a request's headers, so one request can't make a token parser
@@ -250,6 +251,30 @@ func BearerToken(h http.Header) string {
 		return ""
 	}
 	return token
+}
+
+// TokenReview says who a Kubernetes token belongs to, or returns a *StatusError that refuses it.
+type TokenReview interface {
+	Review(ctx context.Context, token string) (authenticationv1.UserInfo, error)
+}
+
+// Admit returns 200 when the token in header is worker's. Otherwise it returns the token's own refusal, 403 for
+// anyone else, or 503 when the token can't be checked. An empty worker admits nobody
+// (TestABridgeWithoutAWorker in internal/chat).
+func Admit(ctx context.Context, logger *slog.Logger, tokens TokenReview, worker string, header http.Header) int {
+	user, err := tokens.Review(ctx, BearerToken(header))
+	if e, ok := errors.AsType[*StatusError](err); ok && e.Status < http.StatusInternalServerError {
+		return e.Status
+	}
+	if err != nil {
+		logger.ErrorContext(ctx, "review a caller's token", "error", err)
+		return http.StatusServiceUnavailable
+	}
+	if worker == "" || user.Username != worker {
+		logger.WarnContext(ctx, "refused a caller that isn't the worker", "caller", user.Username)
+		return http.StatusForbidden
+	}
+	return http.StatusOK
 }
 
 // Match returns the index of the secret given equals, or -1. It compares against every

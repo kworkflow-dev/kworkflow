@@ -150,7 +150,7 @@ flowchart LR
 | Worker ServiceAccount | The worker's projected token, audience `kagent-invocation` (`charts/kworkflow/templates/worker.yaml`, `internal/kagent/client.go:TokenFile.Token`) | kagent | Becomes the kagent session owner for every namespace when tenancy is off |
 | Invoker ServiceAccount | One per served namespace. The worker mints its token through TokenRequest, for one hour, and reuses it for four fifths of that, or until kagent refuses it with 401 (`internal/kagent/invoker.go:InvokerTokens.Token`, `mint`). Tests: `TestInvokerTokensRefreshBeforeTheGrantedExpiry`, `TestARefusedInvokerTokenIsReplaced`, `TestInvokerTokensShareAMintPerNamespace` | kagent | Becomes the kagent session owner for that namespace when tenancy is on. A session keeps the identity that opened it (`internal/engine/activities.go:Activities.kagent`, test `TestASessionKeepsTheIdentityThatOpenedIt`) |
 | kagent session owner | The caller of the A2A call, so the worker or the invoker | kagent | kagent keys sessions and agent memory by it ([tenancy](tenancy.md)). The person who caused the run is not part of the key |
-| Tool credentials | The `RemoteMCPServer`'s `headersFrom`, `actorJwt` or other settings, which kagent applies | kagent | Reach the MCP server. The worker refuses an agent whose spec, templates, Harness, servers or models set `tokenPassthrough` (`internal/kagent/agents.go:Agent.Forwarding`, test `TestASendIsRefusedWhenTheAgentForwardsItsToken`). The check has windows, listed under [decisions needed](#decisions-needed) |
+| Tool credentials | The `RemoteMCPServer`'s `headersFrom`, `actorJwt` or other settings, which kagent applies. For a call [without an agent](#who-may-have-a-tool-called), the tools process applies `headersFrom` | kagent | Reach the MCP server. The worker refuses an agent whose spec, templates, Harness, servers or models set `tokenPassthrough` (`internal/kagent/agents.go:Agent.Forwarding`, test `TestASendIsRefusedWhenTheAgentForwardsItsToken`). The check has windows, listed under [decisions needed](#decisions-needed) |
 | Inbox user | A static token, or an OIDC ID token (`internal/inbox/inbox.go:Inbox.identify`) | The server | Becomes the task's `Responder` and `Groups` (`inbox.go:respond`), the `run.initiator` of a run it starts (`internal/inbox/start.go:Inbox.startRun`), and the caller of `/codec/` (`inbox.go:Inbox.Authorize`) |
 | Authoring agent | A Substrate actor JWT, or a static token in development (`internal/authoring/identity.go:ActorJWT.Verify`, `Tokens.Verify`) | The authoring server, then kagent's identity service | The `kworkflow.dev/authored-by` label (`internal/authoring/bundle.go:stamp`), and the initiator of the approval task (`internal/authoring/approval.go:TriggerApproval`) |
 
@@ -956,6 +956,43 @@ ends within those 10 seconds. It is also lost when the worker was down for longe
 |---|---|---|
 | The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
+### Who may have a tool called
+
+`tools.enabled` is off by default. With it on, the process `kworkflow tools` calls MCP tools for the worker
+([how to set it up](operations.md#call-an-mcp-tool-without-a-model)). It holds the credentials of other systems
+and does what the worker says, so it checks each of these (`internal/tools`):
+
+- **The caller.** Only the worker's ServiceAccount, with a token for the audience `kworkflow-tools`. The process
+  checks it as [event ingress](#event-ingress) does. A missing or wrong token gets 401, and a good token of any
+  other ServiceAccount gets 403. Tests: `TestOnlyTheWorkerMayCall`, `TestTheToolsProcessServesOnlyTheWorker`
+  (envtest). A NetworkPolicy lets only pods with the worker's labels reach the port, where your CNI enforces it.
+- **The tool.** Only a tool that `tools.servers` lists for that `RemoteMCPServer`. Agents may write
+  `RemoteMCPServer`s, so nothing on that object can open it. Test: `TestOnlyListedToolsAreCalled`.
+- **Where the credential goes.** Only to the listed `url`. The process refuses a `RemoteMCPServer` with another
+  URL, follows no redirect and uses no proxy. Tests: `TestAChangedURLIsRefused`,
+  `TestARedirectIsNotFollowed`. The process trusts a listed server. With the `SSE` protocol, that server names the URL
+  that takes the messages, and the credential goes there.
+- **What the `RemoteMCPServer` says.** The process refuses one that wants a caller's token (`tokenPassthrough`,
+  `actorJwt`), turns off the check of the server's certificate, has a field that this version doesn't know, sets a
+  header that commonly routes a request, such as `Host` or `X-Forwarded-Host`, or takes a header from a ConfigMap or
+  from a Secret that the list doesn't name for this server. Test: `TestAServerThatWantsATokenIsRefused`. Whoever may
+  edit a listed `RemoteMCPServer` can add any other header to its calls.
+- **What it says about a call.** `notSent` only when no request for the call was written, or when the server
+  itself refused it. It believes the server there: a server that does the call and then answers 404 is taken at
+  its word. Test: `TestOutcomeByPhase`.
+
+No log line, span, metric or reason holds an argument, a header, an answer or a token. Test:
+`TestNoArgumentIsLogged`. The arguments and the answer go back to the worker.
+
+The process's ServiceAccount may `get` the listed `RemoteMCPServer`s and Secrets by name, `create` TokenReviews
+and `get` `/openid/v1/jwks`. The process gets no Temporal address, certificate or payload key.
+
+| Threat | Effect | Control |
+|---|---|---|
+| The worker's token for `kworkflow-tools` leaks, or someone takes over the worker's pod | The holder calls the listed tools with any arguments, as the servers' credentials. They don't learn a credential | List only the tools that steps need. The token holds for this audience alone. The NetworkPolicy keeps other pods out. Each call has a log line |
+| Someone who may write in the server's namespace edits the `RemoteMCPServer` | Calls stop. The credential stays with the listed URL and the Secrets listed for that server | The checks above |
+| Someone takes over the process's pod | They have every credential in the Secrets that `tools.servers` names | The Role names each Secret, and the NetworkPolicy's egress names each destination. It leaves port 53 open to every address, because clusters run DNS in different places. Data can leave there |
+
 ### What a conversation keeps of a thread
 
 With `context: thread`, the default for an agent in Slack, copies of the thread's messages go
@@ -1289,7 +1326,7 @@ Test: `TestHandler`.
 
 This diagram shows which process holds which credential, in which namespace, as the chart
 mounts them (`templates/_helpers.tpl`, `server.yaml`, `worker.yaml`, `controller.yaml`,
-`authoring.yaml`, `authoring-gitops.yaml`, `tenancy.yaml`). A credential marked "if set"
+`authoring.yaml`, `authoring-gitops.yaml`, `tools.yaml`, `tenancy.yaml`). A credential marked "if set"
 exists only when its chart value is set. The NetworkPolicy is
 [`examples/temporal-network-policy`](../examples/temporal-network-policy/network-policy.yaml),
 which the chart doesn't install. The dotted edges are
@@ -1304,6 +1341,7 @@ flowchart TB
 		controller["controller<br/>status writes"]
 		authoring["authoring<br/>agent token file or actor JWT trust bundle"]
 		gitops["authoring-gitops<br/>GitHub token, agent token file or actor JWT trust bundle,<br/>no ServiceAccount token"]
+		tools["tools, if enabled<br/>the listed MCP servers' credentials,<br/>no access to Temporal"]
 		common[("Also in server, worker, controller and authoring<br/>ServiceAccount token, payload key ring if set,<br/>S3 credentials if set")]
 		cert[("Temporal client certificate or API key if set,<br/>the same one in every process")]
 	end
@@ -1323,6 +1361,7 @@ flowchart TB
 	authoring -- "writes, through its Role" --> authored
 	server -- "get, through its Role" --> secrets
 	worker -- "TokenRequest" --> invoker
+	worker -- "calls a listed tool,<br/>token for kworkflow-tools" --> tools
 	worker -- "its own token or the invoker's" --> a2a
 	release -- "every process, rpc port,<br/>if the namespace is named kworkflow<br/>and the pod has the label" --> policy
 	policy --> frontend
@@ -1361,9 +1400,10 @@ so the worker can't mint a token for a run in any other namespace
 | ServiceAccount | Grants |
 |---|---|
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
-| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
+| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name. With `slack.serveWorker`, also `create` on `chatevents` in the inbox for the channels that the config names, and a second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`, and only then a Kubernetes token in the pod. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |
 | `<release>-authoring-gitops` | None, and no token mounted (`templates/authoring-gitops.yaml`) |

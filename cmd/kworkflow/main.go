@@ -1,6 +1,6 @@
 // Command kworkflow runs one component of the workflow platform. They are separate
-// processes as a security boundary: only worker holds the kagent credential, and only
-// server is reachable from outside the cluster.
+// processes as a security boundary: only worker holds the kagent credential, only
+// tools holds those of the MCP servers that steps call, and only server is reachable from outside the cluster.
 package main
 
 import (
@@ -62,6 +62,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
+	"github.com/kworkflow-dev/kworkflow/internal/tools"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
@@ -183,6 +184,7 @@ var components = []componentEntry{
 	{"authoring-gitops", func() component { return &gitOpsFlags{} }},
 	{"compile", func() component { return &compileFlags{in: os.Stdin, out: os.Stdout} }},
 	{"slack", func() component { return &slackFlags{} }},
+	{"tools", func() component { return &toolsFlags{} }},
 }
 
 // flagEnv names the environment variable of every flag. parse reads each the way the flag
@@ -197,6 +199,7 @@ var flagEnv = map[string]string{
 	"codec-access":                "CODEC_ACCESS",
 	"codec-cors-origin":           "CODEC_CORS_ORIGIN",
 	"event-namespaces":            "EVENT_NAMESPACES",
+	"caller":                      "CALLER",
 	"chat-bridges":                "CHAT_BRIDGES",
 	"chat-caller":                 "CHAT_CALLER",
 	"chat-token-file":             "CHAT_TOKEN_FILE",
@@ -257,6 +260,7 @@ var flagEnv = map[string]string{
 	"temporal-tls-server-name":    "TEMPORAL_TLS_SERVER_NAME",
 	"tenancy":                     "TENANCY",
 	"tool-hosts":                  "TOOL_HOSTS",
+	"tool-servers":                "TOOL_SERVERS_FILE",
 }
 
 // parse sets flags from their environment variables, then parses the command line, which
@@ -1027,6 +1031,15 @@ const chatAudience = "kworkflow-chat"
 
 // chatHandler serves bridge to caller alone. It reads the cluster's signing keys until ctx is over.
 func chatHandler(ctx context.Context, cfg *rest.Config, logger *slog.Logger, caller string, bridge chat.Bridge) (http.Handler, error) {
+	callers, err := callersFor(ctx, cfg, logger, chatAudience)
+	if err != nil {
+		return nil, err
+	}
+	return (&chat.Handler{Bridge: bridge, Tokens: callers, Worker: caller, Logger: logger}).Routes(), nil
+}
+
+// callersFor checks tokens for audience. It reads the cluster's signing keys until ctx is over.
+func callersFor(ctx context.Context, cfg *rest.Config, logger *slog.Logger, audience string) (*gateway.Callers, error) {
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes client: %w", err)
@@ -1036,6 +1049,54 @@ func chatHandler(ctx context.Context, cfg *rest.Config, logger *slog.Logger, cal
 		return nil, err
 	}
 	go keys.Run(ctx)
-	h := &chat.Handler{Bridge: bridge, Tokens: &gateway.Callers{Kube: kube, Audience: chatAudience, Keys: keys}, Worker: caller, Logger: logger}
-	return h.Routes(), nil
+	return &gateway.Callers{Kube: kube, Audience: audience, Keys: keys}, nil
+}
+
+// toolsFlags run the process that calls MCP tools for the worker. It takes no Temporal flags, because it
+// holds the credentials of other systems and no run needs it to reach Temporal.
+type toolsFlags struct {
+	metricsAddr, listen, caller, servers string
+}
+
+func (f *toolsFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&f.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
+	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
+	fs.StringVar(&f.caller, "caller", "", "Username of the only ServiceAccount that may have tools called, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker")
+	fs.StringVar(&f.servers, "tool-servers", "", "JSON file that lists the RemoteMCPServers open to steps, each with its URL, its tools and the Secrets of its headers. Read on every call")
+}
+
+func (f *toolsFlags) run(ctx context.Context, logger *slog.Logger) error {
+	if f.caller == "" || f.servers == "" {
+		return errors.New("--caller and --tool-servers are required")
+	}
+	list, err := tools.Load(f.servers)
+	if err != nil {
+		return fmt.Errorf("--tool-servers: %w", err)
+	}
+	for _, o := range list {
+		if o.Broken != nil {
+			logger.ErrorContext(ctx, "a server in --tool-servers is closed", "namespace", o.Namespace, "server", o.Server, "error", o.Broken)
+		}
+	}
+	cfg, err := ctrl.GetConfig()
+	if err != nil {
+		return fmt.Errorf("the process checks tokens and reads RemoteMCPServers with the Kubernetes API, and has no Kubernetes config: %w", err)
+	}
+	h, err := toolsHandler(ctx, cfg, logger, f.caller, f.servers)
+	if err != nil {
+		return err
+	}
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, h) })
+	return g.Wait()
+}
+
+// toolsHandler calls tools for caller alone.
+func toolsHandler(ctx context.Context, cfg *rest.Config, logger *slog.Logger, caller, servers string) (http.Handler, error) {
+	callers, err := callersFor(ctx, cfg, logger, tools.Audience)
+	if err != nil {
+		return nil, err
+	}
+	return (&tools.Handler{Kube: callers.Kube, Tokens: callers, Worker: caller, Openings: servers, Logger: logger}).Routes(), nil
 }

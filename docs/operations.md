@@ -1051,6 +1051,84 @@ An `ok` doesn't cover these:
   where the API server compares it with the stored one.
 - An object near etcd's size limit, as step 7 says.
 
+## Call an MCP tool without a model
+
+`kworkflow tools` is a process that calls a tool of an MCP server for the worker. It holds the server's
+credential, so the worker doesn't need it. It is off by default, and no step uses it yet. You can have it make a
+call by hand. [Who may have a tool called](auth.md#who-may-have-a-tool-called) says what it refuses.
+
+It calls only what you list in the chart's values. Each server is a kagent `RemoteMCPServer`:
+
+```yaml
+tools:
+  enabled: true
+  servers:
+    - namespace: ci
+      server: github-merge
+      url: https://mcp.example.com/github   # equal to the RemoteMCPServer's spec.url
+      tools: [merge_pull_request, get_pull_request]
+      secrets: [github-app]                 # the Secrets its headersFrom reads
+  egress:
+    - to: [{ipBlock: {cidr: 10.0.0.1/32}}]  # the Kubernetes API server
+      ports: [{port: 6443}]
+    - to: [{ipBlock: {cidr: 192.0.2.10/32}}] # the MCP server
+      ports: [{port: 443}]
+```
+
+The namespaces of the servers must exist, because the chart makes a Role in each. The chart refuses an entry with an
+unknown field, a bad `url` or no tools. If a broken entry still reaches the process, it closes only that server, and the
+process logs what is wrong when it starts and on each call of that server.
+
+`egress` is required, because the process's NetworkPolicy lets it reach only DNS and what is there. Kubernetes
+has no selector for the API server, so name its address. Most CNIs compare the address behind the Service, which
+`kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes` shows. Without that rule, every
+call gets 503. Add `otlpEndpoint` when it is set.
+
+To check that it works, call a tool that only reads. Forward the port and send a token of the worker's ServiceAccount.
+Here the Helm release and its namespace are both `kworkflow`. With another release name, change the names that start
+with `kworkflow-`, but not the audience `kworkflow-tools`:
+
+```shell
+kubectl -n kworkflow port-forward deploy/kworkflow-tools 8080 &
+token=$(kubectl -n kworkflow create token kworkflow-worker --audience kworkflow-tools)
+jq -n '{namespace: "ci", server: "github-merge", tool: "get_pull_request",
+        arguments: {owner: "example", repo: "app", pullNumber: 7},
+        deadline: (now + 60 | todate), id: "by-hand"}' |
+  curl -sS -H "Authorization: Bearer $token" --data @- http://localhost:8080/v1/call
+```
+
+It works when the answer has `"outcome":"answered"`:
+
+| `outcome` | Means |
+|---|---|
+| `answered` | The server answered. `isError` says whether the tool said no. `result` is its structured content, and `text` its text |
+| `notSent` | The tool didn't run, as far as anyone can tell. Either no request for the call was written, or the server itself refused it: with HTTP 400, 401, 403, 404, 405 or 429, or with the JSON-RPC error for an unknown tool or invalid parameters |
+| `unsure` | The tool may have run. The request was written, and then the connection broke, the deadline passed, or the answer was any other status, over 1 MiB, or not one that MCP knows |
+
+`type` says why there is no answer:
+
+- `ToolUnreachable`: the same call can work later.
+- `ToolNotOpen`: the list, the process's Role or the `RemoteMCPServer` has to change. Right after an upgrade that adds a
+  server, the Role can be a moment behind the list. Then make the call again. This is rare, because Helm applies both at
+  once and the kubelet brings the list to the pod later.
+- `ToolRefused`: the request or the credential has to change, or the deadline had passed when the request arrived.
+- `ToolCallUnsure`: goes with `unsure`.
+
+`reason` says it in words, and never quotes the server (`TestNoArgumentIsLogged`). The log line of the call has the HTTP
+status, the cause when no connection opened, and the name of a header or Secret that isn't open.
+
+A caller that isn't the worker gets 401 or 403. The process answers 503 when it can't check the token. Every
+answer of its own carries the header `Kworkflow-Tools`. Treat an answer without it as `unsure`, because a proxy
+in between wrote it.
+
+- The `deadline` is required. The process sends nothing after it, and holds a call for at most 10 minutes.
+- Arguments can be up to 256 KiB. The process makes 16 calls at once to each server and answers `notSent` to more.
+- A name in the request can be up to 512 bytes.
+- With streamable HTTP, the process opens the stream for the server's own messages, such as pings, before it makes the
+  call. If the stream doesn't open within a second, or ends five times, the call goes on without it. A server that needs an answer to its pings can then end the session, and a long call is `unsure`.
+- It reads the list on every call. The kubelet takes about a minute to bring an edit to the pod.
+- A process that restarts forgets its calls. A call that was out then gets no answer, and may have run.
+
 ## Give an agent a skill
 
 CI publishes each skill in `skills/` as an OCI image, `ghcr.io/kworkflow-dev/skills/<skill>`.
@@ -1334,7 +1412,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_agent_last_tasks_total` | counter | `namespace`, `agent`, `outcome` | Times a step [made sure](runtime.md#the-old-task-ends-first) that the agent of a failed attempt or turn has stopped. `outcome` is `ended`, `nothing` when the session is gone, `skipped` when the task can't be canceled but only waits for an answer, or `gave_up` when the agent may still be at work. The worker logs `checked that the last agent has stopped` with the same outcome and the task's ID. |
 | `kw_agent_interrupts_total` | counter | `namespace`, `agent`, `outcome` | Turns of agents that a person [interrupted](runtime.md#interrupt-an-agent). `outcome` is `interrupted`, or `too_late` when the turn ended by itself before kagent canceled it. The worker logs `a person interrupted an agent` with the same outcome. |
-| `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway, the inbox and the [Slack bridge](auth.md#who-may-call-the-slack-bridge). A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience`, `server.inboxTokenReview.audience` or `kworkflow-chat`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
+| `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway, the inbox, the [Slack bridge](auth.md#who-may-call-the-slack-bridge) and the [tools process](auth.md#who-may-have-a-tool-called). A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience`, `server.inboxTokenReview.audience`, `kworkflow-chat` or `kworkflow-tools`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
@@ -1345,6 +1423,8 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
 | `kw_inbox_chat_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check which channels a bridge may speak for. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. |
 | `kw_chat_served_total` | counter | `call`, `outcome`, `reason` | Calls that the Slack bridge answered while [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) is on. `outcome` is `done`, `refused`, `later` (it didn't happen, and can be tried again) or `uncertain` (Slack or the inbox gave no clear answer). `reason` is `caller` for a caller that isn't the worker. Each call has a span `chat serve <call>`. The bridge logs a call that Slack or the inbox refused or failed, and the username of a ServiceAccount that isn't the worker's. A caller without a good token shows only in the span and this counter. |
+| `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
+| `kw_tool_call_seconds` | histogram | as `kw_tool_calls_total` | Time from the request to its answer. |
 | `kw_chat_thread_events_total` | counter | `kind`, `outcome` | What people did in threads that Temporal keeps, counted by the worker once the thread has acted on it. `kind` is as for `kw_chat_events_total`, without `unknown`. `outcome` is `taken` (the thread passed it on or answered it), `started` (it started a run) or why nothing was done, such as `not_mentioned`, `no_text`, `unmapped`, `refused` or `unconfirmed`. |
 | `kw_chat_run_answers_total` | counter | `outcome` | Replies that a run's [agent](slack.md#an-agent-that-answers) was asked to answer, in threads that Temporal keeps. `outcome` is `answered`, or `fixed` when the thread got the fixed answer. |
 | `kw_chat_agent_replies_total` | counter | `outcome` | Messages to a channel's agent that got an answer, in threads that Temporal keeps. `outcome` is `replied`, `no_reply` (the turn ended without words) or `failed_turn`. In the last two cases the thread says so. |
@@ -1895,6 +1975,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
 | `request failed`, `panic` | `error`, and the `stack` of a panic. The sender got a 503 that doesn't say why |
 | `shutdown cut off requests` | `requests`, the number still open after 10 seconds |
+| `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |
 | Mailbox | `WorkflowID=mbx/...`, `event` and the target `run` |
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
@@ -2043,6 +2124,10 @@ kagent      the agent's spans
   `kworkflow.agent.name` and `kworkflow.conversation`, the conversation's workflow ID. A
   sent message's span adds `kworkflow.turn`. The server also logs `conversation message` with
   the conversation, the turn, the sender and `via`.
+
+A call that the [tools process](#call-an-mcp-tool-without-a-model) makes has a span `tool call`, in the
+caller's trace. It carries what the log line does, and has error status unless the server answered. The process
+sends the MCP server no `traceparent`.
 
 The Slack bridge starts a trace for each poll and for each event, click and command it
 takes from Slack. Its calls to the inbox and to Slack's Web API are client spans in that
@@ -2842,6 +2927,7 @@ generates the table from the code. After you change a flag, run
 | `--approval-deadline` | `APPROVAL_DEADLINE` | `72h0m0s` | authoring | Time the approvers have before a trigger stays suspended |
 | `--approvers` | `APPROVERS` |  | authoring | Who sets triggers live and adds tools, as users=alice,bob,groups=sre |
 | `--auto-approve` | `AUTO_APPROVE` | `false` | authoring | Land a workflow change with its trigger live and no approval. Only with the chart's admission policy, whose lists of agents and event sources approve in advance. The server refuses every change when that policy is missing or doesn't enforce |
+| `--caller` | `CALLER` |  | tools | Username of the only ServiceAccount that may have tools called, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker |
 | `--chat-bridges` | `CHAT_BRIDGES` |  | worker | Comma-separated service=URL pairs of the chat bridges that the worker calls, such as slack=http://kworkflow-slack:8080. Empty runs no chat threads |
 | `--chat-caller` | `CHAT_CALLER` |  | slack | Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. With it, the server keeps the threads, and the bridge hands it what people do in Slack. Empty means that the bridge keeps them, and doesn't listen on --listen |
 | `--chat-token-file` | `CHAT_TOKEN_FILE` |  | worker | File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call |
@@ -2871,11 +2957,11 @@ generates the table from the code. After you change a flag, run
 | `--kagent-user-id` | `KAGENT_USER_ID` |  | worker | X-User-Id to send. Only insecure-mode kagent trusts it; development only |
 | `--leader-election-id` | `LEADER_ELECTION_ID` | `kworkflow-controller` | controller | Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own |
 | `--leader-election-namespace` | `LEADER_ELECTION_NAMESPACE` |  | controller | Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it |
-| `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops, slack | Listen address |
+| `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops, slack, tools | Listen address |
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
-| `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack | Address for /metrics, /healthz and /readyz |
+| `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack, tools | Address for /metrics, /healthz and /readyz |
 | `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored trigger, with all its schedules measured together |
 | `--n` | `COMPILE_NAMESPACE` |  | compile | Namespace of each object that names none, or default when unset. An object that names another fails, as kubectl create -n refuses it. The digest depends on it |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
@@ -2907,4 +2993,5 @@ generates the table from the code. After you change a flag, run
 | `--temporal-tls-server-name` | `TEMPORAL_TLS_SERVER_NAME` |  | controller, worker, server, authoring, authoring-gitops | Name to verify Temporal's certificate against. Empty means the host in --temporal-address |
 | `--tenancy` | `TENANCY` | `false` | server | Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get |
 | `--tool-hosts` | `TOOL_HOSTS` |  | authoring, authoring-gitops | Comma-separated hosts an authored RemoteMCPServer may reach |
+| `--tool-servers` | `TOOL_SERVERS_FILE` |  | tools | JSON file that lists the RemoteMCPServers open to steps, each with its URL, its tools and the Secrets of its headers. Read on every call |
 <!-- flags:end -->

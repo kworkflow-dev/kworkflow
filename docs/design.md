@@ -87,7 +87,7 @@ starts. Each way, the run carries that copy.
 ### Runtime
 
 Temporal runs a generic interpreter over the compiled definition. No code is generated per
-workflow. One image runs as five Deployments, split by what each may touch:
+workflow. One image runs as six Deployments, split by what each may touch:
 
 | Component | Does | Holds |
 |---|---|---|
@@ -96,6 +96,7 @@ workflow. One image runs as five Deployments, split by what each may touch:
 | `server` | Event gateway, inbox API and UI, JetStream and Kafka consumers | Source Secrets and the response signing key. No kagent credential |
 | `authoring` | Lets agents apply Workflows and WorkflowTriggers, follow their runs, and start and message runs of a Workflow whose `allowedStarters.agents` names them. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |
 | `authoring-gitops` | Lets agents propose the same objects as a pull request. Off by default | A GitHub token for one repository. Reads runs from Temporal. No Kubernetes access |
+| `tools` | [Calls MCP tools for the worker](operations.md#call-an-mcp-tool-without-a-model), from a list that the operator keeps. No step uses it yet. Off by default | The credentials of the listed MCP servers. Reads those RemoteMCPServers and their Secrets by name. No access to Temporal |
 
 ```mermaid
 flowchart TB

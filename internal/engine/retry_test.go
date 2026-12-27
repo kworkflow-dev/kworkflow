@@ -232,25 +232,38 @@ func TestTheStatusFollowsEachWaitThatEnds(t *testing.T) {
 	if _, err := run(t, env, definition(forEachStep(5, false, tried(2, agentStep("a", "go")))), prs(5)); err != nil {
 		t.Fatal(err)
 	}
-	counts := map[int]bool{}
-	for at, during := range status {
-		var next []time.Duration
-		for _, this := range *tries {
-			if this.at > at {
-				next = append(next, this.at)
-			}
+	// The test's clock runs on while an attempt starts, so an attempt can start after it was due.
+	var due, started []time.Duration
+	for _, during := range status {
+		if now := during.Current(); now != nil && now.Retries != nil {
+			due = append(due, now.Retries.Next.Sub(began))
 		}
+	}
+	slices.Sort(due)
+	due = slices.Compact(due)
+	for _, this := range *tries {
+		if this.Attempt == 2 {
+			started = append(started, this.at)
+		}
+	}
+	slices.Sort(started)
+	if len(due) != 5 || len(started) != 5 {
+		t.Fatalf("the attempts were due at %v and started at %v, want 5 of each", due, started)
+	}
+	for i := range due {
+		if started[i] < due[i] {
+			t.Errorf("attempt %d started at %s, but the status said %s", i, started[i], due[i])
+		}
+	}
+	for at, during := range status {
+		next := slices.DeleteFunc(slices.Clone(due), func(d time.Duration) bool { return d <= at })
 		if len(next) == 0 {
 			continue
 		}
-		counts[len(next)] = true
 		now := during.Current()
-		if now == nil || now.Retries == nil || now.Retries.Count != len(next) || now.Retries.Next.Sub(began) != slices.Min(next) {
-			t.Errorf("after %s the status is %+v, want %d attempts, the first at %s", at, now, len(next), slices.Min(next))
+		if now == nil || now.Retries == nil || now.Retries.Count != len(next) || now.Retries.Next.Sub(began) != next[0] {
+			t.Errorf("after %s the status is %+v, want %d attempts, the first at %s", at, now, len(next), next[0])
 		}
-	}
-	if len(counts) != 5 {
-		t.Errorf("saw %v attempts wait, want 5, then one less each time", counts)
 	}
 }
 

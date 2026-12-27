@@ -214,7 +214,7 @@ func (b *Bridge) ownPost(ctx context.Context, run inbox.RunDetail, r reply, unde
 	said, words := unbold(line), []slack.Block{slack.NewSectionBlock(mrkdwn(line), nil, nil)}
 	var plain, foot []slack.Block
 	if r.words != "" {
-		parts, whole := b.render(ctx, r.words)
+		parts, whole := b.render(ctx, r.words, false)
 		said, words, title = parts[0].text, parts[0].blocks, agentsWords
 		// shortcut: a section holds 3,000 characters, so a longer answer that Slack won't format loses its end.
 		plain = []slack.Block{slack.NewSectionBlock(plainText(truncate(unescape(said), maxText)), nil, nil)}

@@ -155,8 +155,6 @@ type Turn struct {
 	// NewSession says the turn opened a new session because the conversation's session was
 	// gone, so the agent no longer has the earlier turns.
 	NewSession bool `json:"newSession,omitempty"`
-	// Number is Message's.
-	Number int `json:"number,omitempty"`
 	// Context and Place are only on a turn that hasn't finished, and a read of the turns leaves them out
 	// (TestContextEndsWithItsTurn, TestAConversationTellsTheThreadOfAMessage).
 	Context *MessageContext `json:"context,omitempty"`
@@ -263,7 +261,7 @@ func (c *conversation) accept(ctx workflow.Context, m Message) (int, error) {
 
 // turnOf is the turn that m becomes when the conversation takes it now.
 func (c *conversation) turnOf(ctx workflow.Context, m Message) Turn {
-	return Turn{N: c.Started + 1, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Context: m.Context, Place: m.Place}
+	return Turn{N: c.Started + 1, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Context: m.Context, Place: m.Place}
 }
 
 // size is what t takes without its context.
@@ -393,9 +391,9 @@ func (c *conversation) aboutRun(ctx workflow.Context, t Turn, around *turnContex
 	if in.Timeout -= workflow.Now(ctx).Sub(t.At); in.Timeout <= 0 {
 		return finalError(ErrTimedOut, "the message waited longer than its %s timeout", limit)
 	}
-	var about AboutRun
+	var about RunWords
 	var a *Activities
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, readRunOptions), a.ReadRunWords, c.Run, t.Number).Get(ctx, &about); err != nil {
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, readRunOptions), a.ReadRunWords, c.Run).Get(ctx, &about); err != nil {
 		return err
 	}
 	in.Message, in.Policy, in.FailOnMissing = turnMessage(t, around, &about), nil, false
@@ -415,16 +413,16 @@ const contextPreamble = ` "context" is what else was said in the chat that you h
 // turnMessage is t as the agent gets it, with around as its context and about when it is about a
 // run. The JSON is one line and escapes the text, so nothing a person types stands
 // outside it (TestASenderCantForgeAnother).
-func turnMessage(t Turn, around *turnContext, about *AboutRun) string {
+func turnMessage(t Turn, around *turnContext, about *RunWords) string {
 	stop := ""
 	if about != nil && t.Context != nil {
 		stop = t.Context.HowToStop
 	}
 	b, _ := json.Marshal(struct {
-		From string `json:"from"`
-		Via  string `json:"via,omitempty"`
-		Text string `json:"text"`
-		*AboutRun
+		From    string       `json:"from"`
+		Via     string       `json:"via,omitempty"`
+		Text    string       `json:"text"`
+		Run     *RunWords    `json:"run,omitempty"`
 		Stop    string       `json:"howToStop,omitempty"`
 		Context *turnContext `json:"context,omitempty"`
 	}{t.From, t.Via, t.Text, about, stop, around})

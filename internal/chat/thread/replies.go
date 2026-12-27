@@ -98,8 +98,13 @@ type Reply struct {
 	// Cause is the trace of the message.
 	Cause string `json:",omitempty"`
 
-	// words are the agent's answer, once there is one.
+	// Pressed is when the run took the writer's press on Interrupt now.
+	Pressed time.Time `json:",omitzero"`
+
+	// words are the agent's answer, once there is one. quiet says that none is missing: the agent had
+	// nothing to say, or the agent that the writer interrupted has the message.
 	words string
+	quiet bool
 }
 
 // wrote notes what the person's message says now.
@@ -112,8 +117,8 @@ type Answer struct {
 	Reply
 	// Message is the post's, once it is there.
 	Message string `json:",omitempty"`
-	// Words are the agent's, or "" for a post that Said says. Agent says that they were an agent's also
-	// when a thread that grew too large forgot them.
+	// Words are the agent's, or "" for a post in which Said follows Fate. Agent says that they were an
+	// agent's also when a thread that grew too large forgot them.
 	Words string       `json:",omitempty"`
 	Agent bool         `json:",omitempty"`
 	Said  []chat.Piece `json:",omitempty"`
@@ -249,7 +254,7 @@ func (r Reply) forAgent(run inbox.RunDetail) bool {
 
 // unanswered says that run's agent should have answered r and didn't.
 func (r Reply) unanswered(run inbox.RunDetail) bool {
-	return r.forAgent(run) && r.words == ""
+	return r.forAgent(run) && r.words == "" && !r.quiet
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.
@@ -300,8 +305,7 @@ func lost(run inbox.RunDetail, replies []Reply) line {
 }
 
 // answerFor is the post that answers r alone. When it won't be right under r, it says whose message it
-// answers (TestWhichReplyAnAnswerIsFor). Its small line tells what happened to r, and not where the
-// run is.
+// answers (TestWhichReplyAnAnswerIsFor).
 func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	a := Answer{Reply: r, Fate: became(run, []Reply{r}), Said: standing(run, "")}
 	switch {
@@ -309,6 +313,8 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 		a.Said = line{person(r.Person), raw(editedBefore)}
 	case r.words != "":
 		a.Words, a.Agent, a.Said = r.words, true, nil
+	case r.quiet:
+		a.Said = nil
 	case r.unanswered(run):
 		a.Said = sentences(words("I couldn't answer that."), a.Said)
 	}
@@ -322,8 +328,10 @@ func (a Answer) quoted() chat.Part {
 	return chat.Part{Line: line{person(a.Person), raw(": " + a.Quote)}, Small: true}
 }
 
-// post is a as it reads after what its writer did to the message. It quotes no words that a person
-// changed or deleted. The agent's answer to a deleted message can repeat it, so that goes too.
+// post is a as it reads after what its writer did to the message. It says what became of the message before the
+// agent's words, which can say otherwise (TestWhatBecomesOfAMessageComesFirst). A quote bar marks those, so that
+// they don't pass for kworkflow's. It quotes no words that a person changed or deleted. The agent's answer to a
+// deleted message can repeat it, so that goes too.
 func (a Answer) post(run string) chat.Post {
 	p := chat.Post{Key: heardKey + a.ID, Run: run, Answers: []string{a.ID}}
 	if a.Discussed {
@@ -348,17 +356,17 @@ func (a Answer) post(run string) chat.Post {
 	case a.Quote != "":
 		p.Parts = append(p.Parts, a.quoted())
 	}
+	p.Parts = append(p.Parts, chat.Part{Line: a.Fate})
 	switch {
 	case gone:
 	case a.Agent:
 		p.Kind = engine.KindAgent
-		p.Parts = append(p.Parts, chat.Part{Markdown: truncate(a.Words, maxAnswer)})
+		p.Parts = append(p.Parts, chat.Part{Markdown: truncate(a.Words, maxAnswer), Quote: true})
 		if len([]rune(a.Words)) > maxAnswer {
 			p.Parts = append(p.Parts, chat.Part{Line: words(answerCut), Small: true})
 		}
-	default:
+	case len(a.Said) > 0:
 		p.Parts = append(p.Parts, chat.Part{Line: a.Said})
 	}
-	p.Parts = append(p.Parts, chat.Part{Line: a.Fate, Small: true})
 	return p
 }

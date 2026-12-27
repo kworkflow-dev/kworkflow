@@ -40,6 +40,41 @@ func TestWhatTheStatusSays(t *testing.T) {
 	w.showsStatus("")()
 }
 
+// TestTheStatusAfterAnInterrupt no longer speaks of a reply once the thread drops the answer that the interrupt
+// overtook. A reply that no event brought gets the same words as any other, and a hidden wait shows no status.
+func TestTheStatusAfterAnInterrupt(t *testing.T) {
+	run := pushing()
+	run.Steps[2].Unlisted = true
+	run = runs(run, "implement", clock(8, 0))
+	run.Current().TakesMessages = true
+	run.Agent = "lead"
+	const fix = statusWorking + "Write the fix"
+	w := newWorld(t, run)
+	w.begins()
+	w.then(func() { w.say(alice, "is CI green?") })
+	w.after(10*time.Second, func() { w.showsStatus(statusReply)(); w.cutIn(alice) })
+	w.after(5*time.Second, func() {
+		require.Equal(t, []string{"The agent has your message."}, w.shown())
+		w.showsStatus(fix)()
+	})
+	w.then(func() { w.Say(w.place, alice, "and lint?"); w.env.SignalWorkflow(missedSignal, nil) })
+	w.after(5*time.Second, func() { w.showsStatus(statusReply)(); w.reply(2, "Lint too.") })
+	w.after(5*time.Second, func() {
+		require.Equal(t, turnsEnd+"\n> Lint too.", w.shown()[1])
+		w.showsStatus(fix)()
+		now := w.env.Now()
+		waits := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now)
+		waits.Current().Until = new(now.Add(3 * time.Hour))
+		w.show(waits)
+	})
+	w.after(2*time.Minute, func() {
+		require.Equal(t, "I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.", w.shown()[2])
+		w.showsStatus("")()
+	})
+	w.then(w.close)
+	w.lives()
+}
+
 // TestTheStatusOfATalk is there from a message to its answer, but not while the agent waits for a person.
 func TestTheStatusOfATalk(t *testing.T) {
 	w, e := newTalk(t, bot+"why is it red?")

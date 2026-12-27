@@ -343,6 +343,20 @@ func (b *apis) said(team string, msgs []slack.Message) []*engine.ContextMessage 
 	return out
 }
 
+// withoutBar is text without the quote bar, when all of its lines have it. In a run's thread the bar marks what
+// the agent said, and is none of its words.
+func withoutBar(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		said, quoted := strings.CutPrefix(l, "&gt;")
+		if !quoted {
+			return text
+		}
+		lines[i] = strings.TrimPrefix(said, " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
 // saidInPost puts into m what msg, which shows a chat.Post, says to an agent. It returns false when that
 // is nothing.
 func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessage) bool {
@@ -351,7 +365,7 @@ func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessa
 	m.Kind, m.Author, m.Text, m.Cut = marks.kind, kworkflow, body, marks.lost
 	switch marks.kind {
 	case engine.KindAgent:
-		m.Author = b.me.Load().UserID
+		m.Author, m.Text = b.me.Load().UserID, withoutBar(body)
 	case engine.KindNotice:
 		m.Text, m.Quote, _ = strings.Cut(b.withNames(team, body), "\n")
 		m.Quote = unescape(m.Quote)

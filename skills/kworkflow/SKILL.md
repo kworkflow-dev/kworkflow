@@ -566,7 +566,8 @@ Each rule prevents a failure that the schema alone does not catch.
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
       `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
-      60 characters, and in full, up to 500, in a message when the step ends. The message also says
+      60 characters, and in full in a message when the step ends. It can be Markdown. One of over 500
+      characters is cut to its first paragraphs or sentences, 350 characters at most. The message also says
       what comes next. A step without a report gets only "*Write the fix* is done.", and one that
       `conversation.checklist` leaves out gets no message for its report. Put the result
       first, and ask the agent for a short field to report. Write it for a poor reply too, such as

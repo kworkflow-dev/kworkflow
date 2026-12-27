@@ -941,12 +941,16 @@ func (p *replyPost) hint(t *talk, turn engine.Turn, near []string) {
 // limit, so several at once could pass it.
 var rendering sync.Mutex
 
-// render is an agent's text as the posts that show it. whole is false when it is too long.
-func (b *apis) render(ctx context.Context, text string) (posts []replyPost, whole bool) {
+// render is an agent's text as the posts that show it, all in a quote when quoted. whole is false when it is too long.
+func (b *apis) render(ctx context.Context, text string, quoted bool) (posts []replyPost, whole bool) {
 	rendering.Lock()
 	defer rendering.Unlock()
 	read := truncate(text, maxSource)
-	parts, whole := split(b.pieces(ctx, read, markdown))
+	nodes := b.pieces(ctx, read, markdown)
+	if quoted {
+		nodes = inQuote(nodes)
+	}
+	parts, whole := split(nodes)
 	for _, part := range parts {
 		posts = append(posts, replyPost{written(part), rendered(part)})
 	}
@@ -960,7 +964,7 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []re
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
 	}
-	posts, whole := b.render(ctx, text)
+	posts, whole := b.render(ctx, text, false)
 	if turn.NewSession {
 		note := noteReread
 		if t.agent.Context == contextNone {

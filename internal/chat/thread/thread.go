@@ -183,6 +183,10 @@ type thread struct {
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
+	// looks is what lookAgain last had a timer for.
+	looks string
+	// pressing are the messages for which pressed waits.
+	pressing map[int]bool
 	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
 	// readRun, readTurns, readTalk and readThread ask for a read, and decide for a look at what to say. A read that a
@@ -215,7 +219,7 @@ type thread struct {
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
-	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal), missed: workflow.GetSignalChannel(ctx, missedSignal),
+	t := &thread{in: in, pressing: map[int]bool{}, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal), missed: workflow.GetSignalChannel(ctx, missedSignal),
 		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
 	if in.Carried != nil {
 		t.State = *in.Carried

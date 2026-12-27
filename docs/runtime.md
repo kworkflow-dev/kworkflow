@@ -1360,8 +1360,10 @@ on a top-level step or a stage [says what came out of it](stages.md#report-what-
 - It evaluates the result when the last step ended, also when the run failed or was cancelled. In it,
   a step that never ran has the status `pending` and an empty output (test
   `TestEveryEndHasItsResult`).
-- It cleans both as it cleans a [title](#a-runs-title), and cuts each to 500 characters (test
-  `TestAStepsReport`).
+- It drops invisible format characters from both. A report keeps its line breaks, and one of over 500
+  characters is cut to its first paragraphs or sentences, 350 characters at most. The result's text is
+  folded to one line, as a [title](#a-runs-title) is, and cut to 500 characters. Tests: `TestAStepsReport`,
+  `TestALongReportEndsWell`.
 - One that fails to evaluate is left out, and never fails the run or takes another with it (tests
   `TestABadReportDoesNotFailTheRun` and `TestACostlyTextKeepsTheLinks`). The engine logs a warning with the field's name. The
   reason is in the run's history, in the result of the `evalPublic` local activity, because it can

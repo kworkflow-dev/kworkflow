@@ -1,12 +1,16 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -15,8 +19,10 @@ import (
 )
 
 const (
-	// maxReport is how many characters a step's report, or a result's text, may have.
-	maxReport = 500
+	// maxReport is how many characters a step's report, or a result's text, may have. A longer report is
+	// cut to maxExcerpt, which is about half the screen of a phone.
+	maxReport  = 500
+	maxExcerpt = 350
 	// maxAddress is the longest address of a result's link.
 	maxAddress = 1000
 )
@@ -25,6 +31,8 @@ const (
 type publicInput struct {
 	Template string
 	Address  bool
+	// Markdown keeps the lines of the text.
+	Markdown bool
 	Vars     map[string]any
 }
 
@@ -42,15 +50,80 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 		return publicText{}, context.DeadlineExceeded
 	}
 	text := expr.Format(v)
-	if err == nil && in.Address {
+	switch {
+	case err == nil && in.Address:
 		text, err = address(text)
-	} else {
+	case in.Markdown:
+		text = excerpt(cleaned(text))
+	default:
 		text = oneLine(text, maxReport)
 	}
 	if err != nil {
 		return publicText{Failed: err.Error()}, nil
 	}
 	return publicText{Text: text}, nil
+}
+
+var blankLines = regexp.MustCompile(`\n{3,}`)
+
+// cleaned is text without its invisible characters and without spaces at the ends of its lines.
+func cleaned(text string) string {
+	lines := strings.Split(visible(strings.ReplaceAll(text, "\r\n", "\n")), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t")
+	}
+	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+}
+
+// excerpt is the start of a Markdown text that is too long for a report, at least half of maxExcerpt. It ends
+// with a paragraph, or else with a sentence, a line or a word, and where it can not inside code or bold text.
+func excerpt(text string) string {
+	all := []rune(text)
+	if len(all) <= maxReport {
+		return text
+	}
+	const openCode, closeCode = "\n```\n", "\n```\n…"
+	longest := maxExcerpt - utf8.RuneCountInString(closeCode)
+	whole := func(end int) bool {
+		head := string(all[:end])
+		return strings.Count(head, "`")%2 == 0 && strings.Count(head, "**")%2 == 0 && all[end-1] != ':'
+	}
+	anywhere := func(int) bool { return true }
+	last := func(ends, and func(int) bool) int {
+		for i := longest; i > maxExcerpt/2; i-- {
+			if ends(i) && and(i) {
+				return i
+			}
+		}
+		return 0
+	}
+	paragraph := func(i int) bool { return all[i] == '\n' && all[i+1] == '\n' }
+	sentence := func(i int) bool {
+		// The dot after a number can be that of a list.
+		return all[i] == '\n' || all[i] == ' ' && strings.ContainsRune(".!?", all[i-1]) && !unicode.IsDigit(all[i-2])
+	}
+	word := func(i int) bool { return all[i] == ' ' || all[i] == '\n' }
+	end := cmp.Or(last(paragraph, whole), last(sentence, whole), last(word, whole), last(sentence, anywhere), last(word, anywhere))
+	if end == 0 {
+		end = longest
+		// A link that lost its end goes somewhere else, so it shows as code.
+		head := string(all[:end-len(openCode)])
+		at := strings.LastIndexAny(head, " \n") + 1
+		if cut := head[at:]; strings.Contains(cut, "://") || strings.Contains(cut, "www.") {
+			if strings.Count(head, "```")%2 == 0 {
+				cut = openCode + cut
+			}
+			return strings.TrimSpace(head[:at]+cut) + closeCode
+		}
+	}
+	head := strings.TrimSpace(string(all[:end]))
+	switch {
+	case strings.Count(head, "```")%2 == 1:
+		return head + closeCode
+	case strings.HasSuffix(head, "```") || strings.HasSuffix(head, "|"):
+		return head + "\n\n…"
+	}
+	return head + " …"
 }
 
 var (
@@ -101,7 +174,7 @@ func (r *runner) report(ctx workflow.Context, step ir.Step) string {
 	if step.Report == "" {
 		return ""
 	}
-	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Vars: r.vars(r.top)})
+	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
 }
 
 // conclude evaluates the definition's Result, also for a run that failed or was cancelled

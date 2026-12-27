@@ -326,16 +326,16 @@ type ForEachStep struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Step struct {
 	LeafStep `json:",inline"`
-	// Report says what came out of the step, such as
-	// ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
-	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
-	// run. The engine drops invisible format characters, folds the report to one line and cuts it
-	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a
-	// message when the step ends, if conversation.checklist has the step. When people send messages
-	// while the step's agent works, the thread also shows the report on each of its replies to them
-	// alone, unless the reply is blank or changes nothing in the report. Everyone who may read the
-	// run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to
-	// evaluate, the run goes on without it.
+	// Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
+	// contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
+	// when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
+	// invisible format characters, and cuts a report of over 500 characters to its first paragraphs
+	// or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
+	// and all of it in a message when the step ends, if conversation.checklist has the step. When
+	// people send messages while the step's agent works, the thread also shows the report on each of
+	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
+	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+	// fails to evaluate, the run goes on without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -378,16 +378,16 @@ type Transition struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Stage struct {
 	LeafBody `json:",inline"`
-	// Report says what came out of the step, such as
-	// ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
-	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
-	// run. The engine drops invisible format characters, folds the report to one line and cuts it
-	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a
-	// message when the step ends, if conversation.checklist has the step. When people send messages
-	// while the step's agent works, the thread also shows the report on each of its replies to them
-	// alone, unless the reply is blank or changes nothing in the report. Everyone who may read the
-	// run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to
-	// evaluate, the run goes on without it.
+	// Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
+	// contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
+	// when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
+	// invisible format characters, and cuts a report of over 500 characters to its first paragraphs
+	// or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
+	// and all of it in a message when the step ends, if conversation.checklist has the step. When
+	// people send messages while the step's agent works, the thread also shows the report on each of
+	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
+	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+	// fails to evaluate, the run goes on without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional

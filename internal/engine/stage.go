@@ -21,7 +21,8 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		stages[st.Name] = st
 	}
 	r.free = map[string]int{}
-	replied, before, answers := "", StepResult{}, false
+	worked := map[string]StepResult{}
+	replied, before := "", StepResult{}
 	for name := r.in.Definition.Start; ; {
 		if m := r.interrupts(name); m != nil {
 			// No stage starts and no run ends past a message (TestAMessageGoesToTheReceiverBeforeTheNextStage,
@@ -31,14 +32,23 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 				r.replace(top, stages[name].Step, StepResult{Status: StatusReplied, Output: repliedOutput(stages[name].Step, *m)})
 				r.end(ctx, name, StatusReplied)
 			}
-			name, answers = r.sendBack(name, false), true
+			name = r.sendBack(name, false)
 		}
 		if name == ir.End {
 			return nil
 		}
 		st := stages[name]
-		r.pass(name)
+		if r.owes == name && r.messages.owed() {
+			// The agent answers for work that an if skipped since, its own or another's, so that work's results are
+			// back (TestAnAnswerAfterASkipKeepsTheResult, TestAMessageAtStuckInTheReviewLoop).
+			for _, other := range r.in.Definition.Stages {
+				if had, ok := worked[other.Name]; ok && top.steps[other.Name].Status == StatusSkipped {
+					r.replace(top, other.Step, had)
+				}
+			}
+		}
 		sr := r.resultOf(top, st.Step)
+		r.pass(name, sr.Visits > 0)
 		if sr.Visits-r.free[name] >= st.MaxVisits {
 			err := finalError(ErrMaxVisits, "step %s: the stage has used its maxVisits of %d", name, st.MaxVisits)
 			r.record(ctx, top, st.Step, workflow.Now(ctx), StepResult{}, err)
@@ -49,16 +59,20 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		sr.Visits++
 		top.steps[name], top.visit = sr, sr.Visits
 		r.dropInner(top, st.Step)
-		if answers {
+		if r.answering {
 			// The person was told that the agent gets the message (TestAnIfDoesNotSkipAnAnswer).
-			st.If, answers = "", false
+			st.If = ""
 		}
 		if err := r.runSteps(ctx, top, []ir.Step{st.Step}); err != nil {
 			return err
 		}
+		r.answering = false
+		if top.steps[name].Status == StatusSkipped && earlier.Status == StatusSucceeded {
+			worked[name] = earlier
+		}
 		if top.steps[name].Status == StatusReplied {
 			replied, before = name, earlier
-			name, answers = r.sendBack(name, true), true
+			name = r.sendBack(name, true)
 			continue
 		}
 		next, err := evaluate(ctx, evalNext, nextInput{Next: st.Next, Vars: r.vars(top)})
@@ -111,9 +125,9 @@ func (r *runner) dropInner(top *scope, step ir.Step) {
 }
 
 // takes says whether step's agent takes messages.
-func (r *runner) takes(sc *scope, step string) bool {
+func (r *runner) takes(step string) bool {
 	to := r.in.Definition.MessagesTo
-	return to == nil || sc == r.top && slices.Contains(to, step)
+	return to == nil || slices.Contains(to, step)
 }
 
 // messagesTo is the stage that a message sends the run back to from stage, which may be ir.End. It is ""
@@ -141,19 +155,20 @@ func (r *runner) sendBack(stage string, ended bool) string {
 	if r.back == "" {
 		r.back, r.backEnded = stage, ended
 	}
-	r.passed = map[string]bool{}
+	r.passed, r.answering = map[string]bool{}, true
 	r.owes, r.messages.discussed = r.receiver, r.messages.accepted
 	return r.receiver
 }
 
 // pass makes the visit of stage that starts now free when it is the stage's first since a message sent the
 // run back, until the run is back where it was. So a message uses up no limit (TestMessagesUseUpNoVisits),
-// and a round that the agents add counts (TestARoundAfterAMessageCounts).
-func (r *runner) pass(stage string) {
+// and a round that the agents add counts (TestARoundAfterAMessageCounts). visited says whether the stage ran
+// before, because its first visit in the run counts (TestTheFirstVisitCounts).
+func (r *runner) pass(stage string, visited bool) {
 	if r.back == "" {
 		return
 	}
-	if !r.passed[stage] && (stage != r.back || r.backEnded) {
+	if visited && !r.passed[stage] && (stage != r.back || r.backEnded) {
 		r.free[stage]++
 	}
 	r.passed[stage] = true

@@ -37,9 +37,9 @@ type happening struct {
 func cameOut(visit string) string        { return "out/" + visit }
 func isOn(step *engine.StepState) string { return "on/" + step.Visit() }
 
-// news are posts with all that run did since and the thread hasn't told, oldest first. They are one
+// news are posts with all that run did from since to at and the thread hasn't told, oldest first. They are one
 // post up to maxNews characters (TestTheNewsOfALongRun).
-func news(run inbox.RunDetail, since time.Time, told map[string]bool) []post {
+func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post {
 	now := run.Current()
 	// Between two steps, the next read knows what comes next. An open decision's own post can say what
 	// came out of the step before it, so the news waits for that post.
@@ -52,7 +52,7 @@ func news(run inbox.RunDetail, since time.Time, told map[string]bool) []post {
 			all = append(all, happening{*at, says, l, quote})
 		}
 	}
-	moved, went := movedOn(run, since, told), ", and I went on."
+	moved, went := movedOn(run, since, at, told), ", and I went on."
 	if len(moved) > 0 {
 		went = "."
 	}
@@ -112,8 +112,8 @@ func news(run inbox.RunDetail, since time.Time, told map[string]bool) []post {
 
 // movedOn says what run is on, after what brought it there that no report says. It is nothing for a
 // step back or a decision, whose own posts say it, and for the first step, which the first message
-// has. A step that the checklist leaves out counts only after one that people follow.
-func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happening {
+// has. A step that the checklist leaves out counts only after one that people follow, or when it waits long.
+func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []happening {
 	now := run.Current()
 	if now == nil || now.Since == nil || now.Since.Before(since) || now.Back != nil || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
 		return nil
@@ -125,7 +125,7 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 		}
 	}
 	var moved []happening
-	first, follow := now.Times < 2, !now.Unlisted
+	first, follow := now.Times < 2, !now.Unlisted || hiddenWait(run) && untilTold(*now, at) <= 0 && !toldEarlier(*now, told)
 	for _, s := range run.Steps {
 		if s.Name == now.Name || s.Times == 0 {
 			continue
@@ -166,9 +166,31 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 	}
 	next := line{raw(lead), strong(named(run.Descriptions, now.Name)), raw(again(*now) + ".")}
 	if now.Kind == ir.KindWaitEvent && now.Until != nil {
-		next = append(next, raw(" I'll wait until "), when(*now.Until), raw(" at the latest."))
+		next = append(next, raw(" I'll wait at most "+howLong(min(now.Until.Sub(at), now.Until.Sub(*now.Since)))+"."))
 	}
 	return append(moved, happening{at: *now.Since, says: isOn(now), line: next})
+}
+
+// hiddenWait says that run waits for an event in a step that its checklist leaves out.
+func hiddenWait(run inbox.RunDetail) bool {
+	now := run.Current()
+	return now != nil && now.Unlisted && now.Kind == ir.KindWaitEvent
+}
+
+// untilTold is how long after at the thread says what a hiddenWait in step waits for. Most of them are over
+// before that.
+func untilTold(step engine.StepState, at time.Time) time.Duration {
+	return step.Since.Add(time.Minute).Sub(at)
+}
+
+// toldEarlier says that the thread was on step in an earlier round.
+func toldEarlier(step engine.StepState, told map[string]bool) bool {
+	for step.Times--; step.Times > 0; step.Times-- {
+		if told[isOn(&step)] {
+			return true
+		}
+	}
+	return false
 }
 
 // repeats says whether the report of s is what its agent answered to a message, which has a line of
@@ -184,7 +206,7 @@ func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
 	title := strings.Join(strings.Fields(task.Title), " ")
 	var out []string
 	for _, s := range run.Steps {
-		if len(s.Report) >= minRepeat && strings.Contains(title, strings.TrimSuffix(s.Report, "…")) {
+		if len(s.Report) >= minRepeat && strings.Contains(title, strings.Join(strings.Fields(strings.TrimSuffix(s.Report, "…")), " ")) {
 			out = append(out, cameOut(s.Visit()))
 		}
 	}

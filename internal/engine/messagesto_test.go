@@ -2,20 +2,27 @@ package engine_test
 
 import (
 	"cmp"
+	"context"
 	"fmt"
+	"hash/crc32"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // waited is a run whose coder works and then waits for an event. A message goes to the coder, which ends
@@ -474,6 +481,43 @@ func TestAnIfDoesNotSkipAnAnswer(t *testing.T) {
 	wantTasks(t, fake, "Code", "Code use the helper")
 }
 
+// A message kept the second review from starting. No visit of it was lost, so it counts when it starts.
+func TestAReviewKeptFromStartingCounts(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		return busy(reply([]string{"ok", "ok", " ", "ok", "ok", "ok"}[i]))
+	})
+	env := newEnv(t, fake)
+	tell(env, 17*time.Second, "use the helper")
+	def := graph("code",
+		stage(agentStep("code", "Code."), 2, to("review")),
+		stage(agentStep("review", "Review ${{ steps.review.visits }}."), 2, when("steps.review.visits == 1", "code"), to(ir.End)),
+	)
+	def.MessagesTo = []string{"code"}
+	if _, err := run(t, env, def, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := messages(fake); len(got) != 5 || !strings.HasPrefix(got[4], "Review 2.") {
+		t.Errorf("the agents were told %q, want the second review last", got)
+	}
+}
+
+// An approval inside a parallel isn't a stage either, so its decision still stands after a message.
+func TestAMessageLeavesAnApprovalInAParallelOpen(t *testing.T) {
+	fake := crew()
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	tell(env, 10*time.Minute, "use the helper")
+	first := g.answer(50*time.Minute, 1, engine.Response{Responder: "alice", Approved: true})
+	g.answer(100*time.Minute, 2, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, coded(parallelStep(false, []ir.Step{approvalStep(false)}, []ir.Step{agentStep("docs", "Review the docs.")})), map[string]any{"v": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if first.rejected != nil {
+		t.Errorf("the first decision was refused: %v", first.rejected)
+	}
+	wantTasks(t, fake, "Code", "Review", "Code use the helper", "Review")
+}
+
 // A wait inside a parallel isn't a stage, so a message leaves it open and goes to the coder after the stage.
 func TestAMessageLeavesAWaitInAParallelOpen(t *testing.T) {
 	fake := crew()
@@ -565,23 +609,261 @@ func TestAQuestionGoesPastWhatSawTheCommit(t *testing.T) {
 	}
 }
 
-// The coder's last visit was skipped at the cap, so it has no result to keep. It fails to answer, and the
-// approval still opens again.
-func TestAFailedAnswerAfterASkipDoesNotEndTheRun(t *testing.T) {
-	fake := answering(fakea2a.Stage{State: failed})
+// A history of few events and many bytes takes no messages back either.
+func TestALargeHistoryKeepsMessagesWaiting(t *testing.T) {
+	fake := crew()
 	env := newEnv(t, fake)
+	watchMailboxes(env)
+	env.SetCurrentHistorySize(25<<20 + 1)
+	tell(env, time.Minute, "use the helper")
+	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
+	if _, err := run(t, env, coded(waitStep("abc", "")), nil); err != nil {
+		t.Fatal(err)
+	}
+	wantTasks(t, fake, "Code")
+	if st := queryStatus(t, env); !st.HistoryFull || len(st.Waiting) != 1 {
+		t.Errorf("the status says historyFull %v and that %v wait, want true and the message", st.HistoryFull, st.Waiting)
+	}
+}
+
+// The coder's last visit was skipped at the cap. Its answer, or its failure to answer, keeps the commit that
+// it named before.
+func TestAnAnswerAfterASkipKeepsTheResult(t *testing.T) {
+	for name, second := range map[string]fakea2a.Stage{"it answers": reply(`{"answer": "yes"}`), "it fails": {State: failed}} {
+		t.Run(name, func(t *testing.T) {
+			fake := answering(second)
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			tell(env, 10*time.Minute, "is it safe?")
+			g.answer(20*time.Minute, 2, engine.Response{Responder: "alice", Approved: true})
+			code := agentStep("code", "Code it.")
+			code.If = "steps.code.visits < 2"
+			def := graph("code",
+				stage(code, 2, when("steps.code.visits < 2", "code"), to("ok")),
+				stage(approvalStep(false), 1, to(ir.End)),
+			)
+			def.MessagesTo = []string{"code"}
+			res, err := run(t, env, def, map[string]any{"v": "1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTasks(t, fake, "Code", "Code is it safe?")
+			if got, _ := res.Steps["code"].Output["text"].(string); !strings.HasPrefix(got, `{"sha": "c1"}`) {
+				t.Errorf("the coder's result = %q, want the one with c1", got)
+			}
+		})
+	}
+}
+
+// A rejection's round isn't an answer, also when the agent owes one. When it fails, the run fails.
+func TestAFailedRoundAfterAFailedAnswerEndsTheRun(t *testing.T) {
+	env := newEnv(t, answering(fakea2a.Stage{State: failed}))
 	g := watchGates(env)
 	tell(env, 10*time.Minute, "is it safe?")
-	g.answer(20*time.Minute, 2, engine.Response{Responder: "alice", Approved: true})
-	code := agentStep("code", "Code it.")
-	code.If = "steps.code.visits < 2"
+	g.answer(20*time.Minute, 2, engine.Response{Responder: "alice", Reason: "no"})
 	def := graph("code",
-		stage(code, 2, when("steps.code.visits < 2", "code"), to("ok")),
-		stage(approvalStep(false), 1, to(ir.End)),
+		stage(agentStep("code", "Code it."), 5, to("ok")),
+		stage(approvalStep(true), 5, to("code")),
+	)
+	def.MessagesTo = []string{"code"}
+	if _, err := run(t, env, def, map[string]any{"v": "1"}); engine.ErrorType(err) != engine.ErrAgentFailed {
+		t.Fatalf("the run ended with %v, want %s", err, engine.ErrAgentFailed)
+	}
+}
+
+// Lint starts for the first time on the way back from a message, and reads one visit.
+func TestTheFirstVisitCounts(t *testing.T) {
+	fake := crew()
+	env := newEnv(t, fake)
+	watchMailboxes(env)
+	tell(env, time.Minute, "use the helper")
+	forwardTo(env, time.Hour, "ci/v2", ciEvent("e1", "success"))
+	def := graph("code",
+		stage(agentStep("code", "Code it."), 1, when("steps.ci.status == 'replied'", "lint"), to("ci")),
+		stage(waitStep("abc", ""), 1, to(ir.End)),
+		stage(agentStep("lint", "Lint ${{ ['a', 'b'][steps.lint.visits - 1] }}."), 1, to("ci")),
+	)
+	def.MessagesTo = []string{"code"}
+	if _, err := run(t, env, def, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := messages(fake)[2]; !strings.HasPrefix(got, "Lint a.") {
+		t.Errorf("lint was told %q, want its first visit", got)
+	}
+}
+
+// The way back ends at the stage that the message ended. The rejection after that starts a round that counts,
+// also for a stage that the way back didn't pass.
+func TestTheWayBackEndsWhereTheMessageCame(t *testing.T) {
+	fake := crew()
+	env := newEnv(t, fake)
+	watchMailboxes(env)
+	g := watchGates(env)
+	forwardTo(env, time.Minute, "ci/v1", ciEvent("e1", "success"))
+	g.answer(10*time.Minute, 1, engine.Response{Responder: "alice", Reason: "no"})
+	tell(env, 20*time.Minute, "use the helper")
+	forwardTo(env, 30*time.Minute, "ci/v3", ciEvent("e2", "success"))
+	g.answer(40*time.Minute, 2, engine.Response{Responder: "alice", Reason: "no"})
+	def := graph("code",
+		stage(agentStep("code", "Code it."), 9, when("steps.ok.visits == 2", "report"), to("ci")),
+		stage(waitStep("abc", ""), 9, to("ok")),
+		stage(approvalStep(true), 9, to("code")),
+		stage(agentStep("report", "Report ${{ [steps.code.visits, steps.ci.visits, steps.ok.visits] }}."), 1, to(ir.End)),
 	)
 	def.MessagesTo = []string{"code"}
 	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	wantTasks(t, fake, "Code", "Code is it safe?")
+	sent := messages(fake)
+	if got := sent[len(sent)-1]; !strings.HasPrefix(got, "Report [3,2,2].") {
+		t.Errorf("the reporter was told %q, want every visit but the message's of the coder and of the wait", got)
+	}
+}
+
+// loopRun runs examples/review-loop. Each of its agents takes its next reply, CI's conclusion is by commit,
+// and a decision comes an hour after its approval opens.
+func loopRun(t *testing.T, coder, reviewer []string, ci map[string]string, decisions ...engine.Decision) (*fakea2a.Server, []string) {
+	t.Helper()
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		left := &coder
+		if strings.HasPrefix(text, "Review") {
+			left = &reviewer
+		}
+		next := (*left)[0]
+		*left = (*left)[1:]
+		return busy(reply(next))
+	}
+	env := newEnv(t, fake)
+	events := newMailbox(env)
+	for sha, conclusion := range ci {
+		events.buffer["o/r@"+sha] = []map[string]any{loopCI(sha, conclusion)}
+	}
+	tell(env, 30*time.Minute, "a message")
+	var titles []string
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+		titles = append(titles, in.Title)
+		return &decisions[len(titles)-1], nil
+	})
+	if _, err := run(t, env, *exampleLoop(t), map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"}); err != nil {
+		t.Fatal(err)
+	}
+	return fake, titles
+}
+
+func loopCI(sha, conclusion string) map[string]any {
+	return map[string]any{"id": "e-" + sha, "type": "workflow_run.completed", "data": map[string]any{"workflow_run": map[string]any{
+		"name": "YOUR-CI-WORKFLOW", "conclusion": conclusion, "html_url": "https://ci/" + sha, "head_sha": sha, "pull_requests": []any{}}}}
+}
+
+// The last agent answers at stuck, whatever sent the run there, and the approval opens again.
+func TestAMessageAtStuckInTheReviewLoop(t *testing.T) {
+	const changes, prose = `{"verdict": "changes", "findings": ["Fix X."]}`, "Looks fine."
+	commits := []string{`{"sha": "c1"}`, `{"sha": "c2"}`, `{"sha": "c3"}`, `{"sha": "c4"}`, `{"sha": "c5"}`, `{"answer": "I tried."}`}
+	five := func(conclusion string) map[string]string {
+		return map[string]string{"c1": conclusion, "c2": conclusion, "c3": conclusion, "c4": conclusion, "c5": conclusion}
+	}
+	for name, tt := range map[string]struct {
+		coder, reviewer []string
+		ci              map[string]string
+		title           string
+	}{
+		"five failed CI runs":  {commits, nil, five("failure"), "isn't ready after 5 rounds"},
+		"five reviews":         {commits, []string{changes, changes, changes, changes, changes, changes}, five("success"), "isn't ready after 5 rounds"},
+		"a cancelled CI run":   {[]string{commits[0], commits[1], commits[5]}, nil, map[string]string{"c1": "failure", "c2": "cancelled"}, "concluded cancelled"},
+		"no verdict of review": {commits[:1], []string{prose, prose, prose}, five("success"), "couldn't be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, titles := loopRun(t, tt.coder, tt.reviewer, tt.ci, engine.Decision{Responder: "alice", Replied: true}, engine.Decision{Responder: "alice", Approved: true})
+			if len(titles) != 2 || !strings.Contains(titles[0], tt.title) || titles[1] != titles[0] {
+				t.Errorf("the approvals say %q, want %q twice", titles, tt.title)
+			}
+		})
+	}
+}
+
+// A maintainer asks for a change at the first approval. The reviewer agrees, and the coder hears why.
+func TestAChangeAtTheFirstApprovalReachesTheCoder(t *testing.T) {
+	const approve = `{"verdict": "approve", "findings": []}`
+	fake, _ := loopRun(t, []string{`{"sha": "c1"}`, `{"sha": "c2"}`}, []string{approve, `{"verdict": "changes", "findings": ["Rename X."]}`, approve},
+		map[string]string{"c1": "success", "c2": "success"}, engine.Decision{Responder: "alice", Replied: true}, engine.Decision{Responder: "alice", Approved: true})
+	if got, _ := openingData(t, fake.Opens()[3])["feedback"].(string); !strings.Contains(got, "Rename X.") {
+		t.Errorf("the coder's feedback = %q, want the finding", got)
+	}
+}
+
+// messagesAnyTime runs an example with 5 to 44 messages at random times. The agents push, answer, answer in
+// prose, say nothing or fail when they get one, and CI and the reviewers can send the run back. Every open
+// approval gets a yes in the end, so only a message or an agent that fails in an ordinary round fails the run.
+func messagesAnyTime(t *testing.T, seed uint64, name string, input map[string]any) error {
+	t.Helper()
+	const span = 12 * time.Hour
+	rng := rand.New(rand.NewPCG(seed, 7))
+	fake, commits, head := fakea2a.New(nil), 0, ""
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		messaged, kind := strings.Contains(text, `"messages"`), rng.IntN(8)
+		switch {
+		case strings.HasPrefix(text, "Review") && kind < 2:
+			return busy(reply(`{"verdict": "changes", "findings": ["Fix X."]}`))
+		case strings.HasPrefix(text, "Review") && kind == 2:
+			return busy(reply("Looks fine to me."))
+		case strings.HasPrefix(text, "Review"):
+			return busy(reply(fmt.Sprintf(`{"sha": %q, "verdict": "approve", "findings": []}`, head)))
+		case messaged && kind == 3:
+			return busy(reply(fmt.Sprintf(`{"sha": %q, "answer": "It is safe."}`, head)))
+		case messaged && kind == 4:
+			return busy(reply(" "))
+		case messaged && kind == 5:
+			return busy(fakea2a.Stage{State: failed})
+		case messaged && kind == 6:
+			return busy(reply("I looked into it."))
+		}
+		commits++
+		head = fmt.Sprint("c", commits)
+		return busy(reply(fmt.Sprintf(`{"sha": %q, "answer": "ok"}`, head)))
+	}
+	env := newEnv(t, fake)
+	var mu sync.Mutex
+	var wait engine.SubscribeInput
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		wait = in
+		return nil
+	}).Maybe()
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil).Maybe()
+	for at := 7 * time.Minute; at < span+3*time.Hour; at += 7 * time.Minute {
+		env.RegisterDelayedCallback(func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if sha, ok := strings.CutPrefix(wait.Value, "o/r@"); ok {
+				ci := loopCI(sha, []string{"success", "success", "failure", "cancelled"}[crc32.ChecksumIEEE([]byte(sha))%4])
+				env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: wait.Subscriber.Step, Event: ci})
+			}
+		}, at)
+	}
+	for range 5 + rng.IntN(40) {
+		tell(env, time.Duration(rng.Int64N(int64(span))), "a message")
+	}
+	g := watchGates(env)
+	for at := span + time.Hour; at < span+3*time.Hour; at += 10 * time.Minute {
+		env.RegisterDelayedCallback(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			for _, task := range g.runs {
+				_ = env.UpdateWorkflowByID(task.ID, engine.RespondUpdate, task.ID, capture{&outcome{}}, inboxkey.Sign(task, engine.Response{Responder: "alice", Approved: true}))
+			}
+		}, at)
+	}
+	_, err := run(t, env, *example(t, name), input)
+	return err
+}
+
+func TestMessagesAnyTimeInTheReviewLoop(t *testing.T) {
+	for seed := range uint64(15) {
+		if err := messagesAnyTime(t, seed, "review-loop", map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"}); err != nil && engine.ErrorType(err) != engine.ErrAgentFailed {
+			t.Errorf("seed %d: %v", seed, err)
+		}
+	}
 }

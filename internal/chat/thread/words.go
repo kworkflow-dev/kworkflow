@@ -78,9 +78,9 @@ func linePost(key string, l line) post {
 	return post{Key: key, Kind: engine.KindNotice, Parts: []chat.Part{{Line: l}}}
 }
 
-// quoted is a report as a quote under lead.
+// quoted is a report as a quote under lead. An agent or an event wrote it, so the quote bar marks all of it.
 func quoted(lead line, report string) []chat.Part {
-	return []chat.Part{{Line: lead}, {Typed: report, Quote: true}}
+	return []chat.Part{{Line: lead}, {Markdown: report, Quote: true}}
 }
 
 // named is what people read for a step: its description, or its name when it has none.
@@ -101,6 +101,22 @@ func countOf(n int, what string) string {
 		return "1 " + what
 	}
 	return fmt.Sprintf("%d %ss", n, what)
+}
+
+// howLong is d as a person says it, rounded up: in minutes, from an hour on in half hours, and from two days on in
+// days.
+func howLong(d time.Duration) string {
+	up := func(unit time.Duration) int { return max(int((d+unit-1)/unit), 1) }
+	halves := up(30 * time.Minute)
+	switch {
+	case d <= 59*time.Minute:
+		return countOf(up(time.Minute), "minute")
+	case halves >= 2*48:
+		return countOf(up(24*time.Hour), "day")
+	case halves%2 == 1:
+		return fmt.Sprintf("%d½ hours", halves/2)
+	}
+	return countOf(halves/2, "hour")
 }
 
 func truncate(s string, n int) string {

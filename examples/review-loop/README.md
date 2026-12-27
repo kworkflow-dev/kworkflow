@@ -70,6 +70,11 @@ for CI, a message ends the wait and the coder gets it at once, because
 on the commit that the coder names, which is the same one when it only answered a question. Such a visit
 doesn't count as one of the five rounds.
 
+This example trusts the `sha` in the coder's reply. A coder that pushes a commit for a message and answers in
+prose leaves the old `sha` there, so CI's result and the review can be of an older commit than the branch has.
+In a workflow for a real repository, take the commit from GitHub's events. A `workflow_run` event has it in
+`workflow_run.head_sha`.
+
 A maintainer who can't wait until the coder finishes ends its turn with
 `POST /v1/runs/kagent/<id>/interrupt` and the message's number, as in `{"message": 1}`. The coder
 then reads the message at once and

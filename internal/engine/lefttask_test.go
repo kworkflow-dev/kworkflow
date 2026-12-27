@@ -55,7 +55,6 @@ func wantOneAgentAtOnce(t *testing.T, fake *fakea2a.Server, tasks int) {
 
 // kagent goes away at one point of the first attempt, which so can't end its task, and is back for the second.
 func TestARetryEndsTheTaskTheLastAttemptLeft(t *testing.T) {
-	t.Cleanup(engine.SetDeliveryBudget(0))
 	step := tried(2, agentStep("a", "go"))
 	short := step
 	short.Timeout = 40 * time.Second
@@ -134,7 +133,7 @@ func TestARetryEndsTheTaskTheLastAttemptLeft(t *testing.T) {
 				}
 				gateway.ServeHTTP(w, r)
 			})
-			env := newEnv(t, fake)
+			env := envOf(t, newSuite(), fake, 0, deliverOnce)
 			if tt.during != nil {
 				tt.during(env, fake)
 			}

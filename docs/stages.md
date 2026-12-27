@@ -175,16 +175,20 @@ review:
 - A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
   `event` where the stage's other templates may.
 - Put the result first. The checklist shows about the first 60 characters. When the step ends, a message
-  in the thread shows all of it, up to 500, with
+  in the thread shows the report with
   [what comes next](slack.md#what-the-bridge-posts). A step that `conversation.checklist` leaves out
   gets no such message.
+- A report can be Markdown, and keeps its line breaks. One of up to 500 characters shows in full. A longer
+  one is cut to 350 characters or fewer, at the end of a paragraph, a sentence, a line or a word, and where
+  it can not inside code. An address too long to keep whole shows as code, because a link that lost its end
+  leads somewhere else. Test: `TestALongReportEndsWell`.
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
   thread shows none.
 - A report of `output.text` has the agent's reply to a
-  [message](runtime.md#a-message-while-an-agent-works) too, after the first reply, as in "Fixed it. ok,
-  done". A first reply of 500 characters or more leaves no room for it (test
+  [message](runtime.md#a-message-while-an-agent-works) too, in a paragraph after the first reply. When
+  the two are over 500 characters, the cut can leave the second out (test
   `TestTheReportAfterAMessage`).
 - When a person writes while the agent works, the thread also shows the report on the agent's reply to
   them alone, right after it. A report that reads only a `data` key shows nothing for a reply in prose, so
@@ -473,13 +477,18 @@ them that failed is the one that sent the run back:
 ```yaml
 data:
   feedback: >-
-    ${{ steps.implement.visits == 1 ? '' :
+    ${{ steps.ci.status in ['pending', 'replied'] || steps.stuck.status == 'replied' ? '' :
     steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
     'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
     steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
-    steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
-    'A maintainer rejected the change: ' + steps.approve.output.reason }}
+    steps.review.output.data.?verdict.orValue('') == 'changes' ? steps.review.output.text :
+    steps.approve.status == 'rejected' ? 'A maintainer rejected the change: ' + steps.approve.output.reason : '' }}
 ```
+
+`ci` reads `pending` until the coder's first round is over, and `replied` when a
+[message](#send-messages-to-one-agent) came during the wait. Don't tell the first round by
+`steps.implement.visits == 1`, because `visits` leaves out the visits that a message caused. Test:
+`TestAChangeAtTheFirstApprovalReachesTheCoder`.
 
 With a policy `deadline`, `onDeadline: reject` and `onReject: continue`, a task that times out
 also counts as a rejection, with the reason `deadline exceeded` and `output.timedOut` true.
@@ -571,6 +580,10 @@ Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToThe
   An approval that reads `replied` has `output.approved` false and the sender in `output.responder`. Any other
   stage has an empty output, so test the status before you read `steps.ci.output.event`. Tests:
   `TestRepliedLastsForOneVisit`, `TestAStageKeptFromStartingKeepsItsResult`.
+
+  When an `if` skipped stages before the message came, each of them has the output of its visit before that
+  again, so the agent can read it. The steps inside a skipped `parallel` don't. Tests:
+  `TestAnAnswerAfterASkipKeepsTheResult`, `TestAMessageAtStuckInTheReviewLoop`.
 - **The result stays.** What the agent says to a message that sent the run back adds to its result, as a
   reply to [a message while it works](runtime.md#a-message-while-an-agent-works) does. In `output.data`, only
   the keys that it sends change. `output.text` keeps the earlier text and has the new reply under it, and
@@ -579,11 +592,14 @@ Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToThe
   the agent's reply replaces the result, unless the agent still owes an answer to such a message. Tests:
   `TestAMessageKeepsTheCodersResult`, `TestAnAnswerAtADecisionKeepsThePlan`,
   `TestARejectionAfterAnAnswerReplacesThePlan`, `TestARejectionAfterAFailedAnswerKeepsThePlan`.
-- **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was and
-  its `next` picks the way on, so the approval or the wait opens again. The message waits for the next listed
+- **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was,
+  except for an empty reply at the end of `output.replies`. So `replies.last()` names no commit, because the
+  agent may have pushed one before it failed. Its `next` picks the way on. The message waits for the next listed
   stage to start, and the thread says "The agent couldn't answer your message. The next agent that takes
   messages gets it too." Tests: `TestAMessageKeepsTheCodersResult`,
-  `TestAFailedAnswerAtADecisionKeepsThePlan`.
+  `TestAFailedAnswerAtADecisionKeepsThePlan`, `TestAnAnswerAfterASkipKeepsTheResult`.
+  When a decision or another agent caused the visit, a failure ends the run as usual, also when the agent still
+  owes an answer. Test: `TestAFailedRoundAfterAFailedAnswerEndsTheRun`.
 - **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message) can do this. A
   reply in the run's Slack thread does too, also when the Workflow names
   [an agent that answers](slack.md#an-agent-that-answers) there.
@@ -598,11 +614,12 @@ Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToThe
   listed stage to start gets it, and a new message takes it along. While waiting messages fill the
   [run's queue](runtime.md#messages-to-a-run), the run refuses a new one. Test:
   `TestAMessageClosesOneApproval`.
-- **Visits.** A message uses up no visits. After it sends the run back, the first visit to each stage is free,
-  up to the stage that the run came from. Free visits count neither toward `maxVisits` nor in
+- **Visits.** A message uses up no visits. After it sends the run back, one visit to each stage is free,
+  up to the stage that the run came from. A stage's first visit in the run always counts, so `visits` is at
+  least 1 once it starts. Free visits count neither toward `maxVisits` nor in
   `steps.<stage>.visits`, so `visits` counts the rounds that the agents and decisions caused. When the
   reviewer then asks for changes, the coder's next visit counts. Tests: `TestMessagesUseUpNoVisits`,
-  `TestARoundAfterAMessageCounts`.
+  `TestARoundAfterAMessageCounts`, `TestTheFirstVisitCounts`.
 - **The receiver's `if`.** The visit that a message causes runs whatever the stage's `if` says, because the
   person was told that the agent gets the message. Test: `TestAnIfDoesNotSkipAnAnswer`.
 - **The limit.** Before each stage, the run looks at its history. Past 25,600 events or 25 MiB, half of what

@@ -71,8 +71,6 @@ type Message struct {
 	// Place is the chat thread that a bridge says a message to a conversation came from. The thread hears
 	// when the message's turn changes. A run ignores it.
 	Place *ChatPlace `json:"place,omitempty"`
-	// Number is the message's MessageReceipt's, for the run's conversation.
-	Number int `json:"number,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.

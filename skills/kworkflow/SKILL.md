@@ -567,7 +567,8 @@ Each rule prevents a failure that the schema alone does not catch.
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
       `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
-      60 characters, and in full, up to 500, in a message when the step ends. The message also says
+      60 characters, and in full in a message when the step ends. It can be Markdown. One of over 500
+      characters is cut to its first paragraphs or sentences, 350 characters at most. The message also says
       what comes next. A step without a report gets only "*Write the fix* is done.", and one that
       `conversation.checklist` leaves out gets no message for its report. Put the result
       first, and ask the agent for a short field to report. Write it for a poor reply too, such as
@@ -1172,12 +1173,12 @@ spec:
         data:
           title: ${{ input.title }}
           feedback: >-
-            ${{ steps.implement.visits == 1 || steps.ci.status == 'replied' ? '' :
+            ${{ steps.ci.status in ['pending', 'replied'] || steps.stuck.status == 'replied' ? '' :
             steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
             'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
             steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
-            steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
-            'A maintainer rejected the change: ' + steps.approve.output.reason }}
+            steps.review.output.data.?verdict.orValue('') == 'changes' ? steps.review.output.text :
+            steps.approve.status == 'rejected' ? 'A maintainer rejected the change: ' + steps.approve.output.reason : '' }}
         continueFrom: implement
       maxVisits: 6
       next:
@@ -1346,13 +1347,14 @@ spec:
     the event, to `review`. Otherwise the wait asks again for an event that it already took, and times
     out. Read the last reply and not `output.data`, which keeps the old `sha` when the agent answers in
     prose.
-  - Don't raise `maxVisits` for questions. After a message, the first visit to each stage on the way back is
-    free, and `steps.<stage>.visits` doesn't count it. So don't use `visits` to tell whether an agent has
+  - Don't raise `maxVisits` for questions. After a message, one visit to each stage on the way back is
+    free, and `steps.<stage>.visits` doesn't count it. Only a stage's first visit in the run always counts. So don't use `visits` to tell whether an agent has
     worked before, or as a unique number. Use the status or the output.
   - Don't count on the agent stage's `if` to keep a message out. The visit that a message causes runs anyway.
 
   A message sends the run back at most once. When the agent failed or gave no answer, the message waits
-  for the next listed stage to start, and the run goes on with the agent's earlier result. Once the run's
+  for the next listed stage to start, and the run goes on with the agent's earlier result. Its
+  `replies.last()` is then empty, because the agent may have pushed before it failed. Once the run's
   history is half full, at 25,600 events or 25 MiB, messages no longer send it back. Each new approval has
   the policy's whole `deadline`.
 

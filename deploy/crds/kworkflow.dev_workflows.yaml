@@ -1046,16 +1046,16 @@ spec:
                       type: object
                     report:
                       description: |-
-                        Report says what came out of the step, such as
-                        ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
-                        steps, evaluated each time the step ends, except when it was skipped or its failure ends the
-                        run. The engine drops invisible format characters, folds the report to one line and cuts it
-                        to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a
-                        message when the step ends, if conversation.checklist has the step. When people send messages
-                        while the step's agent works, the thread also shows the report on each of its replies to them
-                        alone, unless the reply is blank or changes nothing in the report. Everyone who may read the
-                        run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to
-                        evaluate, the run goes on without it.
+                        Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
+                        contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
+                        when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
+                        invisible format characters, and cuts a report of over 500 characters to its first paragraphs
+                        or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
+                        and all of it in a message when the step ends, if conversation.checklist has the step. When
+                        people send messages while the step's agent works, the thread also shows the report on each of
+                        its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
+                        who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+                        fails to evaluate, the run goes on without it.
                       type: string
                     retry:
                       description: RetryPolicy retries a failed agent step in a new
@@ -1818,16 +1818,16 @@ spec:
                       type: object
                     report:
                       description: |-
-                        Report says what came out of the step, such as
-                        ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
-                        steps, evaluated each time the step ends, except when it was skipped or its failure ends the
-                        run. The engine drops invisible format characters, folds the report to one line and cuts it
-                        to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a
-                        message when the step ends, if conversation.checklist has the step. When people send messages
-                        while the step's agent works, the thread also shows the report on each of its replies to them
-                        alone, unless the reply is blank or changes nothing in the report. Everyone who may read the
-                        run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to
-                        evaluate, the run goes on without it.
+                        Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
+                        contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
+                        when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
+                        invisible format characters, and cuts a report of over 500 characters to its first paragraphs
+                        or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
+                        and all of it in a message when the step ends, if conversation.checklist has the step. When
+                        people send messages while the step's agent works, the thread also shows the report on each of
+                        its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
+                        who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+                        fails to evaluate, the run goes on without it.
                       type: string
                     retry:
                       description: RetryPolicy retries a failed agent step in a new

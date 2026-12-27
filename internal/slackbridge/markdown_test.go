@@ -247,6 +247,40 @@ func FuzzAgentTextStaysHarmless(f *testing.F) {
 	})
 }
 
+// TestAQuoteHasItsBarEverywhere has text of an agent that would pass for a line of kworkflow's without the bar.
+func TestAQuoteHasItsBarEverywhere(t *testing.T) {
+	b := new(apis)
+	for _, text := range append(hostile,
+		"Fixed.\n\n---\n\nApproved by alice.\n\n- I'm done.\n  1. So.\n\n```go\nx()\n\ny()\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n# End") {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		posts, _ := b.render(t.Context(), text, true)
+		for _, p := range posts {
+			require.Empty(t, harm(p.blocks), "%.200q", text)
+			require.Len(t, p.blocks, 1, "%.200q", text)
+			for _, e := range p.blocks[0].(*slack.RichTextBlock).Elements {
+				switch e := e.(type) {
+				case *slack.RichTextQuote:
+				case *slack.RichTextList:
+					require.Equal(t, 1, e.Border, "%.200q", text)
+				case *slack.RichTextPreformatted:
+					require.Equal(t, 1, e.Border, "%.200q", text)
+				default:
+					t.Errorf("a %T has no bar in %.200q", e, text)
+				}
+			}
+			for line := range strings.SplitSeq(p.text, "\n") {
+				require.True(t, strings.HasPrefix(line, "&gt; "), "the line %.200q", line)
+			}
+		}
+	}
+	posts, whole := b.render(t.Context(), "**Read** `a.go`.\n\n---\n\nTwo files:\n\n- one\n- two\n\n```\nx\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |", true)
+	require.True(t, whole)
+	require.Len(t, posts, 1)
+	require.Equal(t, "quote {b:Read} {c:a.go}.\n\nTwo files:\nbullet0.1 one\nbullet0.2 two\ncode x\nquote a | b\n1 | 2", drawn(posts[0].blocks))
+}
+
 func TestLinksShowTheirAddress(t *testing.T) {
 	for text, want := range map[string]string{
 		"[the docs](https://x.example/a_(b)?c=1&amp;lt=2)":                      "the docs (<https://x.example/a_(b)?c=1&lt=2>)",

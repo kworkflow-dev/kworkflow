@@ -315,8 +315,8 @@ func TestARejectionAfterAFailedAnswerKeepsThePlan(t *testing.T) {
 	}
 }
 
-// The agent that gets the message can't answer. The approval opens again as it was, also when the way to it
-// depends on the last reply, and the message goes on to the coder.
+// The agent that gets the message can't answer. The approval opens again as it was, and the message
+// goes on to the coder.
 func TestAFailedAnswerAtADecisionKeepsThePlan(t *testing.T) {
 	for name, stage := range map[string]fakea2a.Stage{"it fails": {State: failed}, "it says nothing": reply("")} {
 		t.Run(name, func(t *testing.T) {
@@ -326,7 +326,6 @@ func TestAFailedAnswerAtADecisionKeepsThePlan(t *testing.T) {
 			env := newEnv(t, fake)
 			g := watchGates(env)
 			def := jsonPlanned()
-			def.Stages[0].Next = []ir.Transition{when("has(steps.plan.output.replies.last().data.plan)", "ok"), to(ir.End)}
 			send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
 			open := statusAt(t, env, 90*time.Minute)
 			g.answer(2*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})

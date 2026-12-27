@@ -87,7 +87,7 @@ func (t *thread) tellEvents(ctx workflow.Context, run inbox.RunDetail) {
 			continue
 		}
 		if unseen := p.Number - t.Showed - 1; unseen > 0 {
-			t.queue(ctx, post{Post: chat.Post{Key: unseenKey + strconv.Itoa(p.Number-1), Parts: []chat.Part{{Line: words(fmt.Sprintf("At least %d more came while I couldn't read the run or post here.", unseen))}}}}, t.cause)
+			t.queue(ctx, post{Key: unseenKey + strconv.Itoa(p.Number-1), Parts: []chat.Part{{Line: words(fmt.Sprintf("At least %d more came while I couldn't read the run or post here.", unseen))}}}, t.cause)
 		}
 		t.Showed = p.Number
 		t.queue(ctx, post{Post: eventPost(p)}, causeOfPost(p, t.cause))

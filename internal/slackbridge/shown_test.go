@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
@@ -38,8 +38,8 @@ func feedbackExample(t *testing.T) (source v1alpha1.EventSource, wf v1alpha1.Wor
 
 // github sends webhooks to a gateway that has source.
 func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string, body map[string]any)) {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: source.Namespace, Name: "github-hook",
-		Annotations: map[string]string{"kworkflow.dev/event-sources": source.Name}}, Data: map[string][]byte{"current": []byte("key")}}
+	secret := &corev1.Secret{Namespace: source.Namespace, Name: "github-hook",
+		Annotations: map[string]string{"kworkflow.dev/event-sources": source.Name}, Data: map[string][]byte{"current": []byte("key")}}
 	mux := http.NewServeMux()
 	(&gateway.Gateway{Kube: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(&source, secret).WithStatusSubresource(&v1alpha1.EventSource{}).Build(),
 		Temporal: onQueue{p.client, p.queue}, Logger: p.logger()}).Routes(mux)
@@ -70,9 +70,7 @@ func githubSaid(action, field string, id int, who string, fields map[string]any)
 		kind = "Bot"
 	}
 	of := map[string]any{"id": id, "html_url": fmt.Sprintf("https://github.example/o/r/pull/7#%d", id), "user": map[string]any{"login": who, "type": kind}}
-	for k, v := range fields {
-		of[k] = v
-	}
+	maps.Copy(of, fields)
 	return map[string]any{"action": action, field: of, "sender": map[string]any{"login": who, "type": kind}}
 }
 

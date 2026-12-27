@@ -1,0 +1,211 @@
+suite: tools
+templates:
+  - templates/tools.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  tools.enabled: true
+  tools.egress:
+    - to: [{ipBlock: {cidr: 10.0.0.1/32}}]
+      ports: [{port: 6443}]
+  tools.servers:
+    - {namespace: ci, server: github-merge, url: "https://mcp.example/github", tools: [merge_pull_request, get_pull_request], secrets: [github-app]}
+    - {namespace: ci, server: checks, url: "http://checks.ci:8080/mcp", tools: [check]}
+    - {namespace: ops, server: open, url: "http://open.ops:8080/mcp", tools: [status]}
+tests:
+  - it: renders nothing while it is off, whatever servers it names
+    set:
+      tools.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: may read only the servers and Secrets that the values name
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [api.kagent.dev]
+              resources: [remotemcpservers]
+              resourceNames: [checks, github-merge]
+              verbs: [get]
+            - apiGroups: [""]
+              resources: [secrets]
+              resourceNames: [github-app]
+              verbs: [get]
+        documentSelector:
+          path: $[?(@.kind == "Role")].metadata.namespace
+          value: ci
+
+  - it: grants no Secret when no server names one
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [api.kagent.dev]
+              resources: [remotemcpservers]
+              resourceNames: [open]
+              verbs: [get]
+        documentSelector:
+          path: $[?(@.kind == "Role")].metadata.namespace
+          value: ops
+
+  - it: binds each Role to its own ServiceAccount
+    asserts:
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kw-tools, namespace: kworkflow}]
+        documentSelector:
+          path: kind
+          value: RoleBinding
+          matchMany: true
+
+  - it: may check tokens and do nothing else in the cluster
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [authentication.k8s.io]
+              resources: [tokenreviews]
+              verbs: [create]
+            - nonResourceURLs: [/openid/v1/jwks]
+              verbs: [get]
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kw-tools, namespace: kworkflow}]
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+
+  - it: takes calls from the worker's pods alone, and reaches DNS and what the values list
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: tools}
+            policyTypes: [Ingress, Egress]
+            ingress:
+              - from:
+                  - podSelector:
+                      matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: worker}
+                ports: [{port: http}]
+              - ports: [{port: metrics}]
+            egress:
+              - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+              - to: [{ipBlock: {cidr: 10.0.0.1/32}}]
+                ports: [{port: 6443}]
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+
+  - it: gets the worker's name and the list, and nothing of Temporal's
+    set:
+      temporal.address: temporal:7233
+      temporal.tls.clientSecret: temporal-client
+      payloadEncryption.keysSecret: payload-keys
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [tools]
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - {name: CALLER, value: "system:serviceaccount:kworkflow:kw-worker"}
+            - {name: TOOL_SERVERS_FILE, value: /etc/tools/servers.json}
+      - equal:
+          path: spec.template.spec.volumes
+          value: [{name: servers, configMap: {name: kw-tools}}]
+
+  - it: refuses to run without servers
+    set:
+      tools.servers: []
+    asserts:
+      - failedTemplate:
+          errorPattern: set tools.servers
+
+  - it: refuses to run without egress
+    set:
+      tools.egress: []
+    asserts:
+      - failedTemplate:
+          errorPattern: set tools.egress
+
+  - it: refuses a server without tools
+    set:
+      tools.servers:
+        - {namespace: ci, server: checks, url: "http://checks.ci:8080/mcp"}
+    asserts:
+      - failedTemplate:
+          errorPattern: tools.servers each need
+
+  - it: refuses a server that is there twice
+    set:
+      tools.servers:
+        - {namespace: ci, server: checks, url: "http://checks.ci:8080/mcp", tools: [a]}
+        - {namespace: ci, server: checks, url: "http://checks.ci:8080/mcp", tools: [b]}
+    asserts:
+      - failedTemplate:
+          errorPattern: tools.servers has ci/checks twice
+
+  - it: refuses a server with a field it doesn't know
+    set:
+      tools.servers:
+        - {namespace: ci, server: checks, url: "http://checks.ci:8080/mcp", tools: [a], header: [Authorization]}
+    asserts:
+      - failedTemplate:
+          errorPattern: ci/checks has the unknown field header
+
+  - it: refuses a server whose tools are no list
+    set:
+      tools.servers:
+        - {namespace: ci, server: checks, url: "http://checks.ci:8080/mcp", tools: act}
+    asserts:
+      - failedTemplate:
+          errorPattern: tools of ci/checks must be a list
+
+  - it: refuses a url with a user
+    set:
+      tools.servers:
+        - {namespace: ci, server: checks, url: "http://a:b@checks.ci:8080/mcp", tools: [a]}
+    asserts:
+      - failedTemplate:
+          errorPattern: the url of ci/checks must be
+
+  - it: refuses a url without a scheme
+    set:
+      tools.servers:
+        - {namespace: ci, server: checks, url: "checks.ci:8080/mcp", tools: [a]}
+    asserts:
+      - failedTemplate:
+          errorPattern: the url of ci/checks must be
+
+  - it: refuses an egress rule for every address
+    set:
+      tools.egress: [{}]
+    asserts:
+      - failedTemplate:
+          errorPattern: needs a to with a destination
+
+  - it: refuses an egress rule with an empty destination
+    set:
+      tools.egress: [{to: [{}]}]
+    asserts:
+      - failedTemplate:
+          errorPattern: needs a to with a destination
+---
+suite: tools by default
+templates:
+  - templates/tools.yaml
+tests:
+  - it: renders nothing
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -50,6 +50,72 @@ spec:
       targetPort: http
 {{- end }}
 
+{{/* Lets a process check the worker's token. system:auth-delegator would also let it ask what anyone may
+do. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kworkflow.tokenReview" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}-token-review
+  labels:
+    {{- include "kworkflow.labels" .root | nindent 4 }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - nonResourceURLs: [/openid/v1/jwks]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}-token-review
+  labels:
+    {{- include "kworkflow.labels" .root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .root.Release.Name }}-{{ .name }}-token-review
+subjects:
+  - kind: ServiceAccount
+    name: {{ .root.Release.Name }}-{{ .name }}
+    namespace: {{ .root.Release.Namespace }}
+{{- end }}
+
+{{/* Lets only the worker's pods reach a process's http port. Takes (dict "root" $ "name" <process>), and
+an optional "egress", a list of rules that are all the process may reach. */}}
+{{- define "kworkflow.onlyWorker" -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "kworkflow.labels" .root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" .name | nindent 6 }}
+  policyTypes: [Ingress{{ if .egress }}, Egress{{ end }}]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "kworkflow.selectorLabels" "worker" | nindent 14 }}
+      ports:
+        - port: http
+    # Prometheus can run in any namespace.
+    - ports:
+        - port: metrics
+  {{- with .egress }}
+  egress:
+    # DNS
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+
 {{/* The pod fields every process shares. */}}
 {{- define "kworkflow.podFields" -}}
 {{- with .Values.nodeSelector -}}

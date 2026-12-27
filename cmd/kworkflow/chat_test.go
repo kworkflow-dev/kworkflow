@@ -72,29 +72,10 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	for _, ns := range []string{"kworkflow", "team-a"} {
 		require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{Name: ns}))
 	}
-	out, err := exec.Command("helm", "template", "kw", filepath.Join("..", "..", "charts", "kworkflow"), "--namespace", "kworkflow", "-s", "templates/slack.yaml",
-		"--set", "slack.enabled=true,slack.serveWorker=true,slack.tokensSecret=slack,slack.agents.C1.namespace=team-a,slack.agents.C1.name=coder,slack.people.slack:T1/U1.user=alice",
-		"--set", "server.inboxTokenReview.enabled=true,responseSigning.publicKeys={k}").Output()
-	require.NoError(t, err)
-	caller := ""
-	for doc := range strings.SplitSeq(string(out), "\n---\n") {
-		var u unstructured.Unstructured
-		require.NoError(t, yaml.Unmarshal([]byte(doc), &u.Object))
-		if u.GetNamespace() == "" && !strings.HasPrefix(u.GetKind(), "ClusterRole") {
-			u.SetNamespace("kworkflow")
-		}
-		require.NoError(t, admin.Create(t.Context(), &u), u.GetKind())
-		if u.GetKind() == "Deployment" {
-			_, after, _ := strings.Cut(doc, "CHAT_CALLER\n")
-			caller = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.SplitN(after, "\n", 2)[0]), "value:"))
-		}
-	}
-	token := func(ns, name string, audiences ...string) string {
-		_ = admin.Create(t.Context(), &corev1.ServiceAccount{Namespace: ns, Name: name})
-		req := &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: audiences}}
-		require.NoError(t, admin.SubResource("token").Create(t.Context(), &corev1.ServiceAccount{Namespace: ns, Name: name}, req))
-		return req.Status.Token
-	}
+	caller := installPart(t, admin, "slack", "CHAT_CALLER",
+		"slack.enabled=true,slack.serveWorker=true,slack.tokensSecret=slack,slack.agents.C1.namespace=team-a,slack.agents.C1.name=coder,slack.people.slack:T1/U1.user=alice",
+		"server.inboxTokenReview.enabled=true,responseSigning.publicKeys={k}")
+	token := func(ns, name string, audiences ...string) string { return mintToken(t, admin, ns, name, audiences...) }
 
 	asBridge := rest.AnonymousClientConfig(cfg)
 	asBridge.BearerToken = token("kworkflow", "kw-slack")
@@ -156,6 +137,39 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	kube, err = ctrlclient.New(asAlice, ctrlclient.Options{Mapper: admin.RESTMapper()})
 	require.NoError(t, err)
 	require.ErrorContains(t, kube.Create(t.Context(), &authenticationv1.SelfSubjectReview{}), "cannot impersonate", "acting for a person holds for the inbox alone")
+}
+
+// installPart creates what one template of the chart renders for the release kw in the namespace kworkflow,
+// and returns the value of the Deployment's variable callerEnv.
+func installPart(t *testing.T, admin ctrlclient.Client, part, callerEnv string, sets ...string) string {
+	args := []string{"template", "kw", filepath.Join("..", "..", "charts", "kworkflow"), "--namespace", "kworkflow", "-s", "templates/" + part + ".yaml"}
+	for _, set := range sets {
+		args = append(args, "--set", set)
+	}
+	out, err := exec.Command("helm", args...).Output()
+	require.NoError(t, err)
+	caller := ""
+	for doc := range strings.SplitSeq(string(out), "\n---\n") {
+		var u unstructured.Unstructured
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &u.Object))
+		if u.GetNamespace() == "" && !strings.HasPrefix(u.GetKind(), "ClusterRole") {
+			u.SetNamespace("kworkflow")
+		}
+		require.NoError(t, admin.Create(t.Context(), &u), u.GetKind())
+		if u.GetKind() == "Deployment" {
+			_, after, _ := strings.Cut(doc, callerEnv+"\n")
+			caller = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.SplitN(after, "\n", 2)[0]), "value:"))
+		}
+	}
+	return caller
+}
+
+// mintToken returns a token of a ServiceAccount, which it creates when it doesn't exist.
+func mintToken(t *testing.T, admin ctrlclient.Client, ns, name string, audiences ...string) string {
+	_ = admin.Create(t.Context(), &corev1.ServiceAccount{Namespace: ns, Name: name})
+	req := &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: audiences}}
+	require.NoError(t, admin.SubResource("token").Create(t.Context(), &corev1.ServiceAccount{Namespace: ns, Name: name}, req))
+	return req.Status.Token
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)

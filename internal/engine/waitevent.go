@@ -219,7 +219,7 @@ func evalWaitValues(ctx context.Context, in waitValues) ([]renderedStep, error) 
 // waits subscribes when its step starts, which renders the value again and reports the
 // error or skips the step.
 func (r *runner) earlyValues(ctx workflow.Context, values []waitValue) ([]renderedStep, error) {
-	rendered, err := evaluate(ctx, evalWaitValues, waitValues{Values: values, Limit: r.limit})
+	rendered, err := evaluate(ctx, evalWaitValues, waitValues{Values: values, Limit: r.valueLimit()})
 	if err != nil {
 		if temporal.IsCanceledError(err) {
 			return nil, err

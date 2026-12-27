@@ -47,9 +47,10 @@ type Activities struct {
 	// InboxURL is linked from notifications.
 	InboxURL string
 	// ExternalStorage is set when payloads over MaxReplyBytes go to a bucket instead of
-	// history, and turns off every size check. TestExternalStorageThresholdIsAtMostTheReplyCap
-	// proves the worker refuses a larger threshold, and TestAnOversizedReplyGoesToTheBucket
-	// that a reply and a result too large for history complete with storage.
+	// history, and turns off the size checks on replies, requests and results.
+	// TestExternalStorageThresholdIsAtMostTheReplyCap proves the worker refuses a larger
+	// threshold, and TestAnOversizedReplyGoesToTheBucket that a reply and a result too large
+	// for history complete with storage.
 	ExternalStorage bool
 	// ChatThreads says that the worker runs chat threads, so each new run gets an opener.
 	ChatThreads bool

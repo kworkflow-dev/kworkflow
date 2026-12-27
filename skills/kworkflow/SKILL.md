@@ -490,13 +490,14 @@ Each rule prevents a failure that the schema alone does not catch.
     and in the same session, to do the work that is left and send its reply. It does so
     without `retry` too, and the agent might repeat a side effect. Put a tool that must run only
     once behind a tool approval.
-13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
-    external storage, a reply or request for input over 256 KiB fails its step with
-    `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
-    fails it with `InputTooLarge`. The run's result holds every step's latest output, and
-    the run fails with `ResultTooLarge` as soon as they pass 1.5 MiB. Ask for a summary,
-    not a dump. Put large artifacts, such as diffs or logs, in storage and reply with a
-    link. Don't copy one reply into a message more than once.
+13. **Keep replies and messages small.** Step outputs stay in Temporal's history. A
+    rendered message, title, `data` or item list over 1.5 MiB, or just under 2 MiB with
+    external storage, fails its step with `InputTooLarge`. Without external storage, a
+    reply or request for input over 256 KiB fails it with `OutputTooLarge`. The run's
+    result holds every step's latest output, and the run fails with `ResultTooLarge` as
+    soon as they pass 1.5 MiB. Ask for a summary, not a dump. Put large artifacts, such as
+    diffs or logs, in storage and reply with a link. Don't copy one reply into a message
+    more than once.
 14. **Write durations as Go durations,** such as `90m`, `48h` or `144h`. There is no
     `d` unit.
 15. **Edit a Workflow freely while runs are open.** Each run keeps the compiled revision

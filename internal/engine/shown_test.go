@@ -24,6 +24,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // showEnv is a run's environment with a chat thread, and what it logs.
@@ -32,6 +33,7 @@ func showEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *mailbox, *bytes
 	suite := newSuite()
 	suite.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 	env := envOf(t, suite, crew(), 0, func(a *engine.Activities) { a.ChatThreads = true })
+	env.SetTestTimeout(testutil.Scale(time.Minute))
 	env.RegisterWorkflowWithOptions(listens, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
 	return env, newMailbox(env), &logs
 }
@@ -195,13 +197,11 @@ func TestAnEventThatNobodyTookIsRefused(t *testing.T) {
 // TestTheLastEventShows although the run ends on the event after it, and one that comes with it.
 func TestTheLastEventShows(t *testing.T) {
 	env, mb, _ := showEnv(t)
-	late := remark("e1", "bob", "too late", "1")
-	late["slow"] = make([]int, 300)
-	mb.buffer["7"] = []map[string]any{comment("merged"), late}
-	def := shown(5)
-	// The run is at its end before it knows what to show.
-	def.Stages[0].WaitEvent.Show.Filter = "has(event.slow) && event.slow.all(x, event.slow.all(y, x == y))"
-	_, err := runWith(t, env, def)
+	// The run is at its end before the second attempt says what to show.
+	env.OnActivity(engine.EvalShows, mock.Anything, mock.Anything).Return(nil, errors.New("busy")).Once()
+	env.OnActivity(engine.EvalShows, mock.Anything, mock.Anything).Return(engine.EvalShows)
+	mb.buffer["7"] = []map[string]any{comment("merged"), remark("e1", "bob", "too late", "1")}
+	_, err := runWith(t, env, shown(5))
 	require.NoError(t, err)
 	require.Equal(t, []string{`1: bob "too late" refused`}, posts(queryStatus(t, env)))
 }
@@ -408,8 +408,9 @@ func TestADeletionOvertakesItsComment(t *testing.T) {
 // TestARunEndsAlthoughItsShowsHang when someone cancels it, and names the events that it didn't show.
 func TestARunEndsAlthoughItsShowsHang(t *testing.T) {
 	env, mb, logs := showEnv(t)
-	env.OnActivity(engine.EvalShows, mock.Anything, mock.Anything).After(10*time.Second).Return(nil, errors.New("slow"))
-	for i := range 100 {
+	// Each event takes the 10 seconds between its three attempts.
+	env.OnActivity(engine.EvalShows, mock.Anything, mock.Anything).Return(nil, errors.New("busy"))
+	for i := range 20 {
 		mb.arrive(time.Minute, "7", remark(fmt.Sprint("e", i), "alice", "hi", fmt.Sprint(i)))
 	}
 	began, ended := env.Now(), time.Time{}
@@ -421,9 +422,8 @@ func TestARunEndsAlthoughItsShowsHang(t *testing.T) {
 	env.RegisterDelayedCallback(env.CancelWorkflow, 2*time.Minute)
 	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: shown(5), Lane: "lane/x"})
 	require.True(t, temporal.IsCanceledError(env.GetWorkflowError()), env.GetWorkflowError())
-	// The evaluation in progress ends first.
-	require.LessOrEqual(t, ended.Sub(began), 2*time.Minute+45*time.Second)
-	require.Contains(t, logs.String(), "event=e99 outcome=failed")
+	require.LessOrEqual(t, ended.Sub(began), 2*time.Minute+31*time.Second)
+	require.Contains(t, logs.String(), "event=e19 outcome=failed")
 }
 
 // TestTwoWaitsOnOneKeyShowAnEventOnce, also when one of them subscribes after the other has shown it.

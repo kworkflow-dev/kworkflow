@@ -126,6 +126,11 @@ const MaxReplyBytes = 256 << 10
 // namespace's limit but doesn't expose it; read it here once it does.
 const maxValueBytes = 1536 << 10
 
+// maxStoredValueBytes is maxValueBytes for a rendered step and the declared output with external
+// storage. The SDK refuses a local activity's result over 2 MiB before the bucket gets it, and
+// 16 KiB are room for the envelope (TestAValueOverTheLimitFailsTheRunWithExternalStorage).
+const maxStoredValueBytes = 2<<20 - 16<<10
+
 const ErrOpeningRefused = "OpeningRefused"
 
 // ErrForwardsToken fails a step whose agent would forward our kagent token to an MCP server or a model.

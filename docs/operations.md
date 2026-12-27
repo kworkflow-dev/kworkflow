@@ -2028,6 +2028,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
+| `run not readable` at the authoring server, when `listRuns`, `runStatus`, `startRun` or `sendToRun` can't read who started a run | `error`, with the run's ID. The agent learns only that there is no such run, or that the list is incomplete. One line a call |
 | `request failed`, `panic` | `error`, and the `stack` of a panic. The sender got a 503 that doesn't say why |
 | `shutdown cut off requests` | `requests`, the number still open after 10 seconds |
 | `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |
@@ -2665,8 +2666,11 @@ reply up to four times. Pass the key it needs. After a
 KiB limit counts them together.
 
 External storage moves each payload at or over a threshold to an S3 bucket and leaves a
-reference of about 500 bytes in history, and it turns off all these limits. The threshold
-can be at most 262144, the reply cap, so every payload too large for the limits goes to
+reference of about 500 bytes in history. It turns off the limits on a reply, on a request for
+input and on the run's result. A rendered step and `spec.output` may then have just under 2 MiB
+in place of 1.5 MiB, because the Temporal SDK refuses either one over 2 MiB, also with external
+storage. The threshold
+can be at most 262144, the reply cap, so every reply too large for the limits goes to
 the bucket. With a larger threshold, every process that reads payloads refuses to start.
 External storage covers long agent replies, large events and task memos. It uses Temporal's
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with

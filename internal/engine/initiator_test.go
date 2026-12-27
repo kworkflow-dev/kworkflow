@@ -108,7 +108,7 @@ func TestAWorkflowReadsWhichSystemVerifiedItsInitiator(t *testing.T) {
 			tt.in.Event = map[string]any{"id": "start"}
 			env := newEnv(t, nil)
 			env.ExecuteWorkflow(engine.RunWorkflowName, tt.in)
-			var res engine.RunResult
+			var res runResult
 			if err := env.GetWorkflowResult(&res); err != nil {
 				t.Fatal(err)
 			}

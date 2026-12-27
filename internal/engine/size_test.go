@@ -1,11 +1,7 @@
 package engine_test
 
 import (
-	"encoding/json"
-	"fmt"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -124,152 +120,31 @@ func TestAnOversizedReplyIsRetried(t *testing.T) {
 	}
 }
 
-// The run fails at the item that takes its results over the limit, even under
-// continueOnFailure, and starts no further item.
-func TestAResultFailsAsSoonAsItPassesTheLimit(t *testing.T) {
-	reply := strings.Repeat("x", 200<<10)
-	def := definition(forEachStep(1, true, agentStep("review", "PR ${{ item.number }}")))
-	t.Run("without external storage", func(t *testing.T) {
-		fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: reply}))
-		_, err := run(t, newEnv(t, fake), def, prs(10))
-		if engine.ErrorType(err) != engine.ErrResultTooLarge {
-			t.Fatalf("error = %v, want %s", err, engine.ErrResultTooLarge)
-		}
-		// Seven replies of 200 KiB fit in 1.5 MiB, and the eighth doesn't.
-		if n := len(fake.Opens()); n != 8 {
-			t.Errorf("%d items ran, want 8", n)
-		}
+func TestExternalStorageTurnsOffTheReplyLimit(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: strings.Repeat("x", engine.MaxReplyBytes+1)}))
+	t.Cleanup(fake.Close)
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}, ExternalStorage: true}, inboxkey.Keys)
+	if _, err := run(t, env, definition(forEachStep(1, true, agentStep("review", "PR ${{ item.number }}"))), prs(3)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The replies come to 3 MiB, more than one payload holds. Then each goes into a message, and the
+// messages of the second forEach start together.
+func TestAForEachPassesOnLargeOutputs(t *testing.T) {
+	const n, size = 30, 100 << 10
+	l := newCallLab(t, func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("r", size)}}
 	})
-	t.Run("with external storage", func(t *testing.T) {
-		fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: strings.Repeat("x", engine.MaxReplyBytes+1)}))
-		t.Cleanup(fake.Close)
-		env := newSuite().NewTestWorkflowEnvironment()
-		engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}, ExternalStorage: true}, inboxkey.Keys)
-		if _, err := run(t, env, def, prs(10)); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
-// The item that never started holds 1.4 MiB, so the first reply after the forEach passes the
-// limit, and no later step runs.
-func TestAnItemThatNeverStartedCountsTowardTheLimit(t *testing.T) {
-	fake := fakea2a.New(nil)
-	fake.PlanText = func(text string) []fakea2a.Stage {
-		if text == "review" {
-			return []fakea2a.Stage{{State: working}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 200<<10)}}
-	}
-	each := forEachStep(1, true, agentStep("review", "review"))
-	each.Timeout = 30 * time.Second
-	_, err := run(t, newEnv(t, fake), definition(each, agentStep("a", "a"), agentStep("b", "b")), map[string]any{"prs": []any{0, strings.Repeat("x", 1400<<10)}})
-	if engine.ErrorType(err) != engine.ErrResultTooLarge {
-		t.Fatalf("error = %v, want %s", err, engine.ErrResultTooLarge)
-	}
-	if n := len(fake.Opens()); n != 2 {
-		t.Errorf("%d agent tasks opened, want 2: item 0's and a's", n)
-	}
-}
-
-// Items 0 and 1 hold 400 KiB each, and the later replies 200 KiB each, so the run fits in the
-// limit only when the finished item and the timed-out one each count once.
-func TestATimedOutForEachCountsEachItemOnce(t *testing.T) {
-	fake := fakea2a.New(nil)
-	fake.PlanText = func(text string) []fakea2a.Stage {
-		switch text {
-		case "review 0":
-			return []fakea2a.Stage{{State: completed, Text: "ok"}}
-		case "review 1":
-			return []fakea2a.Stage{{State: working}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 200<<10)}}
-	}
-	each := forEachStep(1, true, agentStep("review", "review ${{ index }}"))
-	each.Timeout = 30 * time.Second
-	value := strings.Repeat("x", 400<<10)
-	res, err := run(t, newEnv(t, fake), definition(each, agentStep("a", "a"), agentStep("b", "b")), map[string]any{"prs": []any{value, value}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantItems(t, res, []string{"review"}, "succeeded: succeeded", "timed_out: timed_out")
-}
-
-// A stage that runs again replaces its last visit's result, so the visits don't add up.
-func TestARevisitedStageCountsOnce(t *testing.T) {
-	a := agentStep("a", "go")
-	def := graph("a", stage(a, 10, when("steps.a.visits < 10", "a"), to(ir.End)))
-	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: strings.Repeat("x", 250<<10)}))
-	if _, err := run(t, newEnv(t, fake), def, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The result keeps a JSON reply's text and not the data parsed from it, which later steps
-// still read.
-func TestAJSONReplyIsStoredOnce(t *testing.T) {
-	reply := fmt.Sprintf(`{"risk": "high", "notes": %q}`, strings.Repeat("n", 100<<10))
-	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: reply}))
-	each := forEachStep(1, false, agentStep("review", "PR ${{ item.number }}"))
-	next := agentStep("next", "${{ steps.first.output.data.risk }} ${{ size(steps.first.output.text) }} ${{ steps.each.output.items[0].steps.review.output.data.risk }}")
-	res, err := run(t, newEnv(t, fake), definition(agentStep("first", "go"), each, next), prs(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	opens := fake.Opens()
-	if got, want := opens[len(opens)-1]["parts"].([]map[string]any)[0]["text"], fmt.Sprintf("high %d high", len(reply)); got != want {
-		t.Errorf("the last message is %q, want %q", got, want)
-	}
-	item := res.Steps["each"].Output["items"].([]any)[0].(map[string]any)["steps"].(map[string]any)["review"].(map[string]any)["output"].(map[string]any)
-	for name, out := range map[string]map[string]any{"first": res.Steps["first"].Output, "each review": item} {
-		if _, ok := out["data"]; ok || out["text"] != reply {
-			t.Errorf("%s keeps %v, want only the text", name, slices.Collect(maps.Keys(out)))
-		}
-	}
-	// Each of the three replies is in the result once, not twice.
-	b, _ := json.Marshal(res)
-	t.Logf("the result is %d bytes for three %d byte replies", len(b), len(reply))
-	if len(b) > 4*len(reply) {
-		t.Errorf("the result is %d bytes, want about 3 x %d", len(b), len(reply))
-	}
-}
-
-// A stage revisit counts only this visit's results against the limit. Visit 1 of P keeps a
-// at 10 KiB and b1..b6 at 220 KiB each. In visit 2, a ends first at 250 KiB and the bs end
-// later with "ok", so the result is about 250 KiB. Counting the bs' sizes from visit 1 as
-// well would pass the 1.5 MiB limit when a ends.
-func TestARevisitCountsOnlyThisVisitsResults(t *testing.T) {
-	for name, bigFirstVisit := range map[string]bool{"small first visit": false, "large first visit": true} {
-		t.Run(name, func(t *testing.T) {
-			var polls atomic.Int32
-			fake := fakea2a.New(nil)
-			fake.PlanText = func(text string) []fakea2a.Stage {
-				switch {
-				case strings.HasPrefix(text, "v1 b") && bigFirstVisit:
-					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 220<<10)}}
-				case text == "v1 a" && bigFirstVisit:
-					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 10<<10)}}
-				case text == "v2 a":
-					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 250<<10)}}
-				case strings.HasPrefix(text, "v2 b"):
-					return []fakea2a.Stage{{State: working, Until: func() bool { return polls.Add(1) > 30 }}, {State: completed, Text: "ok"}}
-				}
-				return []fakea2a.Stage{{State: completed, Text: "ok"}}
-			}
-			branches := [][]ir.Step{{agentStep("a", "v${{ steps.P.visits }} a")}}
-			for i := 1; i <= 6; i++ {
-				b := fmt.Sprintf("b%d", i)
-				branches = append(branches, []ir.Step{agentStep(b, "v${{ steps.P.visits }} "+b)})
-			}
-			def := graph("P", stage(named("P", parallelStep(false, branches...)), 3, when("steps.P.visits < 2", "P"), to(ir.End)))
-			res, err := run(t, newEnv(t, fake), def, nil)
-			if err != nil {
-				t.Fatalf("the revisit failed: %v", err)
-			}
-			if got := len(res.Steps["a"].Output["text"].(string)); res.Steps["P"].Visits != 2 || got != 250<<10 {
-				t.Errorf("visits %d, a's text %d bytes, want 2 visits and %d bytes", res.Steps["P"].Visits, got, 250<<10)
-			}
-		})
+	l.worker()
+	fix := forEachStep(n, false, agentStep("fix", "PR ${{ index }}: ${{ steps.each.output.items[index].steps.review.output.text }}"))
+	fix.Name = "fixes"
+	def := definition(forEachStep(n, false, agentStep("review", "PR ${{ item.number }}")), fix)
+	def.Output = map[string]string{"bytes": "${{ steps.each.output.items.map(i, size(i.steps.review.output.text)).sum() }}"}
+	res := l.result(l.start(def, prs(n)))
+	if res.Output["bytes"] != float64(n*size) || res.Steps["fixes"].Status != engine.StatusSucceeded || len(l.fake.Opens()) != 2*n {
+		t.Errorf("the run ended with %+v after %d agent tasks, want %d bytes and %d tasks", res, len(l.fake.Opens()), n*size, 2*n)
 	}
 }
 
@@ -331,4 +206,41 @@ func TestAForEachsApprovalsFitInARequest(t *testing.T) {
 	if err := run.Get(t.Context(), nil); !temporal.IsCanceledError(err) {
 		t.Errorf("the run ended with %v, want canceled", err)
 	}
+}
+
+// The 100 messages take 60 MB, and a history holds 50 MiB.
+func TestLongMessagesDoNotOverfillTheHistory(t *testing.T) {
+	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
+	l.worker()
+	in := prs(100)
+	in["pad"] = strings.Repeat("p", 300_000)
+	run := l.start(definition(forEachStep(50, true, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}"))), in)
+	err := run.Get(t.Context(), nil)
+	if n := len(l.fake.Opens()); engine.ErrorType(err) != engine.ErrRunTooLarge || n < 60 {
+		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after 60 or more", err, n)
+	}
+	l.replay(run.GetID())
+}
+
+// Each attempt starts a child with the whole message, and the second ones take the history from 35 MB
+// past its limit.
+func TestRetriesOfLongMessagesDoNotOverfillTheHistory(t *testing.T) {
+	t.Parallel()
+	const n = 50
+	l := newCallLab(t, nil)
+	var opened atomic.Int32
+	l.fake.PlanText = func(string) []fakea2a.Stage {
+		if opened.Add(1) <= n {
+			return []fakea2a.Stage{{State: failed, Message: "down"}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	}
+	l.worker()
+	in := prs(n)
+	in["pad"] = strings.Repeat("p", 350_000)
+	run := l.start(definition(forEachStep(n, true, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
+	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrRunTooLarge || opened.Load() <= n {
+		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge during the second attempts", err, opened.Load())
+	}
+	l.replay(run.GetID())
 }

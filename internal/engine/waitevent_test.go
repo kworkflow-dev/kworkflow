@@ -87,12 +87,12 @@ func forwardTo(env *testsuite.TestWorkflowEnvironment, d time.Duration, path str
 	}, d)
 }
 
-func runWith(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition) (*engine.RunResult, error) {
+func runWith(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition) (*runResult, error) {
 	t.Helper()
 	return run(t, env, def, map[string]any{"sha": "abc", "v": "1"})
 }
 
-func matchedID(t *testing.T, res *engine.RunResult) string {
+func matchedID(t *testing.T, res *runResult) string {
 	t.Helper()
 	ci := res.Steps["ci"]
 	if ci.Status != engine.StatusSucceeded {

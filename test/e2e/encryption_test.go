@@ -85,7 +85,7 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")
 
-	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "encrypted", Digest: "sha256:encrypted", Result: &ir.Result{Text: "${{ steps.a.output.text }}"}, Steps: []ir.Step{{
+	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "encrypted", Digest: "sha256:encrypted", Output: map[string]string{"text": "${{ steps.a.output.text }}"}, Result: &ir.Result{Text: "${{ steps.a.output.text }}"}, Steps: []ir.Step{{
 		Name: "a", Report: "${{ steps.a.output.text }}", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
 		Agent: &ir.AgentStep{Agent: "agent", Message: prompt, Policy: &ir.Policy{Users: []string{"alice"}}},
 	}}}
@@ -106,7 +106,7 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	if err := run.Get(ctx, &res); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
+	if text, _ := res.Output["text"].(string); text != reply {
 		t.Errorf("the run's output is %q, want the agent's reply", text)
 	}
 	if v, _ := alice.Run(run.GetID()); len(v.Steps) != 1 || v.Steps[0].Report != reply || v.Result == nil || v.Result.Text != reply {

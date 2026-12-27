@@ -225,7 +225,8 @@ worker:
   # load runs of one-step approvals, a full default cache peaked at 442 MiB under 512Mi,
   # because GOMEMLIMIT, set to 90% of this limit, makes the GC work harder near it. That
   # costs GC CPU and leaves little headroom. For headroom, raise the limit to 768Mi or lower
-  # stickyCacheSize. See "Sizing the worker" in docs/operations.md.
+  # stickyCacheSize. A run with large outputs keeps more, up to about 45 MiB while it is open, so
+  # about 10 of those fill 512Mi. See "Sizing the worker" in docs/operations.md.
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 512Mi}

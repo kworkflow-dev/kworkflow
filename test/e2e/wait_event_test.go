@@ -70,6 +70,7 @@ func newRace(t *testing.T, ctx context.Context, retention time.Duration) *race {
 			},
 		}},
 		&v1alpha1.Workflow{ObjectMeta: meta, Spec: v1alpha1.WorkflowSpec{
+			Output: map[string]string{"event": "${{ steps.ci.output.event.id }}"},
 			Steps: []v1alpha1.Step{{
 				Name:    "ci",
 				Timeout: metav1.Duration{Duration: 2 * time.Minute},
@@ -175,8 +176,8 @@ func (c commit) received(run, eventID string, forwards int) {
 		c.t.Errorf("run %s: %v", run, err)
 		return
 	}
-	if ev, _ := res.Steps["ci"].Output["event"].(map[string]any); ev["id"] != eventID {
-		c.t.Errorf("run %s matched %v, want %s", run, ev["id"], eventID)
+	if res.Output["event"] != eventID {
+		c.t.Errorf("run %s matched %v, want %s", run, res.Output["event"], eventID)
 	}
 	if forwards < 0 {
 		return

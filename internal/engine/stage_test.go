@@ -166,7 +166,7 @@ func continued(fake *fakea2a.Server) []any {
 	return out
 }
 
-func visits(res *engine.RunResult) map[string]int {
+func visits(res *runResult) map[string]int {
 	out := map[string]int{}
 	for name, sr := range res.Steps {
 		out[name] = sr.Visits
@@ -733,7 +733,7 @@ func TestARevisitedForEachReadsAStepThatDidNotRunAsSkipped(t *testing.T) {
 	}
 }
 
-func eventID(res *engine.RunResult, step string) any {
+func eventID(res *runResult, step string) any {
 	ev, _ := res.Steps[step].Output["event"].(map[string]any)
 	return ev["id"]
 }
@@ -850,7 +850,7 @@ func TestAStageLoopOnTheDevServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var res engine.RunResult
+		var res runResult
 		if err := run.Get(t.Context(), &res); err != nil {
 			t.Fatal(err)
 		}
@@ -916,7 +916,7 @@ func TestAContinuedStageLoopSurvivesAWorkerRestart(t *testing.T) {
 	worker.PurgeStickyWorkflowCache()
 	defer start().Stop()
 	released.Store(true)
-	var res engine.RunResult
+	var res runResult
 	if err := run.Get(t.Context(), &res); err != nil {
 		t.Fatal(err)
 	}

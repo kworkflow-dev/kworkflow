@@ -794,10 +794,10 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   [When a fan-out times out](parallel-and-foreach.md#when-a-fan-out-times-out) has the details.
 - A `forEach` outputs its items in list order, and the inbox shows each human task's item
   index.
-- The run's result holds every item's outputs. Without external storage, the run fails
-  with `ResultTooLarge` at the item that takes its outputs past 1.5 MiB, so 200 agent
-  replies of 8 KB are too many. A list of items over 1.5 MiB fails with `InputTooLarge`.
-  In a large `forEach`, turn on
+- Without external storage, a list of items over 1.5 MiB fails with `InputTooLarge`, and
+  every item's outputs stay in the history. 200 agent replies of 200 KB fit. A run whose
+  history is [nearly full](operations.md#large-payloads) starts fewer items at once, and fails with
+  `RunTooLarge` when not even one fits. For more, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
 - Items whose messages are long start in groups of up to 3 MiB, because Temporal takes at most
   4 MiB at once. The next group starts up to a second later. A message is long when it is over
@@ -1007,7 +1007,7 @@ These limits keep a run under Temporal's own, which end a run with no cleanup:
 | Input of one call | 1.5 MiB divided by the calls that start together, so 31 KiB at `concurrency: 50`. Less in a run with a long history | The call fails with `InputTooLarge` |
 | Output of one call | 1 MiB divided by the calls of the `forEach` or `parallel`, so about 5 KiB each for 200 calls, and never over 256 KiB | The step succeeds with `resultDropped: true` and no `result` |
 | History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `RunTooLarge` |
-| History before any step of a run that makes calls | 45 MiB and 46,000 events | The run fails with `RunTooLarge`, and the failure's details list each call that ended |
+| History before any step, also in a run without calls | 45 MiB, with the [room that running steps hold](operations.md#large-payloads), and 46,000 events | The run fails with `RunTooLarge`, and the failure's details list each call that ended |
 
 [External storage](operations.md#large-payloads) doesn't raise them. Return a link and a status
 from a called run, not logs.
@@ -1519,8 +1519,7 @@ is an object with the changed keys.
   isn't the last one. A transition that reads a key of the blank entry without `.?` fails the run. Tests:
   `TestAnApprovalDoesNotOutliveAnUnansweredMessage`,
   `TestAnApprovalInAParallelDoesNotOutliveAnUnreadMessage`. A step inside a `forEach` has no
-  `replies`, because it gets no message while it works. The run's result
-  has the text, so it leaves out `replies` as it does `data`.
+  `replies`, because it gets no message while it works.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what

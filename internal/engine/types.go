@@ -97,7 +97,7 @@ const (
 	// ErrInputTooLarge fails a step whose rendered message, title, data, correlation value
 	// or forEach items exceed maxValueBytes.
 	ErrInputTooLarge = "InputTooLarge"
-	// ErrResultTooLarge fails a run whose output or result would exceed maxValueBytes.
+	// ErrResultTooLarge fails a run whose declared output exceeds maxValueBytes.
 	ErrResultTooLarge = "ResultTooLarge"
 	// ErrCallRefused fails a called run that its caller may not start.
 	ErrCallRefused = "CallRefused"
@@ -281,15 +281,21 @@ type StepResult struct {
 	Visits int `json:"visits,omitempty"`
 }
 
+// StepEnd is how a step ended. The history has its output.
+type StepEnd struct {
+	Status StepStatus `json:"status"`
+	Visits int        `json:"visits,omitempty"`
+}
+
 // RunResult is the outcome of a run.
 type RunResult struct {
-	Digest string                `json:"digest"`
-	Steps  map[string]StepResult `json:"steps"`
-	Output map[string]any        `json:"output,omitempty"`
+	Digest string             `json:"digest"`
+	Steps  map[string]StepEnd `json:"steps"`
+	Output map[string]any     `json:"output,omitempty"`
 	// OutputDropped says that the output was too large to keep, for a called run over its
-	// caller's MaxOutput. Only a run that is called or makes calls drops it.
+	// caller's MaxOutput. Only a run that is called or made calls drops it.
 	OutputDropped bool `json:"outputDropped,omitempty"`
-	// Calls lists the calls that ended, when Steps was too large to keep their outputs.
+	// Calls lists the calls that ended, when the result has room for them.
 	Calls []CallEnd `json:"calls,omitempty"`
 }
 

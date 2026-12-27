@@ -170,7 +170,8 @@ func TestScheduleFiresThroughTheController(t *testing.T) {
 	apply(t, ctx, kube,
 		&corev1.Namespace{Name: testNS},
 		&v1alpha1.Workflow{ObjectMeta: meta, Spec: v1alpha1.WorkflowSpec{
-			Steps: []v1alpha1.Step{{Name: "summarize", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "summarizer"}, Message: "Summarize the night."}}},
+			Output: map[string]string{"text": "${{ steps.summarize.output.text }}"},
+			Steps:  []v1alpha1.Step{{Name: "summarize", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "summarizer"}, Message: "Summarize the night."}}},
 		}},
 		trig,
 	)
@@ -208,8 +209,8 @@ func TestScheduleFiresThroughTheController(t *testing.T) {
 	if err := tc.GetWorkflow(ctx, run, "").Get(ctx, &result); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := result.Steps["summarize"].Output["text"].(string); text != "summary" {
-		t.Errorf("the scheduled run's step is %+v", result.Steps["summarize"])
+	if text, _ := result.Output["text"].(string); text != "summary" {
+		t.Errorf("the scheduled run's result is %+v", result)
 	}
 
 	if err := kube.Delete(ctx, trig); err != nil {

@@ -3,6 +3,7 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -115,10 +116,44 @@ func always(stages ...fakea2a.Stage) func(int) []fakea2a.Stage {
 	return func(int) []fakea2a.Stage { return stages }
 }
 
-func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition, input map[string]any) (*engine.RunResult, error) {
+const stepsKey = "allSteps"
+
+// showSteps makes def return every step's output, which a runResult reads.
+func showSteps(def ir.Definition) ir.Definition {
+	def.Output = maps.Clone(def.Output)
+	if def.Output == nil {
+		def.Output = map[string]string{}
+	}
+	def.Output[stepsKey] = "${{ steps }}"
+	return def
+}
+
+// runResult is a run's result, with the output of each step when showSteps changed the run's
+// definition.
+type runResult struct {
+	engine.RunResult
+	Steps map[string]engine.StepResult
+}
+
+func (r *runResult) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &r.RunResult); err != nil {
+		return err
+	}
+	all, _ := r.Output[stepsKey].(map[string]any)
+	delete(r.Output, stepsKey)
+	r.Steps = map[string]engine.StepResult{}
+	for name, end := range r.RunResult.Steps {
+		shown, _ := all[name].(map[string]any)
+		output, _ := shown["output"].(map[string]any)
+		r.Steps[name] = engine.StepResult{Status: end.Status, Visits: end.Visits, Output: output}
+	}
+	return nil
+}
+
+func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition, input map[string]any) (*runResult, error) {
 	t.Helper()
 	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{
-		Definition: def,
+		Definition: showSteps(def),
 		Input:      input,
 		Event:      map[string]any{"id": "start", "type": "pull_request.opened"},
 		Initiator:  "bob",
@@ -129,7 +164,7 @@ func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition
 	if err := env.GetWorkflowError(); err != nil {
 		return nil, err
 	}
-	var res engine.RunResult
+	var res runResult
 	if err := env.GetWorkflowResult(&res); err != nil {
 		t.Fatal(err)
 	}

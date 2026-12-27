@@ -45,7 +45,8 @@ func TestGitHubWebhookStartsARunThroughTheBinaries(t *testing.T) {
 			Profile: "github", SecretRef: &v1alpha1.SecretRef{Name: name, Keys: []string{"current"}},
 		}}},
 		&v1alpha1.Workflow{ObjectMeta: meta, Spec: v1alpha1.WorkflowSpec{
-			Steps: []v1alpha1.Step{{Name: "review", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Review pull request ${{ input.pr }}."}}},
+			Output: map[string]string{"text": "${{ steps.review.output.text }}"},
+			Steps:  []v1alpha1.Step{{Name: "review", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Review pull request ${{ input.pr }}."}}},
 		}},
 		&v1alpha1.WorkflowTrigger{ObjectMeta: meta, Spec: v1alpha1.WorkflowTriggerSpec{
 			WorkflowRef: v1alpha1.LocalRef{Name: name},
@@ -99,8 +100,8 @@ func TestGitHubWebhookStartsARunThroughTheBinaries(t *testing.T) {
 	if err := tc.GetWorkflow(ctx, run, "").Get(ctx, &result); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := result.Steps["review"].Output["text"].(string); text != "reviewed" {
-		t.Errorf("the run's review step is %+v", result.Steps["review"])
+	if text, _ := result.Output["text"].(string); text != "reviewed" {
+		t.Errorf("the run's review result is %+v", result)
 	}
 	if in := runInput(t, ctx, tc, run); in.Initiator != "bob" || in.Event["type"] != "pull_request.opened" {
 		t.Errorf("the run started with initiator %q and event type %v, want bob and pull_request.opened", in.Initiator, in.Event["type"])

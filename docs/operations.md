@@ -844,9 +844,17 @@ counts about 55 MiB of the binary's pages, so a full default cache reads near 49
 These workflows are one approval step each. A run with agent steps, loops or large payloads
 keeps more in memory per workflow, so treat 56 KiB as a lower bound.
 
-**When to raise the limit.** The sticky cache bounds the worker's memory, not the number of
-open tasks. With the default cache, memory stops growing past about 5,000 open human tasks
-per worker pod, and the default 512 MiB limit holds that full cache under `GOMEMLIMIT`. A
+**Runs with large outputs.** The cache counts workflows and not their bytes, and an open run
+keeps every step's output in memory. A run whose 200 agents each replied with 200 KB, 39 MiB of
+history, kept 43 MiB of heap while it waited for an approval. Replaying its history took a
+peak of 134 MiB more. So about 10 such runs, or 3 that replay at once after a restart, fill the
+default 512 MiB. These are the heap of a test process without `GOMEMLIMIT`. If you expect such
+runs, raise the limit by 45 MiB for each one open on a worker pod, or ask agents for short
+replies. External storage doesn't help here, because the worker loads the replies from the bucket.
+
+**When to raise the limit.** For runs with small outputs, the sticky cache bounds the worker's
+memory, not the number of open tasks. With the default cache, memory stops growing past about
+5,000 open human tasks per worker pod, and the default 512 MiB limit holds that full cache under `GOMEMLIMIT`. A
 full cache at 512 MiB costs GC CPU and leaves little headroom. The runs peaked at 442 MiB,
 and workflows with agent steps keep more per workflow than these did. For headroom, raise
 `worker.resources.limits.memory` to 768Mi, or lower `worker.stickyCacheSize`. With 1,000
@@ -2461,7 +2469,7 @@ it first.
 | Type | Cause | What to do |
 |---|---|---|
 | `CallRefused` | A rule in [who may call a Workflow](auth.md#who-may-call-a-workflow) | The worker logs `call refused` at WARN with `run`, `parent` and `reason`. Most often, add the caller to the called Workflow's `allowedStarters.workflows` |
-| `RunTooLarge` | The calling run's history, or the tree of runs it is in, is near a [limit](runtime.md#calling-another-workflow) | No called run started. The failure's message has the numbers. Start a new run for the work that is left |
+| `RunTooLarge` | The run's history, or the tree of runs it is in, is near a [limit](runtime.md#calling-another-workflow) | The step didn't start. The failure's message has the numbers. Start a new run for the work that is left |
 | `WorkflowUnavailable` | The worker couldn't read the called Workflow, or it didn't compile, for an hour or the step's `timeout` | The worker logs `called workflow unavailable` at WARN with the error, on each try. Create or fix the called Workflow, or fix the worker's Role. An open call goes on at its next try, up to a minute later. A wrong `workflowRef.name` is in the calling run's own definition, which an edit to its Workflow doesn't change. Cancel that run, fix the name and start a new run |
 | `CallConflict` | The run the call would start already exists, as after `temporal workflow reset` | Cancel the calling run and start a new one |
 
@@ -2608,12 +2616,20 @@ that limit:
 - A step whose rendered message, title, `data`, correlation value or `forEach` items come
   to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
   reply several times is the usual cause.
-- The run's result holds every step's latest output. The worker adds up each step's
-  output as the step ends, and each `forEach` item's as the item ends. When the total
-  passes 1.5 MiB, the run fails with `ResultTooLarge` and starts nothing more, even under
-  `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
+- A declared `spec.output` over 1.5 MiB fails the run with `ResultTooLarge`. A run that was
+  called or made calls ends without the output instead.
+- A run's history holds every step's output, and a run may fill 45 MiB or 46,000 events of it.
+  Temporal terminates a run at 50 MiB or 51,200 events. Each attempt of an agent step asks for
+  room for its message, and while it runs, 256 KiB count for the longest reply. It asks for
+  those too, unless it has a [long message](runtime.md#parallel-and-foreach) in a `forEach` or
+  `parallel`. One that doesn't fit waits for the agents that are running, which often add less.
+  Only the timeout of the `forEach` or `parallel` bounds that wait. If the step doesn't fit
+  once they are done, the run fails with `RunTooLarge`, also under `onFailure: continue`.
 
-The result holds an agent reply once, as `text`. Expressions still read
+The run's result, which `temporal workflow result` shows, holds each step's status and the
+declared `spec.output`. It doesn't hold the steps' outputs. The history has them.
+
+Expressions read
 `steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the
 text and the parsed data of each reply. So a step that passes on another's whole `output` passes the
 reply up to four times. Pass the key it needs. After a
@@ -2621,10 +2637,10 @@ reply up to four times. Pass the key it needs. After a
 KiB limit counts them together.
 
 External storage moves each payload at or over a threshold to an S3 bucket and leaves a
-reference of about 500 bytes in history. It turns off the limits on a reply, on a request for
-input and on the run's result. A rendered step and `spec.output` may then have just under 2 MiB
-in place of 1.5 MiB, because the Temporal SDK refuses either one over 2 MiB, also with external
-storage. The threshold
+reference of about 500 bytes in history. It turns off the limits on a reply and on a request for
+input. A rendered step and `spec.output` may then have just under 2 MiB in place of 1.5 MiB,
+because the Temporal SDK refuses either one over 2 MiB, also with external storage. The limit on
+the history stays, and references fill it slowly. The threshold
 can be at most 262144, the reply cap, so every reply too large for the limits goes to
 the bucket. With a larger threshold, every process that reads payloads refuses to start.
 External storage covers long agent replies, large events and task memos. It uses Temporal's

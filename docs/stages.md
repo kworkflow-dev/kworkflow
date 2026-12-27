@@ -601,10 +601,9 @@ and tell it that a later reply counts over the plan. An entry's `data` is empty 
   counts 40 events a visit, as other steps do, however much the called run does. So to run a
   list of repositories on each visit, put the `forEach` in a Workflow of its own and call that.
   [`examples/refactor`](../examples/refactor/) loops over its waves this way.
-- **Payload size.** A run's result holds each stage's latest output, so a loop doesn't grow
-  it. A revisit of a `parallel` stage counts only that visit's outputs against the limit. One round's outputs still count against Temporal's 2 MB payload limit. Without
-  external storage, a reply over 256 KiB fails its step with `OutputTooLarge`, and a run
-  whose outputs pass 1.5 MiB fails with `ResultTooLarge`
+- **Payload size.** Without external storage, a reply over 256 KiB fails its step with
+  `OutputTooLarge`, and every visit's outputs stay in the history. A step that
+  no longer fits in 45 MiB of history fails the run with `RunTooLarge`
   (see [Large payloads](operations.md#large-payloads)). A step that copies an
   earlier reply into its message or `data`, as the feedback above does, adds another copy
   to the history on each visit, and a message over 1.5 MiB fails with `InputTooLarge`.

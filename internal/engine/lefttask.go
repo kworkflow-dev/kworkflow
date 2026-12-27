@@ -156,6 +156,7 @@ func (r *runner) endLeft(ctx workflow.Context, sc *scope, left *leftTurn) error 
 	turn, err := r.startAgent(ctx, sc, left.child, left.in)
 	if err == nil {
 		err = turn.Get(ctx, nil)
+		r.promised -= MaxReplyBytes
 	}
 	r.now.Ending--
 	r.changed(false)

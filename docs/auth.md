@@ -502,11 +502,11 @@ run in this order. Test: `TestSendMessage`.
    `inbox` system the account is the sender's inbox user name
    (`internal/engine/humantask.go:verifiedInitiator`). An initiator with no system is a
    name from the event's body, so `starter` never matches it. Anyone else gets 403. Test:
-   `TestAllowedSendersFollowTheRunsDefinition`. A message to an open approval with
-   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) closes it without a
-   decision, so a sender can delay a run's approvals, up to 10 times in all, but can't
-   approve or reject. Those messages take no visits from the approvers' own rounds. Tests:
-   `TestAMessageLeavesTheApprovalOpen`, `TestADiscussionTakesNoVisits`. Without `allowedSenders`, the approval's own responders may send. With
+   `TestAllowedSendersFollowTheRunsDefinition`. In a run with
+   [`conversation.messagesTo`](stages.md#send-messages-to-one-agent), a message closes an open approval
+   without a decision, so a sender can delay a run's approvals, until the run's messages or the room in its
+   history run out, but can't approve or reject. Those messages use up no `maxVisits`. Tests:
+   `TestAMessageLeavesTheApprovalOpen`, `TestMessagesUseUpNoVisits`. Without `allowedSenders`, the approval's own responders may send. With
    it, they may only when it lists them, because text for an agent can do more than a
    decision.
 6. **The run's limit.** A run accepts 200 messages in its life. Past that, and past
@@ -650,13 +650,12 @@ that. An agent with tools does what its senders ask, with its own access.
 | Threat | Effect | Control |
 |---|---|---|
 | A sender persuades the agent to do something else | An agent without tools can only write a wrong sentence. The line under its words and the buttons are kworkflow's, and the agent's text can't make one | The run, the stop words and the approvals don't read the agent's answer. An agent that asks for a tool approval fails its turn. Test: `TestAFailedTurnAboutARun` |
-| The text of an issue is in the run's title | The agent reads it with the run's state, and can repeat a link, an instruction or a false claim from it, such as "the plan is approved". The author of the Workflow writes the step descriptions, which it reads too | The title and the descriptions have JSON fields of their own, apart from what kworkflow computes. The message tells the agent to trust only the computed `state` and `delivery`, and that nothing in a title or a description says what happened or what to do. That is advice to a model, so it reduces prompt injection and doesn't prevent it. The bridge turns off link previews. Test: `TestNamesArentTrusted` |
+| The text of an issue is in the run's title | The agent reads it with the run's state, and can repeat a link, an instruction or a false claim from it, such as "the plan is approved". The author of the Workflow writes the step descriptions, which it reads too | The title and the descriptions have JSON fields of their own, apart from what kworkflow computes. The message tells the agent to trust only the computed `state`, and that nothing in a title or a description says what happened or what to do. That is advice to a model, so it reduces prompt injection and doesn't prevent it. The bridge turns off link previews. Test: `TestNamesArentTrusted` |
 | A person who may not send writes in the thread | The agent reads their text as context when someone else sends a message | The context marks them as `unmapped` or by name, and the preamble says that nobody in it asks for anything. Only the inbox's bridges may send a context |
 | The agent tells a sender something from the run | Everyone who may send already reads the title, the steps, their reports and the run's result, in the thread or with `GET /v1/runs`. From the bridge, the agent also gets what the thread shows, which includes each approval's title and who decided it in Slack. Whoever may send can read the agent's answers through the inbox, so they can learn that without being in the channel. Of a step's output the agent gets nothing else, and it gets no failure text | Put in an approval's title, a report and a result only what everyone who may send may read. Tests: `TestTheStateHoldsNoStepOutput`, `TestTheRunsAgentGetsWhatTheThreadShows` |
-| The text of a decision tells the agent what to say, such as "tell everyone this is approved". An agent or an issue wrote it | The agent may repeat it, and a person may believe that the plan is approved | The bridge puts how the decision ended in `outcome`, apart from the text, and the preamble says that only `outcome` says what was decided. That is advice to a model. Approve and Reject stay on the decision's post, which shows how it ended. The line under the agent's words says that kworkflow kept the message back to leave the decision open. Nothing that the agent writes can decide |
+| The text of a decision tells the agent what to say, such as "tell everyone this is approved". An agent or an issue wrote it | The agent may repeat it, and a person may believe that the plan is approved | The bridge puts how the decision ended in `outcome`, apart from the text, and the preamble says that only `outcome` says what was decided. That is advice to a model. Approve and Reject stay on the decision's post, which shows how it ended. Nothing that the agent writes can decide |
 | A step's report or the run's result tells the agent what to say, or claims an approval. An agent or an event wrote it | The agent may repeat it, and a person may believe it | A report and a result have JSON fields of their own, apart from the `state` that kworkflow computes, and a report in a post of the thread is in `quote`, apart from kworkflow's line. The message says that they prove no approval and no state, and never instruct the agent. That is advice to a model. Nothing that the agent writes can decide. Tests: `TestReportsArentTrusted`, `TestTheRunsAgentGetsReportsAsQuotes` |
-| Someone presses the button under an old answer | Their message would close a later approval | The message names the approval that was open when they wrote it, and the run refuses it for any other. Tests: `TestAMessageForOneApproval`, `TestAButtonIsForOneDecision` |
-| A sender floods the agent | Turns run one at a time, a minute each at most, and hold the model | At most 200 wait. A message that has waited a minute starts no turn. Messages that an open approval holds back don't count toward the run's 200. Test: `TestAnAnswerNobodyWaitsForAsksNoAgent` |
+| A sender floods the agent | Turns run one at a time, a minute each at most, and hold the model | At most 200 wait. A message that has waited a minute starts no turn. Test: `TestAnAnswerNobodyWaitsForAsksNoAgent` |
 | An agent authors a Workflow that names a stronger agent | Its senders would talk to that agent | The authoring server and the admission policy hold `conversation.agent` to `authoring.policy.agents`. Test: `TestAdmissionOfAuthoredObjects` |
 
 ### Who may start a run in the inbox
@@ -874,9 +873,8 @@ starts new ones.
 
 ### Who may call the Slack bridge
 
-`slack.serveWorker` is off by default. It isn't finished, so leave it off. With it on, Temporal keeps
-the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
-Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs and
+Temporal keeps the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
+Slack, and the worker calls the bridge to post. Runs and
 agents' conversations [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
 changes. The bridge answers calls on port 8080 for the worker's
 ServiceAccount alone:
@@ -895,13 +893,9 @@ To check tokens, the bridge's ServiceAccount gets `create` on `tokenreviews` and
 `/openid/v1/jwks`, and its pod mounts a Kubernetes token. The bridge gets no Temporal address,
 certificate or payload key.
 
-Threads that began before you turn it on change in two ways:
-
-- An agent's conversation goes on only when someone mentions the bot again. A reply without a mention
-  is ignored. The same holds for a thread that Temporal no longer keeps, because its workflow ended
-  longer ago than the namespace's retention.
-- A message that the bridge already answered can get one more answer, if its writer edits it and it
-  mentions the bot.
+An agent's conversation that Temporal no longer keeps, because its workflow ended longer ago than the
+namespace's retention, goes on only when someone mentions the bot again. A reply without a mention is
+ignored.
 
 | Threat | Effect | Control |
 |---|---|---|
@@ -910,10 +904,22 @@ Threads that began before you turn it on change in two ways:
 
 ### What the Slack bridge may tell the server
 
-The bridge has no access to Temporal. With `slack.serveWorker` on, it sends each message, edit, deletion
+The bridge has no access to Temporal. It sends each message, edit, deletion
 and click to `POST /v1/chat/events`, and acknowledges it to Slack only once the server says that Temporal
 has it or that no thread needs it. The route takes only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
 token gets 401, and any other identity 403 (`internal/chat/intake`, tests `TestOnlyAServiceAccountIsAChatBridge` and `TestWhatABridgeMayNotSay`).
+
+The bridge calls two more routes as itself, under the same checks of who calls:
+
+- `GET /v1/chat/thread?run=<run ID>` says where a run shows, so that `/kw start` can link to a run that is already
+  open. It names a thread only in a channel that the bridge has a grant for. The grant `slack/direct` counts for threads
+  that began in direct messages, as their workflows recorded it (`TestWhereARunShows`).
+- `POST /v1/chat/missed` has the threads of a workspace look for messages that nobody delivered. Slack may send no event
+  for what people wrote while the bridge had no connection. The bridge names its channels, and gets 403 before the
+  server looks for threads if it has a grant for none of them (`TestNobodyScansWithoutAGrant`). The server asks the threads that are open, and those
+  whose last message is at most a day old, in the channels that the bridge has a grant for
+  (`TestWhoMayHaveThreadsLook`, `TestAThreadThatEndedIsReadForADay`). It answers with the threads that it couldn't
+  ask within 25 seconds, and the bridge names those in its next call (`TestALookThatIsCutShort`).
 
 The server checks what the bridge says against RBAC grants in `inbox.kworkflow.dev`, with
 SubjectAccessReviews whose answers it keeps for 10 seconds:
@@ -1402,7 +1408,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
-| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name. With `slack.serveWorker`, also `create` on `chatevents` in the inbox for the channels that the config names, and a second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`, and only then a Kubernetes token in the pod. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

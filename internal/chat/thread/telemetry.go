@@ -18,6 +18,9 @@ import (
 
 const scope = "github.com/kworkflow-dev/kworkflow/internal/chat/thread"
 
+// traceKey names the trace in a log line, as tracing.LogHandler does. A workflow's logger has no context to take it from.
+const traceKey = "TraceID"
+
 var (
 	events, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_chat_thread_events_total",
 		metric.WithDescription("What people did in chat threads, by kind and by what became of it."))
@@ -41,6 +44,8 @@ const (
 	unordered = "order"
 	// lostEvents are messages that the thread had no room for and can't read again.
 	lostEvents = "messages"
+	// lostPrivate is a note for one person.
+	lostPrivate = "private_note"
 )
 
 // causeOf is the trace of ctx's span, as a traceparent.
@@ -89,5 +94,5 @@ func giveUp(ctx workflow.Context, place chat.Place, kind string, why chat.Reason
 			attribute.String("chat.thread", place.Thread), attribute.String("chat.post", key), attribute.String("chat.gave_up", kind)))
 	span.SetStatus(codes.Error, string(why))
 	span.End(trace.WithTimestamp(workflow.Now(ctx)))
-	workflow.GetLogger(ctx).Error("gave up", "what", kind, "reason", why, "channel", place.Channel, "thread", place.Thread, "post", key, "trace_id", span.SpanContext().TraceID())
+	workflow.GetLogger(ctx).Error("gave up", "what", kind, "reason", why, "channel", place.Channel, "thread", place.Thread, "post", key, traceKey, span.SpanContext().TraceID())
 }

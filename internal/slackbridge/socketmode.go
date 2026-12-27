@@ -47,6 +47,8 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		run(func() error { return b.every(ctx, nil, conversationsLoop, b.followOnce) })
 		run(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
 		run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
+	} else {
+		run(func() error { return b.findMissed(ctx) })
 	}
 	// The client says only in its debug log why it lost a connection. The rest of that log is dropped.
 	why := make(losses, cap(sm.Events))
@@ -69,7 +71,11 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 			case evt := <-sm.Events:
 				conn.trace(ctx, evt)
 				if evt.Type == socketmode.EventTypeConnected {
-					b.reconnected(conn.down)
+					if b.ServerThreads {
+						b.gaps.now()
+					} else {
+						b.reconnected(conn.down)
+					}
 				}
 				b.dispatch(ctx, sm, evt)
 			}

@@ -111,9 +111,6 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		if leaf.Agent != nil && leaf.Agent.ContinueFrom != "" {
 			errs = append(errs, fmt.Errorf("step %q: continueFrom is allowed only on a stage's agent step", leaf.Name))
 		}
-		if leaf.Approval != nil && leaf.Approval.DiscussWith != "" {
-			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
-		}
 	}
 	if c := wf.Spec.Conversation; c != nil && c.Title != "" {
 		def.Title = c.Title
@@ -127,6 +124,8 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			errs = append(errs, errors.New("conversation.place: none can't go with allowedStarters.requests, because the person who asks sees the run in their thread; use whenNeeded"))
 		}
 		def.Checklist = slices.Clone(c.Checklist)
+		def.MessagesTo = slices.Clone(c.MessagesTo)
+		errs = append(errs, checkMessagesTo(&wf.Spec))
 		if c.Agent != nil {
 			def.Agent = c.Agent.Name
 		}
@@ -161,6 +160,26 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	// Set after the digest, which covers the spec and not who wrote it.
 	def.AgentWritten = agentWritten(wf)
 	return def, nil
+}
+
+// checkMessagesTo refuses a list that no message could follow.
+func checkMessagesTo(spec *v1alpha1.WorkflowSpec) error {
+	to := spec.Conversation.MessagesTo
+	switch {
+	case to == nil:
+		return nil
+	case len(spec.Steps) > 0:
+		return errors.New("conversation.messagesTo: only a Workflow with stages may set it, because a run of steps can't go back to an agent; leave it out, or write the steps as stages")
+	case len(to) == 0:
+		return errors.New("conversation.messagesTo: the list is empty; name the agent stages that take the run's messages, or leave it out so that the next agent step takes them")
+	}
+	var errs []error
+	for _, name := range to {
+		if spec.Stages[name].Agent == nil {
+			errs = append(errs, fmt.Errorf("conversation.messagesTo: %q is not an agent stage; name a stage that sets agent, and not a step inside a parallel or forEach", name))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func agentWritten(wf *v1alpha1.Workflow) bool {
@@ -774,9 +793,9 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 	case reads["event"]:
 		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
 	}
+	// From here on, event is the incoming one, which a run started through the inbox gets too.
+	scope.Hidden = nil
 	if w.Filter != "" {
-		// The filter's event is the incoming one, which a run started through the inbox gets too.
-		scope.Hidden = nil
 		if err := expr.Check(w.Filter, scope); err != nil {
 			errs = append(errs, fmt.Errorf("filter: %w", err))
 		}
@@ -791,10 +810,36 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 		Value:  w.Correlation.Value,
 		Filter: w.Filter,
 		Early:  early,
+
+		CollectFor: w.CollectFor.Duration,
 	}
 	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
 	errs = append(errs, err)
+	if w.Show != nil {
+		out.Show, err = lowerShow(w.Show, scope)
+		errs = append(errs, err)
+	}
 	return out, errors.Join(errs...)
+}
+
+func lowerShow(s *v1alpha1.ShowEvent, scope expr.Scope) (*ir.Show, error) {
+	var errs []error
+	if s.Filter != "" {
+		if err := expr.Check(s.Filter, scope); err != nil {
+			errs = append(errs, fmt.Errorf("show.filter: %w", err))
+		}
+	}
+	for _, f := range []struct {
+		name, template string
+		required       bool
+	}{{"author", s.Author, true}, {"text", s.Text, true}, {"link", s.Link, false}, {"group", s.Group, false}} {
+		if f.required && strings.TrimSpace(f.template) == "" {
+			errs = append(errs, fmt.Errorf("show.%s is blank", f.name))
+		} else if err := expr.CheckTemplate(f.template, scope); err != nil {
+			errs = append(errs, fmt.Errorf("show.%s: %w", f.name, err))
+		}
+	}
+	return &ir.Show{Filter: s.Filter, Author: s.Author, Text: s.Text, Link: s.Link, Group: s.Group}, errors.Join(errs...)
 }
 
 // CompileCorrelation checks each of an EventSource's correlation keys against the event
@@ -863,7 +908,7 @@ func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scop
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, DiscussWith: a.DiscussWith}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

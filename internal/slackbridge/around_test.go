@@ -434,7 +434,7 @@ func TestAMessageWhoseContextTheBridgeCantRead(t *testing.T) {
 	require.Equal(t, []string{engine.MissingThread}, s.last().Missing)
 	set(false, false)
 	b.mu.Lock()
-	b.contextWait = time.Time{}
+	b.readWait = time.Time{}
 	b.mu.Unlock()
 	s.end(says("Hi."))
 	b.followOnce(t.Context())

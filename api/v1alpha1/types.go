@@ -163,15 +163,6 @@ type ApprovalStep struct {
 	// OnReject decides whether a rejection fails the run or lets it continue.
 	// +optional
 	OnReject OnReject `json:"onReject,omitempty"`
-	// DiscussWith names an agent stage with a path to this one. A message to the run then
-	// closes the approval without a decision and sends the run to that stage, whatever next
-	// says, so the agent can answer before the approval opens again. Only a stage's own
-	// approval step may set it. After each such message, the first visit to each stage doesn't
-	// count toward its maxVisits. After 10 in one run, the approval stays open and messages
-	// wait for the next agent step.
-	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
-	// +optional
-	DiscussWith string `json:"discussWith,omitempty"`
 }
 
 // OnTimeout is what a timed-out wait does to the run.
@@ -193,7 +184,10 @@ type WaitCorrelation struct {
 	Value string `json:"value"`
 }
 
-// WaitEventStep pauses the run until a correlated event arrives.
+// WaitEventStep pauses the run until a correlated event arrives. Its output has every matching
+// event that arrived by then as events, and the first as event. In a stage, an event that comes
+// between two visits is there at the next.
+// +kubebuilder:validation:XValidation:rule="!has(self.collectFor) || (duration(self.collectFor) >= duration('0s') && duration(self.collectFor) <= duration('10m'))",message="collectFor must be from 0s to 10m"
 type WaitEventStep struct {
 	// SourceRef names an EventSource in the workflow's namespace.
 	// +required
@@ -203,9 +197,47 @@ type WaitEventStep struct {
 	// Filter is a CEL condition over each incoming event, read as event.
 	// +optional
 	Filter string `json:"filter,omitempty"`
+	// CollectFor is how long the wait goes on after its first matching event, to return what comes
+	// close behind it too, such as the comments of one review. At most 10m, and never past the
+	// step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+	// +optional
+	CollectFor metav1.Duration `json:"collectFor,omitzero"`
 	// OnTimeout decides whether a timeout fails the step or lets the run continue.
 	// +optional
 	OnTimeout OnTimeout `json:"onTimeout,omitempty"`
+	// Show has the run's chat thread show events, also those that the filter refuses.
+	// +optional
+	Show *ShowEvent `json:"show,omitempty"`
+}
+
+// ShowEvent is what the run's chat thread shows of an event. It is evaluated for each event with
+// the wait's correlation value, soon after the event arrives, also while another step runs. It
+// reads what the wait's filter reads. The thread says which events the run didn't pass on. No
+// agent gets a shown event as a message or as a part of the thread. Everyone who can read the
+// thread or the run sees it.
+type ShowEvent struct {
+	// Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out
+	// your agents' own accounts and other bots here. Unset shows every event.
+	// +optional
+	Filter string `json:"filter,omitempty"`
+	// Author is a template for who caused the event. At most 40 characters show.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Author string `json:"author"`
+	// Text is a template for what they said. It shows on one line, as plain text, up to 250
+	// characters. An event with an empty text isn't shown.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Text string `json:"text"`
+	// Link is a template for the http or https address where people read all of it. A later event
+	// with the same link replaces the one before it in its post, such as an edited comment. So give
+	// each comment its own address, and not the pull request's.
+	// +optional
+	Link string `json:"link,omitempty"`
+	// Group is a template for what belongs together, such as the ID of a review. Events with the
+	// same group show in one post. An event with an empty group gets a post of its own.
+	// +optional
+	Group string `json:"group,omitempty"`
 }
 
 // WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
@@ -335,16 +367,16 @@ type ForEachStep struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Step struct {
 	LeafStep `json:",inline"`
-	// Report says what came out of the step, such as
-	// ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
-	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
-	// run. The engine drops invisible format characters, folds the report to one line and cuts it
-	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a
-	// message when the step ends, if conversation.checklist has the step. When people send messages
-	// while the step's agent works, the thread also shows the report on each of its replies to them
-	// alone, unless the reply is blank or changes nothing in the report. Everyone who may read the
-	// run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to
-	// evaluate, the run goes on without it.
+	// Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
+	// contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
+	// when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
+	// invisible format characters, and cuts a report of over 500 characters to its first paragraphs
+	// or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
+	// and all of it in a message when the step ends, if conversation.checklist has the step. When
+	// people send messages while the step's agent works, the thread also shows the report on each of
+	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
+	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+	// fails to evaluate, the run goes on without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -387,16 +419,16 @@ type Transition struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Stage struct {
 	LeafBody `json:",inline"`
-	// Report says what came out of the step, such as
-	// ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
-	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
-	// run. The engine drops invisible format characters, folds the report to one line and cuts it
-	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a
-	// message when the step ends, if conversation.checklist has the step. When people send messages
-	// while the step's agent works, the thread also shows the report on each of its replies to them
-	// alone, unless the reply is blank or changes nothing in the report. Everyone who may read the
-	// run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to
-	// evaluate, the run goes on without it.
+	// Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
+	// contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
+	// when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
+	// invisible format characters, and cuts a report of over 500 characters to its first paragraphs
+	// or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
+	// and all of it in a message when the step ends, if conversation.checklist has the step. When
+	// people send messages while the step's agent works, the thread also shows the report on each of
+	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
+	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+	// fails to evaluate, the run goes on without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -495,15 +527,30 @@ type Conversation struct {
 	// run is: its title, what each step does, did and waits for, the steps' reports and the run's
 	// result. It also gets what the thread shows, such as the title of each approval, and nothing
 	// else of what a step produced.
-	// The message still goes to the run, except while an approval with discussWith is open: then a
-	// button under the answer sends it. Name an agent without tools, because it does what the
-	// people in the thread ask of it. When it is unset, or doesn't answer within a minute, the
-	// thread gets a fixed answer.
+	// The message still goes to the run. When it ends an approval or a waitEvent, as messagesTo says,
+	// the agent there gets the message, and this one doesn't answer it. Name an agent without tools,
+	// because it does what the people in the thread ask of it. When it is unset, or doesn't answer
+	// within a minute, the thread gets a fixed answer.
 	// +optional
 	Agent *LocalRef `json:"agent,omitempty"`
 	// Result is what the last message in the run's Slack thread adds to how the run ended.
 	// +optional
 	Result *ConversationResult `json:"result,omitempty"`
+	// MessagesTo names the agent stages that take the run's messages, such as the one that writes the
+	// change. No other agent gets one. A message goes to the listed stage that started last. While
+	// that stage works, its agent gets the message when it finishes its turn. A stage that is one
+	// approval or one waitEvent ends at once with the status replied, and the run goes to the listed
+	// stage whatever next says. Any other stage ends first, and the run goes to the listed stage
+	// before the next stage starts or the run ends. The visits that
+	// a message causes on the way back count toward no maxVisits. Once the run's history is half full, messages
+	// wait until a listed stage starts again. When it is unset, the next agent step
+	// to start gets the messages, and they end nothing. Only a Workflow with stages may set it.
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=63
+	// +optional
+	MessagesTo []string `json:"messagesTo,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's
 	// initiator and the users and groups of every humanPolicy a step uses may.
 	// +optional

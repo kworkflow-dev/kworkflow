@@ -38,7 +38,7 @@ import (
 
 // How long the runs of a callLab load, wait for a cancelled call, and let one overrun.
 var (
-	labLoad   = testutil.Scale(15 * time.Second)
+	labLoad   = testutil.Scale(12 * time.Second)
 	labCancel = testutil.Scale(15 * time.Second)
 	labStuck  = testutil.Scale(5 * time.Second)
 )
@@ -61,9 +61,19 @@ type callLab struct {
 	spans  *tracetest.SpanRecorder
 }
 
+func (l *callLab) bounds() engine.Bounds {
+	b := engine.ProductBounds()
+	b.Load, b.Cancel, b.Backstop = labLoad, labCancel, labStuck
+	if l.stuck == "" {
+		// When a workflow task gets lost, Temporal sends it again after 5 or 10 seconds. The run must still end
+		// itself.
+		b.Backstop = testutil.Scale(30 * time.Second)
+	}
+	return b
+}
+
 func newCallLab(t *testing.T, plan func(n int) []fakea2a.Stage, defs ...ir.Definition) *callLab {
 	t.Helper()
-	engine.ShareCallBounds(t, labLoad, labCancel, labStuck)
 	spans := tracetest.NewSpanRecorder()
 	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
 	if err != nil {
@@ -128,7 +138,7 @@ func (l *callLab) worker(edit ...func(*worker.Options)) (stop func()) {
 		if l.stuck != "" && in.Definition.Name == l.stuck {
 			panic("can't replay this run")
 		}
-		return engine.WorkflowRun(ctx, in, false, l.chat)
+		return engine.WorkflowRun(ctx, in, false, l.chat, l.bounds())
 	}, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	if l.opener != nil {
 		w.RegisterWorkflowWithOptions(l.opener, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
@@ -518,7 +528,7 @@ func TestATerminatedRunsCallsAreCancelled(t *testing.T) {
 	}
 }
 
-// A cancelled run leaves a called run that can't run after cancelBound. Temporal ends it at
+// A cancelled run leaves a called run that can't run after bounds.Cancel. Temporal ends it at
 // its execution timeout.
 func TestACancelDoesNotWaitForAStuckCall(t *testing.T) {
 	t.Parallel()
@@ -1277,23 +1287,38 @@ func TestARunWithCallsDropsAnOutputThatIsTooLarge(t *testing.T) {
 	}
 }
 
-// The load outlasts the backstop, so only a timer that counts from the run's start ends the
-// run before Temporal does.
+// The timeout counts from the run's start, and not from when its load is done.
 func TestASlowLoadCountsTowardTheTimeout(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, hangs)
 	child := callable("child", leaf(), "wave")
-	l.load = func(string) (*ir.Definition, error) { time.Sleep(labStuck + 2*time.Second); return &child, nil }
+	l.load = func(string) (*ir.Definition, error) { time.Sleep(2 * time.Second); return &child, nil }
 	l.worker()
 	def := one("child", true)
-	def.Steps[0].Timeout = labStuck + testutil.Scale(5*time.Second)
+	timeout := testutil.Scale(5 * time.Second)
+	def.Steps[0].Timeout = timeout
 	run := l.start(def, map[string]any{})
 	if got := l.result(run).Steps["change"]; got.Status != engine.StatusTimedOut {
 		t.Errorf("change = %+v, want timed_out", got)
 	}
-	if got := l.status(l.calls(run.GetID())[0]); got != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
-		t.Errorf("the called run is %s, want Failed, by its own timer", got)
+	if got := l.deadline(l.calls(run.GetID())[0]); got != timeout {
+		t.Errorf("the called run's deadline is %s after its start, want %s", got, timeout)
 	}
+}
+
+// deadline is how long after its start the called run id sets its timer to fire. It counts from the workflow task
+// that starts the timer, because the run reads its time there.
+func (l *callLab) deadline(id string) time.Duration {
+	l.t.Helper()
+	events := l.history(id).Events
+	timer := slices.IndexFunc(events, func(e *historypb.HistoryEvent) bool { return e.EventType == enumspb.EVENT_TYPE_TIMER_STARTED })
+	if timer < 0 {
+		l.t.Fatalf("%s has no timer", id)
+	}
+	a := events[timer].GetTimerStartedEventAttributes()
+	task := events[a.WorkflowTaskCompletedEventId-1].GetWorkflowTaskCompletedEventAttributes().StartedEventId
+	due := events[task-1].EventTime.AsTime().Add(a.StartToFireTimeout.AsDuration())
+	return due.Sub(events[0].EventTime.AsTime())
 }
 
 // The timeout counts from the run's start, as the backstop does, and not from when a worker
@@ -1310,12 +1335,8 @@ func TestACalledRunThatWaitedForAWorkerKeepsItsDeadline(t *testing.T) {
 	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrTimedOut {
 		t.Fatalf("the run ended with %v, want StepTimedOut", err)
 	}
-	d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if took := d.WorkflowCloseTime.Sub(d.WorkflowStartTime); took > timeout*5/4 {
-		t.Errorf("the run ended %s after its start, want %s", took, timeout)
+	if got := l.deadline(run.GetID()); got != timeout {
+		t.Errorf("the run's deadline is %s after its start, want %s", got, timeout)
 	}
 }
 

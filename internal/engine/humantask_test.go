@@ -502,7 +502,11 @@ type liveTemporal struct {
 }
 
 func dialTemporal(t *testing.T) liveTemporal {
-	return liveTemporal{t, testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})}
+	c := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	if err := engine.RegisterSearchAttributes(t.Context(), c.OperatorService(), liveNamespace()); err != nil {
+		t.Fatal(err)
+	}
+	return liveTemporal{t, c}
 }
 
 func (c liveTemporal) startWorker(queue string) worker.Worker {

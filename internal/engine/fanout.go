@@ -18,6 +18,8 @@ type item struct {
 	forEach string
 	index   int
 	value   any
+	// of is how many items the forEach has.
+	of int
 }
 
 // fork is the scope of a branch or item: the steps before the fan-out, then its own.
@@ -25,8 +27,8 @@ func (sc *scope) fork(it *item, deadline time.Time) *scope {
 	return &scope{steps: maps.Clone(sc.steps), sessions: maps.Clone(sc.sessions), item: it, deadline: deadline, visit: sc.visit}
 }
 
-// path names a wait's subscriber: its site, and in a graph run the stage's visit, so a
-// forward meant for an earlier visit reaches no wait
+// path names the subscriber of the wait that opens a feed: its site, and in a graph run the
+// stage's visit, so a forward meant for a feed that the run dropped reaches no wait
 // (TestARevisitedWaitIgnoresALateForwardForTheLastVisit).
 func (sc *scope) path(step string) string {
 	if sc.visit > 0 {
@@ -78,10 +80,8 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 				sc.sessions[s.Name] = opened
 			}
 			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
-			// An early wait that its branch never reached is still subscribed. Only a run of
-			// steps has early waits (TestAWaitInAStageNeverSubscribesEarly), and there a
-			// wait's path is its name.
-			r.unsubscribe(ctx, s.Name)
+			// A cancelled wait, and an early one that its branch never reached, are still subscribed.
+			r.leave(ctx, s.Name)
 		}
 	}
 	if err != nil {
@@ -102,7 +102,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(items))
 	for i, v := range items {
-		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v}, deadline)
+		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v, of: len(items)}, deadline)
 		scopes[i].calls = calls
 	}
 	// The forEach's timer bounds the subscribes too.
@@ -123,7 +123,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	// A cancelled or queued item never ended its wait, so its subscription is still open.
 	for _, isc := range scopes {
 		for _, s := range f.Steps {
-			r.unsubscribe(ctx, isc.path(s.Name))
+			r.leave(ctx, isc.site(s.Name))
 		}
 	}
 	if err != nil {

@@ -298,5 +298,5 @@ func (a *Activities) OpenRun(ctx context.Context, c Call[string]) error {
 
 // ThreadOf is the thread of run, or no place.
 func (a *Activities) ThreadOf(ctx context.Context, run string) (chat.Place, error) {
-	return a.Threads.threadOf(ctx, run)
+	return a.Threads.ThreadOf(ctx, run)
 }

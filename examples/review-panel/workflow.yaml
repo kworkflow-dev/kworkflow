@@ -1,0 +1,105 @@
+# A coder makes a change, two reviewers read it at the same time, and a maintainer approves it. What
+# people write goes to the coder, whatever the run is doing.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: review-panel
+  namespace: kagent
+spec:
+  humanPolicies:
+    maintainers:
+      users: [alice, bob]
+  allowedStarters:
+    policies: [maintainers]
+    requests:
+      - text: change <repo> to <task>
+  conversation:
+    title: '${{ input.repo }}: ${{ input.task }}'
+    checklist: [implement, review, approve]
+    allowedSenders:
+      starter: true
+      policies: [maintainers]
+    # Only the coder takes messages. One that comes while the reviewers work goes to the coder before
+    # the approval opens, and one at the approval closes it.
+    messagesTo: [implement]
+  start: implement
+  stages:
+    implement:
+      description: Make the change
+      timeout: 2h
+      agent:
+        agentRef:
+          name: coder
+        message: >-
+          Change ${{ input.repo }}: ${{ input.task }}. Push your work to the branch
+          kw/${{ run.id }}. If the data below has findings or a reason, address them first. When it has
+          messages, do what they ask, or answer their questions. Reply with JSON, and always name your latest commit: {"sha": "<its full SHA>",
+          "answer": "<your answer to the messages, or empty>"}.
+        # Each reviewer that asked for changes in the last round, and why a maintainer said no.
+        data:
+          findings: >-
+            ${{ [steps.security, steps.tests]
+            .filter(s, s.status == 'succeeded' && s.output.data.?verdict.orValue('') != 'approve')
+            .map(s, s.output.text) }}
+          reason: ${{ steps.approve.output.?reason.orValue('') }}
+        continueFrom: implement
+        policy: maintainers
+      report: ${{ string(steps.implement.output.data.?answer.orValue('')) }}
+      maxVisits: 20
+      next:
+        # A message closed the approval, and the reviewers have read the commit that the coder's last reply
+        # names. A reply that names none goes to the reviewers, because the coder may have pushed.
+        - when: >-
+            steps.approve.status == 'replied' && [steps.security, steps.tests]
+            .all(s, s.output.data.?sha.orValue('no review') ==
+            steps.implement.output.replies.last().?data.?sha.orValue(''))
+          to: approve
+        - to: review
+    review:
+      description: Review the change
+      timeout: 1h
+      parallel:
+        branches:
+          - steps:
+              - name: security
+                agent:
+                  agentRef:
+                    name: security-reviewer
+                  message: &review >-
+                    Review the latest commit on the branch kw/${{ run.id }} in ${{ input.repo }}. The task was:
+                    ${{ input.task }}. Reply with JSON: {"sha": "<the full SHA of the commit you read>", "verdict":
+                    "approve" or "changes", "findings": ["<what to change, in a full sentence>"]}.
+          - steps:
+              - name: tests
+                agent:
+                  agentRef:
+                    name: test-reviewer
+                  message: *review
+      maxVisits: 20
+      next:
+        - when: "[steps.security, steps.tests].all(s, s.output.data.?verdict.orValue('') == 'approve')"
+          to: approve
+        # After five rounds a maintainer decides, and the title says that the reviewers aren't content.
+        - when: steps.review.visits >= 5
+          to: approve
+        - to: implement
+    approve:
+      description: Approve the change
+      maxVisits: 20
+      approval:
+        policy: maintainers
+        # The commit that was reviewed, and the coder's last answer, also one in prose.
+        title: >-
+          Merge ${{ steps.security.output.data.?sha.orValue('an unnamed commit') }} into ${{ input.repo }}?
+          ${{ cel.bind(last, steps.implement.output.replies.last().value(),
+          last.data == {} ? last.text : string(last.data.?answer.orValue(''))) }}
+          ${{ [steps.security, steps.tests].all(s, s.output.data.?verdict.orValue('') == 'approve') ? '' :
+          'The reviewers still ask for changes.' }}
+        onReject: continue
+      next:
+        - when: steps.approve.output.approved
+          to: end
+        - to: implement
+  output:
+    # The commit that was reviewed, or empty when the reviewer named none.
+    sha: ${{ steps.security.output.data.?sha.orValue('') }}

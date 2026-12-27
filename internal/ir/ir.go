@@ -50,6 +50,8 @@ type Definition struct {
 	Agent string `json:",omitempty"`
 	// Result is what the last message of a run's thread adds, or nil.
 	Result *Result `json:",omitempty"`
+	// MessagesTo are the only stages whose agents take messages. Nil means that every agent step does.
+	MessagesTo []string `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`
@@ -138,10 +140,6 @@ const (
 	MaxMaxVisits     = 50
 )
 
-// MaxReplies is how many messages may close an approval with DiscussWith in one run. Each
-// lets every stage run once more than its MaxVisits.
-const MaxReplies = 10
-
 // Stage is a step that runs as part of a graph, and where the run goes after it.
 type Stage struct {
 	Step
@@ -225,6 +223,21 @@ func Leaves(steps []Step) iter.Seq[Step] {
 	}
 }
 
+// Reach is the names in from and every name that edges lead to from them.
+func Reach(from []string, edges map[string][]string) map[string]bool {
+	seen := map[string]bool{}
+	from = slices.Clone(from)
+	for len(from) > 0 {
+		n := from[len(from)-1]
+		from = from[:len(from)-1]
+		if !seen[n] {
+			seen[n] = true
+			from = append(from, edges[n]...)
+		}
+	}
+	return seen
+}
+
 // WorkflowStep calls the Workflow named Workflow: it starts a run of it in the same
 // namespace and waits for the run to end.
 type WorkflowStep struct {
@@ -288,8 +301,6 @@ type ApprovalStep struct {
 	Policy           Policy
 	Title            string
 	ContinueOnReject bool
-	// DiscussWith is the agent stage that answers a message sent while the approval waits.
-	DiscussWith string `json:",omitempty"`
 }
 
 // WaitEventStep waits for an event in one correlation key's mailbox. Early means Value
@@ -302,6 +313,17 @@ type WaitEventStep struct {
 	Filter            string
 	ContinueOnTimeout bool
 	Early             bool
+	CollectFor        time.Duration `json:",omitempty"`
+	Show              *Show         `json:",omitempty"`
+}
+
+// Show is what the run's chat thread shows of an event. Filter is a condition over it, and the others are templates.
+type Show struct {
+	Filter string `json:",omitempty"`
+	Author string
+	Text   string
+	Link   string `json:",omitempty"`
+	Group  string `json:",omitempty"`
 }
 
 // MaxRetention is the default and the longest a mailbox keeps an event no run has

@@ -47,9 +47,10 @@ type Activities struct {
 	// InboxURL is linked from notifications.
 	InboxURL string
 	// ExternalStorage is set when payloads over MaxReplyBytes go to a bucket instead of
-	// history, and turns off every size check. TestExternalStorageThresholdIsAtMostTheReplyCap
-	// proves the worker refuses a larger threshold, and TestAnOversizedReplyGoesToTheBucket
-	// that a reply and a result too large for history complete with storage.
+	// history, and turns off the size checks on replies, requests and results.
+	// TestExternalStorageThresholdIsAtMostTheReplyCap proves the worker refuses a larger
+	// threshold, and TestAnOversizedReplyGoesToTheBucket that a reply and a result too large
+	// for history complete with storage.
 	ExternalStorage bool
 	// ChatThreads says that the worker runs chat threads, so each new run gets an opener.
 	ChatThreads bool
@@ -58,6 +59,8 @@ type Activities struct {
 	LoadWorkflow func(ctx context.Context, namespace, name string, sessionIdleBudget time.Duration) (*ir.Definition, error)
 
 	lanes laneGates
+	// bounds are productBounds when nil.
+	bounds *bounds
 }
 
 // laneGates holds one gate per lane key that a signal from this worker is waiting on.
@@ -349,8 +352,6 @@ type DeliverInput struct {
 	Answer     kagent.Answer
 }
 
-var deliveryBudget = 30 * time.Minute
-
 // attemptMargin is how long before Temporal's deadline an attempt ends, capped at a sixth
 // of StartToClose so a short timeout still leaves time to reach kagent.
 const attemptMargin = 30 * time.Second
@@ -378,7 +379,7 @@ func (d *deliveryTime) addAttempt(start time.Time) {
 // response from an earlier attempt. A locked session (kagent #3312) refuses every send
 // while still reading as paused, so the answer is retried a minute apart; the decision
 // itself is safe in workflow history. Retries of any failure stop once delivery has tried
-// for deliveryBudget.
+// for bounds.Delivery.
 func (a *Activities) DeliverAnswer(ctx context.Context, in DeliverInput) error {
 	start := time.Now()
 	// End the attempt before Temporal does, so its time is recorded below.
@@ -396,21 +397,10 @@ func (a *Activities) DeliverAnswer(ctx context.Context, in DeliverInput) error {
 	spent.addAttempt(start)
 	// A stopping worker cancels ctx, and the heartbeat would fail without this.
 	activity.RecordHeartbeat(context.WithoutCancel(ctx), spent)
-	if spent.Tried < deliveryBudget {
+	if spent.Tried < a.within().Delivery {
 		return err
 	}
-	return nonRetryable(err, fmt.Sprintf("answer not delivered after trying for %s", spent.Tried.Round(time.Second)))
-}
-
-// nonRetryable returns err with the same type, prefixed with msg.
-func nonRetryable(err error, msg string) error {
-	fc := temporal.GetDefaultFailureConverter()
-	f := fc.ErrorToFailure(err)
-	f.Message = msg + ": " + f.Message
-	if info := f.GetApplicationFailureInfo(); info != nil {
-		info.NonRetryable = true
-	}
-	return fc.FailureToError(f)
+	return finalError(cmp.Or(ErrorType(err), ErrAgentFailed), "answer not delivered after trying for %s: %s", spent.Tried.Round(time.Second), failureText(err))
 }
 
 func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
@@ -447,7 +437,7 @@ func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
 		return temporal.NewApplicationErrorWithOptions(fmt.Sprintf("session is locked, the answer will be retried: %v", err), ErrSessionLocked,
 			temporal.ApplicationErrorOptions{NextRetryDelay: LockedRetryDelay, Category: temporal.ApplicationErrorCategoryBenign})
 	case kagent.ReasonConflict, kagent.ReasonNotAccepted:
-		// Typed so that a refusal that outlasts deliveryBudget fails the step as
+		// Typed so that a refusal that outlasts bounds.Delivery fails the step as
 		// SessionLocked, which retry.maxAttempts retries
 		// (TestPersistentRefusalOfAnAnswerRetriesTheStep).
 		return temporal.NewApplicationErrorWithCause(fmt.Sprintf("kagent did not accept the answer, it will be retried: %v", err), ErrSessionLocked, err)
@@ -565,7 +555,7 @@ func (a *Activities) startRun(ctx context.Context, t DispatchTarget) error {
 // running. A repeated delivery is a duplicate the mailbox drops.
 func (a *Activities) DeliverAll(ctx context.Context, in DispatchInput) error {
 	return each(ctx, len(in.Mailboxes), func(ctx context.Context, i int) error {
-		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention, Traceparent: traceparent(trace.SpanContextFromContext(ctx))})
+		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention, Accepted: in.Accepted, Traceparent: traceparent(trace.SpanContextFromContext(ctx))})
 	})
 }
 
@@ -730,12 +720,12 @@ type SubscribeInput struct {
 }
 
 // Subscribe signals a subscription to its mailbox, starting the mailbox if none is
-// running. The mailbox replaces the same subscriber and forwards its buffer again, which
-// the run dedupes. Workflow code can't Signal-With-Start, so this is an activity.
+// running. Workflow code can't Signal-With-Start, so this is an activity.
 func (a *Activities) Subscribe(ctx context.Context, in SubscribeInput) error {
 	// The mailbox can outlive the run, so its span stays out of the run's trace.
 	ctx, span := newTrace(ctx, "subscribe to mailbox", runAttr.String(in.Subscriber.Run))
 	defer span.End()
+	in.Subscriber.Execution = activity.GetInfo(ctx).WorkflowExecution.RunID
 	return a.signalMailbox(ctx, in.MailboxKey, ir.MaxRetention, SubscribeSignal, in.Subscriber)
 }
 

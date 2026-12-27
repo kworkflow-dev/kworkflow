@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
@@ -21,10 +22,11 @@ import (
 // forwards records what a mailbox signals to runs. A run in closed answers like a run
 // Temporal can no longer find.
 type forwards struct {
-	mu     sync.Mutex
-	calls  int
-	got    map[string][]string
-	closed map[string]bool
+	mu       sync.Mutex
+	calls    int
+	got      map[string][]string
+	closed   map[string]bool
+	accepted []time.Time
 }
 
 func (f *forwards) signal(_, run, _, _ string, arg any) error {
@@ -35,7 +37,10 @@ func (f *forwards) signal(_, run, _, _ string, arg any) error {
 		return errors.New("unknown external workflow execution")
 	}
 	w := arg.(engine.WaitEvent)
-	f.got[run] = append(f.got[run], w.Step+"/"+w.Event["id"].(string))
+	for _, e := range w.Events {
+		f.got[run] = append(f.got[run], w.Step+"/"+e.Event["id"].(string))
+		f.accepted = append(f.accepted, e.Accepted)
+	}
 	return nil
 }
 
@@ -46,6 +51,9 @@ func (f *forwards) to(run string) []string {
 }
 
 const retention = time.Hour
+
+// acceptedAt is when the gateway accepted each mailboxEvent.
+var acceptedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 func mailboxEnv(t *testing.T, closed ...string) (*testsuite.TestWorkflowEnvironment, *forwards) {
 	t.Helper()
@@ -59,7 +67,7 @@ func mailboxEnv(t *testing.T, closed ...string) (*testsuite.TestWorkflowEnvironm
 }
 
 func mailboxEvent(id string) engine.MailboxEvent {
-	return engine.MailboxEvent{Event: map[string]any{"id": id, "type": "check_suite.completed"}, Retention: retention}
+	return engine.MailboxEvent{Event: map[string]any{"id": id, "type": "check_suite.completed"}, Retention: retention, Accepted: acceptedAt}
 }
 
 func subscriber(env *testsuite.TestWorkflowEnvironment, run string) engine.Subscriber {
@@ -89,6 +97,7 @@ func TestMailboxDeliversInEitherOrder(t *testing.T) {
 		if got := f.to("run/a"); len(got) != 1 || got[0] != "ci/e1" {
 			t.Errorf("forwards = %v", got)
 		}
+		require.Equal(t, []time.Time{acceptedAt}, f.accepted)
 	})
 	t.Run("subscribe then event", func(t *testing.T) {
 		env, f := mailboxEnv(t)
@@ -99,6 +108,7 @@ func TestMailboxDeliversInEitherOrder(t *testing.T) {
 		if got := f.to("run/a"); len(got) != 1 || got[0] != "ci/e1" {
 			t.Errorf("forwards = %v", got)
 		}
+		require.Equal(t, []time.Time{acceptedAt}, f.accepted)
 		if n := forwarded(); n != 1 {
 			t.Errorf("forwarded events = %v", n)
 		}

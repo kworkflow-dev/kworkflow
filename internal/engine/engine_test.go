@@ -78,7 +78,7 @@ func newEnvTimeout(t *testing.T, fake *fakea2a.Server, timeout time.Duration) *t
 	return envOf(t, newSuite(), fake, timeout)
 }
 
-func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
+func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration, edit ...func(*engine.Activities)) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
@@ -86,6 +86,9 @@ func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Serve
 	if fake != nil {
 		t.Cleanup(fake.Close)
 		a.Kagent = &kagent.Client{BaseURL: fake.URL, HTTP: &http.Client{Timeout: timeout}}
+	}
+	for _, e := range edit {
+		e(a)
 	}
 	engine.Register(env, a, inboxkey.Keys)
 	return env
@@ -408,15 +411,21 @@ func TestRefusedAnswerIsRetried(t *testing.T) {
 	}
 }
 
+// deliverOnce is an edit for envOf. An answer that kagent doesn't take isn't sent again.
+func deliverOnce(a *engine.Activities) {
+	b := engine.ProductBounds()
+	b.Delivery = 0
+	engine.Within(a, b)
+}
+
 func TestPersistentRefusalOfAnAnswerRetriesTheStep(t *testing.T) {
-	t.Cleanup(engine.SetDeliveryBudget(0))
 	for name, fault := range refusals {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(func(i int) []fakea2a.Stage {
 				return []fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, {State: completed, Text: fmt.Sprint("try ", i+1)}}
 			})
 			fake.AnswerFault = []fakea2a.Fault{fault}
-			env := newEnv(t, fake)
+			env := envOf(t, newSuite(), fake, 0, deliverOnce)
 			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
 			step := agentStep("a", "go")
 			step.MaxAttempts = 2
@@ -431,7 +440,7 @@ func TestPersistentRefusalOfAnAnswerRetriesTheStep(t *testing.T) {
 		t.Run(name+" with no attempts left", func(t *testing.T) {
 			fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}))
 			fake.AnswerFault = []fakea2a.Fault{fault}
-			env := newEnv(t, fake)
+			env := envOf(t, newSuite(), fake, 0, deliverOnce)
 			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
 			if _, err := run(t, env, definition(agentStep("a", "go")), nil); engine.ErrorType(err) != engine.ErrSessionLocked {
 				t.Errorf("error = %v, want %s", err, engine.ErrSessionLocked)
@@ -511,9 +520,13 @@ func TestLockedSessionIsRetriedInANewSession(t *testing.T) {
 	decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
 	step := agentStep("a", "go")
 	step.MaxAttempts = 2
+	skipped := countLastTasks(t, "skipped")
 	res, err := run(t, env, definition(step), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if n := skipped(); n != 1 {
+		t.Errorf("the metric counts %v skipped tasks, want 1", n)
 	}
 	if res.Steps["a"].Output["text"] != "second try" || len(fake.Opens()) != 2 {
 		t.Errorf("result = %+v, opens = %d", res, len(fake.Opens()))
@@ -1339,12 +1352,12 @@ func refuseFirstSend(fake *fakea2a.Server) {
 func TestRetryStartsAStepAgainAfterItsOpeningWasRefused(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "done"}))
 	t.Cleanup(fake.Close)
-	var inFirstAttempt atomic.Bool
+	var firstAttemptOver atomic.Bool
 	gateway := fake.Config.Handler
 	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if inFirstAttempt.Load() && bytes.Contains(body, []byte(`"SendMessage"`)) {
+		if !firstAttemptOver.Load() && bytes.Contains(body, []byte(`"SendMessage"`)) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -1352,9 +1365,7 @@ func TestRetryStartsAStepAgainAfterItsOpeningWasRefused(t *testing.T) {
 	})
 	env := newSuite().NewTestWorkflowEnvironment()
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
-	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
-		inFirstAttempt.Store(strings.HasSuffix(info.WorkflowExecution.ID, "/a1"))
-	})
+	env.SetOnChildWorkflowCompletedListener(func(*workflow.Info, converter.EncodedValue, error) { firstAttemptOver.Store(true) })
 	step := agentStep("review", "PR 1")
 	step.MaxAttempts = 2
 	res, err := run(t, env, definition(step), nil)

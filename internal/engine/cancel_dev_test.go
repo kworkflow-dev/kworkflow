@@ -200,6 +200,9 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 	timeout := testutil.Scale(8 * time.Second)
 	agent := agentStep("a", "go")
 	agent.Timeout = timeout
+	// Temporal can give the stopped worker one more task, and sends it again after 10 seconds. The agent must end
+	// the step, so its timeout is longer than that.
+	ends := agentStep("a", "go")
 	twice := agent
 	twice.MaxAttempts = 2
 	approval := approvalStep(false)
@@ -244,9 +247,9 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 		{"forEach timeout with onFailure continue, then a wait", []ir.Step{eachOn, waitOn}, works, never, "timed_out", "completed", "", "workflow_run_for_each_timed_out_v1"},
 		{"agent timeout", []ir.Step{agent}, works, stepOnly, "timed_out", "failed", engine.ErrTimedOut, ""},
 		{"agent timeout", []ir.Step{agent}, works, never, "timed_out", "failed", engine.ErrTimedOut, ""},
-		{"agent failure", []ir.Step{agent}, fails, afterEnd, "failed", "canceled", "", ""},
-		{"agent failure", []ir.Step{agent}, fails, never, "failed", "failed", engine.ErrAgentFailed, ""},
-		{"agent success", []ir.Step{agent}, succeeds, afterEnd, "succeeded", "canceled", "", ""},
+		{"agent failure", []ir.Step{ends}, fails, afterEnd, "failed", "canceled", "", ""},
+		{"agent failure", []ir.Step{ends}, fails, never, "failed", "failed", engine.ErrAgentFailed, ""},
+		{"agent success", []ir.Step{ends}, succeeds, afterEnd, "succeeded", "canceled", "", ""},
 		{"approval deadline", []ir.Step{approval}, works, afterEnd, "timed_out", "canceled", "", ""},
 		{"approval deadline", []ir.Step{approval}, works, never, "timed_out", "failed", engine.ErrHumanDeadline, ""},
 		{"wait timeout", []ir.Step{wait}, works, afterEnd, "timed_out", "canceled", "", ""},

@@ -158,27 +158,33 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 // TestTheFirstMessageAsText has what a notification and a screen reader get.
 func TestTheFirstMessageAsText(t *testing.T) {
 	_, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
-	require.Equal(t, "*issue #12: Fix the flaky test*\nNow: *Write a plan*, since <!date^1893574800^{date_short_pretty} at {time}|Jan 2 09:00 UTC>.\n\n"+
+	require.Equal(t, "*issue #12: Fix the flaky test*\nNow: *Write a plan*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>.\n\n"+
 		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].text)
 }
 
 func TestAStepSaysWhenItTriesAgain(t *testing.T) {
-	const at = "<!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>"
+	const at = "<!date^1893576600^{date_short} at {time}|Jan 2 09:30 UTC>"
 	retries := func(n int) *engine.Retries { return &engine.Retries{Count: n, Next: *clock(9, 30)} }
 	since := clock(9, 0)
 	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: since, Retries: retries(1)}
 	second, fanOut := agent, engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: since, Agents: 1, Of: 5, Done: 2}
 	second.Times = 2
+	ending := agent
+	ending.Retries, ending.Ending = nil, 1
+	parts := fanOut
+	parts.Ending = 2
 	one, several := fanOut, fanOut
 	one.Retries, several.Retries = retries(1), retries(2)
 	for name, tt := range map[string]struct {
 		step      engine.StepState
 		now, line string
 	}{
-		"an agent step":      {agent, "Trying again after a failure: *x*, " + at, "◷ x · trying again"},
-		"on its second time": {second, "Trying again after a failure: *x* (2nd time), " + at, "◷ x · 2nd time, trying again"},
-		"one part":           {one, "Now: *x*, since <!date^1893574800^{date_short_pretty} at {time}|Jan 2 09:00 UTC>, trying 1 part again from " + at, "▸ x · 2 of 5 done"},
-		"several parts":      {several, "Now: *x*, since <!date^1893574800^{date_short_pretty} at {time}|Jan 2 09:00 UTC>, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
+		"an agent step":               {agent, "Trying again after a failure: *x*, " + at, "◷ x · trying again"},
+		"it ends its last agent":      {ending, "Making sure the last agent has stopped: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>", "◷ x · making sure the last agent has stopped"},
+		"on its second time":          {second, "Trying again after a failure: *x* (2nd time), " + at, "◷ x · 2nd time, trying again"},
+		"one part":                    {one, "Now: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>, trying 1 part again from " + at, "▸ x · 2 of 5 done"},
+		"parts end their last agents": {parts, "Now: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>, making sure 2 agents stopped", "▸ x · 2 of 5 done"},
+		"several parts":               {several, "Now: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
 	} {
 		var run inbox.RunDetail
 		run.Steps = []engine.StepState{tt.step}
@@ -189,7 +195,7 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 
 // TestTheToolCallsOfTheAgentsAtWork has the line under what the run does now.
 func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
-	const latest = ", the latest <!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>."
+	const latest = ", the latest <!date^1893576600^{date_short} at {time}|Jan 2 09:30 UTC>."
 	calls := func(n int) *engine.ToolCalls { return &engine.ToolCalls{Count: n, Latest: *clock(9, 30)} }
 	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1}
 	fanOut := engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Agents: 3, Of: 5}
@@ -533,7 +539,7 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	line := "I'm waiting for a decision: *Approve the plan*. Nobody can give it in this channel, so give it in the inbox."
 	require.Equal(t, []string{line}, threadTexts(fs))
 
-	_, fs = threadFor(t, with(run, "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" }))
+	_, fs = threadFor(t, with(run, "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" }))
 	require.Equal(t, []string{line + "\n\nNot ready to decide? Reply here with a question or a change, and I'll go back to *Write a plan*."}, threadTexts(fs))
 }
 

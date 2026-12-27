@@ -49,10 +49,10 @@ func openAnsweredRun(t *testing.T, lead string) *answeredRun {
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "I'm on it."}}
 	}
 	gate := approve("ok")
-	gate.MaxVisits, gate.Approval.DiscussWith, gate.Next = 3, "implement", []ir.Transition{{To: ir.End}}
+	gate.MaxVisits, gate.Next = 3, []ir.Transition{{To: ir.End}}
 	work := ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 3,
 		Agent: &ir.AgentStep{Agent: "builder", Message: "Work.", ContinueFrom: "implement"}, Next: []ir.Transition{{To: "ok"}}}
-	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Agent: lead, Start: "implement", Stages: []ir.Stage{work, gate}}
+	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Agent: lead, MessagesTo: []string{"implement"}, Start: "implement", Stages: []ir.Stage{work, gate}}
 	_, err := b.Temporal.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: r.id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(fake.Opens()) == 1 }, testutil.Scale(30*time.Second), 50*time.Millisecond)
@@ -119,42 +119,25 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	first := r.send("bridge", body, "alice")
 	require.JSONEq(t, first.Body.String(), r.send("bridge", body, "alice").Body.String(), "a retry is the same message and the same turn")
 	m := r.taken(first)
-	require.Equal(t, []any{1, "", 1}, []any{m.Number, m.Held, m.Turn})
+	require.Equal(t, []any{1, false, 1}, []any{m.Number, m.Discussed, m.Turn})
 	sent := r.answer(1)
-	for _, want := range []string{`"text":"status?","delivery":"The agent that works now gets this message when it finishes`, `"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
+	for _, want := range []string{`"text":"status?","run":{"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
 		require.Contains(t, sent, want)
 	}
 
 	// The agent takes the first message when its turn ends, so the approval waits for a decision.
 	r.done.Store(true)
 	r.at("ok", 1)
-	m = r.taken(r.send("bridge", `{"id": "m2", "text": "is it safe?", "answer": true}`, "alice"))
-	require.Equal(t, []any{0, "ok/1", 2}, []any{m.Number, m.Held, m.Turn}, "the approval stays open")
-	require.Contains(t, r.answer(2), `"delivery":"No agent of a step got this message`)
-	r.at("ok", 1)
-	require.Equal(t, 1, r.events(), "a held message leaves no trace in the run's history")
-
-	// The bridge asks whether the run has m2. That sends nothing, and asks no agent.
-	const has = `{"id": %q, "text": " ", "answer": true, "approval": "ok/1"}`
-	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m2"), "alice"))
-	require.Equal(t, []any{0, "ok/1", 0}, []any{m.Number, m.Held, m.Turn}, "the approval is still open")
-
-	const sendOn = `{"id": %q, "text": "is it safe? Add a test.", "approval": %q}`
-	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/9"), "alice").Code, "that approval isn't open")
-	r.at("ok", 1)
-	for range 2 {
-		m = r.taken(r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/1"), "alice"))
-		require.Equal(t, []any{2, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run gets the message once")
-	}
+	const second = `{"id": "m2", "text": "is it safe?", "answer": true}`
+	m = r.taken(r.send("bridge", second, "alice"))
+	require.Equal(t, []any{2, true, 0}, []any{m.Number, m.Discussed, m.Turn}, "only the agent of messagesTo answers")
 	r.at("ok", 2)
-	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m3", "ok/1"), "alice").Code)
-	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m2"), "alice"))
-	require.Equal(t, []any{2, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run has it, though the next approval is open")
-	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m3"), "alice"))
-	require.Equal(t, []any{0, "ok/2"}, []any{m.Number, m.Held}, "the run never got it")
+	require.Contains(t, fmt.Sprint(r.kagent.Opens()[len(r.kagent.Opens())-1]), "is it safe?")
+	require.Equal(t, m, r.taken(r.send("bridge", second, "alice")), "a retry closes no other approval")
 	r.at("ok", 2)
 	require.Equal(t, 2, r.events())
-	require.Contains(t, fmt.Sprint(r.kagent.Opens()), "is it safe? Add a test.")
+	turns := callAs(r.mux, http.MethodGet, r.path()+"/messages", "bridge", "", "alice")
+	require.NotContains(t, turns.Body.String(), "is it safe?")
 
 	require.Equal(t, http.StatusAccepted, callAs(r.mux, http.MethodPost, r.path()+"/cancel", "alice", "").Code)
 	require.Eventually(t, func() bool {
@@ -211,15 +194,15 @@ func TestARunsConversationIsReachedOnlyThroughTheRun(t *testing.T) {
 }
 
 func TestARunWithoutAnAnsweringAgent(t *testing.T) {
-	for lead, held := range map[string]string{"": "", "gone": "ok/1"} {
+	for _, lead := range []string{"", "gone"} {
 		t.Run("agent "+lead, func(t *testing.T) {
 			r := openAnsweredRun(t, lead)
 			m := r.taken(r.send("alice", `{"id": "m1", "text": "status?", "answer": true}`))
-			require.Equal(t, []any{1, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run has the message all the same")
+			require.Equal(t, []any{1, false, 0}, []any{m.Number, m.Discussed, m.Turn}, "the run has the message all the same")
 			r.done.Store(true)
 			r.at("ok", 1)
 			m = r.taken(r.send("alice", `{"id": "m2", "text": "is it safe?", "answer": true}`))
-			require.Equal(t, []any{held, 0}, []any{m.Held, m.Turn})
+			require.Equal(t, []any{2, true, 0}, []any{m.Number, m.Discussed, m.Turn})
 		})
 	}
 }

@@ -140,15 +140,17 @@ agent, approval or waitEvent".
 | `correlation.key` | A key name from that source's `correlation.keys`. |
 | `correlation.value` | A template over `input`, `run` and earlier `steps`. It cannot read `event`, so inside a `waitEvent` step `event` means only the incoming event. A trigger maps what a wait needs from the starting event into `input`. |
 | `filter` | Optional bare CEL over each incoming event. `event` is the incoming event, as in a trigger filter, and `input`, `steps` and `run` are in scope. |
+| `show` | Optional. What the run's chat thread [shows of each event](runtime.md#waiting-for-events): `filter`, `author`, `text`, `link` and `group`, all over the incoming `event`. |
 | `onTimeout` | `fail`, the default, fails the step with `StepTimedOut`. `continue` ends the step with status `timed_out` and lets the run continue. |
 
 The step's `timeout` bounds the wait from when the step starts. `if` works as on any step,
 and a skipped wait drops its subscription. Retries do not apply.
 
-The step's output is `{event: {id, source, type, subject, data}}`. That is the same map a
+The step's output is `{event, events}`. `events` lists every matching event that had arrived when the step
+ended, in order, and `event` is the first. Each is `{id, source, type, subject, data}`, the same map a
 trigger's `input` expressions read as `event`, so trigger mappings copy over unchanged. After
-a `continue` timeout the output is `{}`, and `steps.ci.status == 'timed_out'` tells the two
-cases apart.
+a `continue` timeout the output is `{events: []}`, and `steps.ci.status == 'timed_out'` tells the two
+cases apart. [Waiting for events](runtime.md#waiting-for-events) has the limits.
 
 `ir.Step` gains `WaitEvent *ir.WaitEventStep` with `json:",omitempty"`. Without the tag every
 existing definition's digest changes, which `TestExamplesCompileToKnownDigests` catches. The
@@ -183,23 +185,26 @@ signal lands in history with no worker running.
 type MailboxState struct {
 	Retention   time.Duration   // for a carried event with no retention of its own
 	Events      []BufferedEvent // ID, accept time, retention and the event map, oldest first
-	Subscribers []Subscriber    // run workflow ID, step name, and Until
+	Subscribers []Subscriber    // run workflow ID and run ID, step name, and Until
 }
 ```
 
 It handles three signals:
 
 - `event` drops a known event ID, appends the event, and forwards it to each subscriber.
-- `subscribe` adds or replaces one subscriber and forwards every buffered event to it.
+- `subscribe` adds one subscriber and forwards every buffered event to it in one signal. For a
+  subscriber that the mailbox has, it only changes `Until`
+  (`TestMailboxSendsASubscriberItHasNothingAgain`).
 - `unsubscribe` removes one subscriber.
 
-A run doesn't remember which events its waits matched. A feed skips only the event that
+A stage that the run comes back to keeps its subscription between visits, and never takes an event twice, as
+[Stages](runtime.md#stages) describes. Different waits can take the same event. A feed skips only the event that
 started the run and repeats of events it already holds. A wait that starts while the run
 holds a feed for its mailbox key value joins that feed and reads it from its first event.
 Early waits do, and so do waits in parallel branches, forEach items whose values render the
-same, and a wait that runs while an early wait on the key is still subscribed. A forEach's
+same, and a wait that runs while an early wait or an earlier stage on the key is still subscribed. A forEach's
 early waits subscribe when the forEach starts, and the forEach's timeout ends their
-`Subscribe` calls too. The run drops a feed when its last wait ends.
+`Subscribe` calls too. The run drops a feed when its last wait ends, or in a graph when no wait can come back to it.
 A wait that starts after that gets a new feed, and `subscribe` forwards the whole buffer to
 it again. So two waits whose filters accept the same event can both match it.
 `TestTwoWaitsOnOneKeyCanMatchTheSameEvent` covers the run's side of both cases. The "event
@@ -210,14 +215,14 @@ To keep sequential waits apart, add
 `(!has(steps.<earlier>.output.event) || event.id != steps.<earlier>.output.event.id)` to the
 later wait's filter. The run evaluates a filter when it tests events, with the step outputs
 it has then. The `has()` test covers an earlier wait that was skipped or that timed out
-with `onTimeout: continue`, whose output is `{}`. Without it the filter fails on every
+with `onTimeout: continue`, whose output has no `event`. Without it the filter fails on every
 event, and the later wait times out. That doesn't work across parallel branches, which can't read each other's
 steps, or for the items of one forEach step. There, give the waits filters that no one event
 passes, such as a test on `item` or `index` for forEach items, or wait on different keys or
 key values.
 
 A forward is `SignalExternalWorkflow` with the signal name `kw-wait-event` and the payload
-`{step, event}`. A forward fails to a closed run, or to a run that has taken Temporal's
+`{step, events}`. A forward fails to a closed run, or to a run that has taken Temporal's
 limit of signals per execution, 10000 by default. The mailbox then drops that subscriber. It
 also drops a subscriber past its `Until`, which is the subscription time plus the timeouts of
 the steps up to and including the wait, each agent step's timeout counted once per attempt
@@ -243,8 +248,9 @@ the dispatch's runs to start. Each delivery is Signal-With-Start, and the
 mailbox drops a repeated signal as a duplicate.
 
 On the run side, `Subscribe` is an activity, because workflow code cannot Signal-With-Start.
-A repeated `Subscribe` replaces the same subscriber and re-sends the buffer, which the run
-dedupes. A wait starts waiting once its `Subscribe` succeeds. A wait that shares a mailbox
+A repeated `Subscribe` changes nothing but `Until`, because the mailbox has sent this subscriber everything
+it holds. A run that was reset has a new Temporal run ID, so it gets the buffer again, and the run dedupes
+it. A wait starts waiting once its `Subscribe` succeeds. A wait that shares a mailbox
 with a wait whose `Subscribe` is still running waits for that one. When that `Subscribe`
 fails after its 24 hours of retries, the wait that sent it fails. The first wait that joined
 it sends one new `Subscribe` for every wait still on the mailbox, with the latest `Until` any
@@ -271,8 +277,9 @@ In the run, events for every subscribed step arrive on one signal channel. The i
 moves them into a per-step list keyed by event ID, so it ignores a repeated forward. The list
 starts with the run's own starting event ID, so a run started by a `check_suite` event does
 not match itself. When the step starts, it evaluates `filter` against the list in arrival
-order, in a local activity like every other expression, so history records the result. Then
-it waits on the channel with the step's timer. The first match ends the step.
+order, in a local activity like every other expression, so history records the result. When none
+matches, it waits on the channel with the step's timer. When some match, the step ends with
+all of them. With `collectFor` it first waits for a second timer.
 
 A mailbox loses any event older than `retention` when the subscription arrives. With an early
 subscription that gap is only the time between the event and the start of the run. With a

@@ -98,7 +98,7 @@ func (b *Bridge) hearMissed(ctx context.Context) {
 		return
 	}
 	b.rereadFails++
-	b.rereadWait = time.Now().Add(b.pause(b.rereadFails, failure))
+	b.rereadWait = time.Now().Add(pause(b.interval, b.rereadFails, failure))
 }
 
 // hearMissedIn takes the replies in thread, a channel/ts, that the bridge hasn't dealt with, but none

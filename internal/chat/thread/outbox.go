@@ -3,6 +3,7 @@ package thread
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func (s *Sending) after(ctx workflow.Context, a chat.Attempt, r chat.Result, clo
 	case chat.Refused:
 		s.Refused++
 		s.Next = now.Add(refusedEvery)
-		workflow.GetLogger(ctx).Warn("the chat service refused a post", "post", s.Post.Key, "reason", r.Reason, "trace_id", spanContext(s.Cause).TraceID())
+		workflow.GetLogger(ctx).Warn("the chat service refused a post", "post", s.Post.Key, "reason", r.Reason, traceKey, spanContext(s.Cause).TraceID())
 	default:
 		s.Next = now.Add(cmp.Or(r.Wait, min(time.Duration(s.Tries)*5*time.Second, time.Minute)))
 	}
@@ -184,6 +185,7 @@ func (t *thread) postNext(ctx workflow.Context) {
 	t.decide = true
 	if done {
 		t.Latest = workflow.Now(ctx)
+		t.sent++
 		t.posted(ctx, sent.Post, out.Messages)
 		return
 	}
@@ -220,6 +222,10 @@ func (t *thread) posted(ctx workflow.Context, p chat.Post, messages []string) {
 		if i := t.task(id); i >= 0 {
 			t.Tasks[i].Message = messages[0]
 		}
+	}
+	if n, ok := strings.CutPrefix(p.Key, eventKey); ok {
+		number, _ := strconv.Atoi(n)
+		t.EventPosts[number] = messages[0]
 	}
 	if id, ok := strings.CutPrefix(p.Key, heardKey); ok {
 		if a := t.answer(id); a != nil {

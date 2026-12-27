@@ -749,7 +749,7 @@ func TestAClickReachesItsTask(t *testing.T) {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	t.Cleanup(func() { otel.SetTracerProvider(tp); otel.SetTextMapPropagator(prop) })
 
-	b, fs, _ := onInbox(t, &engine.Activities{})
+	b, fs, _ := onInbox(t, &engine.Activities{}, nil)
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	require.Eventually(t, func() bool {
 		b.pollOnce(t.Context())

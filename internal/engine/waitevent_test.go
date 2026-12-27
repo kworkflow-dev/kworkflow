@@ -50,6 +50,10 @@ func (c *mailboxCalls) until(i int) time.Duration {
 func waitEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *mailboxCalls) {
 	t.Helper()
 	env := newEnv(t, nil)
+	return env, watchMailboxes(env)
+}
+
+func watchMailboxes(env *testsuite.TestWorkflowEnvironment) *mailboxCalls {
 	calls := &mailboxCalls{start: env.Now()}
 	var a *engine.Activities
 	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
@@ -66,24 +70,33 @@ func waitEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *mailboxCalls) {
 			calls.unsubscribedPaths = append(calls.unsubscribedPaths, sub.(engine.Subscriber).Step)
 			return nil
 		})
-	return env, calls
+	return calls
 }
 
 func ciEvent(id, conclusion string) map[string]any {
 	return map[string]any{"id": id, "type": "check_suite.completed", "data": map[string]any{"conclusion": conclusion}}
 }
 
+// forwarded is the signal that brings events to the run's subscriber at path.
+func forwarded(path string, events ...map[string]any) engine.WaitEvent {
+	w := engine.WaitEvent{Step: path}
+	for _, ev := range events {
+		w.Events = append(w.Events, engine.ForwardedEvent{Event: ev})
+	}
+	return w
+}
+
 // forwardAt delivers ev to the run's ci step at d after it starts, as its mailbox would.
 func forwardAt(env *testsuite.TestWorkflowEnvironment, d time.Duration, ev map[string]any) {
 	env.RegisterDelayedCallback(func() {
-		env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: "ci", Event: ev})
+		env.SignalWorkflow(engine.WaitEventSignal, forwarded("ci", ev))
 	}, d)
 }
 
 // forwardTo delivers ev to the run's subscriber at path at d after it starts.
 func forwardTo(env *testsuite.TestWorkflowEnvironment, d time.Duration, path string, ev map[string]any) {
 	env.RegisterDelayedCallback(func() {
-		env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: path, Event: ev})
+		env.SignalWorkflow(engine.WaitEventSignal, forwarded(path, ev))
 	}, d)
 }
 
@@ -98,7 +111,7 @@ func matchedID(t *testing.T, res *engine.RunResult) string {
 	if ci.Status != engine.StatusSucceeded {
 		t.Fatalf("ci = %+v", ci)
 	}
-	return ci.Output["event"].(map[string]any)["id"].(string)
+	return ci.Output["events"].([]any)[0].(map[string]any)["id"].(string)
 }
 
 func TestWaitEventReceivesAMatchingEventWheneverItArrives(t *testing.T) {
@@ -252,7 +265,7 @@ func TestWaitEventTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ci := res.Steps["ci"]; ci.Status != engine.StatusTimedOut || len(ci.Output) != 0 || res.Output["ci"] != "timed_out" {
+		if ci := res.Steps["ci"]; ci.Status != engine.StatusTimedOut || firstEvent(ci.Output) != nil || res.Output["ci"] != "timed_out" {
 			t.Errorf("result = %+v", res)
 		}
 		if n := timedOut(); n != 1 {
@@ -315,7 +328,8 @@ func commits(shas ...string) map[string]any {
 }
 
 func matchedIn(it map[string]any, step string) any {
-	ev, _ := inner(it, step)["output"].(map[string]any)["event"].(map[string]any)
+	out, _ := inner(it, step)["output"].(map[string]any)
+	ev := firstEvent(out)
 	return ev["id"]
 }
 
@@ -370,7 +384,7 @@ func TestWaitsOnOneKeyShareASubscription(t *testing.T) {
 		for _, in := range calls.subscribed {
 			for _, ev := range buffered {
 				forwards++
-				env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: in.Subscriber.Step, Event: ev})
+				env.SignalWorkflow(engine.WaitEventSignal, forwarded(in.Subscriber.Step, ev))
 			}
 		}
 	}, time.Minute)
@@ -829,4 +843,13 @@ func TestJoinedWaitsResubscribeOnceForTheLongestOfThem(t *testing.T) {
 	if got := res.Steps["inner"].Status; got != engine.StatusTimedOut {
 		t.Errorf("inner = %s, want %s", got, engine.StatusTimedOut)
 	}
+}
+
+// firstEvent is the first event that a wait's output has in the run's result, or nil.
+func firstEvent(output map[string]any) map[string]any {
+	events, _ := output["events"].([]any)
+	if len(events) == 0 {
+		return nil
+	}
+	return events[0].(map[string]any)
 }

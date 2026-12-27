@@ -8,14 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -37,10 +40,13 @@ func Scale(d time.Duration) time.Duration {
 }
 
 // Idle says whether the workflow id has no activity and no workflow task open. A test waits for this before it stops a
-// worker, because an activity of a stopped worker holds up its workflow until it times out.
+// worker, because an activity of a stopped worker holds up its workflow until it times out. One that only waits to run
+// again holds up nothing, such as the call that keeps a thread's status.
 func Idle(ctx context.Context, c client.Client, id string) bool {
 	d, err := c.DescribeWorkflow(ctx, id, "")
-	return err == nil && len(d.RawResponse.PendingActivities) == 0 && d.RawResponse.PendingWorkflowTask == nil
+	return err == nil && d.RawResponse.PendingWorkflowTask == nil && !slices.ContainsFunc(d.RawResponse.PendingActivities, func(a *workflowpb.PendingActivityInfo) bool {
+		return a.GetState() != enumspb.PENDING_ACTIVITY_STATE_SCHEDULED || a.GetLastFailure().GetApplicationFailureInfo().GetCategory() != enumspb.APPLICATION_ERROR_CATEGORY_BENIGN
+	})
 }
 
 // Temporal dials Temporal and closes the client when the test ends. An empty HostPort comes

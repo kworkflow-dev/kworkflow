@@ -225,6 +225,14 @@ type TellCall struct {
 	Post   Post   `json:"post"`
 }
 
+// StatusCall has a thread show Text after the bot's name while the bot works, or nothing when Text is "". The
+// service takes it away when the bot posts there. So that no text outlives its worker, it also does so two minutes
+// after the last call.
+type StatusCall struct {
+	Place Place  `json:"place"`
+	Text  string `json:"text,omitempty"`
+}
+
 // ReadCall reads the messages of a thread, oldest first, or those that begin one in a channel, in any
 // order. Since, when set, leaves out older ones. Cursor is the Next of the page before.
 type ReadCall struct {
@@ -380,6 +388,7 @@ type Bridge interface {
 	Post(ctx context.Context, call PostCall, have []string) Posted
 	Change(ctx context.Context, call ChangeCall) Result
 	Tell(ctx context.Context, call TellCall) Result
+	Status(ctx context.Context, call StatusCall) Result
 	ReadThread(ctx context.Context, call ReadCall) Thread
 	ReadRun(ctx context.Context, call RunCall) RunRead
 	Requests(ctx context.Context, call RequestsCall) Requests

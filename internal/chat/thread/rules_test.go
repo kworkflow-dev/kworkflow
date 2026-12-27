@@ -313,7 +313,7 @@ func TestAnAnswerIsInTheTraceOfItsMessage(t *testing.T) {
 	}
 	require.Equal(t, 2, names["chat thread post"], "the refused try and the one that worked")
 	require.Equal(t, 1, names["chat thread message run"])
-	require.Contains(t, logs.String(), "trace_id="+spanContext(cause).TraceID().String())
+	require.Contains(t, logs.String(), "TraceID="+spanContext(cause).TraceID().String())
 	require.NotContains(t, logs.String(), "SECRET")
 }
 

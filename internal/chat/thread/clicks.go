@@ -57,7 +57,7 @@ func (t *thread) decided(ctx workflow.Context, who string, a chat.TaskAnswer, ca
 func (t *thread) cardClicked(ctx workflow.Context, q Queued) string {
 	who, c := q.person(), t.card(q.Click.Value)
 	tell := func(l line, outcome string) string {
-		t.tellOne(ctx, who, l, q.Cause)
+		t.tellWriter(ctx, q, l)
 		return outcome
 	}
 	settle := func(note line) {

@@ -184,11 +184,12 @@ func atWork() inbox.RunDetail {
 // it waits for after a minute, with the time that is left then.
 func TestALongWaitThatTheChecklistHides(t *testing.T) {
 	for name, tt := range map[string]struct {
-		lasts time.Duration
-		want  []string
+		gone, lasts time.Duration
+		want        []string
 	}{
-		"most are short": {30 * time.Second, []string{"I'm done."}},
-		"a long one":     {5 * time.Minute, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.", "I'm done."}},
+		"most are short":      {0, 30 * time.Second, []string{"I'm done."}},
+		"nobody saw it begin": {31 * time.Minute, 30 * time.Second, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 2½ hours.", "I'm done."}},
+		"a long one":          {0, 5 * time.Minute, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.", "I'm done."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := pushing()
@@ -196,9 +197,9 @@ func TestALongWaitThatTheChecklistHides(t *testing.T) {
 			w := newWorld(t, runs(run, "implement", clock(8, 0)))
 			w.begins()
 			w.then(func() {
-				now := w.env.Now()
-				run := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now)
-				run.Current().Until = new(now.Add(3 * time.Hour))
+				since := w.env.Now().Add(-tt.gone)
+				run := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &since)
+				run.Current().Until = new(since.Add(3 * time.Hour))
 				w.show(run)
 			})
 			w.after(tt.lasts, w.close)
@@ -208,11 +209,15 @@ func TestALongWaitThatTheChecklistHides(t *testing.T) {
 	}
 }
 
-// TestAHiddenWaitInALoop is told in the first round that takes over a minute, and not again.
+// TestAHiddenWaitInALoop is told in the first round that takes over a minute, and not again. However often the thread
+// decides meanwhile, one timer waits for that minute.
 func TestAHiddenWaitInALoop(t *testing.T) {
 	run := pushing()
 	run.Steps[2].Unlisted = true
 	w := newWorld(t, runs(run, "implement", clock(8, 0)))
+	const signaled = 13 * time.Second
+	var timers []time.Duration
+	w.env.SetOnTimerScheduledListener(func(_ string, d time.Duration) { timers = append(timers, d) })
 	w.begins()
 	for i, lasts := range []time.Duration{30 * time.Second, 2 * time.Minute, 2 * time.Minute} {
 		w.then(func() {
@@ -221,7 +226,8 @@ func TestAHiddenWaitInALoop(t *testing.T) {
 			run.Current().Times = i + 1
 			w.show(run)
 		})
-		w.after(lasts, func() {
+		w.after(signaled, func() { w.env.SignalWorkflow(engine.RunChangedSignal, "") })
+		w.after(lasts-signaled, func() {
 			require.Len(t, w.shown(), min(i, 1))
 			now := w.env.Now()
 			w.show(runs(ends(w.Run(stubRun), "pushed", engine.StatusSucceeded), "implement", &now))
@@ -229,6 +235,7 @@ func TestAHiddenWaitInALoop(t *testing.T) {
 	}
 	w.then(w.close)
 	w.lives()
+	require.NotContains(t, timers, time.Minute-signaled)
 	require.Equal(t, []string{"I'm on to {b:Wait for the new commit} (2nd time). I'll wait at most 3 hours.", "I'm done."}, w.shown())
 }
 

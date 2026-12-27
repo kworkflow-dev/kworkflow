@@ -868,3 +868,118 @@ func TestMessagesAnyTimeInTheReviewLoop(t *testing.T) {
 		}
 	}
 }
+
+// TestTheReviewPanelExample runs examples/review-panel: a reviewer asks for a change, and then a maintainer
+// writes at each approval, more often than the stages may run. An answer that names the reviewed commit goes
+// back to the approval. The coder also pushes and answers in prose, and the reviewers read that commit first.
+func TestTheReviewPanelExample(t *testing.T) {
+	answers := []string{`{"sha": "c1", "answer": ""}`, `{"sha": "c2", "answer": ""}`,
+		`{"sha": "c2", "answer": "It is safe."}`, "I pushed c3.", `{"sha": "c4", "answer": "Done."}`,
+		"I pushed c5.", "I pushed c6.", "I pushed c7.", "I pushed c8."}
+	pushed := []string{"c1", "c2", "c2", "c3", "c4", "c5", "c6", "c7", "c8"}
+	head := ""
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if strings.HasPrefix(text, "Review") {
+			if head == "c1" {
+				return []fakea2a.Stage{reply(`{"sha": "c1", "verdict": "changes", "findings": ["add a test"]}`)}
+			}
+			return []fakea2a.Stage{reply(fmt.Sprintf(`{"sha": %q, "verdict": "approve", "findings": []}`, head))}
+		}
+		next := answers[0]
+		head, answers, pushed = pushed[0], answers[1:], pushed[1:]
+		return busy(reply(next))
+	}
+	env := newEnv(t, fake)
+	var titles []string
+	for i := range 7 {
+		tell(env, time.Duration(i)*time.Hour+30*time.Minute, "a message")
+	}
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+		titles = append(titles, strings.Join(strings.Fields(in.Title), " "))
+		return &engine.Decision{Responder: "alice", Approved: len(titles) == 8, Replied: len(titles) < 8}, nil
+	})
+	res, err := run(t, env, *example(t, "review-panel"), map[string]any{"repo": "o/r", "task": "add a retry"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Merge c2 into o/r?", "Merge c2 into o/r? It is safe.", "Merge c3 into o/r? I pushed c3.",
+		"Merge c4 into o/r? Done.", "Merge c5 into o/r? I pushed c5.", "Merge c6 into o/r? I pushed c6.",
+		"Merge c7 into o/r? I pushed c7.", "Merge c8 into o/r? I pushed c8."}
+	if !slices.Equal(titles, want) {
+		t.Errorf("the approvals say %q, want %q", titles, want)
+	}
+	if got := visits(res); got["implement"] != 9 || got["review"] != 8 || res.Output["sha"] != "c8" {
+		t.Errorf("visits = %v and output = %v, want nine of the coder, eight reviews and c8", got, res.Output)
+	}
+	if second := messages(fake)[3]; strings.Count(second, "add a test") != 2 {
+		t.Errorf("the coder was told %q, want both reviewers' findings", second)
+	}
+}
+
+// panelRun runs examples/review-panel. The coder takes its next reply each time and pushes a commit, c1 and
+// then c2, and review says what the reviewers think of it. A decision comes an hour after its approval opens.
+func panelRun(t *testing.T, coder []fakea2a.Stage, review func(sha string) string, decisions ...engine.Decision) []string {
+	t.Helper()
+	fake, pushed := fakea2a.New(nil), 0
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if strings.HasPrefix(text, "Review") {
+			return []fakea2a.Stage{reply(review(fmt.Sprint("c", pushed)))}
+		}
+		pushed++
+		return busy(coder[min(pushed, len(coder))-1])
+	}
+	env := newEnv(t, fake)
+	tell(env, 30*time.Minute, "a message")
+	var titles []string
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+		titles = append(titles, strings.Join(strings.Fields(in.Title), " "))
+		return &decisions[len(titles)-1], nil
+	})
+	if _, err := run(t, env, *example(t, "review-panel"), map[string]any{"repo": "o/r", "task": "add a retry"}); err != nil {
+		t.Fatal(err)
+	}
+	return titles
+}
+
+func panelApproves(sha string) string {
+	return fmt.Sprintf(`{"sha": %q, "verdict": "approve", "findings": []}`, sha)
+}
+
+// The coder pushes c2 for a message and then fails. No reply names c2, so the reviewers read it before the
+// approval opens.
+func TestTheReviewPanelReviewsWhatAFailedCoderPushed(t *testing.T) {
+	titles := panelRun(t, []fakea2a.Stage{reply(`{"sha": "c1", "answer": ""}`), {State: failed}}, panelApproves,
+		engine.Decision{Responder: "alice", Replied: true}, engine.Decision{Responder: "alice", Approved: true})
+	if want := []string{"Merge c1 into o/r?", "Merge c2 into o/r?"}; !slices.Equal(titles, want) {
+		t.Errorf("the approvals say %q, want %q", titles, want)
+	}
+}
+
+func TestTheReviewPanelTakesProse(t *testing.T) {
+	titles := panelRun(t, []fakea2a.Stage{reply("I pushed it.")}, panelApproves,
+		engine.Decision{Responder: "alice", Replied: true}, engine.Decision{Responder: "alice", Approved: true})
+	if want := []string{"Merge c1 into o/r? I pushed it.", "Merge c2 into o/r? I pushed it."}; !slices.Equal(titles, want) {
+		t.Errorf("the approvals say %q, want %q", titles, want)
+	}
+}
+
+// The reviewers never approve. After five rounds the maintainer decides, and a no is another round.
+func TestTheReviewPanelGoesOnAfterFiveRounds(t *testing.T) {
+	no := engine.Decision{Responder: "alice", Reason: "fix the findings"}
+	titles := panelRun(t, []fakea2a.Stage{reply(`{"answer": ""}`)}, func(sha string) string {
+		return fmt.Sprintf(`{"sha": %q, "verdict": "changes", "findings": ["more"]}`, sha)
+	}, no, no, engine.Decision{Responder: "alice", Approved: true})
+	want := []string{"Merge c5 into o/r? The reviewers still ask for changes.", "Merge c6 into o/r? The reviewers still ask for changes.", "Merge c7 into o/r? The reviewers still ask for changes."}
+	if !slices.Equal(titles, want) {
+		t.Errorf("the approvals say %q, want %q", titles, want)
+	}
+}
+
+func TestMessagesAnyTimeInTheReviewPanel(t *testing.T) {
+	for seed := range uint64(6) {
+		if err := messagesAnyTime(t, seed, "review-panel", map[string]any{"repo": "o/r", "task": "add a retry"}); err != nil && engine.ErrorType(err) != engine.ErrAgentFailed {
+			t.Errorf("seed %d: %v", seed, err)
+		}
+	}
+}

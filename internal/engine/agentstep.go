@@ -221,8 +221,8 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		until := workflow.Now(ctx).Add(o.ScheduleToCloseTimeout)
 		var err error
 		for wait := retry.InitialInterval; o.ScheduleToCloseTimeout > 0; wait = min(2*wait, retry.MaximumInterval) {
+			maybeSent = true
 			err = send(workflow.WithActivityOptions(octx, o))
-			maybeSent = temporal.IsTimeoutError(err) || !neverTaken(err)
 			// When Temporal cuts an attempt off, it gives the attempt before it as the cause. kagent
 			// may have taken the message then (TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask).
 			if ErrorType(err) != ErrSessionBusy || temporal.IsTimeoutError(err) {

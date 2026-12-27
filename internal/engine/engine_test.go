@@ -1064,9 +1064,8 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 		{"a 502 hid that kagent never got the opening", each(badGateway), each(accepted), false, 1, []string{"task-0"}},
 		{"kagent was unreachable", each(unreachable), each(accepted), false, 1, []string{"task-0"}},
 		{"kagent is still failing", each(badGateway), each(badGateway), false, 0, nil},
-		{"kagent refused every attempt", each(refused), each(accepted), true, 0, nil},
+		{"kagent refused every attempt", each(refused), each(accepted), true, 1, []string{"task-0"}},
 		{"an earlier attempt reached kagent", first(lostReply, unreachable), each(accepted), false, 1, []string{"task-0"}},
-		{"an attempt between two refusals reached kagent", func(n int32) opening { return first(refused, first(lostReply, refused)(n-1))(n) }, each(accepted), true, 1, []string{"task-0"}},
 		{"an earlier attempt reached kagent and later ones were refused", first(lostReply, refused), each(accepted), true, 1, []string{"task-0"}},
 		{"the resend was refused once", first(lostReply, refused), first(refused, accepted), true, 1, []string{"task-0"}},
 		{"a task stays running when kagent refused the resend too", first(lostReply, refused), each(refused), true, 1, nil},
@@ -1141,12 +1140,8 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 			if got := fake.Cancels(); !slices.Equal(got, tt.cancels) {
 				t.Errorf("cancels = %v, want %v", got, tt.cancels)
 			}
-			want := 1
-			if tt.name == "kagent refused every attempt" {
-				want = 0
-			}
-			if len(resends) != want {
-				t.Fatalf("the opening was resent %d times, want %d", len(resends), want)
+			if len(resends) != 1 {
+				t.Errorf("the opening was resent %d times, want once", len(resends))
 			}
 			for _, d := range resends {
 				if d != 3*time.Minute {

@@ -179,15 +179,7 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 		}
 		switch {
 		case kagent.Refused(err):
-			// Of the attempts before this one, refused is how many kagent refused in a row from the first.
-			var refused int32
-			_ = activity.GetHeartbeatDetails(ctx, &refused)
-			attempt := activity.GetInfo(ctx).Attempt
-			never := refused == attempt-1
-			if never {
-				activity.RecordHeartbeat(context.WithoutCancel(ctx), attempt)
-			}
-			return nil, temporal.NewApplicationErrorWithOptions(err.Error(), ErrOpeningRefused, temporal.ApplicationErrorOptions{Cause: err, Details: []any{never}})
+			return nil, temporal.NewApplicationErrorWithCause(err.Error(), ErrOpeningRefused, err)
 		case kagent.ReasonOf(err) == kagent.ReasonMessageIDReused:
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrOpeningRefused, err)
 		case kagent.ReasonOf(err) == kagent.ReasonRuntimeCrashed:
@@ -202,13 +194,6 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 		return nil, err
 	}
 	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant, Traceparent: traceparent(task.Trace)}, nil
-}
-
-// neverTaken says that kagent refused every attempt of a SendOpening that ended in err, so it has no task.
-func neverTaken(err error) bool {
-	var never bool
-	app, ok := errors.AsType[*temporal.ApplicationError](err)
-	return ok && app.Type() == ErrOpeningRefused && app.Details(&never) == nil && never
 }
 
 // AwaitTaskInput says what the workflow has already handled.

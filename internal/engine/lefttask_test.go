@@ -146,7 +146,11 @@ func TestARetryEndsTheTaskTheLastAttemptLeft(t *testing.T) {
 					}
 				}
 			})
+			nothing := countLastTasks(t, "nothing")
 			res, err := run(t, env, tt.def, map[string]any{"v": "1"})
+			if n := nothing(); (n == 1) != tt.gone {
+				t.Errorf("the metric counts %v attempts that left nothing, want 1 only when the session is gone", n)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -332,16 +336,49 @@ func TestAFailedTurnForMessagesEndsItsTask(t *testing.T) {
 	}
 }
 
-// No agent of a refused opening is at work, so the step ends with the refusal.
-func TestARefusedOpeningLeavesNoTask(t *testing.T) {
+// The step says that kagent refused it, and not that an agent may still be at work.
+func TestAStepThatKagentRefusesStartsNoAgent(t *testing.T) {
 	fake := fakea2a.New(hangs)
-	onCall(fake, "SendMessage", func(_ int32, w http.ResponseWriter, _ *http.Request) bool {
-		w.WriteHeader(http.StatusUnauthorized)
-		return true
+	onCall(fake, "SendMessage", unauthorized)
+	env := newEnv(t, fake)
+	if _, err := run(t, env, definition(tried(3, agentStep("a", "go"))), nil); engine.ErrorType(err) != engine.ErrOpeningRefused {
+		t.Errorf("err = %v, want %s", err, engine.ErrOpeningRefused)
+	}
+	if n := len(fake.Opens()); n != 0 {
+		t.Errorf("kagent got %d tasks, want none", n)
+	}
+}
+
+func unauthorized(_ int32, w http.ResponseWriter, _ *http.Request) bool {
+	w.WriteHeader(http.StatusUnauthorized)
+	return true
+}
+
+// A proxy before kagent can answer 401 after kagent took the opening.
+func TestARefusalDoesNotHideATask(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return hangs(i)
+		}
+		return works("ok")
+	})
+	gateway := fake.Config.Handler
+	var back atomic.Bool
+	onCall(fake, "SendMessage", func(n int32, w http.ResponseWriter, r *http.Request) bool {
+		if n == 1 {
+			gateway.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		return !back.Load() && unauthorized(n, w, r)
 	})
 	env := newEnv(t, fake)
-	if _, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil); engine.ErrorType(err) != engine.ErrOpeningRefused {
-		t.Errorf("err = %v, want %s", err, engine.ErrOpeningRefused)
+	onceOver(env, "/a1", func() { back.Store(true) })
+	res, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
+	if err != nil || res.Steps["a"].Output["text"] != "ok" {
+		t.Errorf("the run ended with %+v and %v, want the second attempt's reply", res, err)
+	}
+	wantOneAgentAtOnce(t, fake, 2)
+	if got := fake.Cancels(); !slices.Equal(got, []string{"task-0"}) {
+		t.Errorf("cancels = %v, want the first attempt's task", got)
 	}
 }
 

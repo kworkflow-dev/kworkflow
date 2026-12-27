@@ -1252,7 +1252,8 @@ In the same release, a step with attempts left tries again after a failure
 which an older worker ended such a step at once, as in a `parallel` with `onFailure: continue`, can't
 replay either. Two more kinds of open runs can't replay:
 
-- An older worker tried a step again after kagent had answered with HTTP 503 for 30 minutes to a person's answer.
+- An older worker tried a step again after it had tried for 30 minutes to deliver a person's answer, and kagent or a
+  proxy had answered with an HTTP error such as 502 or 503.
 - Somebody terminated the `AgentStep_v1` workflow of an attempt or of a turn for messages, and the run went on.
 
 Let all these runs finish or cancel them before the upgrade. Upgrade every worker before a step tries again. An older one waits for the old task's agent
@@ -2511,8 +2512,7 @@ retries it for 15 minutes, or until the step's `timeout` when that comes first, 
 with tenancy can take it. When a rollout has turned tenancy off on every worker, the step
 fails.
 
-When kagent refused every try of the opening, it has created no task, and the step ends. After any
-other failed opening the engine sends it once more, for up to 5 minutes, and cancels
+After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
 that send for the whole 5 minutes, the step's next attempt
 [tries again](runtime.md#the-old-task-ends-first). Without one, such a task stays running until its agent ends it.

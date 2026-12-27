@@ -677,8 +677,10 @@ Two attempts of a step don't have agents at work at the same time. Two such agen
 A failed attempt cancels its kagent task. When kagent didn't confirm that the task is over, as in an outage,
 the next attempt ends the task before it starts its agent. If kagent took the opening and its reply was lost,
 nobody knows the task's ID. Then the attempt sends that opening again, and kagent answers with the task.
-When kagent [refused](operations.md#opening-refused) every try of the opening, there is no task to end.
-Tests: `TestARetryEndsTheTaskTheLastAttemptLeft`, `TestARefusedOpeningLeavesNoTask`.
+A [refusal](operations.md#opening-refused) such as HTTP 401 doesn't prove that there is no task, because a proxy can send it after
+kagent took the opening. While kagent also refuses the repeated opening, the attempts start no agent, and the step
+fails with `OpeningRefused`. Tests: `TestARetryEndsTheTaskTheLastAttemptLeft`, `TestARefusalDoesNotHideATask`,
+`TestAStepThatKagentRefusesStartsNoAgent`.
 
 - **How long.** The attempt tries for about 8 minutes. If kagent still doesn't say that the task is over, the attempt
   fails with `AgentFailed` and starts no agent. The attempt after it goes on with the same task. After the last
@@ -693,7 +695,7 @@ Tests: `TestARetryEndsTheTaskTheLastAttemptLeft`, `TestARefusedOpeningLeavesNoTa
   Test: `TestAStopWhileATryEndsTheOldTask`.
 - **A turn for [messages](#a-message-while-an-agent-works) that failed.** The step tries once, for about 8 minutes, to end that
   turn's task before it goes on. If kagent doesn't confirm the end, the step fails with `AgentFailed`. Its output keeps the
-  result it had. Test: `TestAFailedTurnForMessagesEndsItsTask`.
+  result it had. Tests: `TestAFailedTurnForMessagesEndsItsTask`, `TestAStopDuringATurnForMessagesKeepsTheReply`.
 - **An attempt that somebody terminated in Temporal.** Its workflow can't say what it left, so the next attempt sends its
   opening again to find the task, and checks whether it had asked the agent to
   [finish a lost reply](#when-the-last-reply-is-lost). That can take 15 minutes more. If kagent doesn't answer, the
@@ -1263,7 +1265,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
 | `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
-| `ending` | How many agents of failed attempts the step [makes sure have stopped](#the-old-task-ends-first) before it goes on. They don't count in `agents` (test `TestATryWaitsWhileTheOldTaskCannotBeEnded`) |
+| `ending` | How many agents of failed attempts, or of a failed turn for messages, the step [makes sure have stopped](#the-old-task-ends-first) before it goes on. They don't count in `agents` (test `TestATryWaitsWhileTheOldTaskCannotBeEnded`) |
 | `retries` | Set while agents of the step wait to [start again](#when-the-step-tries-again) after a failure: their `count`, and when the `next` one does (test `TestOnlyTheFailedItemWaits`) |
 | `toolCalls` | The tool calls of the agents that work on it now: their `count` and when the `latest` was made. Each agent's are those of its current turn. Before the first call, and with an agent whose runtime saves no tool calls, `count` is 0 and `latest` is absent. `toolCalls` is absent when no agent works, and when the inbox can't tell for each agent, such as while kagent doesn't answer. It never says which tools, or anything else of what the agent does (tests `TestGetRunCountsToolCalls`, `TestAwaitTaskTellsOnlyTheCountAndTheTime`) |
 | `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |

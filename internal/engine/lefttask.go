@@ -70,7 +70,11 @@ func endLeftTask(ctx workflow.Context, id string, in AgentStepInput) error {
 		outcome, err = "nothing", nil
 	case err != nil:
 		outcome = "gave_up"
-		err = finalError(ErrAgentFailed, "the last attempt's agent may still be at work, and kagent didn't end its task: %s", failureText(err))
+		kind, what := ErrAgentFailed, "the last attempt's agent may still be at work, and kagent didn't end its task"
+		if ErrorType(err) == ErrOpeningRefused {
+			kind, what = ErrOpeningRefused, "kagent refused the message that would show whether the last attempt left an agent at work"
+		}
+		err = finalError(kind, "%s: %s", what, failureText(err))
 	}
 	workflowSpan(ctx).SetAttributes(leftAttr.String(outcome))
 	count(ctx, "kw_agent_last_tasks_total", map[string]string{"namespace": in.Namespace, "agent": in.Agent, "outcome": outcome})

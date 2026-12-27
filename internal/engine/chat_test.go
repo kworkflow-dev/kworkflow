@@ -356,6 +356,30 @@ func TestAThreadHearsThatAStepTriesAgain(t *testing.T) {
 	require.GreaterOrEqual(t, during[1]-during[0], 7*time.Second)
 }
 
+// TestAThreadHearsThatAStepEndsItsLastAgent when that begins, and when it is over.
+func TestAThreadHearsThatAStepEndsItsLastAgent(t *testing.T) {
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{ChatThreads: true}, nil)
+	var at []time.Duration
+	began := env.Now()
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ any) error {
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			for signals := workflow.GetSignalChannel(ctx, engine.RunChangedSignal); signals.Receive(ctx, nil); {
+				at = append(at, workflow.Now(ctx).Sub(began).Round(time.Minute))
+			}
+		})
+		return workflow.Sleep(ctx, time.Hour)
+	}, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
+	// No wait follows an answer that is too large.
+	failed := temporal.NewApplicationError("", engine.ErrOutputTooLarge, engine.Left{Opening: engine.SendOpeningInput{MessageID: "m"}})
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(nil, failed).Once()
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(&engine.AgentStepResult{}, nil).Twice()
+	_, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
+	require.NoError(t, err)
+	require.Contains(t, at, time.Minute)
+	require.Contains(t, at, 2*time.Minute)
+}
+
 // TestAConversationTellsTheThreadOfAMessage when a turn ends and when it asks the sender, and also from a
 // conversation that continued as new. A read of the turns doesn't show the place.
 func TestAConversationTellsTheThreadOfAMessage(t *testing.T) {

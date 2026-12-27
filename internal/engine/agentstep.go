@@ -64,6 +64,38 @@ func margin(left time.Duration) time.Duration { return min(left/10, answerMargin
 
 const finishReply = `Your last reply was cut off before it arrived. Everything you did before that is saved and still counts, so don't do any of it again. If you had already done all the work that the message before this one asked for, call no tools. If some of it is left, do only that part now. Then send your complete final reply, in exactly the form that message asked for, with nothing before or after it.`
 
+// firstOpening is what the step with workflow ID id sends first.
+func firstOpening(id string, in AgentStepInput) SendOpeningInput {
+	return SendOpeningInput{
+		Namespace: in.Namespace,
+		Agent:     in.Agent,
+		MessageID: deterministicID(id + "/open"),
+		Text:      in.Message,
+		Data:      in.Data,
+		ContextID: in.ContextID,
+		Tenant:    in.Tenant,
+	}
+}
+
+// freshOpening is first for a new session, when the one to continue is gone.
+func freshOpening(id string, first SendOpeningInput) SendOpeningInput {
+	first.ContextID, first.Tenant, first.MessageID, first.Pinned = "", false, deterministicID(id+"/open/fresh"), false
+	return first
+}
+
+// replyOpening asks the agent of task, whose last reply may be lost, to finish.
+func replyOpening(id string, in AgentStepInput, task TaskRef) SendOpeningInput {
+	return SendOpeningInput{
+		Namespace: in.Namespace,
+		Agent:     in.Agent,
+		MessageID: deterministicID(id + "/open/reply"),
+		Text:      finishReply,
+		ContextID: task.ContextID,
+		Tenant:    task.Tenant,
+		Pinned:    true,
+	}
+}
+
 // pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
 // earlier attempt created.
 func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
@@ -103,20 +135,15 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 	}()
 	id := workflow.GetInfo(ctx).WorkflowExecution.ID
+	if in.Left != nil {
+		return nil, endLeftTask(ctx, id, in)
+	}
 	deadline := in.DeadlineAt
 	if deadline.IsZero() {
 		deadline = workflow.Now(ctx).Add(in.Timeout)
 	}
 
-	opening := SendOpeningInput{
-		Namespace: in.Namespace,
-		Agent:     in.Agent,
-		MessageID: deterministicID(id + "/open"),
-		Text:      in.Message,
-		Data:      in.Data,
-		ContextID: in.ContextID,
-		Tenant:    in.Tenant,
-	}
+	opening := firstOpening(id, in)
 	if err := pinOpening(ctx, &opening); err != nil {
 		return nil, err
 	}
@@ -132,8 +159,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		return err
 	}
 
-	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
-	// covers this and the cases that leave a task running.
+	// A failed or cancelled step ends its agent task (TestAFailedOpeningCancelsTheTaskItCreated). When it
+	// can't, its error says what it left, and the step ends that before its next attempt
+	// (TestARetryEndsTheTaskTheLastAttemptLeft).
 	defer func() {
 		if askedAgain {
 			outcome := "recovered"
@@ -142,7 +170,11 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				outcome = "canceled"
 			case err != nil:
 				outcome = "failed"
-				err = finalError(cmp.Or(ErrorType(err), ErrAgentFailed), "the agent's runtime failed before its last reply arrived, and the message that asked the agent to finish failed: %s", failureText(err))
+				kind := ErrorType(err)
+				if _, listed := failures[kind]; !listed {
+					kind = ErrAgentFailed
+				}
+				err = finalError(kind, "the agent's runtime failed before its last reply arrived, and the message that asked the agent to finish failed: %s", failureText(err))
 			}
 			count(ctx, "kw_agent_lost_replies_total", map[string]string{"namespace": in.Namespace, "agent": in.Agent, "outcome": outcome})
 		}
@@ -151,27 +183,21 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()
-		// A failed opening may still have created a task whose replies were all lost. kagent
-		// returns the saved task for a repeated opening (InteractionService.PrepareSend in
-		// go/core/internal/service/session/interactions.go at kagent v1.0.1 and v1.1.0), and
-		// TestSendOpeningWireShape pins that the opening's bytes repeat, so one more send finds
-		// the task. When kagent never had the opening, the resend creates a task that the agent
-		// may start on before it is cancelled. When kagent refuses the resend for its whole
-		// window, a task from an earlier attempt stays running, as a case of
-		// TestAFailedOpeningCancelsTheTaskItCreated shows. Finding the task without a resend is on the
-		// roadmap.
-		if opened.TaskID == "" {
-			if !maybeSent {
-				return
-			}
-			if oerr := send(workflow.WithActivityOptions(dctx, resendOpeningOptions)); oerr != nil {
-				workflow.GetLogger(ctx).Warn("could not find the agent task to cancel", "message", opening.MessageID, "error", oerr)
-				return
-			}
+		if opened.TaskID == "" && !maybeSent {
+			return
 		}
-		dctx = workflow.WithActivityOptions(dctx, cancelTaskOptions)
-		if cerr := workflow.ExecuteActivity(dctx, a.CancelTask, in.Namespace, in.Agent, opened.TaskID, opened.Tenant).Get(dctx, nil); cerr != nil {
-			workflow.GetLogger(ctx).Warn("could not cancel agent task", "task", opened.TaskID, "error", cerr)
+		var cerr error
+		// A session that is gone has no task at work.
+		if opened, cerr = endTask(dctx, opening, opened); cerr == nil || ErrorType(cerr) == ErrConversationLost {
+			return
+		}
+		workflow.GetLogger(ctx).Warn("could not end the agent's task", "message", opening.MessageID, "task", opened.TaskID, "error", cerr)
+		if !temporal.IsCanceledError(err) {
+			left := Left{Opening: opening, Task: opened}
+			if opening.Text == in.Message {
+				left.Opening.Text, left.Opening.Data = "", nil
+			}
+			err = leaves(err, left)
 		}
 	}()
 
@@ -226,8 +252,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	err = open()
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
-		fresh := opening
-		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Pinned = "", false, deterministicID(id+"/open/fresh"), false
+		fresh := freshOpening(id, opening)
 		if err = pinOpening(ctx, &fresh); err == nil {
 			opening = fresh
 			err = open()
@@ -275,15 +300,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			}
 			workflow.GetLogger(ctx).Warn("the agent's last reply may be lost, so the step asks the agent to finish", "task", opened.TaskID, "session", opened.ContextID)
 			askedAgain = true
-			opening = SendOpeningInput{
-				Namespace: in.Namespace,
-				Agent:     in.Agent,
-				MessageID: deterministicID(id + "/open/reply"),
-				Text:      finishReply,
-				ContextID: opened.ContextID,
-				Tenant:    opened.Tenant,
-				Pinned:    true,
-			}
+			opening = replyOpening(id, in, opened)
 			opened = TaskRef{}
 			if err := open(); err != nil {
 				// A conversation runs a turn again after ErrConversationLost, which would repeat the

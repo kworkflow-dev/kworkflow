@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,4 +242,26 @@ func TestAReplyThatNoEventBrings(t *testing.T) {
 	p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
 	require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "And now?")
 	p.soon("the second answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 2 })
+}
+
+// TestSlackSaysThatAnAgentWorks while one works on a run, and no longer once the run waits for a person.
+func TestSlackSaysThatAnAgentWorks(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.working.Steps[0].Description = "Fix <!channel> " + strings.Repeat("x", 50)
+	run := p.begins("status", map[string]any{})
+	p.soon("the status", func() bool {
+		return slices.Equal(p.fs.shownStatuses(), []string{"is working: Fix ‹!channel› " + strings.Repeat("x", 22) + "…"})
+	})
+	p.ready.Store(true)
+	first := p.threadOf(run.GetID())
+	p.soon("the task", func() bool { return len(p.in(first.ts, "Ship it?")) > 0 })
+	p.soon("no status", func() bool { return len(p.fs.shownStatuses()) == 0 })
+	p.press(p.in(first.ts, "Ship it?")[0], "Approve")
+	require.NoError(t, run.Get(t.Context(), nil))
+	p.soon("the end", func() bool { return len(p.in(first.ts, "I'm done.")) > 0 })
+	require.Empty(t, p.fs.shownStatuses())
 }

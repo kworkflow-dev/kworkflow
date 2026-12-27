@@ -150,6 +150,13 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 			require.Contains(t, r.Notes(alice.ID)[0], "psst")
 			require.Empty(t, r.Notes(bob.ID))
 		},
+		"what the bot does shows": func(t *testing.T, r *room) {
+			place := r.Say(r.Channel(), alice, "hello").Place
+			for _, text := range []string{"is working: <!channel> " + strings.Repeat("x", 100), ""} {
+				require.Equal(t, chat.Done, r.Status(t.Context(), chat.StatusCall{Place: place, Text: text}).Outcome)
+			}
+			require.Len(t, r.read(place), 1, "a status is no message")
+		},
 		"a try takes a while to show": func(t *testing.T, r *room) {
 			require.Positive(t, r.Settle(), "a second try at a post waits for this long and then looks for the first")
 		},

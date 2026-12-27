@@ -1,0 +1,141 @@
+package thread
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+)
+
+// showsStatus wants the thread to show text now.
+func (w *world) showsStatus(text string) func() {
+	return func() { w.t.Helper(); require.Equal(w.t, text, w.StatusOf(w.place)) }
+}
+
+// TestWhatTheStatusSays follows a run's agent from its work over a reply and a gate to the end.
+func TestWhatTheStatusSays(t *testing.T) {
+	const fix = statusWorking + "Write the fix"
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(w.showsStatus(fix))
+	w.then(func() { w.say(alice, "use a channel") })
+	w.after(10*time.Second, w.showsStatus(statusReply))
+	w.then(func() { w.reply(1, "Done.") })
+	// The post of the answer takes the text away, and the agent works on.
+	w.after(5*time.Second, func() { require.Len(t, w.posts(), 1); w.showsStatus(fix)() })
+	w.then(func() { w.show(runs(ends(atWork(), "implement", engine.StatusSucceeded), "ci", clock(9, 0))) })
+	w.after(time.Second, w.showsStatus(""))
+	w.then(func() { w.show(runs(issueToPR(), "review", clock(10, 0))) })
+	w.after(time.Second, w.showsStatus(statusWorking+"Review the fix"))
+	w.then(w.close)
+	w.lives()
+	w.showsStatus("")()
+}
+
+// TestTheStatusOfATalk is there from a message to its answer, but not while the agent waits for a person.
+func TestTheStatusOfATalk(t *testing.T) {
+	w, e := newTalk(t, bot+"why is it red?")
+	w.after(0, func() { w.deliver(e) })
+	w.after(5*time.Second, w.showsStatus(statusReply))
+	var task string
+	w.then(func() { task = w.asks(1) })
+	w.after(5*time.Second, w.showsStatus(""))
+	w.then(func() { w.click(w.Posts()[0], alice, "Approve"); w.env.SignalWorkflow(engine.TurnChangedSignal, nil) })
+	w.after(15*time.Second, w.showsStatus(statusReply))
+	w.then(func() { w.answers(1, "A test fails.") })
+	w.lives()
+	require.NotEmpty(t, task)
+	w.showsStatus("")()
+}
+
+// TestTheStatusStays is set again every minute, because the chat service takes it away after two, and after a call
+// that failed.
+func TestTheStatusStays(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	w.after(10*time.Minute, func() {
+		require.InDelta(t, 10, w.Calls("Status"), 2)
+		w.Fail("Status", chattest.Unreadable, chattest.Limited(3*time.Minute))
+	})
+	w.after(10*time.Minute, func() { require.InDelta(t, 18, w.Calls("Status"), 2) })
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{statusWorking + "Write the fix", ""}, w.Statuses())
+}
+
+// TestARefusedStatus isn't sent again until the text changes.
+func TestARefusedStatus(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.Always("Status", chattest.Refused)
+	w.begins()
+	w.after(time.Hour, func() {
+		require.Equal(t, 1, w.Calls("Status"))
+		w.Always("Status", chattest.Fault{})
+		w.show(runs(issueToPR(), "review", clock(10, 0)))
+	})
+	w.after(time.Second, w.showsStatus(statusWorking+"Review the fix"))
+	w.then(w.close)
+	w.lives()
+}
+
+// TestTheStatusGoesWithoutAPost, which would take it away too.
+func TestTheStatusGoesWithoutAPost(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() {
+		w.showsStatus(statusWorking + "Write the fix")()
+		w.Always("Post", chattest.Refused)
+		w.show(runs(ends(atWork(), "implement", engine.StatusSucceeded), "ci", clock(9, 0)))
+	})
+	w.after(time.Second, w.showsStatus(""))
+	w.then(func() { w.Always("Post", chattest.Fault{}); w.close() })
+	w.lives()
+}
+
+// TestAStuckStatus holds up no message, no answer and no end of the run.
+func TestAStuckStatus(t *testing.T) {
+	s := newService(t, 0)
+	stuck := make(chan struct{})
+	s.Always("Status", chattest.Fault{Hold: stuck})
+	place := s.begin(fixing())
+	s.eventually(func() bool { return s.Calls("Status") == 1 })
+	s.say(place, "use a channel")
+	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
+	s.close(place)
+	s.eventually(func() bool { return strings.Contains(strings.Join(s.shown(place), "\n"), "I'm done.") })
+	close(stuck)
+	s.ends(place)
+	require.Empty(t, s.StatusOf(place))
+}
+
+// TestAStatusLeavesOneTrace has spans of the first call and of the one that fails, and of none that only says the same
+// again.
+func TestAStatusLeavesOneTrace(t *testing.T) {
+	rec, before := tracetest.NewSpanRecorder(), otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(before) })
+	const cause = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	w := newWorld(t, fixing())
+	w.after(0, func() { w.env.SignalWorkflow(engine.RunChangedSignal, cause); w.hearsOfItsRun() })
+	calls := func() (all []codes.Code) {
+		for _, span := range rec.Ended() {
+			if span.Name() == "chat thread status" {
+				require.Equal(t, spanContext(cause).TraceID(), span.SpanContext().TraceID())
+				all = append(all, span.Status().Code)
+			}
+		}
+		return all
+	}
+	w.after(10*time.Minute, func() { require.Equal(t, []codes.Code{codes.Unset}, calls()); w.Fail("Status", chattest.Unreadable) })
+	w.then(func() { require.Equal(t, []codes.Code{codes.Unset, codes.Error}, calls()) })
+	w.then(w.close)
+	w.lives()
+}

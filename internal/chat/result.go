@@ -150,7 +150,10 @@ func (c ChangeCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("chat.post", c.Post.Key), attribute.String("chat.message", c.Message))
 }
 
-func (c TellCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
+func (c TellCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
+func (c StatusCall) attributes() []attribute.KeyValue {
+	return append(attributesOf(c.Place), attribute.String("chat.status", c.Text))
+}
 func (c ReadCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
 func (c RequestsCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
 

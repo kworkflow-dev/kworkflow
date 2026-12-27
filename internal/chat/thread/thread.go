@@ -200,6 +200,9 @@ type thread struct {
 	// the post that the chat service may be getting now.
 	busy    int
 	posting string
+	// status says that the chat may show what an agent does, and sent counts the posts, each of which takes that away.
+	status bool
+	sent   int
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
 	// dropped counts the clicks and deletions that the queue had no room for.
@@ -227,7 +230,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.tick} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.tick} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -270,7 +273,7 @@ func (t *thread) full() bool {
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.busy == 0 && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && !t.status && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 

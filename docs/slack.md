@@ -812,6 +812,20 @@ No post, answer or poll waits for a status call. After a failed call the bridge 
 ever less often, and after a 429 it makes no status call for as long as Slack asks. Tests:
 `TestAStuckStatusHoldsUpNothing`, `TestARefusedStatus` and `TestALimitedStatusWaits`.
 
+With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the thread's workflow sets the
+line, through the same bridge. These things differ:
+
+- In a run's thread, the line says "kworkflow is working on a reply..." while the agent answers a
+  message (`TestWhatTheStatusSays`).
+- It changes when the run [tells its thread](runtime.md#how-a-run-tells-its-chat-thread) that
+  something changed, and not at a poll. It goes away as before (`TestWhatTheStatusSays`,
+  `TestTheStatusOfATalk`). When nothing tells the thread that the run ended, the line can stay for
+  up to 30 minutes, until the thread next reads the run.
+- After a failed call the thread tries again a minute later, or as long after as Slack asks
+  (`TestTheStatusStays`). A text that Slack refuses isn't tried again until the text changes
+  (`TestARefusedStatus` in `internal/chat/thread`). A stuck call holds up no message and no answer
+  (`TestAStuckStatus`).
+
 ## Talk to an agent
 
 `slack.agents` says which kagent Agent answers where. Nothing answers until you set it, and
@@ -1116,7 +1130,7 @@ timestamp.
 | No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
 | Why the thread did or didn't say something of a run | `{ span.kworkflow.run = "<run ID>" && span.slack.says != nil }`. [Traces](operations.md#traces) says how to read `slack.says` |
 | A run's first message is out of date, or its thread lacks a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
-| No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it |
+| No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it. With `slack.serveWorker` on, a later try that failed is `{ name = "chat thread status" && status = error }` |
 | A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
 | A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
 | A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |

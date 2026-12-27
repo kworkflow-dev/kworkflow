@@ -184,6 +184,7 @@ func (t *thread) postNext(ctx workflow.Context) {
 	t.decide = true
 	if done {
 		t.Latest = workflow.Now(ctx)
+		t.sent++
 		t.posted(ctx, sent.Post, out.Messages)
 		return
 	}

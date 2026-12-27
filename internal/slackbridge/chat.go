@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/slack-go/slack"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -239,6 +240,22 @@ func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 		return c.updateAs(ctx, at, call.Message, p, blocks)
 	}))
 	return c.ended(ctx, "change", at, err, true)
+}
+
+// Status shows call.Text after the bot's name in Slack's status line.
+func (c *Chat) Status(ctx context.Context, call chat.StatusCall) chat.Result {
+	at := spotOf(call.Place, "")
+	if r, ok := c.serves(ctx, "status", at, call.Place); !ok {
+		return r
+	}
+	text := truncate(unbracket(call.Text), maxStatus)
+	ctx, span := start(ctx, "slack status", append(at.attributes(), attribute.String("slack.status", text))...)
+	defer span.End()
+	err := c.slack.SetAssistantThreadsStatusContext(ctx, slack.AssistantThreadsSetStatusParameters{ChannelID: at.channel, ThreadTS: at.ts, Status: text})
+	if err != nil {
+		fail(span, causeOf(err))
+	}
+	return c.ended(ctx, "status", at, err, true)
 }
 
 func (c *Chat) Tell(ctx context.Context, call chat.TellCall) chat.Result {

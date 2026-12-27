@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -46,7 +47,7 @@ func NewTracingInterceptor(tracer trace.Tracer) (interceptor.Interceptor, error)
 		Tracer: tracer, SpanContextKey: traceSpanKey{}, DisableSignalTracing: true,
 		SpanStarter: func(ctx context.Context, t trace.Tracer, name string, opts ...trace.SpanStartOption) trace.Span {
 			_, span := t.Start(ctx, name, opts...)
-			if name == "RunActivity:AwaitTask" {
+			if name == "RunActivity:AwaitTask" || name == "RunActivity:ShowStatus" {
 				return pollSpan{span}
 			}
 			return span
@@ -54,12 +55,12 @@ func NewTracingInterceptor(tracer trace.Tracer) (interceptor.Interceptor, error)
 	})
 }
 
-// pollSpan is the span of one AwaitTask poll. It records no exception for a task that hasn't changed,
-// which is how a poll ends while an agent works (TestAPollOfAWorkingAgentIsNoException).
+// pollSpan is the span of an activity that ends each try with a benign error while an agent works, because Temporal then
+// makes the next one. It records no exception for that error (TestAPollOfAWorkingAgentIsNoException).
 type pollSpan struct{ trace.Span }
 
 func (s pollSpan) RecordError(err error, opts ...trace.EventOption) {
-	if ErrorType(err) != errNoChange {
+	if e, ok := errors.AsType[*temporal.ApplicationError](err); !ok || e.Category() != temporal.ApplicationErrorCategoryBenign {
 		s.Span.RecordError(err, opts...)
 	}
 }

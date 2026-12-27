@@ -61,6 +61,11 @@ func (c *Client) Tell(ctx context.Context, call TellCall) (out Result) {
 	return out
 }
 
+func (c *Client) Status(ctx context.Context, call StatusCall) (out Result) {
+	c.act(ctx, "status", call, &out)
+	return out
+}
+
 func (c *Client) StartRun(ctx context.Context, call StartCall) (out Started) {
 	c.act(ctx, "start_run", call, &out)
 	return out

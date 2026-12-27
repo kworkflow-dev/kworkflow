@@ -244,6 +244,7 @@ func TestWhatTheInboxsAnswersMean(t *testing.T) {
 			e.status = func(*http.Request) int { return status }
 			who, id := "UALICE", place.Thread
 			require.Equal(t, tt.act, c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: who, Message: id, Text: "a", Run: stubRun}).Result)
+			require.Equal(t, tt.act, c.InterruptRun(t.Context(), chat.InterruptCall{Place: place, Person: who, Run: stubRun, Message: 1}))
 			require.Equal(t, tt.act, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: who, Message: id, Text: "a"}).Result)
 			require.Empty(t, reactions(e.slack, "reactions.add", id), "nobody is at work")
 			started := c.StartRun(t.Context(), chat.StartCall{Place: place, Person: who, Message: id, Namespace: "team-a", Workflow: "w"})
@@ -338,6 +339,7 @@ func TestAPlaceThatTheConfigDoesNotName(t *testing.T) {
 			c.Tell(t.Context(), chat.TellCall{Place: place, Person: "UALICE", Post: p}),
 			c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Result,
 			c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: "UALICE", Message: "1", Text: "a", Run: stubRun}).Result,
+			c.InterruptRun(t.Context(), chat.InterruptCall{Place: place, Person: "UALICE", Run: stubRun, Message: 1}),
 			c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UALICE", Run: stubRun}).Result,
 			c.StartRun(t.Context(), chat.StartCall{Place: place, Person: "UALICE", Message: "1", Namespace: "team-a", Workflow: "w"}).Result,
 		}
@@ -616,12 +618,13 @@ func TestCallsShowNoText(t *testing.T) {
 			c.Requests(ctx, chat.RequestsCall{Place: place, Person: "UALICE"})
 			c.StartRun(ctx, chat.StartCall{Place: place, Person: "UALICE", Message: "1", Namespace: "team-a", Workflow: "w", Input: map[string]any{"a": "hunter"}})
 			c.MessageRun(ctx, chat.RunMessageCall{Place: place, Person: "UALICE", Message: "1", Text: "hunter", Run: stubRun, Answer: true, Context: true})
+			c.InterruptRun(ctx, chat.InterruptCall{Place: place, Person: "UALICE", Run: stubRun, Message: 1})
 			c.MessageAgent(ctx, chat.AgentMessageCall{Place: place, Person: "UALICE", Message: "1", Text: "hunter"})
 			c.ReadTurns(ctx, chat.TurnsCall{Place: place, Person: "UALICE"})
 			span.End()
 			require.NotContains(t, e.logs.String()+fmt.Sprint(e.facts()), "hunter")
 			if code != "" {
-				for _, call := range []string{"post", "change", "tell", "read_run", "requests", "start_run", "message_run", "message_agent", "read_turns"} {
+				for _, call := range []string{"post", "change", "tell", "read_run", "requests", "start_run", "message_run", "interrupt_run", "message_agent", "read_turns"} {
 					require.Contains(t, e.logs.String(), `"call":"`+call+`"`)
 				}
 			}

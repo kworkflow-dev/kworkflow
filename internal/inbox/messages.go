@@ -247,14 +247,21 @@ func updateID(c Caller, key string) string {
 }
 
 const (
-	messagesSuffix = "/messages"
-	cancelSuffix   = "/cancel"
+	messagesSuffix  = "/messages"
+	cancelSuffix    = "/cancel"
+	interruptSuffix = "/interrupt"
 )
 
-// actOnRun sends an open run a message or cancels it. A run's ID has slashes, so the route takes
-// the action from the path's end.
+// runOf is the namespace and the ID of the run in the path of a request to act on it.
+func runOf(r *http.Request, action string) (ns, run string) {
+	ns = r.PathValue("namespace")
+	return ns, "run/" + ns + "/" + strings.TrimSuffix(r.PathValue("id"), action)
+}
+
+// actOnRun sends an open run a message, interrupts its agent or cancels it. A run's ID has slashes, so
+// the route takes the action from the path's end.
 func (b *Inbox) actOnRun() http.HandlerFunc {
-	message, cancel := b.actingFor("message", b.sendMessage), b.actingFor("cancel", b.cancelRun)
+	message, cancel, interrupt := b.actingFor("message", b.sendMessage), b.actingFor("cancel", b.cancelRun), b.actingFor("interrupt", b.interruptRun)
 	neither := b.actingFor("none", func(http.ResponseWriter, *http.Request, Identity, string) error {
 		return httpx.Error(http.StatusNotFound, "not found")
 	})
@@ -264,6 +271,8 @@ func (b *Inbox) actOnRun() http.HandlerFunc {
 			message(w, r)
 		case strings.HasSuffix(id, cancelSuffix):
 			cancel(w, r)
+		case strings.HasSuffix(id, interruptSuffix):
+			interrupt(w, r)
 		default:
 			neither(w, r)
 		}
@@ -279,8 +288,9 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 	if err := req.checkBridged(via); err != nil {
 		return err
 	}
-	ctx, c, runID := r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+strings.TrimSuffix(r.PathValue("id"), messagesSuffix)
-	run, msg, err := b.admit(ctx, c, r.PathValue("namespace"), runID, req.Text, time.Time{})
+	ctx, c := r.Context(), Person(person, via)
+	ns, runID := runOf(r, messagesSuffix)
+	run, msg, err := b.admit(ctx, c, ns, runID, req.Text, time.Time{})
 	if err != nil {
 		return err
 	}
@@ -299,7 +309,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 	}
 	if agent != "" && strings.TrimSpace(req.Text) != "" {
 		msg.KeepApproval, msg.Number, msg.Held, msg.System, msg.Context, msg.Place = false, out.Number, out.Held, engine.SystemInbox, req.Context, req.Place
-		out.Turn = b.startTurn(ctx, engine.RunConversationKey(r.PathValue("namespace"), agent, runID), runID, msg, key)
+		out.Turn = b.startTurn(ctx, engine.RunConversationKey(ns, agent, runID), runID, msg, key)
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, out)
 	return nil

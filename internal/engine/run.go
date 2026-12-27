@@ -435,6 +435,8 @@ type runner struct {
 	agentAnswers   []AgentAnswers
 	// retries are the waits of the running step's failed agents.
 	retries []*wait
+	// working is the turn of an agent that started last.
+	working workflow.ChildWorkflowFuture
 	// result is the evaluated Result of the definition.
 	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
@@ -911,7 +913,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		if attempt > 1 {
 			input.ContextID, input.Tenant = "", false
 		}
-		input.Attempt = attempt
+		input.Attempt, input.Turn = attempt, 0
 		input.Data = r.takeMessages(ctx, input.Data)
 		deadline := workflow.Now(ctx).Add(input.Timeout)
 		// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
@@ -920,7 +922,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
 		}
 		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
-		res, err := r.turn(ctx, id, input)
+		res, err := r.turn(ctx, id, &input)
 		if err == nil {
 			output := agentOutput(res)
 			if step.Agent.ContinueFrom != "" {
@@ -1007,17 +1009,18 @@ func agentOutput(res AgentStepResult) map[string]any {
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
 	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
-	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
-		if in.Turn > maxMessageTurns {
-			r.now.messagesUntil = time.Time{}
-		}
-		taken, number, began := r.messages.queued, r.messages.accepted, workflow.Now(ctx)
-		r.messages.queued, in.Data = nil, map[string]any{ir.MessagesKey: taken}
-		res, err := r.turn(ctx, fmt.Sprintf("%s/t%d", id, in.Turn), in)
+	// An accepted interrupt gets its turn, however late the turn before it ended
+	// (TestAnInterruptAtTheLastMinuteGetsItsTurn).
+	for len(r.messages.queued) > 0 && (r.messages.pressed || !workflow.Now(ctx).After(r.now.messagesUntil)) && ctx.Err() == nil {
+		began := workflow.Now(ctx)
+		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
+		r.messages.queued = nil
+		res, err := r.turn(ctx, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
 		in.Asked += res.Asked
+		taken := in.Data[ir.MessagesKey].([]QueuedMessage)
 		text, alone := output["text"].(string), agentOutput(res)
 		reply := strings.TrimSpace(res.Text)
 		if err == nil && reply == "" {
@@ -1037,7 +1040,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		}
 		if report := r.answer(ctx, sc, step, output, res); report != "" {
 			r.changed(true)
-			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
+			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: taken[len(taken)-1].number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
 		}
 		changed := alone["data"].(map[string]any)
 		maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
@@ -1075,19 +1078,52 @@ func (r *runner) keeps(step, text string) error {
 	return r.fits(keptSize(ir.KindAgent, map[string]any{"text": text}) - r.sizes[step])
 }
 
-// turn runs one turn of an agent as the child workflow id.
-func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res AgentStepResult, err error) {
+// turn runs in's turn of an agent as a child workflow of the attempt id. When an interrupt cuts the turn
+// off, the agent goes on in the next one, which has all that the one before it had and the messages that
+// wait. The result is that of the last turn, with the questions of all. in says which turn that was and
+// what it had.
+func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, error) {
 	ctx = workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-		WorkflowID:        id,
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		// Wait for the child's cleanup, or the run could close with an agent task running.
 		WaitForCancellation: true,
 	})
-	r.now.Agents++
-	err = workflow.ExecuteChildWorkflow(ctx, AgentStepWorkflowName, in).Get(ctx, &res)
-	r.now.Agents--
-	r.answered(ctx, in, res.Answered)
-	return res, err
+	next, began, asked := *in, workflow.Now(ctx), 0
+	for {
+		child := id
+		if in.Turn > 0 {
+			child = fmt.Sprintf("%s/t%d", id, in.Turn)
+		}
+		if in.Turn > maxMessageTurns {
+			r.now.messagesUntil = time.Time{}
+		}
+		next.Turn, next.Data = in.Turn, in.Data
+		r.now.Agents++
+		r.working, r.messages.pressed = workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(ctx, child), AgentStepWorkflowName, next), false
+		var res AgentStepResult
+		err := r.working.Get(ctx, &res)
+		r.now.Agents--
+		r.answered(ctx, next, res.Answered)
+		asked += res.Asked
+		res.Asked = asked
+		if r.messages.pressed {
+			outcome := "too_late"
+			if res.Interrupted {
+				outcome = "interrupted"
+			}
+			count(ctx, "kw_agent_interrupts_total", map[string]string{"namespace": in.Namespace, "agent": in.Agent, "outcome": outcome})
+			workflow.GetLogger(ctx).Info("a person interrupted an agent", "step", in.Step, "child", child, "outcome", outcome)
+		}
+		if err != nil || !res.Interrupted {
+			return res, err
+		}
+		in.Turn, in.Data = max(in.Turn, 1)+1, r.takeMessages(ctx, in.Data)
+		next.Message = interruptedTurn + in.Message
+		next.ContextID, next.Tenant, next.Asked = res.ContextID, res.Tenant, in.Asked+asked
+		if next.DeadlineAt.IsZero() {
+			next.DeadlineAt = began.Add(in.Timeout)
+		}
+	}
 }
 
 func retryable(err error) bool {

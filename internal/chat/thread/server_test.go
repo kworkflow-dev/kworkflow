@@ -265,6 +265,38 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	s.record(engine.OpenerID(s.id), "chat_opener_v1")
 }
 
+// TestAnInterruptOnTheDevServer has the worker restart between the note and the press.
+func TestAnInterruptOnTheDevServer(t *testing.T) {
+	s := newIdleService(t, 0)
+	stop := s.work()
+	run := takesMessages()
+	run.Agent = ""
+	place := s.begin(run)
+	told := func() (out []chattest.Message) {
+		for _, m := range s.Posts() {
+			if m.To == alice.ID {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	s.say(place, "use a channel")
+	s.eventually(func() bool { return len(told()) == 1 })
+	stop()
+	s.work()
+	press := s.Click(told()[0], alice, "Interrupt now")
+	for range 2 {
+		require.NoError(t, s.Deliver(t.Context(), press))
+	}
+	s.eventually(func() bool { return len(told()) == 2 })
+	require.Equal(t, interrupting, drawn(told()[1].Post))
+	s.close(place)
+	s.ends(place)
+	require.Len(t, told(), 2)
+	require.Equal(t, 1, s.Calls("InterruptRun"))
+	s.record(place.ThreadID(), "chat_thread_interrupted_v1")
+}
+
 // record logs what the history of id costs, and writes it down when KW_E2E_RECORD_DIR is set.
 func (s *service) record(id, name string) {
 	s.t.Helper()

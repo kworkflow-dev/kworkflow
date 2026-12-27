@@ -138,7 +138,9 @@ type State struct {
 	// are the messages that an approval kept from the run and that nobody passed on.
 	Owed    []Reply  `json:",omitempty"`
 	Answers []Answer `json:",omitempty"`
-	Kept    []string `json:",omitempty"`
+	// Offers are the messages whose writers may still get the button that interrupts the agent.
+	Offers []Offer  `json:",omitempty"`
+	Kept   []string `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the

@@ -324,7 +324,8 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
-`POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/cancel`,
+`POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/interrupt`,
+`POST /v1/runs/{namespace}/{id}/cancel`,
 `POST /v1/runs/{namespace}/{workflow}`, `GET /v1/requests/{namespace}`,
 `GET /v1/conversations/{namespace}/{agent}`,
 `GET /v1/conversations/{namespace}/{agent}/{key}` and
@@ -543,6 +544,16 @@ The inbox logs each request that passes check 2, with `audit`, the run, its `wor
 
 The run's history has a cancel request whose cause names the person and `via`.
 `kw_inbox_requests_total{route="cancel"}` counts the requests by outcome.
+
+#### Who may interrupt an agent
+
+Whoever may send a run a message may [interrupt its agent](runtime.md#interrupt-an-agent), for their own
+message or someone else's. The inbox runs the same checks as for a stop. An interrupt changes nothing that a
+message doesn't, except that the agent gets it sooner and that an open question or tool approval closes
+without an answer. The agent can ask it again.
+
+The inbox logs `agent interrupted` or `agent not interrupted` with `audit`, the run, the message's number,
+the person and `via`. A refusal has its reason. Test: `TestInterruptRun`.
 
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its
 ServiceAccount, which the kubelet rotates. Turn on `server.inboxTokenReview.enabled`, and

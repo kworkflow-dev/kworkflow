@@ -27,12 +27,17 @@ import (
 // onSend calls answer with the number of each SendMessage. A false return lets the fake
 // answer it.
 func onSend(fake *fakea2a.Server, answer func(n int32, w http.ResponseWriter, r *http.Request) bool) {
+	onCall(fake, "SendMessage", answer)
+}
+
+// onCall is onSend for any method of kagent.
+func onCall(fake *fakea2a.Server, method string, answer func(n int32, w http.ResponseWriter, r *http.Request) bool) {
 	gateway := fake.Config.Handler
-	var sends atomic.Int32
+	var calls atomic.Int32
 	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if bytes.Contains(body, []byte(`"SendMessage"`)) && answer(sends.Add(1), w, r) {
+		if bytes.Contains(body, []byte(`"`+method+`"`)) && answer(calls.Add(1), w, r) {
 			return
 		}
 		gateway.ServeHTTP(w, r)

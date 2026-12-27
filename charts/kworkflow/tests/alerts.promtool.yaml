@@ -1050,6 +1050,21 @@ tests:
             exp_annotations: {summary: "The worker's calls to the Slack bridge keep failing (caller)", description: "Slack shows no news of runs, no questions and no answers until they work again. In Tempo, search { name =~ \"chat .*\" && span.error.type = \"caller\" }. See \"Slack alerts\" in docs/operations.md."}
           - exp_labels: {severity: critical, reason: unavailable}
             exp_annotations: {summary: "The worker's calls to the Slack bridge keep failing (unavailable)", description: "Slack shows no news of runs, no questions and no answers until they work again. In Tempo, search { name =~ \"chat .*\" && span.error.type = \"unavailable\" }. See \"Slack alerts\" in docs/operations.md."}
+  # The bridge was away for 3 minutes, as in a slow rollout.
+  - interval: 1m
+    input_series:
+      - series: 'kw_chat_calls_total{call="status",outcome="later",reason="unavailable",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0x20 10+10x2 30x60'
+    alert_rule_test:
+      - {eval_time: 26m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 31m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 32m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 34m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 35m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 36m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - {eval_time: 37m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
   # The inbox is gone, or refuses the bridge or its reader.
   - interval: 1m
     input_series:

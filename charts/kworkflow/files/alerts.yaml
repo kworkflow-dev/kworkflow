@@ -476,7 +476,10 @@ groups:
 
       - alert: KworkflowSlackBridgeUnreachable
         # caller is the bridge's answer to a ServiceAccount that it doesn't take calls from.
-        expr: sum by (reason) (increase(kw_chat_calls_total{reason=~"no_answer|unavailable|caller"}[10m])) > 3
+        # The second part ends the alert soon after the last failure, so that a rollout doesn't page.
+        expr: >-
+          sum by (reason) (increase(kw_chat_calls_total{reason=~"no_answer|unavailable|caller"}[10m])) > 3
+          and sum by (reason) (increase(kw_chat_calls_total{reason=~"no_answer|unavailable|caller"}[3m])) > 0
         for: 10m
         labels:
           severity: critical

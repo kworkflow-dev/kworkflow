@@ -367,6 +367,9 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool, 
 		r.openThread(ctx)
 	}
 	result, err := r.start(ctx)
+	// Again, because a run can fail before its first step (TestAMessageToARunThatFailedEarlyIsRefused).
+	r.ending = true
+	r.unsubscribeAll(ctx)
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
 		// signal issued in the task that completes the workflow.
@@ -566,7 +569,6 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	if graph {
 		r.consumed = map[string]map[string]bool{}
 	}
-	defer r.unsubscribeAll(ctx)
 	if err := r.setTitle(ctx); err != nil {
 		return nil, err
 	}

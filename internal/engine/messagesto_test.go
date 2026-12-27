@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
@@ -349,6 +351,23 @@ func TestAMessageAfterTheLastStageIsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A run that fails before its first step refuses messages while it tells its lane.
+func TestAMessageToARunThatFailedEarlyIsRefused(t *testing.T) {
+	fake := planner()
+	env := newEnv(t, fake)
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(temporal.NewNonRetryableApplicationError("no mailbox", "Refused", nil))
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil).Maybe()
+	env.OnSignalExternalWorkflow(mock.Anything, "lane/x", "", engine.RunClosedSignal, mock.Anything).After(time.Minute).Return(nil)
+	late := send(env, 30*time.Second, engine.Message{From: "alice", Text: "too late"})
+	wait := ir.Step{Name: "merged", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: time.Hour,
+		WaitEvent: &ir.WaitEventStep{Source: "github", Key: "pr", Value: "7", Early: true}}
+	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: definition(agentStep("work", "Code it."), wait), Lane: "lane/x"})
+	require.ErrorContains(t, env.GetWorkflowError(), "no mailbox")
+	require.Empty(t, fake.Opens())
+	require.ErrorContains(t, late.rejected, "stopping")
 }
 
 // Whichever of a message and an event the run sees first, the coder gets the message once and the run ends

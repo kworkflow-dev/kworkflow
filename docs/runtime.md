@@ -360,6 +360,8 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 - A post says "(not passed to the agent)" for an event that the wait refused or that no visit returned before the run ended.
   It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it had
   returned.
+- Events show in the order in which they reach the run. Those that a source sends at the same moment, such as a
+  review and its comments, can come in any order.
 - `author` shows up to 40 characters, and `text` up to 250 on one line, as plain text. An empty `text` doesn't show.
 - In an hour, a run makes at most 20 posts, and 5 that begin with a refused event. One more post counts the others.
   Strangers can't use up the room of the people whom the wait listens to.
@@ -1665,8 +1667,9 @@ is an object with the changed keys.
   So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
   `TestAStopDuringATurnForMessagesKeepsTheReply`.
 - **The end.** Once the last step ended, a run can stay open for a moment to tell its mailboxes and its lane.
-  It refuses messages then, so the sender hears that no agent reads the message. Test:
-  `TestAMessageAfterTheLastStageIsRefused`.
+  So can a run that failed before its first step. It refuses messages then, so the sender hears that no agent
+  reads the message. Tests: `TestAMessageAfterTheLastStageIsRefused` and
+  `TestAMessageToARunThatFailedEarlyIsRefused`.
 
 ### Interrupt an agent
 

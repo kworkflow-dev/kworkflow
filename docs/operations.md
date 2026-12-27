@@ -1435,15 +1435,16 @@ options.
 Every process serves `/metrics`, `/healthz` and `/readyz` on `-metrics-addr`
 (`METRICS_ADDR`, default `:9090`). The chart names that port `metrics`, probes liveness on
 `/healthz`, and probes readiness on `/readyz`. The worker is ready once Temporal answers a
-health check. The worker and the direct authoring server connect to Temporal before they serve
-these endpoints, and exit when it takes more than 30 seconds to answer their first call. The server is ready once the gateway has listed the WorkflowTriggers and
-Workflows in every namespace in `--event-namespaces`, or across the cluster when that is
-empty. Until then `/readyz` answers 503 with the last error from the API server, such as a
-refused connection or `forbidden` with the namespace. During a rollout, the Service sends
-events to the old pod until the new one is ready. The inbox, which the same pod serves, gets
-no traffic until then either. The server doesn't check Temporal, because it must keep
-answering 503 during a Temporal outage. The controller is ready once it listens. `/metrics`
-also carries Go runtime, controller-runtime and Temporal SDK series.
+health check. The worker and the direct authoring server connect to Temporal before they
+serve these endpoints, and exit when it takes more than 15 seconds to answer their first
+call. The server is ready once the gateway has listed the WorkflowTriggers and Workflows in
+every namespace in `--event-namespaces`, or across the cluster when that is empty. Until
+then `/readyz` answers 503 with the last error from the API server, such as a refused
+connection or `forbidden` with the namespace. During a rollout, the Service sends events to
+the old pod until the new one is ready. The inbox, which the same pod serves, gets no
+traffic until then either. The server doesn't check Temporal, because it must keep answering
+503 during a Temporal outage. The controller is ready once it listens. `/metrics` also
+carries Go runtime, controller-runtime and Temporal SDK series.
 
 A server that starts while the API server is unreachable still starts and answers
 `/healthz`. It tries again each second until the API server answers. Once the API server

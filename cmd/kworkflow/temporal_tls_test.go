@@ -222,7 +222,7 @@ func TestADialWaitsForASlowTemporal(t *testing.T) {
 	c := commonFlags{address: lis.Addr().String(), namespace: "kworkflow"}
 	opts, err := c.temporal(t.Context(), slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
-	tc, err := client.Dial(opts)
+	tc, err := dial(opts)
 	require.NoError(t, err)
 	tc.Close()
 }

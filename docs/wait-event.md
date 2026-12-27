@@ -204,7 +204,8 @@ holds a feed for its mailbox key value joins that feed and reads it from its fir
 Early waits do, and so do waits in parallel branches, forEach items whose values render the
 same, and a wait that runs while an early wait or an earlier stage on the key is still subscribed. A forEach's
 early waits subscribe when the forEach starts, and the forEach's timeout ends their
-`Subscribe` calls too. The run drops a feed when its last wait ends, or in a graph when no wait can come back to it.
+`Subscribe` calls too. When the values of one wait come to more than 1.5 MiB for all items, each item
+subscribes when its wait starts, and misses an event that came more than `retention` before that. The run drops a feed when its last wait ends, or in a graph when no wait can come back to it.
 A wait that starts after that gets a new feed, and `subscribe` forwards the whole buffer to
 it again. So two waits whose filters accept the same event can both match it.
 `TestTwoWaitsOnOneKeyCanMatchTheSameEvent` covers the run's side of both cases. The "event

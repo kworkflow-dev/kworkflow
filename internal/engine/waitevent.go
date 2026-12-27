@@ -241,9 +241,16 @@ func evalWaitValues(ctx context.Context, in waitValues) ([]renderedStep, error) 
 // earlyValues renders the values of waits that subscribe before their steps start. A batch
 // whose evaluation gave up, or whose values are too large, is left out, and each of its
 // waits subscribes when its step starts, which renders the value again and reports the
-// error or skips the step.
-func (r *runner) earlyValues(ctx workflow.Context, values []waitValue) ([]renderedStep, error) {
+// error or skips the step. The render's marker has the values, and so have the subscriptions that follow
+// (TestTheValuesOfEarlyWaitsFitInAWrite).
+func (r *runner) earlyValues(ctx workflow.Context, step string, values []waitValue) ([]renderedStep, error) {
+	most := min(r.valueLimit(), len(values)*maxWaitValue)
+	if err := r.charge(ctx, step, most, 0); err != nil {
+		return nil, err
+	}
+	done := r.renders(ctx, most)
 	rendered, err := evaluate(ctx, evalWaitValues, waitValues{Values: values, Limit: r.valueLimit()})
+	done()
 	if err != nil {
 		if temporal.IsCanceledError(err) {
 			return nil, err
@@ -251,7 +258,8 @@ func (r *runner) earlyValues(ctx workflow.Context, values []waitValue) ([]render
 		workflow.GetLogger(ctx).Warn("early subscription skipped: the wait's value did not evaluate", "error", err)
 		return nil, nil
 	}
-	return rendered, nil
+	size := encodedSize(rendered)
+	return rendered, r.charge(ctx, step, size, size)
 }
 
 // subscribeEarly subscribes every wait whose value reads no steps, at the top level or in a
@@ -278,7 +286,7 @@ func (r *runner) subscribeEarly(ctx workflow.Context, top *scope) error {
 	for i, step := range early {
 		values[i] = waitValue{Wait: step.WaitEvent, Vars: r.vars(top)}
 	}
-	rendered, err := r.earlyValues(ctx, values)
+	rendered, err := r.earlyValues(ctx, early[0].Name, values)
 	if err != nil {
 		return err
 	}
@@ -317,7 +325,7 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 		for i, sc := range scopes {
 			values[i] = waitValue{Wait: w.WaitEvent, Vars: r.vars(sc)}
 		}
-		rendered, err := r.earlyValues(ctx, values)
+		rendered, err := r.earlyValues(ctx, w.Name, values)
 		if err != nil {
 			return err
 		}

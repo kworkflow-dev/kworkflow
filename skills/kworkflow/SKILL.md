@@ -1852,9 +1852,9 @@ inbox can't map. For a GitHub or Kubernetes source, tell the person to give the 
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the
 initiator. `OutputTooLarge` means the agent replied, or asked for input, with more than
-256 KiB. `InputTooLarge` means a step's rendered message, title, `data`
-or items came to more than 1.5 MiB, usually because a message copies a long reply, or an
-approval's title to more than 512 KiB or a correlation value to more than 8 KiB.
+256 KiB. `InputTooLarge` means that something a step rendered is too long. A message, `data`
+or a list of items may have 1.5 MiB, an approval's title 512 KiB and a correlation value 8 KiB.
+The usual cause is a message that copies a long reply.
 `ResultTooLarge` means the run's `spec.output` came to more than 1.5 MiB. `RunTooLarge` means
 the run's history is nearly full, so start a new run for the rest.
 Ask the agent for a shorter reply that links to anything large, copy less of it into

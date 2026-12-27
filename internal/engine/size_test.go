@@ -249,6 +249,50 @@ func TestARenderThatEndsInALaterTaskFitsInAWrite(t *testing.T) {
 	l.replay(run.GetID())
 }
 
+// The values, 1.4 MB in all, are in the list, in their render's marker and in the subscriptions, and 1.6 MiB
+// of events come during the render.
+func TestTheValuesOfEarlyWaitsFitInAWrite(t *testing.T) {
+	t.Parallel()
+	const n = 200
+	l := newCallLab(t, nil)
+	rendering, sent := make(chan struct{}), make(chan struct{})
+	var renders atomic.Int32
+	l.worker(func(o *worker.Options) {
+		o.Interceptors = append(o.Interceptors, &slowRenders{wait: func(context.Context) error {
+			if renders.Add(1) == 3 { // The list renders twice before.
+				close(rendering)
+				<-sent
+			}
+			return nil
+		}})
+	})
+	in := prs(n)
+	for i, it := range in["prs"].([]any) {
+		it.(map[string]any)["value"] = fmt.Sprint(i, strings.Repeat("v", 7000))
+	}
+	run := l.start(definition(forEachStep(n, false, waitStep("${{ item.value }}", ""))), in)
+	<-rendering
+	l.sendEvents(run.GetID())
+	close(sent)
+	eventually(t, "every wait has subscribed", func() bool {
+		if why := l.terminated(run.GetID()); why != "" {
+			t.Fatal(why)
+		}
+		subscribed := 0
+		for _, e := range l.history(run.GetID()).Events {
+			if e.GetActivityTaskScheduledEventAttributes().GetActivityType().GetName() == "Subscribe" {
+				subscribed++
+			}
+		}
+		return subscribed == n
+	})
+	l.replay(run.GetID())
+	// A cancel would end the 200 subscriptions one by one, for 20 s.
+	if err := l.TerminateWorkflow(t.Context(), run.GetID(), "", "the test is over"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The message or the call's input is in the render's marker and in the start of the agent or the run, 2.8 MiB,
 // and 1.6 MiB of events come during the render.
 func TestAMessageAndEventsFitInAWrite(t *testing.T) {

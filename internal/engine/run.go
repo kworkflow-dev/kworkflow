@@ -704,12 +704,7 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	}
 	var rendered renderedStep
 	render := func(limit, size int) (err error) {
-		r.rendering += size
-		defer func() {
-			// The render can end in a later workflow task, which then sends it.
-			r.meter(ctx)
-			r.rendering -= size
-		}()
+		defer r.renders(ctx, size)()
 		if rendered, err = evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit}); err != nil {
 			return expressionFailed("step "+step.Name, err)
 		}
@@ -804,6 +799,16 @@ func (r *runner) meter(ctx workflow.Context) int {
 		r.sentIn, r.sent = n, r.rendering
 	}
 	return n
+}
+
+// renders counts a render of up to size bytes until the function it returns runs. The render can end in a
+// later workflow task, which then sends it.
+func (r *runner) renders(ctx workflow.Context, size int) (done func()) {
+	r.rendering += size
+	return func() {
+		r.meter(ctx)
+		r.rendering -= size
+	}
 }
 
 // pause ends the request to Temporal with a timer, unless another step has since the history had n events.

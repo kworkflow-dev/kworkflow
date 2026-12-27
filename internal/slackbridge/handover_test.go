@@ -549,6 +549,40 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.followsTheRun(t, id, first[0].ts)
 	})
 
+	p.run("a person interrupts the run's agent", func(t *testing.T) {
+		p.ready.Store(false)
+		opens, cancels := len(p.agent.Opens()), len(p.agent.Cancels())
+		def := p.working
+		def.Starters = &ir.Senders{Users: []string{"alice"}}
+		id := "run/team-a/" + p.working.Name + "/interrupted"
+		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{}})
+		require.NoError(t, err)
+		var first []post
+		p.soon("the run's thread", func() bool {
+			first = p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) })
+			return len(first) > 0 && len(p.agent.Opens()) == opens+1
+		})
+		m := p.sayIn("CREVIEW", first[0].ts, "UALICE", "Use a channel.")
+		p.untilAcked(m)
+		told := func(says string) []post {
+			return p.fs.sent(func(q post) bool {
+				return q.user == "UALICE" && q.thread == first[0].ts && strings.Contains(q.text, says)
+			})
+		}
+		p.soon("the button", func() bool { return len(told("If you interrupt it")) == 1 })
+		raw, err := json.Marshal(pressed(t, told("If you interrupt it")[0], "UALICE", "Interrupt now"))
+		require.NoError(t, err)
+		p.fs.send("interactive", json.RawMessage(raw))
+		p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
+		require.Len(t, p.agent.Cancels(), cancels+1)
+		require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "Use a channel.")
+		require.Equal(t, fmt.Sprintf("ctx-%d", opens), p.agent.Opens()[opens+1]["contextId"])
+		p.soon("what became of the press", func() bool { return len(told("I'm interrupting the agent.")) == 1 })
+		p.ready.Store(true)
+		require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
+		require.Error(t, run.Get(t.Context(), nil))
+	})
+
 	p.run("an agent's answer", func(t *testing.T) {
 		p.ready.Store(false)
 		opens := len(p.agent.Opens())

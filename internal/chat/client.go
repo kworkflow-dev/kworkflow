@@ -67,6 +67,11 @@ func (c *Client) MessageRun(ctx context.Context, call RunMessageCall) (out RunMe
 	return out
 }
 
+func (c *Client) InterruptRun(ctx context.Context, call InterruptCall) (out Result) {
+	c.act(ctx, "interrupt_run", call, &out)
+	return out
+}
+
 func (c *Client) MessageAgent(ctx context.Context, call AgentMessageCall) (out AgentMessaged) {
 	c.act(ctx, "message_agent", call, &out)
 	return out

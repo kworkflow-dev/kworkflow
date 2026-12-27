@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -26,8 +25,7 @@ type Canceled struct {
 
 // cancelRun cancels an open run for person.
 func (b *Inbox) cancelRun(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
-	ns := r.PathValue("namespace")
-	run := "run/" + ns + "/" + strings.TrimSuffix(r.PathValue("id"), cancelSuffix)
+	ns, run := runOf(r, cancelSuffix)
 	out, err := b.CancelRun(r.Context(), Person(person, via), ns, run)
 	if err != nil {
 		return err

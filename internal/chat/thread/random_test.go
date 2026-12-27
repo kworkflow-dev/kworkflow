@@ -89,9 +89,11 @@ func (r *randomThread) step() {
 		r.maybe(r.Delete(r.place, m.event.Message.ID), 0.85)
 	case x < 84:
 		click := &chat.Click{Person: []chat.Person{alice, bob}[r.IntN(2)], At: r.env.Now().Add(time.Duration(r.IntN(1000)) * time.Microsecond)}
-		switch r.IntN(3) {
+		switch r.IntN(4) {
 		case 0:
 			click.Action, click.Value = chat.Cancel, "nothing"
+		case 2:
+			click.Action, click.Value = chat.Interrupt, "1"
 		case 1:
 			click.Action, click.Value = chat.PassOn, m.event.Message.ID
 		default:

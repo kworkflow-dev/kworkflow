@@ -137,6 +137,7 @@ func (t *thread) say(ctx workflow.Context) {
 		t.endTasks(ctx, run)
 		t.showEnded(ctx)
 		t.sayTalk(ctx)
+		t.offer(ctx, run)
 		// While a post waits, what the run does meanwhile gathers, so that one post tells it all.
 		if len(t.Posts) == 0 {
 			t.tell(ctx, run)

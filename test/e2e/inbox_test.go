@@ -89,6 +89,14 @@ func (c inboxClient) Message(id, text string) (int, string) {
 	return do(c.t, req)
 }
 
+// Interrupt ends the turn of the agent that works in the run with workflow ID id, for the message with number.
+func (c inboxClient) Interrupt(id string, number int) (int, string) {
+	c.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/")+"/interrupt", strings.NewReader(fmt.Sprintf(`{"message": %d}`, number)))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return do(c.t, req)
+}
+
 // Ask sends text to the run with workflow ID id, for the run's agent to answer.
 func (c inboxClient) Ask(id, text string) inbox.AskedMessage {
 	c.t.Helper()

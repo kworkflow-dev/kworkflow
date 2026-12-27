@@ -1435,7 +1435,8 @@ options.
 Every process serves `/metrics`, `/healthz` and `/readyz` on `-metrics-addr`
 (`METRICS_ADDR`, default `:9090`). The chart names that port `metrics`, probes liveness on
 `/healthz`, and probes readiness on `/readyz`. The worker is ready once Temporal answers a
-health check. The server is ready once the gateway has listed the WorkflowTriggers and
+health check. The worker and the direct authoring server connect to Temporal before they serve
+these endpoints, and exit when it takes more than 30 seconds to answer their first call. The server is ready once the gateway has listed the WorkflowTriggers and
 Workflows in every namespace in `--event-namespaces`, or across the cluster when that is
 empty. Until then `/readyz` answers 503 with the last error from the API server, such as a
 refused connection or `forbidden` with the namespace. During a rollout, the Service sends

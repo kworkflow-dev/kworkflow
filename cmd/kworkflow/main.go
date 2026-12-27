@@ -330,6 +330,8 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 		return opts, fmt.Errorf("temporal connection: %w", err)
 	}
 	opts.ConnectionOptions, opts.Credentials = conn.ConnectionOptions, conn.Credentials
+	// The SDK's default of 5 seconds is too short for a busy Temporal (TestADialWaitsForASlowTemporal).
+	opts.ConnectionOptions.GetSystemInfoTimeout = 30 * time.Second
 	if cert, key := c.tls.ClientCertPath, c.tls.ClientKeyPath; cert != "" {
 		opts.ConnectionOptions.TLS.Certificates = nil
 		opts.ConnectionOptions.TLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {

@@ -322,6 +322,35 @@ func TestAMessageAndItsEventInOneTask(t *testing.T) {
 	}
 }
 
+// A run that has decided to end still tells its mailbox and its lane, and no agent reads a message then.
+// The run refuses it, so that the writer knows.
+func TestAMessageAfterTheLastStageIsRefused(t *testing.T) {
+	for _, tell := range []string{"its mailbox", "its lane"} {
+		t.Run("the run tells "+tell, func(t *testing.T) {
+			fake := planner()
+			env := newEnv(t, fake)
+			var a *engine.Activities
+			env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(nil)
+			for signal, slow := range map[string]string{engine.UnsubscribeSignal: "its mailbox", engine.RunClosedSignal: "its lane"} {
+				call := env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", signal, mock.Anything)
+				if slow == tell {
+					call = call.After(time.Minute)
+				}
+				call.Return(nil)
+			}
+			forwardTo(env, 10*time.Minute, "merged/v1", map[string]any{"id": "closed"})
+			late := send(env, 10*time.Minute+30*time.Second, engine.Message{From: "alice", Text: "too late"})
+			env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: waited("7", 1), Lane: "lane/x"})
+			if err := env.GetWorkflowError(); err != nil {
+				t.Fatal(err)
+			}
+			if late.rejected == nil || len(fake.Opens()) != 1 {
+				t.Errorf("the message got %v and the coder had %d rounds, want the message refused", late.rejected, len(fake.Opens()))
+			}
+		})
+	}
+}
+
 // Whichever of a message and an event the run sees first, the coder gets the message once and the run ends
 // on the event.
 func TestAMessageRacesItsEvent(t *testing.T) {
@@ -333,7 +362,9 @@ func TestAMessageRacesItsEvent(t *testing.T) {
 	for i := range 12 {
 		value := fmt.Sprintf("%s/%d", queue, i)
 		id := "run/" + value
-		run := c.startRun(queue, id, waited(value, 1))
+		def := waited(value, 1)
+		def.Stages[0].Agent.Message = "Code for " + id + "."
+		run := c.startRun(queue, id, def)
 		eventually(t, "the wait", func() bool { return c.waits(id, 1) })
 		sent := make(chan error, 1)
 		// The event takes a hop through the mailbox, so the message starts later.
@@ -350,7 +381,15 @@ func TestAMessageRacesItsEvent(t *testing.T) {
 		if err := run.Get(t.Context(), nil); err != nil {
 			t.Fatal(err)
 		}
-		won[checkFeedback(t, run, fake.Opens()[len(fake.Opens())-2:])]++
+		opens := slices.DeleteFunc(fake.Opens(), func(o map[string]any) bool {
+			return !strings.Contains(o["parts"].([]map[string]any)[0]["text"].(string), def.Stages[0].Agent.Message)
+		})
+		if len(opens) != 2 {
+			for _, e := range c.history(id).Events {
+				t.Log(e.EventId, e.EventTime.AsTime().Format(time.StampMicro), e.EventType)
+			}
+		}
+		won[checkFeedback(t, run, opens)]++
 		c.replays(id)
 	}
 	t.Logf("the event ended the first visit %d times, the run before the message %d times, and the message the first visit %d times", won[1], won[0], won[2])

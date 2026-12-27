@@ -651,6 +651,12 @@ spec:
                                   event that arrived by then as events, and the first as event. In a stage, an event that comes
                                   between two visits is there at the next.
                                 properties:
+                                  collectFor:
+                                    description: |-
+                                      CollectFor is how long the wait goes on after its first matching event, to return what comes
+                                      close behind it too, such as the comments of one review. At most 10m, and never past the
+                                      step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+                                    type: string
                                   correlation:
                                     description: WaitCorrelation names the mailbox
                                       a wait listens on.
@@ -692,6 +698,11 @@ spec:
                                 - correlation
                                 - sourceRef
                                 type: object
+                                x-kubernetes-validations:
+                                - message: collectFor must be from 0s to 10m
+                                  rule: '!has(self.collectFor) || (duration(self.collectFor)
+                                    >= duration(''0s'') && duration(self.collectFor)
+                                    <= duration(''10m''))'
                               workflow:
                                 description: |-
                                   WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
@@ -936,6 +947,12 @@ spec:
                                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                                         between two visits is there at the next.
                                       properties:
+                                        collectFor:
+                                          description: |-
+                                            CollectFor is how long the wait goes on after its first matching event, to return what comes
+                                            close behind it too, such as the comments of one review. At most 10m, and never past the
+                                            step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+                                          type: string
                                         correlation:
                                           description: WaitCorrelation names the mailbox
                                             a wait listens on.
@@ -979,6 +996,11 @@ spec:
                                       - correlation
                                       - sourceRef
                                       type: object
+                                      x-kubernetes-validations:
+                                      - message: collectFor must be from 0s to 10m
+                                        rule: '!has(self.collectFor) || (duration(self.collectFor)
+                                          >= duration(''0s'') && duration(self.collectFor)
+                                          <= duration(''10m''))'
                                     workflow:
                                       description: |-
                                         WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
@@ -1082,6 +1104,12 @@ spec:
                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                         between two visits is there at the next.
                       properties:
+                        collectFor:
+                          description: |-
+                            CollectFor is how long the wait goes on after its first matching event, to return what comes
+                            close behind it too, such as the comments of one review. At most 10m, and never past the
+                            step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+                          type: string
                         correlation:
                           description: WaitCorrelation names the mailbox a wait listens
                             on.
@@ -1122,6 +1150,10 @@ spec:
                       - correlation
                       - sourceRef
                       type: object
+                      x-kubernetes-validations:
+                      - message: collectFor must be from 0s to 10m
+                        rule: '!has(self.collectFor) || (duration(self.collectFor)
+                          >= duration(''0s'') && duration(self.collectFor) <= duration(''10m''))'
                     workflow:
                       description: |-
                         WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
@@ -1459,6 +1491,12 @@ spec:
                                   event that arrived by then as events, and the first as event. In a stage, an event that comes
                                   between two visits is there at the next.
                                 properties:
+                                  collectFor:
+                                    description: |-
+                                      CollectFor is how long the wait goes on after its first matching event, to return what comes
+                                      close behind it too, such as the comments of one review. At most 10m, and never past the
+                                      step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+                                    type: string
                                   correlation:
                                     description: WaitCorrelation names the mailbox
                                       a wait listens on.
@@ -1500,6 +1538,11 @@ spec:
                                 - correlation
                                 - sourceRef
                                 type: object
+                                x-kubernetes-validations:
+                                - message: collectFor must be from 0s to 10m
+                                  rule: '!has(self.collectFor) || (duration(self.collectFor)
+                                    >= duration(''0s'') && duration(self.collectFor)
+                                    <= duration(''10m''))'
                               workflow:
                                 description: |-
                                   WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
@@ -1714,6 +1757,12 @@ spec:
                                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                                         between two visits is there at the next.
                                       properties:
+                                        collectFor:
+                                          description: |-
+                                            CollectFor is how long the wait goes on after its first matching event, to return what comes
+                                            close behind it too, such as the comments of one review. At most 10m, and never past the
+                                            step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+                                          type: string
                                         correlation:
                                           description: WaitCorrelation names the mailbox
                                             a wait listens on.
@@ -1757,6 +1806,11 @@ spec:
                                       - correlation
                                       - sourceRef
                                       type: object
+                                      x-kubernetes-validations:
+                                      - message: collectFor must be from 0s to 10m
+                                        rule: '!has(self.collectFor) || (duration(self.collectFor)
+                                          >= duration(''0s'') && duration(self.collectFor)
+                                          <= duration(''10m''))'
                                     workflow:
                                       description: |-
                                         WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
@@ -1860,6 +1914,12 @@ spec:
                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                         between two visits is there at the next.
                       properties:
+                        collectFor:
+                          description: |-
+                            CollectFor is how long the wait goes on after its first matching event, to return what comes
+                            close behind it too, such as the comments of one review. At most 10m, and never past the
+                            step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
+                          type: string
                         correlation:
                           description: WaitCorrelation names the mailbox a wait listens
                             on.
@@ -1900,6 +1960,10 @@ spec:
                       - correlation
                       - sourceRef
                       type: object
+                      x-kubernetes-validations:
+                      - message: collectFor must be from 0s to 10m
+                        rule: '!has(self.collectFor) || (duration(self.collectFor)
+                          >= duration(''0s'') && duration(self.collectFor) <= duration(''10m''))'
                     workflow:
                       description: |-
                         WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own

@@ -192,6 +192,88 @@ func TestABurstOfEventsComesInParts(t *testing.T) {
 	}
 }
 
+// The merge comes in the same task as a message, so the coder answers the message first. The wait's next
+// visit returns the merge, and the run ends then and not at the wait's timeout.
+func TestAMessageGivesTheEventsBack(t *testing.T) {
+	for _, first := range []string{"event", "message"} {
+		t.Run(first+" first", func(t *testing.T) {
+			fake := crew()
+			env := newEnv(t, fake)
+			mb := newMailbox(env)
+			mb.arrive(time.Hour, "7", comment("e1"))
+			if first == "message" {
+				tell(env, 5*time.Hour, "thanks")
+			}
+			mb.arrive(5*time.Hour, "7", comment("merged"))
+			if first == "event" {
+				tell(env, 5*time.Hour, "thanks")
+			}
+			def := feedback("", 5)
+			def.MessagesTo = []string{"code"}
+			start := env.Now()
+			res, err := runWith(t, env, def)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTasks(t, fake, "Code", "Code thanks")
+			if got := messages(fake); !strings.HasPrefix(got[0], "Code e1") || strings.Contains(got[1], "merged") {
+				t.Errorf("the coder was told %q, want e1 and then only the message", got)
+			}
+			if took := env.Now().Sub(start); firstEvent(res.Steps["feedback"].Output)["id"] != "merged" || took > 6*time.Hour {
+				t.Errorf("the run took %s and ended on %v, want the merge soon after the message", took, res.Steps["feedback"])
+			}
+		})
+	}
+}
+
+// Each case has a comment every 10 seconds. "merged" comes after an hour.
+func TestAWaitCollectsWhatComesCloseBehind(t *testing.T) {
+	for name, tt := range map[string]struct {
+		collect, timeout time.Duration
+		size             int
+		message          bool
+		want             []string
+	}{
+		"off":                         {0, 12 * time.Hour, 0, false, []string{"Code e0", "Code e1", "Code e2", "Code e3"}},
+		"25 seconds from the first":   {25 * time.Second, 12 * time.Hour, 0, false, []string{"Code e0 e1 e2", "Code e3"}},
+		"up to the wait's timeout":    {time.Minute, 75 * time.Second, 0, false, []string{"Code e0 e1", "Code e2 e3"}},
+		"up to its share of the room": {time.Hour, 12 * time.Hour, 300 << 10, false, []string{"Code e0 e1", "Code e2 e3"}},
+		"until a message":             {25 * time.Second, 12 * time.Hour, 0, true, []string{"Code", "Code", "Code e0 e1 e2 e3"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := crew()
+			env := newEnv(t, fake)
+			mb := newMailbox(env)
+			for i := range 4 {
+				ev := comment(fmt.Sprint("e", i))
+				ev["body"] = strings.Repeat("x", tt.size)
+				mb.arrive(time.Minute+time.Duration(i)*10*time.Second, "7", ev)
+			}
+			def := feedback("", 9)
+			if tt.message {
+				def.MessagesTo = []string{"code"}
+				def.Start = "code"
+				tell(env, 75*time.Second, "wait for me")
+			}
+			mb.arrive(80*time.Minute, "7", comment("merged"))
+			wait := &def.Stages[0]
+			wait.Timeout, wait.WaitEvent.CollectFor, wait.WaitEvent.ContinueOnTimeout = tt.timeout, tt.collect, true
+			def.Stages[1].Next = append([]ir.Transition{when("steps.feedback.output.events.exists(e, e.id == 'e3')", ir.End)}, def.Stages[1].Next...)
+			if _, err := runWith(t, env, def); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, m := range messages(fake) {
+				line, _, _ := strings.Cut(m, "\n")
+				got = append(got, strings.TrimSpace(line))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("the coder was told %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // The run's result has an event of a wait once, so one that fits fits.
 func TestALargeEventCountsOnce(t *testing.T) {
 	env := newEnv(t, nil)
@@ -205,6 +287,26 @@ func TestALargeEventCountsOnce(t *testing.T) {
 	}
 	if out := res.Steps["ci"].Output; out["event"] != nil || firstEvent(out)["id"] != "e1" {
 		t.Error("the result has no events, or the first one twice")
+	}
+}
+
+// An event that a visit had no room for wasn't refused.
+func TestAFullWaitNamesNoEventAsRefused(t *testing.T) {
+	var logs bytes.Buffer
+	suite := newSuite()
+	suite.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	env := envOf(t, suite, nil, 0)
+	mb := newMailbox(env)
+	for i := range 4 {
+		ev := ciEvent(fmt.Sprint("e", i), "success")
+		ev["body"] = strings.Repeat("x", 300<<10)
+		mb.buffer["abc"] = append(mb.buffer["abc"], ev)
+	}
+	if _, err := run(t, env, definition(waitStep("abc", success)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); !strings.Contains(got, "as many events as it may") || strings.Contains(got, "refused") {
+		t.Errorf("the log says %s, want a full wait and no refused event", got)
 	}
 }
 
@@ -450,6 +552,31 @@ func TestAReturnCostsTheSameWhateverTheMailboxHolds(t *testing.T) {
 	}
 }
 
+// The merge and a maintainer's message reach the waiting run of the example together.
+func TestThePullRequestFeedbackExampleWithAMessageAtTheMerge(t *testing.T) {
+	fake := fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply("ok")} })
+	env := newEnv(t, fake)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Approved: true}, nil)
+	mb := newMailbox(env)
+	own := map[string]any{"full_name": "o/r"}
+	pr := func(id, kind, head string, number int) map[string]any {
+		return map[string]any{"id": id, "type": kind, "data": map[string]any{"repository": own, "sender": map[string]any{"login": "x"},
+			"pull_request": map[string]any{"number": number, "merged": true, "head": map[string]any{"repo": map[string]any{"full_name": head}}}}}
+	}
+	mb.buffer["o/r:kw/issue-3"] = []map[string]any{pr("fork", "pull_request.opened", "stranger/r", 6), pr("opened", "pull_request.opened", "o/r", 7)}
+	mb.arrive(2*time.Hour, "o/r#6", pr("stranger", "pull_request.closed", "stranger/r", 6))
+	mb.arrive(5*time.Hour, "o/r#7", pr("merged", "pull_request.closed", "o/r", 7))
+	tell(env, 5*time.Hour, "thanks, merged it")
+	start := env.Now()
+	res, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 3, "repo": "o/r", "title": "Fix it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := env.Now().Sub(start); len(fake.Opens()) != 3 || res.Output["merged"] != true || took < 5*time.Hour || took > 6*time.Hour {
+		t.Errorf("%d agent tasks in %s and the output %v, want the plan, two rounds of the coder and the merge of 7", len(fake.Opens()), took, res.Output)
+	}
+}
+
 // examples/pull-request-feedback, from the plan to the merge. Two comments, a failed CI run and the coder's own
 // comment come while the coder works, and the merge comes with one more comment.
 func TestThePullRequestFeedbackExample(t *testing.T) {
@@ -467,7 +594,10 @@ func TestThePullRequestFeedbackExample(t *testing.T) {
 	closed := func(id string) map[string]any {
 		return event(id, "pull_request.closed", "alice", map[string]any{"pull_request": map[string]any{"number": 7, "merged": true}})
 	}
-	mb.buffer["o/r:kw/issue-3"] = []map[string]any{event("opened", "pull_request.opened", "coder[bot]", map[string]any{"pull_request": map[string]any{"number": 7, "merged": false}})}
+	mb.buffer["o/r:kw/issue-3"] = []map[string]any{event("opened", "pull_request.opened", "coder[bot]", map[string]any{
+		"repository":   map[string]any{"full_name": "o/r"},
+		"pull_request": map[string]any{"number": 7, "merged": false, "head": map[string]any{"repo": map[string]any{"full_name": "o/r"}}},
+	})}
 	mb.buffer["o/r#7"] = []map[string]any{
 		said("review", "pull_request_review.submitted", "bob", "review"),
 		said("line", "pull_request_review_comment.created", "bob", "comment"),

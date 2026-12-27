@@ -14,10 +14,12 @@ flowchart LR
 
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
-  `output.events`, so a review with ten comments that arrives while `coder` works is one round and not
-  eleven. When the run already waits, the first comment can go to `coder` alone, and the rest in the next round.
+  `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait
+  open for 30 seconds after the first. A review with ten comments is then usually one round of `coder` and not eleven.
 - **GitHub keeps track.** `opened` learns the pull request's number from GitHub's event for the branch.
-  `coder` reports no number and no commit.
+  `coder` reports no number and no commit. Anyone can fork a public repository and open a pull request from a branch
+  named `kw/issue-3`. Without the test of `head.repo` in the filter of `opened`, the run would take that pull request
+  for its own, and its author could end the run by closing it.
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until
   then it can wait two weeks for the next event, and then it fails with `StepTimedOut`.
 - **Messages.** A maintainer's [message](../../docs/runtime.md#messages-to-a-run) goes to `planner` before the
@@ -35,6 +37,9 @@ a person sees the change. [Wait for feedback](../../docs/stages.md#wait-for-feed
   [GitHub access](../../docs/github-access.md) covers its credentials. `planner` needs only to read.
 - In the filter of `feedback`, the GitHub logins whose words `coder` follows, in place of `alice` and `bob`.
   Leave out the account that `coder` writes as.
+- For a public repository, the same logins in the `pullRequest` key, so that comments of strangers reach no run. Each
+  event with the key is a signal to the run, and
+  [Temporal takes 10,000](../../docs/runtime.md#stages) for one run. Give the key an empty list for the others.
 - The `maintainers` users, who must exist in the inbox tokens or sign in through OIDC.
 - The webhook secret:
 

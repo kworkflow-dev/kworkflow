@@ -1287,7 +1287,7 @@ run. Let every open run with a `waitEvent` step finish, or cancel it, before the
 mailboxes, which this release can't all replay. That drops the events that they hold, at most 24 hours old:
 
 ```shell
-temporal workflow terminate --namespace <namespace> --reason upgrade \
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade \
   --query "WorkflowType = 'EventMailbox_v1' AND ExecutionStatus = 'Running'"
 ```
 
@@ -2030,7 +2030,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |
 | Mailbox | `WorkflowID=mbx/...`, `event` and the target `run` |
 | `event refused by the wait's filter`, once for each `waitEvent` step and event | `WorkflowID`, the run's, `step`, `visit` and `event` |
-| `a wait returned as many events as it may` | `WorkflowID`, the run's, `step`, the number of `events` it returned and of `untested` ones that are left |
+| `a wait returned as many events as it may` | `WorkflowID`, the run's, `step` and the number of `events` it returned |
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
 Anyone who reaches the port can cause `event refused`, `caller not identified`, `caller refused` and
@@ -2659,8 +2659,9 @@ that limit:
   passes 1.5 MiB, the run fails with `ResultTooLarge` and starts nothing more, even under
   `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
 
-A `waitEvent` step can't fail a run with a burst of events. It returns only [its share](runtime.md#waiting-for-events),
-also with external storage, and the rest at the stage's next visit.
+A `waitEvent` step returns only [its share](runtime.md#waiting-for-events) of a burst of events, also with
+external storage, and the rest at the stage's next visit. It returns its first event whatever the size, so large
+events can still fail a run, such as one of 100 KiB that 20 items of a `forEach` wait for.
 
 The result holds an agent reply once, as `text`. Expressions still read
 `steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the

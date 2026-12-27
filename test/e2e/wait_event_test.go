@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -277,6 +278,36 @@ func TestWaitEventRace(t *testing.T) {
 		run := c.opened()
 		waitFor(t, 30*time.Second, "the run to come back to its wait", mailboxGot(engine.SubscribeSignal, 2))
 		c.received(run, c.passed(3), 2)
+	})
+
+	// The run already waits when two results come, as it does when GitHub sends a review.
+	t.Run("a wait collects two events", func(t *testing.T) {
+		r := newRace(t, ctx, 20*time.Second)
+		var wf v1alpha1.Workflow
+		if err := r.kube.Get(ctx, kclient.ObjectKey{Namespace: testNS, Name: r.name}, &wf); err != nil {
+			t.Fatal(err)
+		}
+		wf.Spec.Steps[0].WaitEvent.CollectFor.Duration = 10 * time.Second
+		if err := r.kube.Update(ctx, &wf); err != nil {
+			t.Fatal(err)
+		}
+		c := r.commit(t, "collect")
+		run := c.opened()
+		waitFor(t, 30*time.Second, "the run to subscribe", func() bool { return r.exists(c.mailbox()) })
+		want := []string{c.passed(1), c.passed(2)}
+		var res engine.RunResult
+		if err := r.tc.GetWorkflow(ctx, run, "").Get(ctx, &res); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, ev := range res.Steps["ci"].Output["events"].([]any) {
+			got = append(got, ev.(map[string]any)["id"].(string))
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("the wait returned %v, want both events %v", got, want)
+		}
 	})
 
 	t.Run("both at once, 20 times", func(t *testing.T) {

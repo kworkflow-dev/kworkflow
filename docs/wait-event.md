@@ -277,7 +277,8 @@ moves them into a per-step list keyed by event ID, so it ignores a repeated forw
 starts with the run's own starting event ID, so a run started by a `check_suite` event does
 not match itself. When the step starts, it evaluates `filter` against the list in arrival
 order, in a local activity like every other expression, so history records the result. When none
-matches, it waits on the channel with the step's timer. Otherwise the step ends with all that match.
+matches, it waits on the channel with the step's timer. When some match, the step ends with
+all of them. With `collectFor` it first waits for a second timer.
 
 A mailbox loses any event older than `retention` when the subscription arrives. With an early
 subscription that gap is only the time between the event and the start of the run. With a

@@ -313,6 +313,7 @@ type WaitEventStep struct {
 	Filter            string
 	ContinueOnTimeout bool
 	Early             bool
+	CollectFor        time.Duration `json:",omitempty"`
 }
 
 // MaxRetention is the default and the longest a mailbox keeps an event no run has

@@ -319,12 +319,17 @@ flowchart LR
 ```
 
 The step ends once an event matches its `filter`, and returns every matching event that has arrived by
-then, in the order they came. `output.events` lists them, and `output.event` is the first. The wait
-doesn't stay open for more, so of ten review comments sent at once to a run that already waits, the
-first can come alone and the others at the stage's next visit. When the step was skipped, timed out or
-[ended on a message](stages.md#send-messages-to-one-agent), `output.events` is empty and there is no
+then, in the order they came. `output.events` lists them, and `output.event` is the first.
+When the step was skipped, timed out or [ended on a message](stages.md#send-messages-to-one-agent), `output.events` is empty and there is no
 `output.event`. The run's result keeps only `events`. Tests: `TestAWaitReturnsEveryEventThatWaits`,
 `TestAFirstVisitTakesWhatTheMailboxHeldOnTheDevServer`.
+
+GitHub sends a review and each of its line comments as separate events, within a second or so. A run that
+already waits would take the first alone, and the others at the stage's next visit. With `collectFor: 30s`,
+the wait goes on for 30 seconds after its first match and returns all that came. `collectFor` is at most 10
+minutes, and off when you leave it out. The wait returns sooner when the step's `timeout` passes or it is
+full. A message that ends the wait ends it at once, and the next visit returns the events. Inside a `parallel`
+or `forEach`, the fan-out's timeout still cancels the wait. Test: `TestAWaitCollectsWhatComesCloseBehind`.
 
 One visit returns at most 200 events, which is also the most that a `forEach` takes. The waits of a
 Workflow share 768 KiB of event JSON equally, half of what [a run's results](operations.md#large-payloads) may hold, and
@@ -857,8 +862,9 @@ approval stage opens a new human task. The IDs of a stage's child workflows, and
 its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
 the stage starts, for the stage's `timeout` and a day. A run that can come back to the stage keeps that
 subscription, so an event that arrives between visits is there at the next one. The mailbox sends the
-run each event once, and a visit costs the same history whatever the mailbox holds
-(`TestAReturnCostsTheSameWhateverTheMailboxHolds`). Each visit asks for the stage's `timeout` again. When
+run each event once, and a visit adds the same number of history events whatever the mailbox holds
+(`TestAReturnCostsTheSameWhateverTheMailboxHolds`). It still tests every
+event that the run keeps. Each visit asks for the stage's `timeout` again. When
 the run was away for longer than the subscription lasted, it gets what the mailbox still holds. A visit
 with another correlation value drops the old subscription, and the end of the run drops them all. A stage
 that no path leads back to unsubscribes when it ends.
@@ -866,8 +872,20 @@ that no path leads back to unsubscribes when it ends.
 A wait never takes an event that an earlier visit of the same wait took. Each visit tests the
 events again that earlier visits refused, because the `filter` can read what other stages did
 since. Different waits, in other stages or in another branch of the same `parallel`, can each take
-one event, as in a run of `steps`. While a run keeps a subscription, each event with that key costs it
-about three history events, also while an agent works, so use a key that only the run's own events have.
+one event, as in a run of `steps`.
+
+While a run keeps a subscription, each event with that key is a signal to the run, also one that the `filter`
+refuses. It costs the run about five history events in the wait, and fewer while an agent works. After
+10,000 signals, Temporal takes no more for the run. The mailbox then drops the run, which hears of no other
+event, so its wait ends at its `timeout`. Use a key that only the run's own events have. When strangers can send
+such events, as on a public repository, leave theirs out of the key. An EventSource has no `filter`, but a key whose
+expression gives an empty list reaches no mailbox (`TestAnEmptyListKeyReachesNoMailbox`):
+
+```yaml
+correlation:
+  keys:
+    pullRequest: "${{ event.data.sender.login in ['alice', 'bob'] ? [event.data.pull_request.number] : [] }}"
+```
 
 `stages` maps each stage's name to a step without `name`, up to 200 stages, plus:
 

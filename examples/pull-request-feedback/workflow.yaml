@@ -1,7 +1,7 @@
 # A GitHub issue labelled kworkflow gets a plan, a maintainer approves it, and the coder agent opens a pull
 # request. From then on the run waits for feedback on the pull request until it is merged or closed. A review,
 # a comment or a failed CI run goes to the coder, which continues its conversation. All that came while the
-# coder worked is there at the next wait, and the coder gets it in one round.
+# coder worked is there at the next wait.
 apiVersion: kworkflow.dev/v1alpha1
 kind: EventSource
 metadata:
@@ -15,8 +15,11 @@ spec:
       keys: [current]
   correlation:
     keys:
+      # Only pull_request events, because the run also hears of the pull request's comments under the other key.
+      branch: >-
+        ${{ event.type.startsWith('pull_request.') ?
+        [event.data.repository.full_name + ':' + event.data.pull_request.head.ref] : [] }}
       # An event that lacks the field a key reads has no value for that key.
-      branch: ${{ event.data.repository.full_name + ':' + event.data.pull_request.head.ref }}
       # A comment on the pull request itself comes as issue_comment, and a CI run lists its pull requests.
       pullRequest: >-
         ${{ (has(event.data.pull_request) ? [event.data.pull_request.number] :
@@ -94,7 +97,10 @@ spec:
         correlation:
           key: branch
           value: ${{ input.repo + ':kw/issue-' + string(input.issue) }}
-        filter: event.type in ['pull_request.opened', 'pull_request.reopened', 'pull_request.synchronize']
+        # Anyone can open a pull request from a branch of this name in a fork, so the head must be in this repository.
+        filter: >-
+          event.type in ['pull_request.opened', 'pull_request.reopened', 'pull_request.synchronize'] &&
+          event.data.pull_request.head.repo.full_name == event.data.repository.full_name
       next:
         - to: feedback
     feedback:
@@ -113,6 +119,8 @@ spec:
           (event.type == 'workflow_run.completed' && event.data.workflow_run.conclusion in ['failure', 'timed_out']) ||
           (event.type in ['issue_comment.created', 'pull_request_review.submitted', 'pull_request_review_comment.created'] &&
           event.data.sender.login in ['alice', 'bob'])
+        # GitHub sends a review and each of its comments as events of their own.
+        collectFor: 30s
       maxVisits: 20
       next:
         - when: steps.feedback.output.events.exists(e, e.type == 'pull_request.closed')

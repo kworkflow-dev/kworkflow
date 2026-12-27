@@ -446,6 +446,14 @@ func (r *runner) returns() bool {
 	return ir.Reach(slices.Concat(edges[r.now.Name], def.MessagesTo), edges)[r.now.Name]
 }
 
+// giveBack makes the events that a visit of the wait at site returned untaken.
+func (r *runner) giveBack(site string, output map[string]any) {
+	events, _ := output["events"].([]map[string]any)
+	for _, ev := range events {
+		delete(r.consumed[site], eventID(ev))
+	}
+}
+
 // leave ends a visit of the wait at site, which unsubscribes unless the run can come back.
 func (r *runner) leave(ctx workflow.Context, site string) {
 	if c, ok := r.subs[site]; ok && !c.keep {
@@ -490,8 +498,10 @@ func (r *runner) unsubscribeAll(ctx workflow.Context) {
 }
 
 // waitEvent ends with every forwarded event the filter accepts, once there is one, at a message
-// that goes to another stage, or at the step's timeout. While any wait is open, the run's search attributes name the first one's step
-// and mailbox. Inside a fan-out, the deadline is the fan-out's, which bounds every wait in it.
+// that goes to another stage, or at the step's timeout. With CollectFor it goes on for that long after
+// the first one (TestAWaitCollectsWhatComesCloseBehind). While any wait is open, the run's search
+// attributes name the first one's step and mailbox. Inside a fan-out, the deadline is the fan-out's,
+// which bounds every wait in it.
 func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	site := sc.site(step.Name)
 	// An early wait has its subscription already.
@@ -543,13 +553,20 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 	tctx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
 	timer := workflow.NewTimer(tctx, step.Timeout)
-	c := r.subs[site]
+	var collected workflow.Future
+	var events []map[string]any
+	c, room := r.subs[site], r.waitRoom(sc)
 	for {
-		events, err := r.match(ctx, sc, step, c)
+		more, full, err := r.match(ctx, sc, step, c, len(events), &room)
 		if err != nil {
 			return StepResult{}, err
 		}
-		if len(events) > 0 {
+		events = append(events, more...)
+		if len(events) > 0 && collected == nil && step.WaitEvent.CollectFor > 0 {
+			collected = workflow.NewTimer(tctx, step.WaitEvent.CollectFor)
+		}
+		collecting := collected != nil && !collected.IsReady() && !timer.IsReady() && !full
+		if len(events) > 0 && !collecting {
 			if r.consumed != nil && r.consumed[site] == nil {
 				r.consumed[site] = map[string]bool{}
 			}
@@ -566,15 +583,20 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		// other waits wake on their own feed growing.
 		newEvents := func() bool { return r.signals.Len() > 0 || c.next < len(c.feed.events) }
 		replied := func() bool { return sc == r.top && r.interrupts(step.Name) != nil }
-		if err := workflow.Await(ctx, func() bool { return newEvents() || replied() || timer.IsReady() }); err != nil {
+		if err := workflow.Await(ctx, func() bool {
+			return newEvents() || replied() || timer.IsReady() || collected != nil && collected.IsReady()
+		}); err != nil {
 			return StepResult{}, err
 		}
-		// An event that came with a message counts first (TestAMessageAndItsEventInOneTask).
 		if newEvents() {
 			continue
 		}
+		// The events collected so far aren't taken, so the next visit returns them.
 		if replied() {
 			return StepResult{Status: StatusReplied, Output: emptyOutput(step)}, nil
+		}
+		if len(events) > 0 {
+			continue
 		}
 		if err := timer.Get(ctx, nil); err != nil {
 			return StepResult{}, err
@@ -588,27 +610,26 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 
 // match moves forwarded events into their mailboxes' feeds and tests the events past the
 // wait's cursor against the step's filter in arrival order, until it has tested them all or
-// the visit is full.
-func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor) ([]map[string]any, error) {
+// the visit is full. had is how many events the visit has already, and room the bytes left for
+// more.
+func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor, had int, room *int) (got []map[string]any, full bool, err error) {
 	var w WaitEvent
 	for r.signals.ReceiveAsync(&w) {
 		r.add(w)
 		w = WaitEvent{}
 	}
-	var got []map[string]any
-	room := r.waitRoom(sc)
 	taken := r.consumed[sc.site(step.Name)]
 	for {
 		pending := c.feed.events[c.next:]
 		if len(pending) == 0 {
-			return got, nil
+			return got, false, nil
 		}
-		m, err := evaluate(ctx, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending, Taken: taken, Got: len(got), Room: room})
+		m, err := evaluate(ctx, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending, Taken: taken, Got: had + len(got), Room: *room})
 		if err != nil {
-			return nil, expressionFailed("step "+step.Name, err)
+			return nil, false, expressionFailed("step "+step.Name, err)
 		}
 		if m.Retry {
-			return nil, finalError(ErrExpression, "step %s: %s", step.Name, m.Err)
+			return nil, false, finalError(ErrExpression, "step %s: %s", step.Name, m.Err)
 		}
 		if m.Err != "" {
 			workflow.GetLogger(ctx).Warn("wait filter failed on an event", "step", step.Name, "error", m.Err)
@@ -618,12 +639,12 @@ func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor)
 		for _, i := range m.Indexes {
 			got = append(got, pending[i])
 		}
-		room -= m.Bytes
+		*room -= m.Bytes
 		c.next += tested
 		c.tested = max(c.tested, c.next)
 		if m.Full {
-			workflow.GetLogger(ctx).Info("a wait returned as many events as it may", "step", step.Name, "events", len(got), "untested", m.Untested)
-			return got, nil
+			workflow.GetLogger(ctx).Info("a wait returned as many events as it may", "step", step.Name, "events", had+len(got))
+			return got, true, nil
 		}
 	}
 }

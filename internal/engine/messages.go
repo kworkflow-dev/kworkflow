@@ -93,8 +93,8 @@ type MessageReceipt struct {
 	// it while the message waits for an agent step.
 	Number int `json:"number"`
 	// Discussed says that the message ends the open approval or wait, and that the agent of a MessagesTo stage
-	// answers it. A decision or an event that came first stands (TestAMessageRacesADecision,
-	// TestAMessageAndItsEventInOneTask), and the message goes on after it.
+	// answers it. A decision that came first stands (TestAMessageRacesADecision), and the message goes on after
+	// it. An event that came first waits for the wait's next visit (TestAMessageAndItsEventInOneTask).
 	Discussed bool `json:"discussed,omitempty"`
 }
 

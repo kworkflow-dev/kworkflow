@@ -428,6 +428,7 @@ feedback:
     sourceRef: {name: github}
     correlation: {key: pullRequest, value: "${{ input.repo + '#' + string(input.pr) }}"}
     filter: event.type == 'pull_request.closed' || event.data.sender.login in ['alice', 'bob']
+    collectFor: 30s
   maxVisits: 20
   next:
     - when: steps.feedback.output.events.exists(e, e.type == 'pull_request.closed')
@@ -435,13 +436,14 @@ feedback:
     - to: implement
 ```
 
-- `output.events` has every matching event that arrived since the last visit, in order. The coder gets
-  what came while it worked in one round. The list is empty before the first visit and after a
+- `output.events` has every matching event that arrived since the last visit, in order, so the coder gets
+  all that came while it worked. The list is empty before the first visit and after a
   message, so `implement` needs no test for that.
 - Test the whole list for the event that ends the loop, as above. A comment can come before the merge, and
   then `output.event` is the comment. The same goes for any wait that a run comes back to: what a visit
   returned doesn't come again, so a stage that reads only `output.event` misses the others.
-- The first of several events sent at once can end the wait alone. The rest is there at the next visit.
+- GitHub sends a review and each of its line comments as separate events. `collectFor` keeps the wait open for
+  30 seconds after the first, so that they come in one round.
 - A long burst comes [in parts](runtime.md#waiting-for-events), and the merge is in the last one. Each part is a visit, so give both stages
   enough `maxVisits`.
 - Keep the coder's own account out of the filter, or its answers start the next round.
@@ -594,9 +596,12 @@ Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToThe
 - **Decisions and events.** A message is never a decision, even one that says "approved". When a message
   and a decision arrive together, the task takes the first. If that is the decision, it stands, and the
   receiver gets the message before the next stage that isn't listed. If it is the message, the inbox refuses
-  the decision. So a decision on an old plan never counts for a new one. An event that is already there wins
-  over a message, and an event that comes while the receiver works waits for the `waitEvent` stage's next visit.
-  Tests: `TestAMessageRacesADecision`, `TestAMessageAndItsEventInOneTask`, `TestAMessageEndsAWaitOnTheDevServer`.
+  the decision. So a decision on an old plan never counts for a new one. A message that comes together with an
+  event, or before the stage after the wait starts, ends the wait. The `waitEvent`
+  stage's next visit then returns the event, as it does with an event that comes while the receiver works. When the stage after
+  the wait is a listed one, its agent gets both. A `waitEvent` step inside a `parallel` keeps the events that it
+  took, so give the event that ends a loop a stage of its own.
+  Tests: `TestAMessageRacesADecision`, `TestAMessageAndItsEventInOneTask`, `TestAMessageGivesTheEventsBack`, `TestAMessageEndsAWaitOnTheDevServer`.
 - **The way back.** The stage that the message ended, or kept from starting, reads `replied`. That holds
   during the receiver's visit and in its `next`, and then the stage has the status and the output again that it
   had before the message. So an old `replied` can't be taken for a new one. Use it to go past the stages that
@@ -671,8 +676,7 @@ Tests: `TestAMessageGoesToTheReceiverBeforeTheNextStage`, `TestAMessageGoesToThe
 - **The limit.** Before each stage, the run looks at its history. Past 25,600 events or 25 MiB, half of what
   Temporal allows, messages don't send it back any more. Approvals and waits stay open, a message waits until a
   listed stage starts, and the thread says so. The worker logs that at WARN, and the run's status says
-  `historyFull`. A return takes about 32 events, and more when a wait's mailbox holds events that its filter
-  refuses. Test: `TestAMessageLeavesTheApprovalOpen`.
+  `historyFull`. A return takes about 32 events. Test: `TestAMessageLeavesTheApprovalOpen`.
 - **Deadlines.** Each new approval has the whole `deadline`, and each new wait the stage's whole `timeout`, so
   messages can make a run wait longer. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 

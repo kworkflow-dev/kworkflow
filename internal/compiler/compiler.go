@@ -810,6 +810,8 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 		Value:  w.Correlation.Value,
 		Filter: w.Filter,
 		Early:  early,
+
+		CollectFor: w.CollectFor.Duration,
 	}
 	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
 	errs = append(errs, err)

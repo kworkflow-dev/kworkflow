@@ -277,8 +277,8 @@ func TestAMessageEndsAWaitOnTheDevServer(t *testing.T) {
 	c.record(id, "workflow_run_message_ends_wait_v1")
 }
 
-// The message and the event are in the run's history before one workflow task, in either order. The event
-// ends the wait, and the coder still gets the message before the run ends.
+// The message and the event are in the run's history before one workflow task, in either order. The
+// coder gets the message, and then the event ends the wait's next visit and the run.
 func TestAMessageAndItsEventInOneTask(t *testing.T) {
 	for _, first := range []string{"event", "message"} {
 		t.Run(first+" first", func(t *testing.T) {
@@ -314,8 +314,8 @@ func TestAMessageAndItsEventInOneTask(t *testing.T) {
 			if err := run.Get(t.Context(), nil); err != nil {
 				t.Fatal(err)
 			}
-			if visits := checkFeedback(t, run, fake.Opens()); visits != 1 {
-				t.Errorf("the wait had %d visits, want the event to end the first", visits)
+			if visits := checkFeedback(t, run, fake.Opens()); visits != 2 {
+				t.Errorf("the wait had %d visits, want the event to end the second", visits)
 			}
 			c.replays(id)
 		})

@@ -929,6 +929,7 @@ _Appears in:_
 | `sourceRef` _[LocalRef](#localref)_ | SourceRef names an EventSource in the workflow's namespace. |  | Required: \{\} <br /> |
 | `correlation` _[WaitCorrelation](#waitcorrelation)_ |  |  | Required: \{\} <br /> |
 | `filter` _string_ | Filter is a CEL condition over each incoming event, read as event. |  | Optional: \{\} <br /> |
+| `collectFor` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | CollectFor is how long the wait goes on after its first matching event, to return what comes<br />close behind it too, such as the comments of one review. At most 10m, and never past the<br />step's timeout. A message that ends the wait ends it at once. Defaults to 0s. |  | Optional: \{\} <br /> |
 | `onTimeout` _[OnTimeout](#ontimeout)_ | OnTimeout decides whether a timeout fails the step or lets the run continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 

@@ -904,8 +904,11 @@ spec:
   must read the whole list: `events.map(...)` for an agent's `data`, and
   `events.exists(e, e.type == 'pull_request.closed')` to end the loop. `output.event` is enough for
   a wait on one fact, such as CI on one commit. One visit returns at most 200 events and a
-  share of 768 KiB, and the rest comes at the next visit. In `steps` there is none. The wait doesn't stay
-  open for more after the first match.
+  share of 768 KiB, and the rest comes at the next visit. In `steps` there is none.
+- **Set `collectFor` when events come in bursts.** GitHub sends a review and each of its line comments as
+  separate events. Without `collectFor`, a run that already waits takes the first alone and spends a round of the
+  agent on it. With `collectFor: 30s`, the wait returns all that came within 30 seconds of the first match. The
+  most is `10m`.
 - **Give two waits on one key filters that tell their events apart.** Only visits of one
   stage never take the same event twice. Every wait on a key value can test every buffered
   event, including one another wait in the run already matched. That holds for sequential
@@ -1300,7 +1303,10 @@ spec:
 - **Collect all feedback on a pull request in one wait.** Give reviews, comments, CI runs and the
   merge one correlation key, the pull request's number, and send the run from the `waitEvent`
   stage to the coder and back. What comes while the coder works is there at the next visit. Keep
-  the coder's own account out of the filter, and give both stages enough `maxVisits`.
+  the coder's own account out of the filter, and give both stages enough `maxVisits`. In a public repository,
+  let the key's expression give `[]` for strangers' comments, because each event with the key is a signal
+  to the run and Temporal takes 10,000. When you find the pull request by its branch's name, test that
+  `event.data.pull_request.head.repo.full_name == event.data.repository.full_name`, because anyone can use the name in a fork.
   `examples/pull-request-feedback` in the repository is a whole one.
 - **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
   `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong

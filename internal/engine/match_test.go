@@ -48,6 +48,35 @@ func TestMatchEventsTestsPendingEventsUnderOneBudget(t *testing.T) {
 	}
 }
 
+// What a budget or the room left untested is where the next evaluation goes on, so each event is there once.
+func TestMatchEventsGoesOnWhereItStopped(t *testing.T) {
+	events := make([]map[string]any, 12)
+	body := strings.Repeat("b", 2<<20)
+	for i := range events {
+		events[i] = map[string]any{"n": i, "body": body}
+	}
+	for name, room := range map[string]int{"budget": 1 << 30, "room": 7 << 20} {
+		var got []int
+		calls, full := 0, 0
+		for next := 0; next < len(events); calls++ {
+			m := matchEvents(context.Background(), matchInput{Vars: map[string]any{}, Room: room, Filter: "event.body.size() > 0", Events: events[next:]})
+			if m.Err != "" || len(m.Indexes) == 0 {
+				t.Fatalf("%s: matched = %+v after %v", name, m, got)
+			}
+			for _, i := range m.Indexes {
+				got = append(got, next+i)
+			}
+			if m.Full {
+				full++
+			}
+			next = len(events) - m.Untested
+		}
+		if !slices.Equal(got, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) || calls < 2 || (full > 0) != (name == "room") {
+			t.Errorf("%s: %d calls, %d of them full, matched %v, want each event once", name, calls, full, got)
+		}
+	}
+}
+
 func TestMatchEventsKeepsTheEventsTestedBeforeADeadline(t *testing.T) {
 	events := make([]map[string]any, 12)
 	for i := range events {

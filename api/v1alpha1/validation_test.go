@@ -289,6 +289,13 @@ spec:
   direct: {secretRef: {name: s, keys: [k]}}
   correlation: {keys: {commit: "${{ event.subject }}"}, retention: -1h}
 `, "retention must be from 0s to 24h"},
+		{"a wait collects for longer than 10 minutes", `
+kind: Workflow
+spec:
+  steps:
+    - name: a
+      waitEvent: {sourceRef: {name: s}, correlation: {key: c, value: v}, collectFor: 11m}
+`, "collectFor must be from 0s to 10m"},
 		{"correlation key name holds a slash", `
 kind: EventSource
 spec:

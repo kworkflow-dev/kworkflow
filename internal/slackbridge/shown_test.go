@@ -23,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 )
 
 // feedbackExample is examples/pull-request-feedback.
@@ -60,6 +61,10 @@ func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string,
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		require.Equal(p.t, http.StatusAccepted, w.Code, w.Body)
+		var res gateway.Result
+		require.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &res))
+		// Events sent close together can overtake each other on the way to the mailbox.
+		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID)), "").Get(p.t.Context(), nil))
 	}
 }
 

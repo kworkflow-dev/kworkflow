@@ -359,13 +359,17 @@ func (r *runner) subscribe(ctx workflow.Context, sc *scope, step ir.Step, value 
 		f = &feed{key: key, name: sc.path(step.Name), seen: map[string]bool{self: true}, traces: map[string]string{}, needs: map[string]time.Time{}}
 		r.feeds[key] = f
 	}
+	var added []map[string]any
 	if c == nil {
 		f.readers++
-		c = &cursor{step: step, sc: sc, feed: f, keep: r.returns()}
+		c = &cursor{feed: f, keep: r.returns()}
 		r.subs[site] = c
-		for _, ev := range f.events {
-			r.showLater(c, ForwardedEvent{Event: ev, Traceparent: f.traces[eventID(ev)]})
-		}
+		added = f.events
+	}
+	// The wait's scope can differ from that of its last visit.
+	c.step, c.sc = step, sc
+	for _, ev := range added {
+		r.showLater(c, ForwardedEvent{Event: ev, Traceparent: f.traces[eventID(ev)]})
 	}
 	c.next, c.joined = 0, false
 	// Subscribe can retry for as long as its ScheduleToCloseTimeout before the mailbox has

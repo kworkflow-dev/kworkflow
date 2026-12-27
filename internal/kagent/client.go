@@ -724,10 +724,18 @@ func (c *Client) GetTask(ctx context.Context, namespace, agent, taskID string) (
 	return decodeTask(raw)
 }
 
-// CancelTask cancels a task.
+// CancelTask cancels a task. It fails while the task isn't over, because kagent can answer a cancel before
+// the agent has stopped (TestACancelThatDidNotEndTheTaskFails).
 func (c *Client) CancelTask(ctx context.Context, namespace, agent, taskID string) error {
 	var raw json.RawMessage
-	return c.call(ctx, namespace, agent, "cancel", "CancelTask", map[string]any{"id": taskID}, &raw)
+	if err := c.call(ctx, namespace, agent, "cancel", "CancelTask", map[string]any{"id": taskID}, &raw); err != nil {
+		return err
+	}
+	task, err := decodeTask(raw)
+	if err == nil && !task.Status.State.IsTerminal() {
+		err = fmt.Errorf("task is %s after a cancel", task.Status.State)
+	}
+	return err
 }
 
 // Answer is a validated human response to a pending request.

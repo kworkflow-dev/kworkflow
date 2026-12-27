@@ -129,13 +129,19 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Retries: retries(1)}
 	second, fanOut := agent, engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Agents: 1, Of: 5, Done: 2, Retries: retries(2)}
 	second.Times = 2
+	ending := agent
+	ending.Retries, ending.Ending = nil, 1
+	parts := fanOut
+	parts.Retries, parts.Ending = nil, 2
 	for name, tt := range map[string]struct {
 		step      engine.StepState
 		now, line string
 	}{
-		"an agent step":      {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
-		"on its second time": {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
-		"several parts":      {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
+		"an agent step":               {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
+		"it ends its last agent":      {ending, "Making sure the last agent has stopped: x, since Jan 2 09:00 UTC", "◷ x · making sure the last agent has stopped"},
+		"on its second time":          {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
+		"parts end their last agents": {parts, "Now: x, since Jan 2 09:00 UTC, making sure 2 agents stopped", "▸ x · 2 of 5 done"},
+		"several parts":               {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
 	} {
 		var run inbox.RunDetail
 		run.Steps = []engine.StepState{tt.step}

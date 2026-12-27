@@ -35,7 +35,9 @@ func (f *forwards) signal(_, run, _, _ string, arg any) error {
 		return errors.New("unknown external workflow execution")
 	}
 	w := arg.(engine.WaitEvent)
-	f.got[run] = append(f.got[run], w.Step+"/"+w.Event["id"].(string))
+	for _, e := range w.Events {
+		f.got[run] = append(f.got[run], w.Step+"/"+e.Event["id"].(string))
+	}
 	return nil
 }
 

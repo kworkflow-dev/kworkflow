@@ -101,7 +101,7 @@ func shareCalls(size, events, together, n int) callScope {
 // 0.75 MiB of short ones, and fullHistory leaves 5 MiB.
 //
 // shortcut: only agents and a fan-out's long messages ask for room, so 50 events of over 100 KB that
-// arrive at once can still pass Temporal's limit. Continue-as-new removes the limit.
+// arrive while one step runs can still pass Temporal's limit. Continue-as-new removes the limit.
 func (r *runner) admit(ctx workflow.Context, step string, need int) error {
 	if err := workflow.Await(ctx, func() bool { return r.fits(ctx, need) || r.promised == 0 }); err != nil {
 		return err
@@ -211,6 +211,9 @@ func (a *Activities) CountTree(ctx context.Context, root string) (int, error) {
 func emptyOutput(step ir.Step) map[string]any {
 	if step.Kind == ir.KindWorkflow {
 		return map[string]any{"run": ""}
+	}
+	if step.Kind == ir.KindWaitEvent {
+		return map[string]any{"events": []any{}}
 	}
 	return map[string]any{}
 }

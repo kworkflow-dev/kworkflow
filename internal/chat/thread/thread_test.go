@@ -498,6 +498,6 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	run := runs(issueToPR(), "approve_plan", clock(9, 0))
 	run.Elsewhere = true
 	require.Equal(t, []string{"I'm waiting for a decision: {b:Approve the plan}. Nobody can give it in this channel, so give it in the inbox."}, follow(t, run, run))
-	run = with(run, "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" })
+	run = with(run, "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" })
 	require.Equal(t, "I'm waiting for a decision: Approve the plan. Nobody can give it in this channel, so give it in the inbox.\nNot ready to decide? Reply here with a question or a change, and I'll go back to Write a plan.", plain(askedElsewhere(run)))
 }

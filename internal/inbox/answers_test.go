@@ -49,10 +49,10 @@ func openAnsweredRun(t *testing.T, lead string) *answeredRun {
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "I'm on it."}}
 	}
 	gate := approve("ok")
-	gate.MaxVisits, gate.Approval.DiscussWith, gate.Next = 3, "implement", []ir.Transition{{To: ir.End}}
+	gate.MaxVisits, gate.Next = 3, []ir.Transition{{To: ir.End}}
 	work := ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 3,
 		Agent: &ir.AgentStep{Agent: "builder", Message: "Work.", ContinueFrom: "implement"}, Next: []ir.Transition{{To: "ok"}}}
-	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Agent: lead, Start: "implement", Stages: []ir.Stage{work, gate}}
+	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Agent: lead, MessagesTo: []string{"implement"}, Start: "implement", Stages: []ir.Stage{work, gate}}
 	_, err := b.Temporal.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: r.id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(fake.Opens()) == 1 }, testutil.Scale(30*time.Second), 50*time.Millisecond)
@@ -130,7 +130,7 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	r.at("ok", 1)
 	const second = `{"id": "m2", "text": "is it safe?", "answer": true}`
 	m = r.taken(r.send("bridge", second, "alice"))
-	require.Equal(t, []any{2, true, 0}, []any{m.Number, m.Discussed, m.Turn}, "only the agent of discussWith answers")
+	require.Equal(t, []any{2, true, 0}, []any{m.Number, m.Discussed, m.Turn}, "only the agent of messagesTo answers")
 	r.at("ok", 2)
 	require.Contains(t, fmt.Sprint(r.kagent.Opens()[len(r.kagent.Opens())-1]), "is it safe?")
 	require.Equal(t, m, r.taken(r.send("bridge", second, "alice")), "a retry closes no other approval")

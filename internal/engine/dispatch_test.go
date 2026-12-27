@@ -520,6 +520,7 @@ func TestMailboxActivitiesSignalWithStart(t *testing.T) {
 	if _, err := env.ExecuteActivity(a.Subscribe, engine.SubscribeInput{MailboxKey: key, Subscriber: sub}); err != nil {
 		t.Fatal(err)
 	}
+	sub.Execution = "default-test-run-id"
 	want := []struct {
 		signal    string
 		arg       any

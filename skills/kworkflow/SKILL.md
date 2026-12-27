@@ -177,8 +177,8 @@ The variables hold these values:
 | `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name), `startedAt` (when the run started, a CEL timestamp) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
-| `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for an approval that a message closed through `discussWith`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, then one for each time the agent answered messages, and a blank one at the end when messages got no answer. A step inside a `forEach` has no `replies`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for a stage that a message ended or kept from starting, see `conversation.messagesTo` under [Loops](#loops). A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, then one for each time the agent answered messages, and a blank one at the end when messages got no answer. A step inside a `forEach` has no `replies`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `events`, every matching event that had arrived, in order, each with `id`, `source`, `type`, `subject` and `data`, and `event`, the first of them. A wait that was skipped, failed, timed out or ended on a message has an empty `events` and no `event`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, or another step that was skipped or failed: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -389,8 +389,9 @@ Each rule prevents a failure that the schema alone does not catch.
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
    ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
-   without tool approvals, because everyone who may send can direct it. It doesn't answer a reply at
-   an approval with `discussWith`: the reply closes the approval and goes to the stage named there. A gate
+   without tool approvals, because everyone who may send can direct it. With
+   `conversation.messagesTo`, it doesn't answer a reply at an approval or a wait: the reply ends that
+   stage and goes to the listed agent. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
@@ -888,8 +889,8 @@ spec:
   subscribes when the step starts. The step then misses an event that arrived more than
   `retention` before that, and waits until its timeout.
 - **Set `timeout`.** The wait counts from when the step starts. On timeout the step fails
-  with `StepTimedOut`. With `onTimeout: continue` it ends as `timed_out` with output
-  `{}`, and later steps test `steps.ci.status == 'timed_out'`.
+  with `StepTimedOut`. With `onTimeout: continue` it ends as `timed_out` with an empty
+  `output.events`, and later steps test `steps.ci.status == 'timed_out'`.
 - **Don't build a key from a number past 9007199254740991 (2^53 - 1).** Event data rounds
   it, as JavaScript does. Two such IDs can share a key, and then an event for one can end a
   wait for the other. When the sender also gives the ID as text, use that field.
@@ -900,13 +901,23 @@ spec:
   expires soonest first, so a key that many events share loses the event before the run
   subscribes. A list-valued key gives each event at most 10 values, and the gateway drops
   the rest.
-- **Give two waits on one key filters that tell their events apart.** A run doesn't
-  remember which events its waits matched. Every wait on a key value can test every buffered
+- **Read `output.events` when more than one event can come.** The step returns all matching events that
+  had arrived, and a later visit of a stage doesn't get them again. So a stage that a run comes back to
+  must read the whole list: `events.map(...)` for an agent's `data`, and
+  `events.exists(e, e.type == 'pull_request.closed')` to end the loop. `output.event` is enough for
+  a wait on one fact, such as CI on one commit. One visit returns at most 200 events and a
+  share of 768 KiB, and the rest comes at the next visit. In `steps` there is none.
+- **Set `collectFor` when events come in bursts.** GitHub sends a review and each of its line comments as
+  separate events. Without `collectFor`, a run that already waits takes the first alone and spends a round of the
+  agent on it. With `collectFor: 30s`, the wait returns all that came within 30 seconds of the first match. The
+  most is `10m`.
+- **Give two waits on one key filters that tell their events apart.** Only visits of one
+  stage never take the same event twice. Every wait on a key value can test every buffered
   event, including one another wait in the run already matched. That holds for sequential
   waits, parallel branches and forEach items. For sequential waits, add
   `(!has(steps.<earlier>.output.event) || event.id != steps.<earlier>.output.event.id)` to
   the later wait's filter. The `has()` test covers an earlier wait that timed out or was
-  skipped, whose output is `{}`. Without it the filter fails on every event. Parallel
+  skipped, whose output has no `event`. Without it the filter fails on every event. Parallel
   branches can't read each other's steps, and the items of one forEach step share a filter,
   so there give the waits filters that no one event passes, such as a test on `item` or
   `index`, or wait on different keys or key values.
@@ -1125,8 +1136,8 @@ To go back to an earlier step, write `start` and `stages` instead of `steps`. A 
 step without `name`, plus `next`, a list of transitions. After the stage, the run takes the
 first transition whose `when` is true, and the last transition leaves `when` out. `to: end`
 ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
-`pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
-it includes the current visit. A step's result has `status` and `output`, and only a stage
+`pending`. `steps.<stage>.visits` counts the stage's visits, without those that a message caused. In
+the stage's own expressions it includes the current visit. A step's result has `status` and `output`, and only a stage
 also has `visits`; the compiler rejects any other field of the result read as
 `steps.<name>.<field>`. This review loop, from `examples/review-loop`, sends the coder's
 commit back after a failed CI run, a review that asks for changes or a rejection:
@@ -1152,6 +1163,8 @@ spec:
         - text: View the branch
           url: https://github.com/${{ input.repo }}/tree/kw/issue-${{ input.issue }}
       quote: review
+    # A message goes to the one of these that worked last.
+    messagesTo: [implement, review]
   start: implement
   stages:
     implement:
@@ -1166,22 +1179,22 @@ spec:
           Fix issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
           kw/issue-${{ input.issue }} and open or update its pull request. If the data
           below has feedback, address it first. Reply with JSON: {"sha": "<the full
-          40-character SHA of the commit you pushed>"}.
+          40-character SHA of your latest commit>"}. When the data has messages, follow them.
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:
           title: ${{ input.title }}
           feedback: >-
-            ${{ steps.implement.visits == 1 ? '' :
+            ${{ steps.ci.status in ['pending', 'replied'] || steps.stuck.status == 'replied' ? '' :
             steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
             'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
             steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
-            steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
-            'A maintainer rejected the change: ' + steps.approve.output.reason }}
+            steps.review.output.data.?verdict.orValue('') == 'changes' ? steps.review.output.text :
+            steps.approve.status == 'rejected' ? 'A maintainer rejected the change: ' + steps.approve.output.reason : '' }}
         continueFrom: implement
       maxVisits: 6
       next:
-        - when: steps.implement.visits > 5
+        - when: steps.implement.visits > 5 || steps.stuck.status == 'replied'
           to: stuck
         - to: ci
     ci:
@@ -1228,6 +1241,9 @@ spec:
           to: implement
         - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
+        # A maintainer's message closed the approval, and the reviewer only answered it. The title shows the answer.
+        - when: steps.approve.status == 'replied'
+          to: approve
         # One more try for each round, because "You're welcome!" is no verdict either.
         - when: steps.review.visits < 2 * steps.implement.visits
           to: review
@@ -1239,10 +1255,9 @@ spec:
         # The reviewer's answer, when a maintainer's message sent the run back to it.
         title: >-
           Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          steps.review.output.replies.last().?data.?answer
-          .optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('') }}
+          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
+          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
         onReject: continue
-        discussWith: review
       next:
         - when: steps.approve.output.approved
           to: end
@@ -1283,10 +1298,18 @@ spec:
   `cancelled`, `action_required`, `stale`, `startup_failure`, a null conclusion and any
   conclusion GitHub adds later go to `stuck`, whose title names the conclusion. A `ci`
   visit that reaches its `timeout` fails the run with `StepTimedOut`.
-- **Run the CI workflow once per commit.** The wait takes the oldest matching event. If the
+- **Run the CI workflow once per commit.** `output.event` is the oldest matching event. If the
   workflow runs on both `push` and `pull_request`, or someone re-runs a failed run, a
   failure that finished first sends the run back to `implement` even when a later run
   passes. A filter on `run_attempt` or `event` doesn't fix it.
+- **Collect all feedback on a pull request in one wait.** Give reviews, comments, CI runs and the
+  merge one correlation key, the pull request's number, and send the run from the `waitEvent`
+  stage to the coder and back. What comes while the coder works is there at the next visit. Keep
+  the coder's own account out of the filter, and give both stages enough `maxVisits`. In a public repository,
+  let the key's expression give `[]` for strangers' comments, because each event with the key is a signal
+  to the run and Temporal takes 10,000. When you find the pull request by its branch's name, test that
+  `event.data.pull_request.head.repo.full_name == event.data.repository.full_name`, because anyone can use the name in a fork.
+  `examples/pull-request-feedback` in the repository is a whole one.
 - **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
   `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong
   shape never reaches the merge approval.
@@ -1312,17 +1335,17 @@ spec:
   a choice exactly. Leave `askFirst` off a step whose questions stand for a person's decision, and use an
   `approval` step for those. Tool approvals always go to people. Name an agent whose tools
   only read, because the question can quote untrusted text.
-- **Let people discuss an approval with `discussWith`.** Without it, a message sent while an
-  approval waits stays queued for the next agent step to start, which is often the coder
-  after the approval. With `discussWith: review`, the message closes the approval and sends
-  the run to `review`, whatever `next` says. The agent gets the message in `data.messages`,
-  answers, and the approval opens again as a new task. Name an agent stage with a path to
-  the approval, on a stage's own `approval`. For a plan, name the planner. Four things make
-  it work:
+- **Say who gets people's messages with `conversation.messagesTo`.** Without it, the next agent
+  step to start takes them, whoever it is, and an approval or a wait leaves them waiting. With
+  `messagesTo: [plan, implement]` only those agent stages take messages, and the one that started
+  last gets each message. An open approval or `waitEvent` stage ends at once for it. Any other
+  stage finishes first, and the agent gets the message before the next stage starts or the run
+  ends. List the agents that can act on feedback, such as the planner and the coder, and not the
+  reviewers. It needs `stages`. To make it work:
   - Show the work and the agent's answer in the approval's `title`, because that is all the approver
     sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
     `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
-    [docs/stages.md](../../docs/stages.md#discuss-an-approval-with-an-agent) does. A reply to a
+    [docs/stages.md](../../docs/stages.md#send-messages-to-one-agent) does. A reply to a
     message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
     and then every reply, so a title with it grows with each message, and a changed plan comes below the old
     one. For a planner that writes the whole plan as text each time, use
@@ -1332,15 +1355,28 @@ spec:
     `output.replies` in its `data` too, and say that a later reply counts over the plan.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
-  - Don't raise `maxVisits` for questions. After a message closes an approval, the first
-    visit to each stage doesn't count toward it. `steps.<stage>.visits` still counts every
-    visit, so a guard on it ends a loop sooner. After 10 messages have closed approvals in
-    one run, an approval stays open and messages wait. The compiler counts 10 more visits
-    to every stage toward the 8,000 history events. Each new approval has the policy's whole
-    `deadline`.
+  - Test `steps.<stage>.status == 'replied'` before you read that stage's output. A message ended the
+    stage or kept it from starting, so `steps.ci.output.event` isn't there. The status lasts only for
+    the agent's visit that the message caused, `next` included. After that, the stage has the result
+    again that it had before.
+  - To go past CI and the review when the agent only answered a question, ask the coder and the reviewer
+    for the `sha` in each reply. Put `{when: "steps.approve.status == 'replied' &&
+    steps.implement.output.replies.last().?data.?sha.orValue('') ==
+    steps.review.output.data.?sha.orValue('no review')", to: approve}` first in the agent's `next`.
+    When a `waitEvent` stage comes before the review, add the same for `steps.review` with the commit of
+    the event, to `review`. Otherwise the wait asks again for an event that it already took, and times
+    out. Read the last reply and not `output.data`, which keeps the old `sha` when the agent answers in
+    prose.
+  - Don't raise `maxVisits` for questions. After a message, one visit to each stage on the way back is
+    free, and `steps.<stage>.visits` doesn't count it. Only a stage's first visit in the run always counts. So don't use `visits` to tell whether an agent has
+    worked before, or as a unique number. Use the status or the output.
+  - Don't count on the agent stage's `if` to keep a message out. The visit that a message causes runs anyway.
 
-  A message closes at most one approval. When the agent stage was skipped, failed or gave no answer, the
-  message waits for the next agent step, and the next approval stays open for a decision or a new message.
+  A message sends the run back at most once. When the agent failed or gave no answer, the message waits
+  for the next listed stage to start, and the run goes on with the agent's earlier result. Its
+  `replies.last()` is then empty, because the agent may have pushed before it failed. Once the run's
+  history is half full, at 25,600 events or 25 MiB, messages no longer send it back. Each new approval has
+  the policy's whole `deadline`.
 
   A closed approval has status `replied`, with `output.approved` false and the sender in
   `output.responder`. A message is never a decision, even one that says "approved".
@@ -1716,7 +1752,7 @@ modes.
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs this agent started with `startRun` of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. `incomplete: true` means the agent may have started runs that the list leaves out, because the search stopped after about 500 runs or could not read who started one. A run started a moment ago may not show yet. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
-| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `ending` while the step makes sure that agents of failed attempts or turns have stopped, `retries` while agents that failed wait to start again (their `count` and when the `next` one does), `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, `messages`, how many messages it has taken, `waiting`, the numbers of those that wait for an agent, and `discussed`, the number of the last message the run had when a message last closed an approval. Messages up to it close no other. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `ending` while the step makes sure that agents of failed attempts or turns have stopped, `retries` while agents that failed wait to start again (their `count` and when the `next` one does), `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `messagesTo`, the agent stage that gets a message sent while the step runs, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, `messages`, how many messages it has taken, `waiting`, the numbers of those that wait for an agent, and `discussed`, the number of the last message the run had when a message last closed an approval. Messages up to it close no other. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
 | `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. With `alreadyOpen`, nothing started, because a run with the same `concurrencyKey` is open. Without an `id` in that answer, someone else started the run, and you can't follow or message it. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
 | `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for an open run this agent started. The agent that works on the run gets it when its turn ends, or the next agent step gets it. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, past the run's 200 messages, and while 50 messages or 32 KiB wait for an agent. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |

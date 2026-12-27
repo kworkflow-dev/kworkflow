@@ -539,7 +539,7 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	line := "I'm waiting for a decision: *Approve the plan*. Nobody can give it in this channel, so give it in the inbox."
 	require.Equal(t, []string{line}, threadTexts(fs))
 
-	_, fs = threadFor(t, with(run, "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" }))
+	_, fs = threadFor(t, with(run, "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" }))
 	require.Equal(t, []string{line + "\n\nNot ready to decide? Reply here with a question or a change, and I'll go back to *Write a plan*."}, threadTexts(fs))
 }
 

@@ -220,9 +220,12 @@ func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	require.LessOrEqual(t, atEnd, 2, "more than a signal of the step and one of the run's end")
 	// The run waits for the signal of its end. Temporal drops the other one if the run closes first.
 	require.Positive(t, told, "nothing told the opener of the end")
-	got := len(l.signals(opener, engine.RunChangedSignal))
-	require.GreaterOrEqual(t, got, before+told)
-	require.LessOrEqual(t, got, before+atEnd)
+	// The dead worker may hold a task of the opener. A signal then shows in the opener's history only when Temporal
+	// gives up that task, after 10 seconds.
+	eventually(t, "the signals in the opener's history", func() bool {
+		return len(l.signals(opener, engine.RunChangedSignal)) >= before+told
+	})
+	require.LessOrEqual(t, len(l.signals(opener, engine.RunChangedSignal)), before+atEnd)
 }
 
 // TestACalledRunHasAThreadOfItsOwn, because its Workflow can show in another channel.

@@ -163,7 +163,7 @@ var cameBack = map[StepStatus]string{
 	StatusFailed:   "back here because a later step failed",
 	StatusTimedOut: "back here because a later step ran out of time",
 	StatusRejected: "back here because a later step wasn't approved",
-	StatusReplied:  "back here because someone asked for changes",
+	StatusReplied:  "back here because someone sent a message",
 }
 
 // words is the step's state at a time, such as "an agent works on it, started 4 minutes ago".

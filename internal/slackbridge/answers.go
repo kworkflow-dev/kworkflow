@@ -341,7 +341,7 @@ func (b *Bridge) revise(ctx context.Context, t *thread, run inbox.RunDetail) {
 	for ts, a := range t.answerPosts {
 		r := a.replies[0]
 		if r.discussed && !a.final && (r.number <= run.Messages || run.Close != nil) {
-			a.line, a.final = strings.TrimSpace(became(run, []reply{r})), run.Close != nil || !run.Waits(r.number) && !asksAgain(run)
+			a.line, a.final = strings.TrimSpace(became(run, []reply{r})), run.Close != nil || !run.Waits(r.number) && !run.AsksAgain()
 		}
 		if p, ok := a.asOf(t.changed[r.ts]); ok {
 			b.updates.want(ctx, t, ts, p)

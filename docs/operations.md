@@ -1192,7 +1192,7 @@ old and new workers run together, a new one can record a lost reply and an old o
 the step. The new code can't replay that step. After a rollback, the old code can't replay a
 step that has asked the agent to finish. Steps that lose no reply replay on both.
 
-Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
+Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open, unless a release below says otherwise. A mailbox holds events
 for later runs, and a lane remembers which events it has handled. Each one closes by itself
 about a day after its last event, once no run uses it.
 
@@ -1281,6 +1281,27 @@ changes a key of `output.data`. `POST /v1/runs/{namespace}/{id}/messages` no lon
 returns `held` and ignores `approval`, so a message that a client sends with it closes whichever approval
 is open. Upgrade the bridge together with the inbox, as the chart does. With `slack.serveWorker` on, let
 each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
+
+The first release with `conversation.messagesTo` removes `approval.discussWith`. Let every open run whose Workflow
+sets `discussWith` finish, or cancel it, before the upgrade, because it stays `Running` with
+`[TMPRL1100]` or no longer takes messages at its approval. Then replace the field with
+[`conversation.messagesTo`](stages.md#send-messages-to-one-agent) and list each agent stage that should take
+messages. A listed stage needs a path from `start` through `next`. In the run's status, `discussWith` of a
+step is now `messagesTo`, and `steps.<stage>.visits` leaves out the visits that a message caused. The API server drops a `discussWith` that an old manifest still sets, and says so only
+in a warning. Upgrade the bridge together with the inbox, as the chart does.
+
+The first release in which a `waitEvent` step returns `output.events` changes how a mailbox sends events to a
+run. Let every open run with a `waitEvent` step finish, or cancel it, before the upgrade. Then end the open
+mailboxes, which this release can't all replay. That drops the events that they hold, at most 24 hours old:
+
+```shell
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade \
+  --query "WorkflowType = 'EventMailbox_v1' AND ExecutionStatus = 'Running'"
+```
+
+Do the same before a rollback. In each stage that a run comes back to, read `output.events` where you read
+`output.event`, because one visit now takes all the events that wait. The output of a wait that was
+skipped or timed out is `{events: []}` and not `{}`, so test its `status` or `has(output.event)`.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -1416,9 +1437,9 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed`, `canceled`, or `rejected` when a person rejected an approval and that ended the run. A run that Temporal terminates or times out counts nothing. |
-| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
+| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval or a `waitEvent` stage that a message ended, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
 | `kw_step_seconds` | histogram | `namespace`, `workflow`, `step`, `kind` | Time from a step's start to its end, retries and waits for people included. A skipped or canceled step counts nothing. The buckets go from a second to a week. |
-| `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
+| `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval. |
 | `kw_agent_questions_total` | counter | `namespace`, `workflow`, `step`, `asked`, `outcome` | Questions of agents whose step has [`askFirst`](runtime.md#when-the-agent-asks-a-question). `asked` is the step whose agent got the question. `outcome` is `answered`, or why a person got it instead: `no_answer` for a reply that has none, `failed` for a turn that failed or needed a person itself, `timed_out`, `unavailable` when the step has no session to ask, or `over_limit` after three questions in one attempt. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. A scrape waits at most 3 seconds for this count and those of `kw_human_tasks_overdue`, `kw_event_waits_open` and `kw_event_waits_overdue`. A count that gets no answer is `NaN`. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
@@ -2015,6 +2036,8 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `shutdown cut off requests` | `requests`, the number still open after 10 seconds |
 | `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |
 | Mailbox | `WorkflowID=mbx/...`, `event` and the target `run` |
+| `event refused by the wait's filter`, once for each `waitEvent` step and event | `WorkflowID`, the run's, `step`, `visit` and `event` |
+| `a wait returned as many events as it may` | `WorkflowID`, the run's, `step` and the number of `events` it returned |
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
 Anyone who reaches the port can cause `event refused`, `caller not identified`, `caller refused` and
@@ -2083,6 +2106,9 @@ kagent      the agent's spans
   `TestALanesRunsHaveTheirOwnTraces` and `TestRunsThatShareAMailboxHaveTheirOwnTraces` in
   `internal/engine`.
 - A called run is in the trace of the run that called it.
+- `RunWorkflow:WorkflowRun_v1` links to each event that a `waitEvent` step returned. An event that the step's
+  filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
+  `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`
   when a `waitEvent` step opened it, and a lane's spans are in the trace of the event that
   opened it.
@@ -2647,6 +2673,17 @@ that limit:
 
 The run's result, which `temporal workflow result` shows, holds each step's status and the
 declared `spec.output`. It doesn't hold the steps' outputs. The history has them.
+
+A `waitEvent` step returns only [its share](runtime.md#waiting-for-events) of a burst of events, also with
+external storage, and the rest at the stage's next visit. The share is half of what a message may hold, so the
+next step can pass the events on. The first event comes back whatever its size, so a message or `spec.output`
+that copies what 20 items of a `forEach` returned can still be too large, such as when each has 100 KiB.
+
+An event takes room in the history when it arrives, and twice more in each agent step whose message or
+`data` copies it. A loop that returns a full share of 768 KiB each time and hands it to an agent whole has
+room for about 20 rounds, and then fails with `RunTooLarge` (`TestTheHistoryHoldsTwentyFullShares`). Pass on the
+fields that the agent needs. Only the start of a step checks the history, so in a run near its limit, more than
+5 MiB of events that arrive while one step runs can still make Temporal terminate the run.
 
 Expressions read
 `steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the

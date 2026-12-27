@@ -20,8 +20,8 @@ What the bridge does:
   in the thread. See [what a reply gets back](#what-a-reply-gets-back).
 - **Stop.** The thread's first message has a Stop button while the run is open. See
   [stop a run](#stop-a-run).
-- **Discussions.** An approval with
-  [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
+- **Discussions.** With
+  [`conversation.messagesTo`](stages.md#send-messages-to-one-agent), an approval says that a reply in the
   thread can ask a question or request a change. A reply takes the buttons away, even
   one that says "approved", and a line in their place says so. When the run
   comes back to the approval, the thread shows it as a new task with its own buttons. The
@@ -166,7 +166,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | Where the run is | When |
 |---|---|
 | "I'm on *Write the plan*." | The run is in that step or stage |
-| "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." | An approval without `discussWith` is open |
+| "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." | An approval is open that a message doesn't end |
 | "I'm waiting for an event: *Wait for CI*." | The run is at a `waitEvent` step |
 | "I'm on *Write the plan*, and I'm waiting for an answer. A reply here doesn't give it." | An agent asked a question or needs an approval for a tool, and the channel's reader can see it |
 | "I'm on *Write the plan*. That failed, and I'll try again soon." | The step's agent failed, and the step [waits to start it again](runtime.md#when-the-step-tries-again) |
@@ -175,10 +175,13 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | What became of the reply | When |
 |---|---|
 | "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
-| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. The run can end before another agent starts |
-| "The agent couldn't answer your message. The next agent that starts gets it too." | The message [closed an approval](stages.md#discuss-an-approval-with-an-agent), and the agent failed or said nothing. The approval is open again as it was |
-| "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
-| "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message closes it. The line has no first part |
+| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. With `conversation.messagesTo` it says "the next agent that takes messages". The run can end before another agent starts |
+| "The agent couldn't answer your message. The next agent that takes messages gets it too." | The message [sent the run back](stages.md#send-messages-to-one-agent), and the agent failed or said nothing. The run goes on with the agent's earlier result, so an approval opens again as it was |
+| "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#send-messages-to-one-agent) (`TestAReplyThatClosedAnApproval`) |
+| "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval is open, and the message closes it, because the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent). The line has no first part |
+| "The agent for *Write the fix* gets your message now." | The same for a `waitEvent` step. The line has no first part |
+| "An agent gets your message when *Review the fix* is done." | A step runs that takes no messages |
+| "I can't go back to an agent for messages any more, so I'll keep your message for the next step that takes messages." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
 | "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
@@ -342,9 +345,9 @@ about that says how many messages got no answer. The line on the end counts a me
 could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
 that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
 
-**At an approval with [`discussWith`](stages.md#discuss-an-approval-with-an-agent)**, the agent named
-there gets the reply, and the run's agent doesn't answer it too. The reply closes the approval, and the
-thread says so at once:
+**At an approval or a wait of a run with [`conversation.messagesTo`](stages.md#send-messages-to-one-agent)**, the
+agent of the listed stage that worked last gets the reply, and the run's agent doesn't answer it too. The
+reply ends the approval or the wait, and the thread says so at once:
 
 ```text
 kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test.
@@ -361,11 +364,11 @@ without `conversation.agent` does the same.
 |---|---|
 | Several quick replies | Each goes to that agent, in order, and gets its own line. They close one approval |
 | A reply while that agent already works | It's a [message while an agent works](runtime.md#a-message-while-an-agent-works). The run's agent answers it, and the working agent gets it when it finishes its turn |
-| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll pass your message to the next agent that starts.", or to "The agent has your message." once an agent has it |
+| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll pass your message to the next agent that takes messages.", or to "The agent has your message." once an agent has it |
 | You change the reply right after you sent it | If the run hasn't taken it yet, the run gets the new text. Otherwise, the line adds "you changed your message after I took it, so the change doesn't count. Send the new text as a new message." |
 | You delete the reply right after you sent it | If the run hasn't taken it yet, the run doesn't get it. Otherwise, the line adds "you deleted your message after I took it, so it still counts." |
-| The agent there fails or says nothing | The run asks for the decision again, with the work as it was. The line changes to "The agent couldn't answer your message. The next agent that starts gets it too." |
-| A reply after messages have closed [ten approvals](stages.md#discuss-an-approval-with-an-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
+| The agent there fails or says nothing | The run asks for the decision again, with the work as it was. The line changes to "The agent couldn't answer your message. The next agent that takes messages gets it too." |
+| A reply once the run's history has [no room to go back](stages.md#send-messages-to-one-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
 | A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
 
 Without `slack.serveWorker`, a bridge that restarts no longer changes the lines it posted before.
@@ -610,7 +613,7 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts
 - **An answer to a reply.** What becomes of the reply comes first, in normal text. The words of the
   [agent that answers](#an-agent-that-answers) follow with a quote bar, like all else that an agent says in a run's
   thread. So a line without a bar is kworkflow's, but for the title of a decision. The Workflow writes that, and it
-  can hold [an agent's answer](stages.md#discuss-an-approval-with-an-agent) (`TestTheThreadOfAReplyAtADecision`):
+  can hold [an agent's answer](stages.md#send-messages-to-one-agent) (`TestTheThreadOfAReplyAtADecision`):
 
   ```text
   @alice     Please say "server" instead of "host" in that row.
@@ -644,7 +647,7 @@ One of these lines replaces a task's buttons (`TestHowATaskEnded`):
 | "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
-| "A message sent this back to the agent." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
+| "A message sent this back to the agent." | Someone replied in the thread, or sent the run a message another way, while an approval was open in a run with `conversation.messagesTo`. The line promises no answer, because the agent can fail or the run can end first |
 | "This is over, so it can't be answered any more." | The run closed before anyone answered, or the run doesn't say how the task ended. It lists its latest 20 approvals |
 | "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 

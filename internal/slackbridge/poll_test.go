@@ -203,7 +203,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		sent := inbox.AskedMessage{ID: m.ID}
 		// An ID that the run has gets the first answer, whatever is open (TestARunsAgentAnswersAMessage).
 		has := s.texts[run][m.ID] != ""
-		if !has && d.Current().Discussed() != "" {
+		if !has && d.Current().EndsOnMessage() {
 			s.discussed[m.ID] = true
 		}
 		sent.Discussed = s.discussed[m.ID]

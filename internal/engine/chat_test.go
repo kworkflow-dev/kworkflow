@@ -185,7 +185,7 @@ func TestTurningChatOnOrOffLeavesOpenRunsAlone(t *testing.T) {
 	}
 }
 
-// TestAWorkerDiesAroundTheLastSignal of a run, which goes out once.
+// TestAWorkerDiesAroundTheLastSignal of a run. The opener still hears of the end, and gets no signal twice.
 func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	t.Parallel()
 	var ready atomic.Bool
@@ -194,7 +194,11 @@ func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	run := l.start(definition(agentStep("a", "PR 1")), nil)
 	opener := engine.OpenerID(run.GetID())
 	l.terminates(opener)
-	eventually(t, "the agent's work", func() bool { return len(l.fake.Opens()) == 1 })
+	eventually(t, "the signal of the agent's work", func() bool {
+		return len(l.fake.Opens()) == 1 && l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED) > 0
+	})
+	// The next change then has a signal of its own at once, beside the one of the run's end.
+	time.Sleep(engine.JoinFor)
 	ready.Store(true)
 	for l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED) == 0 {
 		time.Sleep(time.Millisecond)
@@ -202,7 +206,23 @@ func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	stop()
 	l.worker()
 	l.result(run)
-	require.Len(t, l.signals(opener, engine.RunChangedSignal), l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED))
+	var before, atEnd, told int
+	for _, e := range l.history(run.GetID()).Events {
+		switch e.EventType {
+		case enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED:
+			before, atEnd, told = before+atEnd, 0, 0
+		case enumspb.EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED:
+			atEnd++
+		case enumspb.EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED:
+			told++
+		}
+	}
+	require.LessOrEqual(t, atEnd, 2, "more than a signal of the step and one of the run's end")
+	// The run waits for the signal of its end. Temporal drops the other one if the run closes first.
+	require.Positive(t, told, "nothing told the opener of the end")
+	got := len(l.signals(opener, engine.RunChangedSignal))
+	require.GreaterOrEqual(t, got, before+told)
+	require.LessOrEqual(t, got, before+atEnd)
 }
 
 // TestACalledRunHasAThreadOfItsOwn, because its Workflow can show in another channel.
@@ -334,6 +354,30 @@ func TestAThreadHearsThatAStepTriesAgain(t *testing.T) {
 	during := slices.DeleteFunc(at, func(d time.Duration) bool { return d < time.Minute || d > 90*time.Second })
 	require.Len(t, during, 2, "%v", at)
 	require.GreaterOrEqual(t, during[1]-during[0], 7*time.Second)
+}
+
+// TestAThreadHearsThatAStepEndsItsLastAgent when that begins, and when it is over.
+func TestAThreadHearsThatAStepEndsItsLastAgent(t *testing.T) {
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{ChatThreads: true}, nil)
+	var at []time.Duration
+	began := env.Now()
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ any) error {
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			for signals := workflow.GetSignalChannel(ctx, engine.RunChangedSignal); signals.Receive(ctx, nil); {
+				at = append(at, workflow.Now(ctx).Sub(began).Round(time.Minute))
+			}
+		})
+		return workflow.Sleep(ctx, time.Hour)
+	}, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
+	// No wait follows an answer that is too large.
+	failed := temporal.NewApplicationError("", engine.ErrOutputTooLarge, engine.Left{Opening: engine.SendOpeningInput{MessageID: "m"}})
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(nil, failed).Once()
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(&engine.AgentStepResult{}, nil).Twice()
+	_, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
+	require.NoError(t, err)
+	require.Contains(t, at, time.Minute)
+	require.Contains(t, at, 2*time.Minute)
 }
 
 // TestAConversationTellsTheThreadOfAMessage when a turn ends and when it asks the sender, and also from a

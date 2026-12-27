@@ -32,8 +32,9 @@ import (
 // signed with any of keys.
 func Register(w Registry, a *Activities, keys ResponseKeys) {
 	external, chat := a != nil && a.ExternalStorage, a != nil && a.ChatThreads
+	within := a.within()
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in RunInput) (*RunResult, error) {
-		return WorkflowRun(ctx, in, external, chat)
+		return WorkflowRun(ctx, in, external, chat, within)
 	}, workflow.RegisterOptions{Name: RunWorkflowName})
 	w.RegisterWorkflowWithOptions(AgentStep, workflow.RegisterOptions{Name: AgentStepWorkflowName})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in TaskInput) (*Decision, error) {
@@ -41,7 +42,9 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 	}, workflow.RegisterOptions{Name: HumanTaskWorkflowName})
 	w.RegisterWorkflowWithOptions(EventDispatch, workflow.RegisterOptions{Name: DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(EventMailbox, workflow.RegisterOptions{Name: MailboxWorkflowName})
-	w.RegisterWorkflowWithOptions(RunLane, workflow.RegisterOptions{Name: LaneWorkflowName})
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, st LaneState) error {
+		return RunLane(ctx, st, within)
+	}, workflow.RegisterOptions{Name: LaneWorkflowName})
 	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: ConversationWorkflowName})
 	if activities, ok := w.(worker.ActivityRegistry); ok {
 		activities.RegisterActivity(a)
@@ -356,8 +359,9 @@ const RunClosedSignal = "run-closed"
 
 // WorkflowRun interprets a compiled definition. externalStorage turns off its size checks, and chat says
 // that this worker runs chat threads.
-func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool) (*RunResult, error) {
+func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool, b bounds) (*RunResult, error) {
 	r := newRunner(ctx, in, externalStorage)
+	r.bounds = b
 	span := workflowSpan(ctx)
 	span.SetAttributes(namespaceAttr.String(in.Definition.Namespace), workflowAttr.String(in.Definition.Name), runAttr.String(r.id))
 	if hasThread(ctx, chat) {
@@ -408,9 +412,10 @@ func count(ctx workflow.Context, name string, tags map[string]string) {
 }
 
 type runner struct {
-	id    string
-	in    RunInput
-	title string
+	id     string
+	in     RunInput
+	title  string
+	bounds bounds
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
 	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds
@@ -907,6 +912,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	}
 	// The step still runs while its report is evaluated (TestAReportWaitsForNoMessage).
 	defer func() { r.now.messagesUntil = time.Time{} }()
+	var left *leftTurn
 	for attempt := 1; ; attempt++ {
 		// Each attempt is a new child with a new messageId, and a retry opens a new session
 		// (TestARetriedContinuationOpensANewSession).
@@ -914,15 +920,20 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			input.ContextID, input.Tenant = "", false
 		}
 		input.Attempt, input.Turn = attempt, 0
-		input.Data = r.takeMessages(ctx, input.Data)
-		deadline := workflow.Now(ctx).Add(input.Timeout)
-		// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
-		// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
-		if sc == r.top {
-			r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
-		}
 		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
-		res, err := r.turn(ctx, id, &input)
+		var res AgentStepResult
+		var deadline time.Time
+		var err error
+		if err = r.endLeft(ctx, left); err == nil {
+			input.Data = r.takeMessages(ctx, input.Data)
+			deadline = workflow.Now(ctx).Add(input.Timeout)
+			// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
+			// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
+			if sc == r.top {
+				r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
+			}
+			res, left, err = r.turn(ctx, id, &input)
+		}
 		if err == nil {
 			output := agentOutput(res)
 			if step.Agent.ContinueFrom != "" {
@@ -978,9 +989,9 @@ func (r *runner) waitToRetry(ctx workflow.Context, sc *scope, step ir.Step, id s
 	}
 	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", delay, "error", err)
 	if delay > 0 {
+		r.now.messagesUntil = time.Time{}
 		r.retries = append(r.retries, w)
 		r.changed(false)
-		r.now.messagesUntil = time.Time{}
 		err := workflow.Sleep(ctx, delay)
 		r.retries = slices.DeleteFunc(r.retries, func(other *wait) bool { return other == w })
 		r.changed(false)
@@ -1004,8 +1015,8 @@ func agentOutput(res AgentStepResult) map[string]any {
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails or says nothing leaves its
 // messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the run's own
-// cancel returns an error, and output still holds what the agent said before it
-// (TestAStopDuringATurnForMessagesKeepsTheReply).
+// cancel and a failed turn's task that kagent doesn't end return an error, and output still holds what the
+// agent said before it (TestAStopDuringATurnForMessagesKeepsTheReply).
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
 	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
@@ -1015,7 +1026,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		began := workflow.Now(ctx)
 		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
 		r.messages.queued = nil
-		res, err := r.turn(ctx, id, &in)
+		res, left, err := r.turn(ctx, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
@@ -1036,6 +1047,10 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
+			// The next step's agent must not work beside this one (TestAFailedTurnForMessagesEndsItsTask).
+			if err := r.endLeft(ctx, left); err != nil {
+				return err
+			}
 			break
 		}
 		if report := r.answer(ctx, sc, step, output, res); report != "" {
@@ -1081,13 +1096,9 @@ func (r *runner) keeps(step, text string) error {
 // turn runs in's turn of an agent as a child workflow of the attempt id. When an interrupt cuts the turn
 // off, the agent goes on in the next one, which has all that the one before it had and the messages that
 // wait. The result is that of the last turn, with the questions of all. in says which turn that was and
-// what it had.
-func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, error) {
-	ctx = workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-		// Wait for the child's cleanup, or the run could close with an agent task running.
-		WaitForCancellation: true,
-	})
+// what it had. A turn that failed can have left its task running.
+func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
+	ctx = childTurn(ctx)
 	next, began, asked := *in, workflow.Now(ctx), 0
 	for {
 		child := id
@@ -1115,7 +1126,7 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			workflow.GetLogger(ctx).Info("a person interrupted an agent", "step", in.Step, "child", child, "outcome", outcome)
 		}
 		if err != nil || !res.Interrupted {
-			return res, err
+			return res, leftBy(child, next, err), err
 		}
 		in.Turn, in.Data = max(in.Turn, 1)+1, r.takeMessages(ctx, in.Data)
 		next.Message = interruptedTurn + in.Message
@@ -1126,9 +1137,24 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 	}
 }
 
+// childTurn is ctx for an agent's child workflow.
+func childTurn(ctx workflow.Context) workflow.Context {
+	return workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		// Wait for the child's cleanup, or the run could close with an agent task running.
+		WaitForCancellation: true,
+	})
+}
+
+// retryable is whether a step with attempts left tries again after err. An error whose type isn't in
+// failures, such as a transport error, tries again unless it is marked non-retryable
+// (TestAnUnlistedFailureTriesAgain).
 func retryable(err error) bool {
-	kind := ErrorType(err)
-	return kind == "" || failures[kind].retry
+	if f, listed := failures[ErrorType(err)]; listed {
+		return f.retry
+	}
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	return !ok || !app.NonRetryable()
 }
 
 // retryWaits are how long a step waits after its first failed attempt, its second, and so on. The

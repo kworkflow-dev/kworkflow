@@ -228,9 +228,10 @@ Whoever pressed gets one private answer:
 | "I couldn't interrupt the agent." | The inbox refuses the bridge, such as for a bad token. The bridge's log has the cause |
 
 A message that waits for the next agent gets no button, because no agent works that could be interrupted for it.
-When Slack refuses the note for over a minute, the thread sends it again after it next reads the run. Tests:
-`TestAPersonInterruptsTheAgent`, `TestAPressThatInterruptsNothing`,
-`TestOnlyAMessageForTheTurnsEndGetsTheButton` and `TestAButtonOutlivesAnOutage`.
+After an outage of Slack that lasts over a minute, the thread sends the note again when it next reads the run. A
+note that Slack refuses, such as for a missing scope, isn't sent again. Tests: `TestAPersonInterruptsTheAgent`,
+`TestAPressThatInterruptsNothing`, `TestOnlyAMessageForTheTurnsEndGetsTheButton`, `TestAButtonOutlivesAnOutage`
+and `TestARefusedButtonIsNotSentAgain`.
 
 ### An agent that answers
 

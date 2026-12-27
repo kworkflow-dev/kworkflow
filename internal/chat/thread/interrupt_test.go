@@ -192,6 +192,18 @@ func TestAButtonOutlivesAnOutage(t *testing.T) {
 	}
 }
 
+// TestARefusedButtonIsNotSentAgain has the run change ten times after the chat service refused the note for good.
+func TestARefusedButtonIsNotSentAgain(t *testing.T) {
+	w := newWorld(t, takesMessages())
+	w.begins()
+	w.then(func() { w.Always("Tell", chattest.Refused); w.say(alice, "use a channel") })
+	for range 10 {
+		w.then(func() { w.show(w.Run(stubRun)) })
+	}
+	w.then(func() { require.Equal(t, 1, w.Calls("Tell")); w.close() })
+	require.Empty(t, w.lives().Offers)
+}
+
 // TestAThreadContinuesAfterTheButtonIsSent is about to continue as new while the note is on its way.
 func TestAThreadContinuesAfterTheButtonIsSent(t *testing.T) {
 	w := newWorld(t, takesMessages())

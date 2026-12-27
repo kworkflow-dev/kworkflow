@@ -32,8 +32,9 @@ type Offer struct {
 	sending bool
 }
 
-// offer shows the writer of each message that waits for the end of an agent's turn a button to end it now. One that
-// the chat service didn't take goes out again after a later read (TestAButtonOutlivesAnOutage).
+// offer shows the writer of each message that waits for the end of an agent's turn a button to end it now. After
+// an outage of the chat service the note goes out again (TestAButtonOutlivesAnOutage), but not after a refusal
+// (TestARefusedButtonIsNotSentAgain).
 func (t *thread) offer(ctx workflow.Context, run inbox.RunDetail) {
 	t.Offers = slices.DeleteFunc(t.Offers, func(o Offer) bool {
 		return !o.sending && o.Number <= run.Messages && run.Fate(o.Number, "") != engine.FateTurnEnd
@@ -47,9 +48,9 @@ func (t *thread) offer(ctx workflow.Context, run inbox.RunDetail) {
 		sent := *o
 		t.busy++
 		workflow.Go(ctx, func(ctx workflow.Context) {
-			ok := t.tellOne(ctx, sent.Person, words(canInterrupt), sent.Cause, chat.Button{Action: chat.Interrupt, Label: "Interrupt now", Value: strconv.Itoa(sent.Number)})
+			told := t.tellOne(ctx, sent.Person, words(canInterrupt), sent.Cause, chat.Button{Action: chat.Interrupt, Label: "Interrupt now", Value: strconv.Itoa(sent.Number)})
 			at := slices.IndexFunc(t.Offers, func(o Offer) bool { return o.Number == sent.Number })
-			if t.Offers[at].sending = false; ok {
+			if t.Offers[at].sending = false; told != chat.Later {
 				t.Offers = slices.Delete(t.Offers, at, at+1)
 			}
 			t.busy--

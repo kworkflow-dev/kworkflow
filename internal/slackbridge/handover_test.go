@@ -562,11 +562,6 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 			first = p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) })
 			return len(first) > 0 && len(p.agent.Opens()) == opens+1
 		})
-		// The post is there before the thread's workflow, which takes what people write.
-		p.soon("the thread's workflow", func() bool {
-			_, err := p.client.DescribeWorkflow(t.Context(), p.place(first[0].ts).ThreadID(), "")
-			return err == nil
-		})
 		m := p.sayIn("CREVIEW", first[0].ts, "UALICE", "Use a channel.")
 		p.untilAcked(m)
 		told := func(says string) []post {

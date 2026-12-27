@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.39.0-alpha.7](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.6...v0.39.0-alpha.7) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chart:** take slack.serveWorker and slack.pollInterval out of your values. With helm upgrade --reuse-values, add --set slack.serveWorker=null,slack.pollInterval=null. If serveWorker was true, nothing else changes. If it was false or unset, let open runs finish before the upgrade, because their Slack threads get no more posts and their later tasks are only in the inbox. In a conversation with an agent that began before the upgrade, mention the bot again. The bridge's ServiceAccount gets create on chatevents in inbox.kworkflow.dev, create on tokenreviews and get on /openid/v1/jwks, and the worker gets a token for the bridge. The chart adds them. Without the chart, add them yourself and set --chat-caller, --chat-bridges and --chat-token-file. To roll back, set slack.serveWorker to true in the older release's values.
+* **engine:** let open runs with a waitEvent step finish, or cancel them, and then terminate the open EventMailbox_v1 workflows before the upgrade. A stage that a run comes back to must read output.events, because one visit takes all the events that wait. A wait that was skipped or timed out has the output
+
+### Features
+
+* **chart:** keep every Slack thread in Temporal ([8ca3c39](https://github.com/kworkflow-dev/kworkflow/commit/8ca3c390e931ffbe29a77e550e721386a8893ae4))
+* **engine:** collect events that come close together ([d0fc3e7](https://github.com/kworkflow-dev/kworkflow/commit/d0fc3e7d6828172bd0e54ec79a03e21e8596fc93))
+* **engine:** return every waiting event from a wait ([c18f159](https://github.com/kworkflow-dev/kworkflow/commit/c18f159f1ca251d2fb18be683e4ea2cb16fa746b))
+* **engine:** show events in the run's thread ([2197fd9](https://github.com/kworkflow-dev/kworkflow/commit/2197fd971b2d4b3fca68286b416be805634c8be0))
+* show a wait's events in the run's chat thread ([ca9b81d](https://github.com/kworkflow-dev/kworkflow/commit/ca9b81d4739692311cdd90c2426d83165261f1e1))
+
+
+### Bug Fixes
+
+* **authoring:** log why the server can't read a run ([c2388d0](https://github.com/kworkflow-dev/kworkflow/commit/c2388d05719c14dc5197357b167a462ab0d0edfe))
+* **engine:** fail a run whose message or output is too long, instead of hanging it ([8903d66](https://github.com/kworkflow-dev/kworkflow/commit/8903d661323b7af4e2e2756c3d217b2b8f7d55dc))
+* **engine:** link a given-back event to the run's trace once ([77cdd6c](https://github.com/kworkflow-dev/kworkflow/commit/77cdd6c183fa3c10a41acba8f664d68de77e92e1))
+* **engine:** mark and order what a run shows of its events ([5c11724](https://github.com/kworkflow-dev/kworkflow/commit/5c11724c420dd969bbdfcad0cb05b39506638216))
+* **engine:** refuse a message once the run has decided to end ([1393605](https://github.com/kworkflow-dev/kworkflow/commit/1393605f0fce347d22d363a14ad5818445f40f29))
+* **engine:** refuse messages to a run that failed before its first step ([11c60f4](https://github.com/kworkflow-dev/kworkflow/commit/11c60f41bcb642e316b35a4be87bb6e50ed64891))
+* **engine:** show events with the scope of the wait's latest visit ([073c5c6](https://github.com/kworkflow-dev/kworkflow/commit/073c5c6a05ec01bd402303196e46999e2a4edee7))
+* **slackbridge:** answer in conversations that an older bridge began ([cc222ff](https://github.com/kworkflow-dev/kworkflow/commit/cc222ff5f9e6ebf1d717b891b390275fc02e3ffc))
+
 ## [0.39.0-alpha.6](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.5...v0.39.0-alpha.6) (2026-12-27)
 
 

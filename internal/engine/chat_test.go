@@ -210,7 +210,7 @@ func TestAWorkerDiesAroundTheLastSignal(t *testing.T) {
 	for _, e := range l.history(run.GetID()).Events {
 		switch e.EventType {
 		case enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED:
-			before, atEnd, told = atEnd, 0, 0
+			before, atEnd, told = before+atEnd, 0, 0
 		case enumspb.EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED:
 			atEnd++
 		case enumspb.EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED:

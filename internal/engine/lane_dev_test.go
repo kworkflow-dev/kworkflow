@@ -397,6 +397,8 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 type lostReplies struct {
 	client.Client
 	lose string
+	// describes says that StartLaneRun's question whether its start landed gets no answer either.
+	describes bool
 }
 
 func (l lostReplies) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
@@ -407,43 +409,47 @@ func (l lostReplies) ExecuteWorkflow(ctx context.Context, o client.StartWorkflow
 	return run, err
 }
 
-// DescribeWorkflow answers the lane's checks, but not StartLaneRun, which asks whether its start landed.
 func (l lostReplies) DescribeWorkflow(ctx context.Context, id, runID string) (*client.WorkflowExecutionDescription, error) {
-	if strings.Contains(id, l.lose) && activity.GetInfo(ctx).ActivityType.Name == "StartLaneRun" {
+	if l.describes && strings.Contains(id, l.lose) && activity.GetInfo(ctx).ActivityType.Name == "StartLaneRun" {
 		return nil, serviceerror.NewUnavailable("reply lost")
 	}
 	return l.Client.DescribeWorkflow(ctx, id, runID)
 }
 
-func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
+func TestLaneHoldsTheKeyWhenItsStartLosesItsReply(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
 	t.Parallel()
 	c := devClient(t)
 	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
-	ns := testutil.Queue(t)
-	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
-	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
-	w.RegisterActivity(&engine.Activities{Temporal: lostReplies{Client: c, lose: "/e1"}})
-	if err := w.Start(); err != nil {
-		t.Fatal(err)
+	for name, describes := range map[string]bool{"the start's": false, "the start's and the describe's": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ns := testutil.Queue(t)
+			w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
+			w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
+			w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
+			w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
+			w.RegisterActivity(&engine.Activities{Temporal: lostReplies{Client: c, lose: "/e1", describes: describes}})
+			if err := w.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(w.Stop)
+			d := &devLane{t: t, c: c, ns: ns, queue: ns}
+			e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
+			d.dispatch(e1)
+			d.awaitStart(e1.WorkflowID, 20*time.Second)
+			time.Sleep(sharedStartTimeout + 5*time.Second)
+			d.dispatch(e2)
+			time.Sleep(5 * time.Second)
+			if d.exists(e2.WorkflowID) {
+				t.Fatalf("%s started while %s, whose start lost its reply, was running", e2.WorkflowID, e1.WorkflowID)
+			}
+			d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
+			d.finish(e2.WorkflowID)
+		})
 	}
-	t.Cleanup(w.Stop)
-	d := &devLane{t: t, c: c, ns: ns, queue: ns}
-	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
-	d.dispatch(e1)
-	d.awaitStart(e1.WorkflowID, 20*time.Second)
-	time.Sleep(sharedStartTimeout + 5*time.Second)
-	d.dispatch(e2)
-	time.Sleep(5 * time.Second)
-	if d.exists(e2.WorkflowID) {
-		t.Fatalf("%s started while %s, whose start lost its reply, was running", e2.WorkflowID, e1.WorkflowID)
-	}
-	d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
-	d.finish(e2.WorkflowID)
 }
 
 func TestLaneCancelledFinishesItsRunOnTheDevServer(t *testing.T) {

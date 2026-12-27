@@ -164,7 +164,7 @@
           "range": false
         }
       ],
-      "description": "How long ago the slower of the bridge's loops got something done. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
+      "description": "How long ago the slower of the bridge's loops got something done. Empty while slack.serveWorker is on, because the bridge then has no loops. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -212,13 +212,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(sum by () ((last_over_time(kw_slack_gave_up_total[24h]) unless last_over_time(kw_slack_gave_up_total[1d] offset 24h)) or (kw_slack_gave_up_total unless kw_slack_gave_up_total offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_slack_gave_up_total[24h])) > 0) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"}[24h]) unless last_over_time({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"}[1d] offset 24h)) or ({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"} unless {__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "description": "What the bridge stopped trying to do in Slack. The panel below has the kinds.",
+      "description": "What the bridge, or a thread in Temporal, stopped trying to do in Slack. The panel below has the kinds.",
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -344,12 +344,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind) ((last_over_time(kw_slack_gave_up_total[1h]) unless last_over_time(kw_slack_gave_up_total[1d] offset 1h)) or (kw_slack_gave_up_total unless kw_slack_gave_up_total offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_slack_gave_up_total[1h])) > 0",
+          "expr": "sum by (kind) ((last_over_time({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"}[1h]) unless last_over_time({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"}[1d] offset 1h)) or ({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"} unless {__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase({__name__=~\"kw_slack_gave_up_total|kw_chat_gave_up_total\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{kind}}"
         }
       ],
-      "description": "Per hour. checklist and buttons are messages that no longer change. Each other kind is something that a person needed and never got."
+      "description": "Per hour. checklist, buttons and change are messages that no longer change, and order is a message taken without a look at those before it. Each other kind is something that a person needed and never got."
     },
     {
       "type": "timeseries",
@@ -409,11 +409,37 @@
       "description": "Per hour. acting_for is reader for the bridge's own reads, and person when it acts for one, who may not be allowed what they asked for."
     },
     {
+      "type": "timeseries",
+      "title": "Failed calls of the worker to the bridge",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (call, reason) ((last_over_time(kw_chat_calls_total{outcome!=\"done\"}[1h]) unless last_over_time(kw_chat_calls_total{outcome!=\"done\"}[1d] offset 1h)) or (kw_chat_calls_total{outcome!=\"done\"} unless kw_chat_calls_total{outcome!=\"done\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_chat_calls_total{outcome!=\"done\"}[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{call}} {{reason}}"
+        }
+      ],
+      "description": "Per hour, for the threads that Temporal keeps while slack.serveWorker is on. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."
+    },
+    {
       "type": "table",
       "title": "Recent errors",
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 28,
         "w": 24,
         "h": 10
       },
@@ -429,7 +455,7 @@
           },
           "refId": "A",
           "queryType": "traceql",
-          "query": "{ resource.service.name = \"kworkflow-slack\" && status = error } | select(span.error.type, span.slack.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)",
+          "query": "{ (resource.service.name = \"kworkflow-slack\" || name =~ \"chat .*\") && status = error } | select(span.error.type, span.slack.gave_up, span.chat.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)",
           "tableType": "spans",
           "limit": 50,
           "spss": 10
@@ -442,7 +468,7 @@
       "title": "Warnings and errors",
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 38,
         "w": 24,
         "h": 10
       },

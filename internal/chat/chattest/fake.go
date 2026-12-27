@@ -86,6 +86,8 @@ type Fake struct {
 	open     map[string]string
 	sent     map[string][]string
 	texts    map[string]string
+	statuses map[chat.Place]string
+	shown    []string
 	// discussed are the messages that came while a stage was open that a message ends.
 	discussed map[string]bool
 	turns     map[string][]engine.Turn
@@ -96,7 +98,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{},
+		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{},
 		agent: agent{over: map[string]bool{}, tasks: map[string][]inbox.TaskItem{}, barred: map[string]bool{}}}
 }
 
@@ -113,7 +115,7 @@ func (anyone) Review(_ context.Context, token string) (authenticationv1.UserInfo
 
 // Serve starts a bridge to f, and returns a client of it. Two calls make two bridges.
 func (f *Fake) Serve(t testing.TB) *chat.Client {
-	return chat.NewClient(f.Bridge(t), Token(t), time.Minute)
+	return chat.NewClient(f.Bridge(t), Token(t), time.Minute, slog.New(slog.DiscardHandler))
 }
 
 // Bridge starts a bridge to f, and returns its URL.
@@ -373,6 +375,9 @@ func (f *Fake) Post(ctx context.Context, call chat.PostCall, have []string) (out
 			return out
 		}
 		out.Messages = append(out.Messages, m.ID)
+		f.mu.Lock()
+		delete(f.statuses, call.Place)
+		f.mu.Unlock()
 	}
 	return out
 }
@@ -400,6 +405,34 @@ func (f *Fake) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 	defer f.mu.Unlock()
 	f.store(call.Place, Message{Post: call.Post, To: call.Person}, fault.Late)
 	return fault.end()
+}
+
+func (f *Fake) Status(ctx context.Context, call chat.StatusCall) chat.Result {
+	fault, r, stop := f.begin(ctx, "Status")
+	if stop {
+		return r
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statuses[call.Place] = call.Text
+	if last := len(f.shown) - 1; last < 0 || f.shown[last] != call.Text {
+		f.shown = append(f.shown, call.Text)
+	}
+	return fault.end()
+}
+
+// StatusOf is what the thread at place shows while the bot works, and Statuses is what any thread showed, one after
+// the other.
+func (f *Fake) StatusOf(place chat.Place) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statuses[place]
+}
+
+func (f *Fake) Statuses() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.shown)
 }
 
 // pageSize is small, so that a test's thread takes several pages.

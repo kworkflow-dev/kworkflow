@@ -188,7 +188,7 @@ tests:
       slack.serveWorker: false
     asserts:
       - failedTemplate:
-          errorPattern: slack.serveWorker and slack.pollInterval are gone.+docs/operations.md
+          errorPattern: slack.serveWorker and slack.pollInterval are gone.+--set slack.serveWorker=null,slack.pollInterval=null.+docs/operations.md
 
   - it: refuses a poll interval
     set:

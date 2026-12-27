@@ -168,7 +168,7 @@ spec:
 	grants := &inbox.Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
-			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK"}}[review.Spec.ResourceAttributes.Resource]
+			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
@@ -247,7 +247,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
-		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}},
+		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
 	}, 100*time.Millisecond, p.logger())
 	b.ServerThreads = true
 	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())

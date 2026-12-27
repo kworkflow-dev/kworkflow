@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
@@ -280,6 +281,23 @@ func TestTheBridgeAsksAgainForWhatIsLeft(t *testing.T) {
 		require.Equal(t, []string{"C1", "C3", "direct"}, m.Channels)
 	}
 	require.Equal(t, [][]string{nil, {"a", "b"}, {"a", "b"}, nil}, threads)
+}
+
+// TestAConversationFromAnOlderBridge goes on. Its posts name the thread where a run's posts name the run.
+func TestAConversationFromAnOlderBridge(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.ready.Store(true)
+	for channel, mention := range map[string]string{"CTALK": "<@" + fakeBotUser + "> ", "D1": ""} {
+		root := p.fs.add(post{channel: channel, user: "UALICE", text: mention + "why is it red?", bot: human})
+		p.fs.add(post{channel: channel, thread: root, text: "Old answer.", metadata: slack.SlackMetadata{EventType: metaType,
+			EventPayload: map[string]any{"run": channel + ":" + root, "key": "reply/20300102T101600.000000000/000001/00"}}})
+		p.untilAcked(p.sayIn(channel, root, "UALICE", mention+"and now?"))
+		p.soon("the answer in "+channel, func() bool { return len(p.in(root, "The budget test fails.")) == 1 })
+	}
 }
 
 // TestAReplyWhileTheServerIsDown is one that no try of Slack's gets to the server. The bridge, whose connection stays,

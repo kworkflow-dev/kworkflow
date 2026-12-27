@@ -1287,18 +1287,22 @@ The first release in which Temporal keeps every Slack thread has no `slack.serve
 `helm upgrade --reuse-values`, add `--set slack.serveWorker=null,slack.pollInterval=null`. If `slack.serveWorker`
 was `true`, nothing else changes. If it was `false` or unset:
 
-- Before the upgrade, let the open runs finish. After it, their Slack threads get no news and no end. A reply there
-  doesn't reach the run, and its writer hears nothing. The buttons of a task that is already posted still answer it,
-  but the message doesn't change. Later tasks of these runs are only in the inbox.
+- Let the open runs finish before the upgrade. Otherwise their Slack threads get no news and no end after it, and a
+  reply there doesn't reach the run, and its writer hears nothing. To bring such a thread back, mention the bot in it.
+  The run doesn't signal the thread, so what it does shows up to 30 minutes late
+  (`TestAMentionInAnOldRunsThread`). Without a mention, the buttons that are already posted still work: a task's
+  buttons answer it and Stop stops the run, but the message doesn't change.
 - The bridge needs `worker.enabled` and `server.enabled` in the same release.
 - The bridge's ServiceAccount gets `create` on `chatevents` in `inbox.kworkflow.dev`, `create` on `tokenreviews` and
   `get` on `/openid/v1/jwks`, and the worker gets a token for the bridge. The chart adds all of it. Without the chart,
   create it from [who may call the Slack bridge](auth.md#who-may-call-the-slack-bridge), and set `--chat-caller` on
   the bridge, and `--chat-bridges` and `--chat-token-file` on the worker.
-- In a conversation with an agent that began before the upgrade, mention the bot again. Otherwise the agent doesn't get
-  the reply. If someone edits a message that the old bridge answered, and it mentions the bot, it can get one more answer.
+- In a channel conversation with an agent that began before the upgrade, mention the bot again. Otherwise the agent
+  doesn't get the reply. A direct message needs no mention (`TestAConversationFromAnOlderBridge`).
+  If someone edits a message that the old bridge answered, and it mentions the bot, it can get one more answer.
 
-To roll back, set `slack.serveWorker: true` in the older release's values, so that Temporal goes on keeping the threads.
+To roll back, run `helm upgrade` with the older chart and `slack.serveWorker: true`, so that Temporal goes on keeping
+the threads. `helm rollback` alone restores your old values, so it's enough only if they already set that.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)

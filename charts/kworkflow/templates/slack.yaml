@@ -10,7 +10,7 @@
 {{- fail "set slack.channels, slack.agents or both: the bridge posts runs only to the channels it names, and agents answer only where it names them" }}
 {{- end }}
 {{- if not (and (kindIs "invalid" $slack.serveWorker) (kindIs "invalid" $slack.pollInterval)) }}
-{{- fail "slack.serveWorker and slack.pollInterval are gone, because Temporal now keeps every Slack thread. Without serveWorker, the Slack threads of runs that are open now get no more posts after this upgrade. Read \"Upgrading\" in docs/operations.md, and then take both settings out of your values" }}
+{{- fail "slack.serveWorker and slack.pollInterval are gone, because Temporal now keeps every Slack thread. Take both out of your values, or add --set slack.serveWorker=null,slack.pollInterval=null if you use --reuse-values. If slack.serveWorker was true, nothing else changes. If it wasn't, first read \"Upgrading\" in docs/operations.md: the Slack threads of open runs stop getting posts" }}
 {{- end }}
 {{- if not (and .Values.worker.enabled .Values.server.enabled) }}
 {{- fail "slack.enabled needs worker.enabled and server.enabled: the server takes what people do in Slack, and the worker keeps the threads" }}

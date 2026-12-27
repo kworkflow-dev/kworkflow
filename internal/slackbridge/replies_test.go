@@ -109,17 +109,16 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		run  inbox.RunDetail
 		want string
 	}{
-		"an agent works":             {atWork("implement", 1), "I'm on *implement*." + waits},
-		"an agent takes messages":    {listens, "I'm on *implement*. The agent gets your message when it finishes what it's doing, if there's time."},
-		"it works again":             {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
-		"an agent waits for someone": {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
-		"it tries again":             {failed, "I'm on *implement*. That failed, and I'll try again soon." + waits},
-		"an approval":                {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
-		"an approval that takes replies": {discussed,
-			"I'm waiting for a decision: *approve_plan*. The agent for *plan* gets your message. After that, I'll ask for the decision again."},
-		"an event":       {atStage("checks", ir.KindWaitEvent, 1), "I'm waiting for an event: *checks*." + waits},
-		"no step runs":   {between, "I'm between two steps." + waits},
-		"it is stopping": {stopping, "I'm stopping. An agent can keep working for a while. I start no more agents, so none will read your message."},
+		"an agent works":                 {atWork("implement", 1), "I'm on *implement*." + waits},
+		"an agent takes messages":        {listens, "I'm on *implement*. The agent gets your message when it finishes what it's doing, if there's time."},
+		"it works again":                 {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
+		"an agent waits for someone":     {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
+		"it tries again":                 {failed, "I'm on *implement*. That failed, and I'll try again soon." + waits},
+		"an approval":                    {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
+		"an approval that takes replies": {discussed, discussing},
+		"an event":                       {atStage("checks", ir.KindWaitEvent, 1), "I'm waiting for an event: *checks*." + waits},
+		"no step runs":                   {between, "I'm between two steps." + waits},
+		"it is stopping":                 {stopping, "I'm stopping. An agent can keep working for a while. I start no more agents, so none will read your message."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, root := replied(t)

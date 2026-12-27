@@ -42,8 +42,10 @@ type stubInbox struct {
 	details    map[string]inbox.RunDetail
 	// texts are the messages each run took, by the ID the bridge gave them. canceled are the runs
 	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
-	texts    map[string]map[string]string
-	canceled []string
+	texts map[string]map[string]string
+	// discussed has the IDs of the messages that the run took while a decision was open for discussion.
+	discussed map[string]bool
+	canceled  []string
 	// stoppedBy is who asked first for the stop of every run.
 	stoppedBy string
 	// asked are the messages that wanted an answer. Their turns are numbered from 1, and turns are
@@ -108,7 +110,6 @@ func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) 
 type stubAsked struct {
 	ID, Text string
 	Answer   bool
-	Approval string
 	Context  *engine.MessageContext
 	Place    *engine.ChatPlace
 }
@@ -133,7 +134,7 @@ var completed = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED)
 
 // newStub returns a bridge on a stub inbox and a fake Slack. Alice of T1 is mapped.
 func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
-	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}, starts: map[string]startBody{}}
+	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}, discussed: map[string]bool{}, starts: map[string]startBody{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/requests/{namespace}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -200,29 +201,19 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			t.Errorf("decode a message: %v", err)
 		}
 		sent := inbox.AskedMessage{ID: m.ID}
-		open := d.Current().Discussed()
 		// An ID that the run has gets the first answer, whatever is open (TestARunsAgentAnswersAMessage).
 		has := s.texts[run][m.ID] != ""
-		if keeps := m.Answer && d.Agent != "" && open != ""; m.Approval != "" && m.Approval != open && !keeps && !has {
-			w.WriteHeader(http.StatusPreconditionFailed)
-			return
+		if !has && d.Current().Discussed() != "" {
+			s.discussed[m.ID] = true
 		}
-		if m.Approval != "" && d.Stopping && !has {
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
+		sent.Discussed = s.discussed[m.ID]
 		w.WriteHeader(http.StatusAccepted)
-		if m.Answer && d.Agent != "" && strings.TrimSpace(m.Text) != "" {
+		if m.Answer && d.Agent != "" && !sent.Discussed {
 			if sent.Turn = 1 + slices.IndexFunc(s.asked, func(a stubAsked) bool { return a.ID == m.ID }); sent.Turn == 0 {
 				s.asked = append(s.asked, m)
 				sent.Turn = len(s.asked)
 				s.turns = append(s.turns, engine.Turn{N: sent.Turn, Text: m.Text, State: engine.TurnWaiting})
 			}
-		}
-		if m.Answer && d.Agent != "" && open != "" && !has {
-			sent.Held = open
-			writeJSON(w, sent)
-			return
 		}
 		if s.texts[run] == nil {
 			s.texts[run] = map[string]string{}

@@ -147,8 +147,6 @@ const (
 	// Start starts what the message with the ID Value asked for, and Cancel withdraws the offer.
 	Start  Action = "start"
 	Cancel Action = "cancel"
-	// PassOn sends the run the message with the ID Value.
-	PassOn Action = "pass_on"
 	// Interrupt ends the turn of the run's agent, so that it gets the message with the number Value now.
 	Interrupt Action = "interrupt"
 	// Open opens the page at Value. A bridge without such buttons writes the URL out.
@@ -300,18 +298,17 @@ type Started struct {
 }
 
 // RunMessageCall sends a person's message to a run. A repeat with the same Message sends nothing new
-// (TestSendMessage in internal/inbox). Answer and Approval are as in
+// (TestSendMessage in internal/inbox). Answer is as in
 // POST /v1/runs/{namespace}/{id}/messages. Context has the bridge add what the thread says around the
 // message.
 type RunMessageCall struct {
-	Place    Place  `json:"place"`
-	Person   string `json:"person"`
-	Message  string `json:"message"`
-	Text     string `json:"text"`
-	Run      string `json:"run"`
-	Answer   bool   `json:"answer,omitempty"`
-	Approval string `json:"approval,omitempty"`
-	Context  bool   `json:"context,omitempty"`
+	Place   Place  `json:"place"`
+	Person  string `json:"person"`
+	Message string `json:"message"`
+	Text    string `json:"text"`
+	Run     string `json:"run"`
+	Answer  bool   `json:"answer,omitempty"`
+	Context bool   `json:"context,omitempty"`
 }
 
 // RunMessaged is what became of a RunMessageCall.

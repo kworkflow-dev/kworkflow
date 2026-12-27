@@ -389,9 +389,8 @@ Each rule prevents a failure that the schema alone does not catch.
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
    ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
-   without tool approvals, because everyone who may send can direct it. At an approval with
-   `discussWith`, a reply then leaves the approval open, and a button under the answer sends it to
-   the stage as a request for changes. A gate
+   without tool approvals, because everyone who may send can direct it. It doesn't answer a reply at
+   an approval with `discussWith`: the reply closes the approval and goes to the stage named there. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to

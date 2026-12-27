@@ -270,8 +270,8 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	replies := t.answerable(run)
 	if run.Close != nil && !over {
-		refused := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool { return r.Number > 0 || r.Held != "" })
-		how := sentences(ending(run, t.Rejecters, t.Stopper), lost(run, len(t.Kept), replies), became(run, refused))
+		refused := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool { return r.Number > 0 })
+		how := sentences(ending(run, t.Rejecters, t.Stopper), lost(run, replies), became(run, refused))
 		posts = append(posts, answering(closingPost(run, how, t.Told), replies))
 	}
 	var did []post
@@ -286,7 +286,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	var own []Reply
 	if run.Close == nil || over {
 		together := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool {
-			alone := run.Close == nil && !run.Stopping && r.forAgent(run)
+			alone := run.Close == nil && !run.Stopping && (r.Discussed || r.forAgent(run))
 			if alone {
 				own = append(own, r)
 			}
@@ -300,9 +300,6 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	for _, r := range own {
 		// A post that goes out before this one comes between.
 		a := answerFor(run, r, len(t.Posts) == 0 && !t.Latest.After(r.At))
-		if a.PassOn == "" {
-			a.Text = ""
-		}
 		t.Answers = append(t.Answers, a)
 		t.queue(ctx, post{Post: a.post(t.Run), writers: []string{r.Person}}, r.Cause)
 	}
@@ -354,9 +351,6 @@ func (t *thread) answers(run inbox.RunDetail, did []post, replies []Reply) []pos
 // heardAll forgets replies, which a post answers.
 func (t *thread) heardAll(ctx workflow.Context, replies []Reply) {
 	for _, r := range replies {
-		if r.Held != "" {
-			t.Kept = append(t.Kept, r.ID)
-		}
 		switch {
 		case r.words != "":
 			count(ctx, answers, "outcome", "answered")
@@ -420,12 +414,11 @@ func (t *thread) settle(r *Reply, stopping bool) bool {
 }
 
 // revise keeps the posts true that answer one message: what they quote, and what they say of a message
-// that an approval kept back (TestWhatAPersonDeletesGoes, TestAButtonIsForOneDecision).
+// that closes an approval (TestWhatAPersonDeletesGoes, TestAReplyThatLosesToADecision).
 func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
-	ends := run.Close != nil || run.Stopping
 	t.Answers = slices.DeleteFunc(t.Answers, func(a Answer) bool {
 		at := t.waiting(heardKey + a.ID)
-		if a.Did != deleted || at < 0 || !t.unsent(at) {
+		if a.Did != deleted || a.Discussed || at < 0 || !t.unsent(at) {
 			return false
 		}
 		t.Posts = slices.Delete(t.Posts, at, at+1)
@@ -433,14 +426,8 @@ func (t *thread) revise(ctx workflow.Context, run inbox.RunDetail) {
 	})
 	for i := range t.Answers {
 		a := &t.Answers[i]
-		switch {
-		case a.Final || a.PassOn == "" || a.Number > run.Messages && run.Close == nil:
-		case a.Number > 0:
-			a.Fate, a.Final = became(run, []Reply{{Number: a.Number}}), run.Close != nil || !run.Waits(a.Number)
-		case a.Did == deleted && run.Close == nil:
-			a.Fate, a.Final = words(notPassedOn), true
-		case ends || a.Held != run.Current().Discussed():
-			a.Fate, a.Final = became(run, []Reply{{Held: a.Held}}), true
+		if a.Discussed && !a.Final && (a.Number <= run.Messages || run.Close != nil) {
+			a.Fate, a.Final = became(run, []Reply{a.Reply}), run.Close != nil || !run.Waits(a.Number)
 		}
 		if a.Agent && a.Words == "" && a.Did != deleted {
 			continue

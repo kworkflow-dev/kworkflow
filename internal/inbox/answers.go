@@ -21,9 +21,6 @@ const askTimeout = 10 * time.Second
 // AskedMessage is what became of a message.
 type AskedMessage struct {
 	SentMessage
-	// Held names the open approval for which the run didn't take a message that asked for an answer.
-	// The same message with it as "approval", and without "answer", ends that approval.
-	Held string `json:"held,omitempty"`
 	// Turn is the agent's turn that answers the message, for GET .../messages. It is 0 when no
 	// agent answers.
 	Turn int `json:"turn,omitempty"`

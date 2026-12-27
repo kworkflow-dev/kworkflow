@@ -37,7 +37,7 @@ type Offer struct {
 // (TestARefusedButtonIsNotSentAgain).
 func (t *thread) offer(ctx workflow.Context, run inbox.RunDetail) {
 	t.Offers = slices.DeleteFunc(t.Offers, func(o Offer) bool {
-		return !o.sending && o.Number <= run.Messages && run.Fate(o.Number, "") != engine.FateTurnEnd
+		return !o.sending && o.Number <= run.Messages && run.Fate(o.Number) != engine.FateTurnEnd
 	})
 	for i := range t.Offers {
 		o := &t.Offers[i]
@@ -100,7 +100,7 @@ func (t *thread) missedTurn(ctx workflow.Context, options workflow.ActivityOptio
 		return words(notInterrupted)
 	}
 	now := became(*t.run, []Reply{{Number: number}})
-	if t.run.Fate(number, "") == engine.FateTaken {
+	if t.run.Fate(number) == engine.FateTaken {
 		return now
 	}
 	return sentences(words(notInterrupted), now)

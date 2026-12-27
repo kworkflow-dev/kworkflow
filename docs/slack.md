@@ -166,7 +166,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | Where the run is | When |
 |---|---|
 | "I'm on *Write the plan*." | The run is in that step or stage |
-| "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." | An approval is open. With `discussWith`, the reply closes it, so the second sentence is left out |
+| "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." | An approval without `discussWith` is open |
 | "I'm waiting for an event: *Wait for CI*." | The run is at a `waitEvent` step |
 | "I'm on *Write the plan*, and I'm waiting for an answer. A reply here doesn't give it." | An agent asked a question or needs an approval for a tool, and the channel's reader can see it |
 | "I'm on *Write the plan*. That failed, and I'll try again soon." | The step's agent failed, and the step [waits to start it again](runtime.md#when-the-step-tries-again) |
@@ -177,7 +177,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
 | "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. It says so too when the message [closed an approval and got no answer](stages.md#discuss-an-approval-with-an-agent). The run can end before another agent starts |
 | "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
-| "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message is about to close it |
+| "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message closes it. The line has no first part |
 | "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
@@ -340,42 +340,40 @@ about that says how many messages got no answer. The line on the end counts a me
 could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
 that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
 
-**At an approval with [`discussWith`](stages.md#discuss-an-approval-with-an-agent)**, a reply goes
-only to the agent, so a question doesn't close the approval:
+**At an approval with [`discussWith`](stages.md#discuss-an-approval-with-an-agent)**, the agent named
+there gets the reply, and the run's agent doesn't answer it too. The reply closes the approval, and the
+thread says so at once:
 
 ```text
-kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test. No API or database change.
+kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test.
            [Approve] [Reject]
 @alice     Does the plan touch the API?
-kworkflow  No. The plan changes only web/login.ts and its test.
-           I kept your message back, to leave the decision open.
-           [Send my message to the agent]
+kworkflow  The agent for Write the plan gets your message. After that, I'll ask for the decision again.
 ```
 
-The button sends the reply to the agent that made the work, as a request for changes. That closes the
-approval, and the bridge asks for the decision again once the agent is done. Slack first asks "Ask for
-changes?", and says that the agent gets the message as it reads now and that this doesn't approve
-anything (`TestTheButtonSaysWhatItDoes`). Then the small line changes to "The agent has your message.",
-even when the bridge restarts right after the press (`TestAPressIsSaid`). If the run ends before the
-restarted bridge can ask it, the line says that the bridge can't tell.
+A question and a request for changes go the same way, because no model reads the reply to tell them
+apart. The answer shows in the title of the next approval, if the Workflow puts it there. A Workflow
+without `conversation.agent` does the same.
 
-- Only the person who wrote the reply can press it. It sends the message as it reads then, so an edit
-  counts, and a deleted message isn't sent. Tests: `TestAskingForChanges`,
-  `TestTheButtonOfADeletedMessage`.
-- When you delete the message, the button goes, and the small line says "I didn't pass your message on."
-  or that the agent has it. After a restart, the bridge can't tell who wrote the message, so the line
-  says "If you pressed the button, the agent may have your message." Test: `TestADeletionAfterAPress`.
-- It is for the decision that was open when the person wrote. When that one ends, the button goes, and
-  a press after that sends nothing, not even when a new decision is open. The run checks that itself.
-  The small line of a reply that nobody sent on then says "That decision is over now. Reply again if
-  you still want to say it." When the run ends, its last line counts those replies too.
-  Tests: `TestAButtonIsForOneDecision`, `TestAMessageForOneApproval`.
-- A reply that waited since before the approval opened still closes it.
+| What happens | What becomes of the reply |
+|---|---|
+| Several quick replies | Each goes to that agent, in order, and gets its own line. They close one approval |
+| A reply while that agent already works | It's a [message while an agent works](runtime.md#a-message-while-an-agent-works). The run's agent answers it, and the working agent gets it when it finishes its turn |
+| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll pass your message to the next agent that starts.", or to "The agent has your message." once an agent has it |
+| You change the reply right after you sent it | If the run hasn't taken it yet, the run gets the new text. Otherwise, the line adds "you changed your message after I took it, so the change doesn't count. Send the new text as a new message." |
+| You delete the reply right after you sent it | If the run hasn't taken it yet, the run doesn't get it. Otherwise, the line adds "you deleted your message after I took it, so it still counts." |
+| A reply after messages have closed [ten approvals](stages.md#discuss-an-approval-with-an-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
+| A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
+
+Without `slack.serveWorker`, a bridge that restarts no longer changes the lines it posted before.
+
+Tests: `TestAReplyGoesToTheAgentOfTheDecision`, `TestAReplyThatLosesToADecision`,
+`TestAChangeAfterTheAgentGotTheReply` and `TestAReplyAfterTheLastDiscussion`.
 
 The word `status`, and the words that stop a run, work without the agent. The agent can't stop,
 approve or change a run. Give it no tools, as
 [who may talk to a run's agent](auth.md#who-may-talk-to-a-runs-agent) explains. An edit after the
-reply was sent doesn't reach the run or the agent.
+run took the reply doesn't reach the run or the agent.
 
 ### Stop a run
 
@@ -951,10 +949,10 @@ the message without blocks. When Slack refuses a change to a message, the bridge
 | A task | Its title, and "Answer this in the inbox." It has no buttons, because it doesn't show all that a person would approve |
 | How a task ended | The task's title and how it ended |
 | A card for a [request](#ask-for-a-run) | No card. The person who asked gets a private note with the `/kw start` line that starts the same |
-| An agent's reply, what a run did, or how it ended | The same text without formatting. An answer to a reply in a run's thread keeps its button if Slack takes it |
+| An agent's reply, what a run did, or how it ended | The same text without formatting |
 
 Tests: `TestARunWhoseBlocksSlackRefuses`, `TestARefusedChangeOfTheFirstMessage`,
-`TestATaskWhoseNoteSlackRefuses`, `TestACardSlackWontRender` and `TestAHeldReplyKeepsItsButton`.
+`TestATaskWhoseNoteSlackRefuses`, `TestACardSlackWontRender` and `TestAnAnswerWithoutBlocks`.
 
 For each message or change that people see this way, the bridge logs `post without formatting` once. The
 line has Slack's error and the places in the message that Slack names, such as

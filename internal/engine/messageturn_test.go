@@ -537,7 +537,7 @@ func TestTheStatusNamesTheMessagesThatWait(t *testing.T) {
 		t.Errorf("the messages that waited = %v, want %v", seen, want)
 	}
 	v := engine.RunView{RunStatus: during}
-	if got, want := []engine.Fate{v.Fate(1, ""), v.Fate(2, "")}, []engine.Fate{engine.FateNextAgent, engine.FateTaken}; !slices.Equal(got, want) {
+	if got, want := []engine.Fate{v.Fate(1), v.Fate(2)}, []engine.Fate{engine.FateNextAgent, engine.FateTaken}; !slices.Equal(got, want) {
 		t.Errorf("the fates of the two messages = %v, want %v", got, want)
 	}
 }

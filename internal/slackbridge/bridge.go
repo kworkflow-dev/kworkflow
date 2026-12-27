@@ -151,8 +151,6 @@ type thread struct {
 	// their messages, by the message's timestamp.
 	answerPosts map[string]*answerPosted
 	changed     map[string]change
-	// kept holds the replies that an approval kept from the run, and that nobody passed on.
-	kept map[string]bool
 	// latest is the timestamp of the newest message in the thread that the bridge knows.
 	latest string
 	// stopper is the Slack ID of who stopped the run from the thread.
@@ -209,7 +207,7 @@ func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, lo
 
 func newThread(run, channel, ts string) *thread {
 	return &thread{run: run, channel: channel, ts: ts, posted: map[string]bool{}, tasks: map[string]*taskPosts{}, notes: map[string]string{}, rejecters: map[string]string{},
-		answerPosts: map[string]*answerPosted{}, changed: map[string]change{}, kept: map[string]bool{}}
+		answerPosts: map[string]*answerPosted{}, changed: map[string]change{}}
 }
 
 var loopProgress, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_slack_loop_progress_timestamp_seconds",
@@ -673,11 +671,11 @@ func meta(run string, p threadPost) slack.MsgOption {
 	}
 	p.marks.put(payload)
 	if len(p.replies) > 0 {
-		var ts, held []string
+		var ts []string
 		for _, r := range p.replies {
-			ts, held = append(ts, r.ts), append(held, r.held)
+			ts = append(ts, r.ts)
 		}
-		payload["replies"], payload["held"] = ts, held
+		payload["replies"] = ts
 	}
 	return slack.MsgOptionMetadata(slack.SlackMetadata{EventType: metaType, EventPayload: payload})
 }
@@ -697,14 +695,9 @@ func (b *apis) ours(msg slack.Message) (run, key, title string) {
 // repliesTo are the replies that msg, a post of the bridge, answers.
 func repliesTo(msg slack.Message) []reply {
 	answers, _ := msg.Metadata.EventPayload["replies"].([]any)
-	held, _ := msg.Metadata.EventPayload["held"].([]any)
 	var replies []reply
-	for i, ts := range answers {
-		r := reply{ts: fmt.Sprint(ts)}
-		if i < len(held) {
-			r.held = fmt.Sprint(held[i])
-		}
-		replies = append(replies, r)
+	for _, ts := range answers {
+		replies = append(replies, reply{ts: fmt.Sprint(ts)})
 	}
 	return replies
 }
@@ -868,21 +861,16 @@ func (b *Bridge) recall(ctx context.Context, t *thread) ([]slack.Message, error)
 		t.told(saidBy(msg))
 		p := threadPost{key: key, title: title, text: msg.Text}
 		p.replies = repliesTo(msg)
-		for i := range p.replies {
-			r := &p.replies[i]
+		for _, r := range p.replies {
 			if from, ok := byTime[r.ts]; !ok {
 				t.changed[r.ts] = deleted
-			} else {
-				r.person, _ = b.config.person(cmp.Or(from.Team, b.me.Load().TeamID), from.User)
+			} else if from.Edited != nil && !when(from.Edited.Timestamp).Before(when(msg.Timestamp).Truncate(time.Second)) {
 				// Slack gives an edit's time in whole seconds.
-				if from.Edited != nil && !when(from.Edited.Timestamp).Before(when(msg.Timestamp).Truncate(time.Second)) {
-					t.changed[r.ts] = edited
-				}
+				t.changed[r.ts] = edited
 			}
 		}
 		b.heard(t, p.replies)
 		if p.answersOne() && (title == agentsWords || len(msg.Blocks.BlockSet) > 0) {
-			p.replies[0].missed = hasBlock(msg.Blocks.BlockSet, passOnKey)
 			t.answerPosts[msg.Timestamp] = &answerPosted{threadPost: p, blocks: msg.Blocks.BlockSet}
 		}
 		switch key {
@@ -1055,7 +1043,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	}
 	if detail.Close == nil {
 		replies = slices.DeleteFunc(replies, func(r reply) bool {
-			alone := r.forAgent(detail) && !detail.Stopping
+			alone := (r.discussed || r.forAgent(detail)) && !detail.Stopping
 			if alone {
 				own = append(own, r)
 			}
@@ -1252,7 +1240,7 @@ func (p threadPost) options(blocks []slack.Block) []slack.MsgOption {
 }
 
 // show makes call with p's blocks. When Slack refuses what they hold, it makes call with the plain
-// ones, and then with none, as TestARunWhoseBlocksSlackRefuses and TestAHeldReplyKeepsItsButton
+// ones, and then with none, as TestARunWhoseBlocksSlackRefuses and TestAnAnswerWithoutBlocks
 // show. It leaves any other error to the next try, because text alone wouldn't help, or because Slack
 // may have stored the post and would show it twice (TestOtherRefusalsKeepTheBlocks,
 // TestAReplyKeepsItsBlocks). It returns the blocks that Slack took.
@@ -1833,10 +1821,6 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	}
 	if button.ActionID == startAction || button.ActionID == cancelAction {
 		b.cardClicked(ctx, button, channel, thread, message, cb.User.ID, person)
-		return
-	}
-	if button.ActionID == passOnKey {
-		b.passOnClicked(ctx, button.Value, channel, thread, cb.User.ID, person)
 		return
 	}
 	if invalid != nil || a.ID == "" {

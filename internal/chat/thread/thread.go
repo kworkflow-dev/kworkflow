@@ -134,13 +134,11 @@ type State struct {
 	// Rejecters are who rejected a task in the chat, by task, and Stopper is who stopped the run there.
 	Rejecters map[string]string `json:",omitempty"`
 	Stopper   string            `json:",omitempty"`
-	// Owed are the messages that no post answers yet, and Answers the posts that each answer one. Kept
-	// are the messages that an approval kept from the run and that nobody passed on.
+	// Owed are the messages that no post answers yet, and Answers the posts that each answer one.
 	Owed    []Reply  `json:",omitempty"`
 	Answers []Answer `json:",omitempty"`
 	// Offers are the messages whose writers may still get the button that interrupts the agent.
-	Offers []Offer  `json:",omitempty"`
-	Kept   []string `json:",omitempty"`
+	Offers []Offer `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the

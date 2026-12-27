@@ -188,14 +188,12 @@ type RunMessaged struct {
 
 // MessageRun can come again, because the run takes a message with one ID once.
 func (a *Activities) MessageRun(ctx context.Context, c Call[RunMessage]) (RunMessaged, error) {
-	if c.Call.Approval == "" {
-		asked, err := a.ReadRequest(ctx, Call[AskCall]{Place: c.Place, Call: AskCall{Person: c.Call.Person, Text: c.Call.Text}, Cause: c.Cause})
-		if err != nil || asked.Outcome != chat.Done {
-			activity.GetLogger(ctx).Warn("read what a message asks for", "run", c.Call.Run, "reason", asked.Reason)
-		}
-		if asked.otherWork(c.Call.Run, c.Call.Subject) {
-			return RunMessaged{Outcome: chat.Done, OtherWork: true}, nil
-		}
+	asked, err := a.ReadRequest(ctx, Call[AskCall]{Place: c.Place, Call: AskCall{Person: c.Call.Person, Text: c.Call.Text}, Cause: c.Cause})
+	if err != nil || asked.Outcome != chat.Done {
+		activity.GetLogger(ctx).Warn("read what a message asks for", "run", c.Call.Run, "reason", asked.Reason)
+	}
+	if asked.otherWork(c.Call.Run, c.Call.Subject) {
+		return RunMessaged{Outcome: chat.Done, OtherWork: true}, nil
 	}
 	out, ok := do(ctx, a, "message run", c, func(b *chat.Client, ctx context.Context, call RunMessage) chat.RunMessaged {
 		return b.MessageRun(ctx, call.RunMessageCall)

@@ -228,36 +228,40 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 	}
 }
 
-// The button sends a held message and ends the approval. While the planner answers it, one more message
-// goes to the planner too, also from a bridge that keeps approvals open.
-func TestAMessageAfterAHeldOne(t *testing.T) {
+// While the planner answers a message that closed the approval, one more message goes to the planner too. Only the
+// first receipt says that the planner answers.
+func TestAMessageAfterOneThatClosedTheApproval(t *testing.T) {
 	fake := fakea2a.New(nil)
 	env := newEnv(t, fake)
 	var during, open engine.RunStatus
-	var second *outcome
+	var receipts [2]engine.MessageReceipt
+	say := func(i int, d time.Duration, text string) {
+		env.RegisterDelayedCallback(func() {
+			env.UpdateWorkflow(engine.MessageUpdate, text, receipt{capture{&outcome{}}, &receipts[i]}, engine.Message{From: "alice", Text: text})
+		}, d)
+	}
 	fake.Plan = func(i int) []fakea2a.Stage {
 		if i == 1 {
-			second = send(env, 2*time.Second, engine.Message{From: "alice", Text: "and the docs", KeepApproval: true})
+			say(1, 2*time.Second, "and the docs")
 			env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 3*time.Second)
 		}
 		return busy(reply(fmt.Sprintf("plan %d", i+1)))
 	}
 	g := watchGates(env)
-	held := send(env, time.Hour, engine.Message{From: "alice", Text: "add a test", KeepApproval: true})
-	send(env, time.Hour+time.Minute, engine.Message{From: "alice", Text: "add a test", Approval: "ok/1"})
+	say(0, time.Hour, "add a test")
 	env.RegisterDelayedCallback(func() { open = queryStatus(t, env) }, 2*time.Hour)
 	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice"})
 	if _, err := run(t, env, planned(5), map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	if engine.OpenApproval(held.rejected) != "ok/1" || second.rejected != nil {
-		t.Errorf("the messages got %v and %v, want the first held and the second taken", held.rejected, second.rejected)
+	if want := [2]engine.MessageReceipt{{Number: 1, Discussed: true}, {Number: 2}}; receipts != want {
+		t.Errorf("receipts = %+v, want %+v", receipts, want)
 	}
 	wantOpenings(t, fake, "", "ctx-0 add a test", "ctx-0 and the docs")
-	fate := func(s engine.RunStatus, number int, held string) engine.Fate {
-		return engine.RunView{RunStatus: s}.Fate(number, held)
+	fate := func(s engine.RunStatus, number int) engine.Fate {
+		return engine.RunView{RunStatus: s}.Fate(number)
 	}
-	if got, want := []engine.Fate{fate(during, 1, ""), fate(during, 2, ""), fate(during, 0, "ok/1"), fate(open, 2, "")}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateHeldPast, engine.FateTaken}; !slices.Equal(got, want) {
+	if got, want := []engine.Fate{fate(during, 1), fate(during, 2), fate(open, 2)}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateTaken}; !slices.Equal(got, want) {
 		t.Errorf("fates = %v, want %v", got, want)
 	}
 	if now := open.Current(); now.Discussed() != "ok/2" || g.opened[gateID(2)].Title != "plan 2\n\nplan 3" {
@@ -324,7 +328,7 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 			}
 			want := make([]engine.MessageReceipt, tt.visit+1)
 			for i := range want {
-				want[i].Number = i + 1
+				want[i] = engine.MessageReceipt{Number: i + 1, Discussed: i < tt.visit-1}
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("receipts = %+v, want %+v", got, want)
@@ -379,7 +383,7 @@ func TestAMessageClosesOneApproval(t *testing.T) {
 				if now := s.Current(); now.Visit() != fmt.Sprintf("ok/%d", i+2) || now.DiscussWith != "plan" || len(s.Decisions) != i+1 || len(s.Waiting) != i+1 {
 					t.Errorf("after message %d the run is at %s, discussed with %q, with %d approvals closed and %d messages unread", i+1, now.Visit(), now.DiscussWith, len(s.Decisions), len(s.Waiting))
 				}
-				if got := (engine.RunView{RunStatus: *s}).Fate(i+1, ""); got != engine.FateNextAgent {
+				if got := (engine.RunView{RunStatus: *s}).Fate(i + 1); got != engine.FateNextAgent {
 					t.Errorf("the fate of message %d is %d, want that the next agent gets it", i+1, got)
 				}
 			}

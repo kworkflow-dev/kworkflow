@@ -236,7 +236,6 @@ func (t *thread) trim() {
 	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
 	t.Answers = t.Answers[max(0, len(t.Answers)-maxAnswers):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
-	t.Kept = t.Kept[max(0, len(t.Kept)-maxHeard):]
 	if t.Run == "" {
 		clear(t.Rejecters)
 		maps.DeleteFunc(t.Told, func(key string, _ bool) bool {
@@ -297,11 +296,8 @@ func (t *thread) shorten(room int) {
 	}
 	t.Unplaced = t.Unplaced[cut:]
 	t.Cards = t.Cards[over(t.Cards, room):]
-	for i := range over(t.Owed, room) {
-		t.Owed[i].Text = ""
-	}
 	for i := range over(t.Answers, room) {
-		t.Answers[i].Words, t.Answers[i].Text = "", ""
+		t.Answers[i].Words = ""
 	}
 	for i := range over(t.Asked, room) {
 		// The writer doesn't hear that the agent got the text from before an edit.

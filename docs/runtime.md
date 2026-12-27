@@ -1365,24 +1365,17 @@ whether an agent step has the message.
 covers the other answers and who may send.
 
 With `"answer": true`, the agent in the Workflow's `conversation.agent` answers the message too. The
-body of the 202 then also has `turn`, the number of the agent's turn, or `held`, or both:
+body of the 202 then also has `turn`, the number of the agent's turn:
 
 - `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
   [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
   while the run is open. A turn has a minute from when the message arrived.
-- `held` says that the run didn't take the message, because an approval with `discussWith` is open and
-  the message would have closed it. It names that approval, such as `"approvePlan/2"` for the second
-  time the run asks. A held message adds nothing to the run's history.
-- To send a held message on, send it again without `answer` and with `"approval": "approvePlan/2"`. The
-  run takes a message with `approval` only while that approval is open, and otherwise the answer is
-  412. Test: `TestAMessageForOneApproval`.
-- To learn whether the run has a held message, such as after a request that got no answer, send its `id`
-  with a blank text, `"answer": true` and `"approval"`. That sends nothing and asks no agent. The answer
-  has the message's `number` when the run has it. Otherwise it is 412, or a `held` that names the
-  approval open now. Test:
+- `discussed` is true when an approval with `discussWith` was open as the run took the message. The
+  agent [named there](stages.md#discuss-an-approval-with-an-agent) then gets the message, so there is
+  no `turn`. If a decision closed the approval first, the next agent step gets the message. Test:
   `TestARunsAgentAnswersAMessage`.
-- Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
-  the message all the same, unless it is `held`.
+- Without `turn` and `discussed`, no agent answers: the Workflow names none, or there is no such
+  Agent. The run has the message all the same.
 - A bridge can add the `context` and the `place` that a conversation's message takes.
 
 A run has one conversation, and its turns run one at a time. An agent that works on a step

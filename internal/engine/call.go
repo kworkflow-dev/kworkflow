@@ -68,28 +68,24 @@ func countCalls(step ir.Step) int {
 	return n
 }
 
-// callsOf divides what the run has left between n calls, of which together may start in one
-// request to Temporal.
-func (r *runner) callsOf(ctx workflow.Context, together, n int) callScope {
+// callsOf divides what the run has left between n calls.
+func (r *runner) callsOf(ctx workflow.Context, n int) callScope {
 	info := workflow.GetInfo(ctx)
-	return shareCalls(info.GetCurrentHistorySize(), info.GetCurrentHistoryLength(), together, n)
+	return shareCalls(info.GetCurrentHistorySize(), info.GetCurrentHistoryLength(), n)
 }
 
-// shareCalls keeps two of Temporal's limits, and passing either one ends the parent with no
-// cleanup (TestWavesAtEveryLimit).
-//
-// A request may hold 4 MiB. A call's input is in the history twice, in the render's marker and in the
-// start, so calls that start together share maxValueBytes. In a fan-out, sendLong spreads them.
+// shareCalls keeps Temporal's limit on a history, and passing it ends the parent with no cleanup
+// (TestWavesAtEveryLimit).
 //
 // A history may hold 50 MiB and 51,200 events. The input's two copies and the output each get
 // at most a quarter of what is left of callHistory, so an early wave leaves room for later ones.
-func shareCalls(size, events, together, n int) callScope {
+func shareCalls(size, events, n int) callScope {
 	each := (callHistory - size) / 4 / n
 	if each < minCallBytes || events+n*callEvents > maxCallEvents {
 		return callScope{refused: finalError(ErrRunTooLarge,
 			"the run's history has %d bytes and %d events, too many for %d more calls; start a new run", size, events, n)}
 	}
-	return callScope{maxInput: min(maxValueBytes/together, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
+	return callScope{maxInput: min(maxValueBytes, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
 }
 
 // admit waits until the history has room for need more bytes. The agents that run may add less than
@@ -97,10 +93,10 @@ func shareCalls(size, events, together, n int) callScope {
 // It fails when it doesn't fit alone, because Temporal's own limit ends a run with no error and no
 // record of its calls (TestARunStopsBeforeItsHistoryIsFull, TestLongMessagesDoNotOverfillTheHistory).
 //
-// The history's size lacks what this workflow task has sent, up to 1.5 MiB of long messages and
-// 0.375 MiB of short ones, and fullHistory leaves 5 MiB.
+// The history's size lacks what this workflow task has sent, up to maxRequest, and fullHistory
+// leaves 5 MiB.
 //
-// shortcut: only agents and a fan-out's long messages ask for room, so 50 events of over 100 KB that
+// shortcut: only what the run sends asks for room, so 50 events of over 100 KB that
 // arrive while one step runs can still pass Temporal's limit. Continue-as-new removes the limit.
 func (r *runner) admit(ctx workflow.Context, step string, need int) error {
 	if err := workflow.Await(ctx, func() bool { return r.fits(ctx, need) || r.promised == 0 }); err != nil {
@@ -156,7 +152,7 @@ func (r *runner) parallelCalls(ctx workflow.Context, step ir.Step) callScope {
 	if n == 0 {
 		return callScope{}
 	}
-	return r.callsOf(ctx, len(step.Parallel.Branches), n)
+	return r.callsOf(ctx, n)
 }
 
 func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (callScope, error) {
@@ -167,7 +163,7 @@ func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (ca
 	if refused, err := r.treeFull(ctx, n); refused != nil || err != nil {
 		return callScope{refused: refused}, err
 	}
-	return r.callsOf(ctx, min(step.ForEach.Concurrency, items), n), nil
+	return r.callsOf(ctx, n), nil
 }
 
 // treeFull returns the refusal of n more calls that would take the run's tree past
@@ -256,18 +252,11 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 			MaxOutput:          sc.calls.maxOutput,
 		},
 	}
-	var run workflow.ChildWorkflowFuture
-	start := func() error {
-		run = workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, in)
-		return nil
-	}
-	send := start
-	if sc.long {
-		send = func() error { return r.sendLong(ctx, step.Name, r.stored(encodedSize(in)), start) }
-	}
-	if err := send(); err != nil {
+	size := r.stored(encodedSize(in))
+	if err := r.charge(ctx, step.Name, size, size); err != nil {
 		return StepResult{}, err
 	}
+	run := workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, in)
 	if cerr := workflow.Await(ctx, run.IsReady); cerr != nil {
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()

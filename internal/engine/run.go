@@ -428,10 +428,10 @@ type runner struct {
 	promised int
 	// full says that a step no longer fits in the history.
 	full bool
-	// long is the size of the fan-out's long messages since the last timer that ended a request to
-	// Temporal, and longTurn lets one add to it at a time.
-	long     int
-	longTurn workflow.Mutex
+	// sent is what the run has sent since its history had sentIn events, when the workflow task started.
+	// rendering is the part of it that a render still has to write, which can be in a later workflow task.
+	sent, sentIn, rendering int
+	pausing                 workflow.Mutex
 	// top is the run's own scope.
 	top *scope
 	// deadline is when the step that called the run times out, or the fan-out around that step, whichever is
@@ -510,10 +510,6 @@ type scope struct {
 	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
 	visit int
 	calls callScope
-	// together is how many branches or items run at once, and 0 outside a fan-out.
-	together int
-	// long says that the running step's render was too long to share a request with the others.
-	long bool
 }
 
 // valueLimit bounds a rendered step and the declared output, each of which a local activity returns.
@@ -526,7 +522,7 @@ func (r *runner) valueLimit() int {
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
 	info := workflow.GetInfo(ctx)
-	r := &runner{id: info.WorkflowExecution.ID, in: in, longTurn: workflow.NewMutex(ctx), waits: newWaits(ctx)}
+	r := &runner{id: info.WorkflowExecution.ID, in: in, pausing: workflow.NewMutex(ctx), waits: newWaits(ctx)}
 	if !externalStorage {
 		r.limit = maxValueBytes
 	}
@@ -687,48 +683,44 @@ func (r *runner) vars(sc *scope) map[string]any {
 }
 
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
-	if err := r.admit(ctx, step.Name, 0); err != nil {
+	// The render's size shows only after it, so it has shortRender to start with.
+	if err := r.charge(ctx, step.Name, shortRender, 0); err != nil {
 		return StepResult{}, err
 	}
 	limit := r.valueLimit()
-	if sc.together > 0 {
-		limit = maxValueBytes / 8 / sc.together
-	}
-	most := r.valueLimit()
-	if step.Kind == ir.KindWorkflow {
+	switch step.Kind {
+	case ir.KindApproval:
+		// The start of the human task has the title twice (TestATitleOverAThirdOfTheLimitFailsTheStep).
+		limit /= 3
+	case ir.KindWorkflow:
 		if sc == r.top {
-			sc.calls = r.callsOf(ctx, 1, 1)
+			sc.calls = r.callsOf(ctx, 1)
 		}
-		most = sc.calls.maxInput
-		if sc.together == 0 || limit > most {
-			limit = most
-		}
+		limit = sc.calls.maxInput
 		if sc.calls.refused != nil {
 			call := *step.Workflow
 			call.Input, step.Workflow = nil, &call
 		}
 	}
 	var rendered renderedStep
-	render := func() (err error) {
+	render := func(limit, size int) (err error) {
+		r.rendering += size
+		defer func() { r.rendering -= size }()
 		if rendered, err = evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit}); err != nil {
 			return expressionFailed("step "+step.Name, err)
 		}
 		return nil
 	}
-	err := render()
+	err := render(min(limit, shortRender), shortRender)
 	// A failure that an older version recorded has no Size, and a second render would not replay.
-	sc.long = rendered.Size > 0 && sc.together > 0
-	if sc.long {
-		size := r.stored(rendered.Size)
-		if step.Kind != ir.KindAgent && step.Kind != ir.KindWorkflow {
-			// The start of a human task follows at once, with the value in its input and its memo
-			// (TestAForEachsApprovalsFitInARequest).
-			size *= 3
+	if err == nil && rendered.Size > 0 {
+		// One over the limit writes only the failure.
+		size := 0
+		if rendered.Size <= limit {
+			size = r.stored(rendered.Size)
 		}
-		if limit = most; rendered.Size > limit {
-			err = render()
-		} else {
-			err = r.sendLong(ctx, step.Name, size, render)
+		if err = r.charge(ctx, step.Name, size, size); err == nil {
+			err = render(limit, size)
 		}
 	}
 	if err == nil && rendered.Err != "" {
@@ -753,6 +745,11 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	}
 	if sc == r.top {
 		r.begin(ctx, step)
+	}
+	// A human task's start has the title in its input and its memo, and a wait's subscribe has the value.
+	size := 2*r.stored(len(rendered.Title)) + r.stored(len(rendered.Value))
+	if err := r.charge(ctx, step.Name, size, size); err != nil {
+		return StepResult{}, stepError(step.Name, err)
 	}
 	var sr StepResult
 	switch step.Kind {
@@ -780,49 +777,56 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	return sr, nil
 }
 
-// sendLong runs send, which writes size bytes of a fan-out's long message, once the history and the
-// request to Temporal have room for them. Temporal writes a request together with the events that came
-// since the workflow task started, of which it keeps up to 2 MiB, and it terminates a run whose write is
-// over 4 MiB. So the long messages of a request get 1.5 MiB, and the short ones share the 0.375 MiB
-// that their limit gives them (TestLongMessagesAndRepliesFitInAWrite,
-// TestAForEachsMessagesFitInARequest, TestRetriesOfLongMessagesFitInARequest).
-//
-// shortcut: a step outside a fan-out sends its message twice in one request, so one of 1.5 MiB leaves 1 MiB
-// for events that come meanwhile. When runs reach that, send those messages through here too.
-func (r *runner) sendLong(ctx workflow.Context, step string, size int, send func() error) error {
-	if err := r.longTurn.Lock(ctx); err != nil {
-		return err
-	}
-	defer r.longTurn.Unlock()
-	if r.long+size > maxValueBytes {
-		// A timer ends the request. It can take a second, so not each message gets one.
-		if err := workflow.Sleep(ctx, time.Millisecond); err != nil {
+// charge waits until the history has room for need more bytes, and the request to Temporal for size. Temporal
+// writes a request together with the events that came since the workflow task started, of which it keeps up to
+// 2 MiB, and it terminates a run whose write is over 4 MiB (TestLongMessagesAndRepliesFitInAWrite,
+// TestAMessageAndEventsFitInAWrite).
+func (r *runner) charge(ctx workflow.Context, step string, size, need int) error {
+	for {
+		if err := r.admit(ctx, step, need); err != nil {
 			return err
 		}
-		r.long = 0
+		// The history grows only between two workflow tasks.
+		n := workflow.GetInfo(ctx).GetCurrentHistoryLength()
+		if r.sentIn != n {
+			r.sentIn, r.sent = n, r.rendering
+		}
+		if r.sent == 0 || r.sent+size <= maxRequest {
+			r.sent += size
+			return nil
+		}
+		if err := r.pause(ctx, n); err != nil {
+			return err
+		}
 	}
-	if err := r.admit(ctx, step, size); err != nil {
+}
+
+// pause ends the request to Temporal with a timer, unless another step has since the history had n events.
+func (r *runner) pause(ctx workflow.Context, n int) error {
+	if err := r.pausing.Lock(ctx); err != nil {
 		return err
 	}
-	r.long += size
-	return send()
+	defer r.pausing.Unlock()
+	if workflow.GetInfo(ctx).GetCurrentHistoryLength() != n {
+		return nil
+	}
+	err := workflow.Sleep(ctx, time.Millisecond)
+	if r.sentIn == n {
+		// The history of the SDK's test environment doesn't grow.
+		r.sent = r.rendering
+	}
+	return err
 }
 
 // startAgent starts in's turn of an agent as the child workflow id, once the history has room for the
-// message, and for a reply too unless the message is a fan-out's long one. The caller takes the reply off promised when the turn ends.
-func (r *runner) startAgent(ctx workflow.Context, sc *scope, id string, in AgentStepInput) (turn workflow.ChildWorkflowFuture, err error) {
+// message and a reply. The caller takes the reply off promised when the turn ends.
+func (r *runner) startAgent(ctx workflow.Context, id string, in AgentStepInput) (workflow.ChildWorkflowFuture, error) {
 	size := r.stored(encodedSize(in))
-	start := func() error {
-		r.promised += MaxReplyBytes
-		turn = workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), id), AgentStepWorkflowName, in)
-		return nil
+	if err := r.charge(ctx, in.Step, size, size+MaxReplyBytes); err != nil {
+		return nil, err
 	}
-	if sc.long {
-		err = r.sendLong(ctx, in.Step, size, start)
-	} else if err = r.admit(ctx, in.Step, size+MaxReplyBytes); err == nil {
-		err = start()
-	}
-	return turn, err
+	r.promised += MaxReplyBytes
+	return workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), id), AgentStepWorkflowName, in), nil
 }
 
 // record counts how a step ended and traces a failure. It returns the status it counted.
@@ -948,7 +952,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		var res AgentStepResult
 		var deadline time.Time
 		var err error
-		if err = r.endLeft(ctx, sc, left); err == nil {
+		if err = r.endLeft(ctx, left); err == nil {
 			if takes {
 				input.Data = r.takeMessages(ctx, input.Data)
 			}
@@ -958,7 +962,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if takes && sc == r.top {
 				r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
 			}
-			res, left, err = r.turn(ctx, sc, id, &input)
+			res, left, err = r.turn(ctx, id, &input)
 		}
 		output := agentOutput(res)
 		if err == nil && had != nil {
@@ -1003,7 +1007,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 				"step", step.Name, "attempt", attempt, "error", err)
 			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			// The next step's agent must not work beside this one (TestAFailedAnswerEndsItsTask).
-			if err := r.endLeft(ctx, sc, left); err != nil {
+			if err := r.endLeft(ctx, left); err != nil {
 				return StepResult{}, err
 			}
 			// The agent may have changed something before it failed, and its last reply doesn't say what
@@ -1093,7 +1097,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		began := workflow.Now(ctx)
 		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
 		r.messages.queued = nil
-		res, left, err := r.turn(ctx, sc, id, &in)
+		res, left, err := r.turn(ctx, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
@@ -1108,7 +1112,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
 			// The next step's agent must not work beside this one (TestAFailedTurnForMessagesEndsItsTask).
-			if err := r.endLeft(ctx, sc, left); err != nil {
+			if err := r.endLeft(ctx, left); err != nil {
 				return err
 			}
 			break
@@ -1153,7 +1157,7 @@ func (r *runner) keeps(text string) error {
 // off, the agent goes on in the next one, which has all that the one before it had and the messages that
 // wait. The result is that of the last turn, with the questions of all. in says which turn that was and
 // what it had. A turn that failed can have left its task running.
-func (r *runner) turn(ctx workflow.Context, sc *scope, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
+func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
 	next, began, asked := *in, workflow.Now(ctx), 0
 	for {
 		child := id
@@ -1164,7 +1168,7 @@ func (r *runner) turn(ctx workflow.Context, sc *scope, id string, in *AgentStepI
 			r.now.messagesUntil = time.Time{}
 		}
 		next.Turn, next.Data = in.Turn, in.Data
-		working, err := r.startAgent(ctx, sc, child, next)
+		working, err := r.startAgent(ctx, child, next)
 		if err != nil {
 			return AgentStepResult{}, nil, err
 		}

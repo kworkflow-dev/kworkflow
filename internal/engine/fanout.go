@@ -22,8 +22,8 @@ type item struct {
 }
 
 // fork is the scope of a branch or item: the steps before the fan-out, then its own.
-func (sc *scope) fork(it *item, deadline time.Time, together int) *scope {
-	return &scope{together: together, steps: maps.Clone(sc.steps), sessions: maps.Clone(sc.sessions), item: it, deadline: deadline, visit: sc.visit}
+func (sc *scope) fork(it *item, deadline time.Time) *scope {
+	return &scope{steps: maps.Clone(sc.steps), sessions: maps.Clone(sc.sessions), item: it, deadline: deadline, visit: sc.visit}
 }
 
 // path names the subscriber of the wait that opens a feed: its site, and in a graph run the
@@ -63,7 +63,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	calls := r.parallelCalls(ctx, step)
 	r.now.Of = len(p.Branches)
 	for i := range scopes {
-		scopes[i] = sc.fork(nil, deadline, len(p.Branches))
+		scopes[i] = sc.fork(nil, deadline)
 		scopes[i].calls = calls
 	}
 	errs, status, err := r.fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
@@ -97,12 +97,10 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	if err != nil {
 		return StepResult{}, err
 	}
-	// The request that starts the first items has the list too (TestAForEachsItemsAndMessagesFitInAWrite).
-	r.long += r.stored(encodedSize(items))
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(items))
 	for i, v := range items {
-		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v, of: len(items)}, deadline, min(f.Concurrency, len(items)))
+		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v, of: len(items)}, deadline)
 		scopes[i].calls = calls
 	}
 	// The forEach's timer bounds the subscribes too.

@@ -2695,14 +2695,14 @@ that limit:
   lets the run go on.
 - A step whose rendered message, title, `data`, correlation value or `forEach` items come
   to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
-  reply several times is the usual cause.
+  reply several times is the usual cause. An approval gets a third of that, 512 KiB, because
+  its task holds the title twice.
 - A declared `spec.output` over 1.5 MiB fails the run with `ResultTooLarge`. A run that was
   called or made calls ends without the output instead.
 - A run's history holds every step's output, and a run may fill 45 MiB or 46,000 events of it.
   Temporal terminates a run at 50 MiB or 51,200 events. Each attempt of an agent step asks for
-  room for its message, and while it runs, 256 KiB count for the longest reply. It asks for
-  those too, unless it has a [long message](runtime.md#parallel-and-foreach) in a `forEach` or
-  `parallel`. One that doesn't fit waits for the agents that are running, which often add less.
+  room for its message and for the longest reply, 256 KiB, which count while it runs. One that
+  doesn't fit waits for the agents that are running, which often add less.
   Only the timeout of the `forEach` or `parallel` bounds that wait. If the step doesn't fit
   once they are done, the run fails with `RunTooLarge`, also under `onFailure: continue`.
 

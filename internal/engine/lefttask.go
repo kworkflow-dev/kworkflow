@@ -146,14 +146,14 @@ func leftBy(child string, in AgentStepInput, err error) *leftTurn {
 // endLeft ends the task of left, so that two agents of a run's step don't work at once
 // (TestARetryEndsTheTaskTheLastAttemptLeft). It runs the turn's workflow again, because an opening's message ID
 // comes from the workflow's ID.
-func (r *runner) endLeft(ctx workflow.Context, sc *scope, left *leftTurn) error {
+func (r *runner) endLeft(ctx workflow.Context, left *leftTurn) error {
 	if left == nil {
 		return nil
 	}
 	r.now.messagesUntil = time.Time{}
 	r.now.Ending++
 	r.changed(false)
-	turn, err := r.startAgent(ctx, sc, left.child, left.in)
+	turn, err := r.startAgent(ctx, left.child, left.in)
 	if err == nil {
 		err = turn.Get(ctx, nil)
 		r.promised -= MaxReplyBytes

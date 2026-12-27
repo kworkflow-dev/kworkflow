@@ -883,13 +883,12 @@ func TestACallCarriesItsCallersDefinition(t *testing.T) {
 	}
 }
 
-// Calls that can start together share one request to Temporal.
 func TestACallsInputIsBounded(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
 	l.worker()
-	// A rendered step has at most 100 bytes of JSON around its input.
-	const around = 100
+	// The history that the run has when it divides the rest, and the JSON around an input, take less.
+	const slack = 10 << 10
 	pad := func(size int) map[string]any {
 		in := prs(50)
 		in["pad"] = strings.Repeat("x", size)
@@ -897,22 +896,23 @@ func TestACallsInputIsBounded(t *testing.T) {
 	}
 	for name, tt := range map[string]struct {
 		def   func() ir.Definition
-		share int
+		calls int
+		limit int
 	}{
-		"forEach, 50 at once": {func() ir.Definition { return wave("child", 50) }, 50},
+		"forEach, 50 at once": {func() ir.Definition { return wave("child", 50) }, 50, 210 << 10},
 		"parallel of 3": {func() ir.Definition {
 			var branches [][]ir.Step
 			for i := range 3 {
 				branches = append(branches, branch(callStep(fmt.Sprint("c", i), "child", true, map[string]string{"n": "1"})))
 			}
 			return renamed("wave", definition(parallelStep(true, branches...)))
-		}, 3},
-		"alone": {func() ir.Definition { return one("child", true) }, 1},
+		}, 3, engine.MaxValueBytes},
+		"alone": {func() ir.Definition { return one("child", true) }, 1, engine.MaxValueBytes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := *l
 			l.t = t
-			for size, want := range map[int]string{engine.MaxValueBytes/tt.share - around: "", engine.MaxValueBytes / tt.share: engine.ErrInputTooLarge} {
+			for size, want := range map[int]string{tt.limit - slack: "", tt.limit: engine.ErrInputTooLarge} {
 				def := tt.def()
 				def.Output = nil
 				for leaf := range ir.Leaves(def.Steps) {
@@ -937,7 +937,7 @@ func TestACallsInputIsBounded(t *testing.T) {
 						check(any(sr.Output))
 					}
 				}
-				if started := len(l.calls(run.GetID())); calls != tt.share || started != calls && want == "" || started != 0 && want != "" {
+				if started := len(l.calls(run.GetID())); calls != tt.calls || started != calls && want == "" || started != 0 && want != "" {
 					t.Errorf("%d calls and %d runs started with %d bytes each", calls, started, size)
 				}
 			}
@@ -1117,22 +1117,22 @@ func TestARefusedWaveRendersNoInput(t *testing.T) {
 func TestShareCalls(t *testing.T) {
 	const mib = 1 << 20
 	for name, tt := range map[string]struct {
-		size, events, together, n int
-		input, output             int
-		refused                   bool
+		size, events, n int
+		input, output   int
+		refused         bool
 	}{
-		"alone in a new run":         {0, 0, 1, 1, engine.MaxValueBytes, engine.MaxCallOutput, false},
-		"200 calls, 50 at once":      {0, 0, 50, 200, engine.MaxValueBytes / 50, mib / 200, false},
-		"200 calls, 10 at once":      {0, 0, 10, 200, 10 * mib / 200, mib / 200, false},
-		"half the history used":      {20 * mib, 0, 10, 200, 5 * mib / 200, mib / 200, false},
-		"little history left":        {39 * mib, 0, 10, 200, mib / 4 / 200, mib / 4 / 200, false},
-		"too little for 200 calls":   {40*mib - 200*4096 + 4, 0, 10, 200, 0, 0, true},
-		"enough of it for one":       {40*mib - 4096, 0, 1, 1, 1024, 1024, false},
-		"over the history limit":     {41 * mib, 0, 1, 1, 0, 0, true},
-		"the last events for 200":    {0, 38000, 50, 200, engine.MaxValueBytes / 50, mib / 200, false},
-		"one event too many for 200": {0, 38001, 50, 200, 0, 0, true},
+		"alone in a new run":         {0, 0, 1, engine.MaxValueBytes, engine.MaxCallOutput, false},
+		"in a parallel of 3":         {0, 0, 3, engine.MaxValueBytes, engine.MaxCallOutput, false},
+		"200 calls":                  {0, 0, 200, 10 * mib / 200, mib / 200, false},
+		"half the history used":      {20 * mib, 0, 200, 5 * mib / 200, mib / 200, false},
+		"little history left":        {39 * mib, 0, 200, mib / 4 / 200, mib / 4 / 200, false},
+		"too little for 200 calls":   {40*mib - 200*4096 + 4, 0, 200, 0, 0, true},
+		"enough of it for one":       {40*mib - 4096, 0, 1, 1024, 1024, false},
+		"over the history limit":     {41 * mib, 0, 1, 0, 0, true},
+		"the last events for 200":    {0, 38000, 200, 10 * mib / 200, mib / 200, false},
+		"one event too many for 200": {0, 38001, 200, 0, 0, true},
 	} {
-		input, output, refused := engine.ShareCalls(tt.size, tt.events, tt.together, tt.n)
+		input, output, refused := engine.ShareCalls(tt.size, tt.events, tt.n)
 		if input != tt.input || output != tt.output || (engine.ErrorType(refused) == engine.ErrRunTooLarge) != tt.refused {
 			t.Errorf("%s: input %d, output %d, %v; want %d, %d, refused %v", name, input, output, refused, tt.input, tt.output, tt.refused)
 		}

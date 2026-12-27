@@ -493,7 +493,8 @@ Each rule prevents a failure that the schema alone does not catch.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. A
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. A
     rendered message, title, `data` or item list over 1.5 MiB, or just under 2 MiB with
-    external storage, fails its step with `InputTooLarge`. Without external storage, a
+    external storage, fails its step with `InputTooLarge`. An approval's title gets a third
+    of that. Without external storage, a
     reply or request for input over 256 KiB fails it with `OutputTooLarge`. A
     `spec.output` over 1.5 MiB fails the run with `ResultTooLarge`, and a step that no
     longer fits in 45 MiB of history fails it with `RunTooLarge`, also under `onFailure:
@@ -1852,7 +1853,8 @@ people's accounts in that system through `server.oidc.accountClaims` or static t
 any other source, drop `excludeInitiator` from the policy, because the sender chose the
 initiator. `OutputTooLarge` means the agent replied, or asked for input, with more than
 256 KiB. `InputTooLarge` means a step's rendered message, title, `data`, correlation value
-or items came to more than 1.5 MiB, usually because a message copies a long reply.
+or items came to more than 1.5 MiB, usually because a message copies a long reply, or an
+approval's title to more than 512 KiB.
 `ResultTooLarge` means the run's `spec.output` came to more than 1.5 MiB. `RunTooLarge` means
 the run's history is nearly full, so start a new run for the rest.
 Ask the agent for a shorter reply that links to anything large, copy less of it into

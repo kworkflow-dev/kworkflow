@@ -20,6 +20,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -157,20 +158,23 @@ func TestAForEachPassesOnLargeOutputs(t *testing.T) {
 type slowRenders struct {
 	interceptor.WorkerInterceptorBase
 	interceptor.ActivityInboundInterceptorBase
+	wait func()
 }
 
-func (*slowRenders) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
-	return &slowRenders{Next: next}
+func (s *slowRenders) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
+	return &slowRenders{Next: next, wait: s.wait}
 }
 
 func (s *slowRenders) ExecuteActivity(ctx context.Context, in *interceptor.ExecuteActivityInput) (any, error) {
 	if activity.GetInfo(ctx).IsLocalActivity {
-		time.Sleep(100 * time.Millisecond)
+		s.wait()
 	}
 	return s.Next.ExecuteActivity(ctx, in)
 }
 
-func slowly(o *worker.Options) { o.Interceptors = append(o.Interceptors, &slowRenders{}) }
+func slowly(o *worker.Options) {
+	o.Interceptors = append(o.Interceptors, &slowRenders{wait: func() { time.Sleep(100 * time.Millisecond) }})
+}
 
 // Temporal writes what a workflow task sends together with what arrived during it, and a write holds
 // 4 MiB. The replies of the first messages arrive while the next ones render.
@@ -206,6 +210,66 @@ func TestAForEachsItemsAndMessagesFitInAWrite(t *testing.T) {
 	l.result(run)
 }
 
+// The message or the call's input is in the render's marker and in the start of the agent or the run, 2.8 MiB,
+// and 1.6 MiB of events come during the render.
+func TestAMessageAndEventsFitInAWrite(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		step ir.Step
+		// render is the number of the step's first render in the run.
+		render int32
+	}{
+		"agent":             {agentStep("review", "PR 1 ${{ input.long }}"), 1},
+		"call in a forEach": {forEachStep(1, false, callStep("change", "child", false, map[string]string{"n": "1", "long": "${{ input.long }}"})), 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} }, callable("child", leaf(), "wave"))
+			rendering, sent := make(chan struct{}), make(chan struct{})
+			var renders atomic.Int32
+			l.worker(func(o *worker.Options) {
+				o.Interceptors = append(o.Interceptors, &slowRenders{wait: func() {
+					if renders.Add(1) == tt.render {
+						close(rendering)
+						<-sent
+					}
+				}})
+			})
+			in := prs(1)
+			in["long"] = strings.Repeat("l", 1450<<10)
+			run := l.start(renamed("wave", definition(tt.step)), in)
+			<-rendering
+			for range 8 {
+				if err := l.SignalWorkflow(t.Context(), run.GetID(), "", engine.WaitEventSignal, engine.WaitEvent{Events: []engine.ForwardedEvent{{Event: map[string]any{"body": strings.Repeat("e", 200<<10)}}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(sent)
+			l.result(run)
+			l.replay(run.GetID())
+		})
+	}
+}
+
+// The render's marker has the title, and the task's input and memo have it too, 4.2 MiB in all.
+func TestATitleOverAThirdOfTheLimitFailsTheStep(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, nil)
+	l.worker()
+	// An approval that opens waits for an hour.
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(20*time.Second))
+	defer cancel()
+	for name, def := range map[string]ir.Definition{
+		"alone":        definition(approvalStep(false)),
+		"in a forEach": definition(forEachStep(1, false, approvalStep(false))),
+	} {
+		in := prs(1)
+		in["v"] = strings.Repeat("t", 1400<<10)
+		if err := l.start(def, in).Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
+			t.Errorf("%s: the run ended with %v, want InputTooLarge", name, err)
+		}
+	}
+}
+
 // The agent's message is in a request twice, 2.9 MiB, and the nine calls' inputs take 1.3 MiB.
 func TestALongMessageAndCallsFitInAWrite(t *testing.T) {
 	t.Parallel()
@@ -220,13 +284,13 @@ func TestALongMessageAndCallsFitInAWrite(t *testing.T) {
 	l.result(l.start(renamed("wave", definition(parallelStep(false, branches...))), in))
 }
 
-// The long messages take 2.9 MB and the short ones 2.8 MB, and a request holds 4 MiB.
+// The long messages take 4 MB and the short ones 0.6 MB, and a request holds 4 MiB.
 func TestAForEachsMessagesFitInARequest(t *testing.T) {
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	l.worker()
 	in := prs(50)
-	in["long"], in["short"] = strings.Repeat("l", 490_000), strings.Repeat("s", 30_000)
-	l.result(l.start(definition(forEachStep(50, false, agentStep("review", "PR ${{ item.number }}: ${{ index < 3 ? input.long : input.short }}"))), in))
+	in["long"], in["short"] = strings.Repeat("l", 200_000), strings.Repeat("s", 7_000)
+	l.result(l.start(definition(forEachStep(50, false, agentStep("review", "PR ${{ item.number }}: ${{ index % 5 == 0 ? input.long : input.short }}"))), in))
 	if n := len(l.fake.Opens()); n != 50 {
 		t.Errorf("%d agent tasks opened, want 50", n)
 	}
@@ -288,8 +352,8 @@ func TestLongMessagesDoNotOverfillTheHistory(t *testing.T) {
 	in["pad"] = strings.Repeat("p", 300_000)
 	run := l.start(definition(forEachStep(50, true, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}"))), in)
 	err := run.Get(t.Context(), nil)
-	if n := len(l.fake.Opens()); engine.ErrorType(err) != engine.ErrRunTooLarge || n < 60 {
-		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after 60 or more", err, n)
+	if n := len(l.fake.Opens()); engine.ErrorType(err) != engine.ErrRunTooLarge || n <= 50 {
+		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after more than the first 50", err, n)
 	}
 	l.replay(run.GetID())
 }

@@ -95,7 +95,7 @@ const (
 	// than MaxReplyBytes.
 	ErrOutputTooLarge = "OutputTooLarge"
 	// ErrInputTooLarge fails a step whose rendered message, title, data, correlation value
-	// or forEach items exceed maxValueBytes.
+	// or forEach items exceed maxValueBytes, or an approval's title a third of it.
 	ErrInputTooLarge = "InputTooLarge"
 	// ErrResultTooLarge fails a run whose declared output exceeds maxValueBytes.
 	ErrResultTooLarge = "ResultTooLarge"
@@ -125,6 +125,13 @@ const MaxReplyBytes = 256 << 10
 // shortcut: Temporal's default 2 MiB blob limit less room for codecs. The SDK reads the
 // namespace's limit but doesn't expose it; read it here once it does.
 const maxValueBytes = 1536 << 10
+
+// maxRequest is what a run sends in one workflow task, a render of maxValueBytes and some short ones.
+// shortRender is what a step may render before the run looks for more room.
+const (
+	maxRequest  = 1920 << 10
+	shortRender = 8 << 10
+)
 
 // maxStoredValueBytes is maxValueBytes for a rendered step and the declared output with external
 // storage. The SDK refuses a local activity's result over 2 MiB before the bucket gets it, and

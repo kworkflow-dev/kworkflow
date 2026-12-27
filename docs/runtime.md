@@ -868,11 +868,13 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   history is [nearly full](operations.md#large-payloads) starts fewer items at once, and fails with
   `RunTooLarge` when not even one fits. For more, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
-- Items whose messages or call inputs are long start in groups of up to 1.5 MiB, because Temporal takes at
-  most 4 MiB at once and adds up to 2 MiB of replies and events that came meanwhile. Each message counts
-  twice, once when it renders and once when its agent starts. The next group starts up to a second later. A message
-  is long when it is over 192 KiB divided by the items that start together, so 3.9 KB at `concurrency: 50`. Tests:
-  `TestAForEachsMessagesFitInARequest`, `TestLongMessagesAndRepliesFitInAWrite`.
+- A run sends Temporal up to about 1.9 MiB at once, because one write to a history holds at most 4 MiB and
+  includes the replies and events that came meanwhile. A message or a call's input counts twice, once when it
+  renders and once when its agent or call starts. An approval's title counts three times. The steps that don't fit
+  wait for the next request, which takes about a second. On a dev server, 200 items at `concurrency: 50` took 2 s
+  with messages of 7 KB and 7.5 s with 100 KB. When more than 2 MiB of replies and events come meanwhile, Temporal
+  fails the workflow task and the worker repeats it. Tests: `TestAForEachsMessagesFitInARequest`,
+  `TestLongMessagesAndRepliesFitInAWrite`, `TestAMessageAndEventsFitInAWrite`.
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
 (`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the
@@ -1094,7 +1096,7 @@ These limits keep a run under Temporal's own, which end a run with no cleanup:
 |---|---|---|
 | Depth | 3 runs above a run, and no Workflow below itself | The called run fails with `CallRefused` |
 | Runs in one tree | About 5,000. Temporal's count lags behind new runs, so a tree can pass it | Each call fails with `RunTooLarge` |
-| Input of one call | 1.5 MiB divided by the calls that start together, so 31 KiB at `concurrency: 50`. Less in a run with a long history | The call fails with `InputTooLarge` |
+| Input of one call | A quarter of what is left of 40 MiB of history, divided by the calls of the `forEach` or `parallel`, so about 50 KiB each for 200 calls in a new run, and never over 1.5 MiB | The call fails with `InputTooLarge` |
 | Output of one call | 1 MiB divided by the calls of the `forEach` or `parallel`, so about 5 KiB each for 200 calls, and never over 256 KiB | The step succeeds with `resultDropped: true` and no `result` |
 | History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `RunTooLarge` |
 | History before any step, also in a run without calls | 45 MiB, with the [room that running steps hold](operations.md#large-payloads), and 46,000 events | The run fails with `RunTooLarge`, and the failure's details list each call that ended |

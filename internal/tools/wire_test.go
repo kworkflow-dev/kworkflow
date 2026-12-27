@@ -189,3 +189,48 @@ func TestALongStreamBeforeTheAnswer(t *testing.T) {
 	s.answer, s.onCall = strings.Repeat("a", maxAnswer), nil
 	require.Equal(t, Unsure, c.call(t, request()).Outcome, "an answer over 1 MiB on a stream")
 }
+
+// TestTroubleOnTheServersStreamLeavesTheCallAlone has a proxy between that handles the GET badly.
+func TestTroubleOnTheServersStreamLeavesTheCallAlone(t *testing.T) {
+	short := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "retry: 1\n\n")
+	}
+	var gets atomic.Int32
+	for name, get := range map[string]http.HandlerFunc{
+		"no headers":     wait,
+		"cut at once":    func(w http.ResponseWriter, _ *http.Request) { cut(w) },
+		"a 502":          reply(http.StatusBadGateway, ""),
+		"ends each time": short,
+		"a 502 after it ended": func(w http.ResponseWriter, r *http.Request) {
+			if gets.Add(1) == 1 {
+				short(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t, streamJSON)
+			inner := s.Config.Handler
+			s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					get(w, r)
+					return
+				}
+				inner.ServeHTTP(w, r)
+			})
+			s.hold = make(chan struct{})
+			time.AfterFunc(testutil.Scale(500*time.Millisecond), func() { close(s.hold) })
+			c := newCaller(t, s.URL)
+			req := request()
+			req.Deadline = time.Now().Add(testutil.Scale(5 * time.Second))
+			require.Equal(t, Answered, c.call(t, req).Outcome)
+			start := time.Now()
+			req.Deadline = start.Add(100 * time.Millisecond)
+			s.beforeCall = func() { time.Sleep(200 * time.Millisecond) }
+			require.Equal(t, NotSent, c.call(t, req).Outcome)
+			require.Less(t, time.Since(start), testutil.Scale(2*time.Second), "the deadline holds")
+		})
+	}
+}

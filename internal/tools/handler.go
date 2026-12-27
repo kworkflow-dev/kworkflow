@@ -42,6 +42,10 @@ const (
 	longestCall = 10 * time.Minute
 	// goodbye is how long a server has to end the session of a call that it answered.
 	goodbye = time.Second
+	// listenWait is how long a server has to open the stream for its own messages, and maxListens how
+	// often a call opens it. The MCP client gives up after 6 streams that brought nothing.
+	listenWait = time.Second
+	maxListens = 5
 )
 
 // Request is one call of a tool.

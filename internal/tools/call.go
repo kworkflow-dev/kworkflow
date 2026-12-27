@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptrace"
@@ -49,6 +50,7 @@ func (h *Handler) call(ctx context.Context, req Request, opening Opening) ending
 	hc := &http.Client{Transport: out, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var transport mcp.Transport = &mcp.StreamableClientTransport{Endpoint: opening.URL, HTTPClient: hc, MaxEventSize: maxAnswer}
 	if spec.Protocol == "SSE" {
+		out.old = true
 		transport = &mcp.SSEClientTransport{Endpoint: opening.URL, HTTPClient: hc, MaxEventSize: maxAnswer}
 	}
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "kworkflow", Version: "1"}, &mcp.ClientOptions{
@@ -228,6 +230,9 @@ type wire struct {
 	ctx     context.Context
 	base    http.RoundTripper
 	headers http.Header
+	// old says that the transport is the one whose GET carries the answers.
+	old     bool
+	listens atomic.Int32
 
 	mu sync.Mutex
 	// sent says that the tools/call may have been written.
@@ -248,6 +253,9 @@ func (w *wire) seen() (sent bool, status int, cause error) {
 }
 
 func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && !w.old && r.Header.Get("Last-Event-ID") == "" {
+		return w.listen(r), nil
+	}
 	call := isCall(r)
 	if err := w.begin(call); err != nil {
 		return nil, err
@@ -265,6 +273,29 @@ func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, maxAnswer)
 	}
 	return resp, nil
+}
+
+// listen opens the stream for the server's own messages. The MCP client gives up the session when that
+// fails too often, so listen then returns a stream that stays silent
+// (TestTroubleOnTheServersStreamLeavesTheCallAlone).
+func (w *wire) listen(r *http.Request) *http.Response {
+	ctx, cancel := context.WithCancel(w.ctx)
+	late := time.AfterFunc(listenWait, cancel)
+	if w.listens.Add(1) <= maxListens {
+		r = r.Clone(ctx)
+		maps.Copy(r.Header, w.headers)
+		resp, err := w.base.RoundTrip(r)
+		if late.Stop() && err == nil && resp.StatusCode == http.StatusOK {
+			return resp
+		}
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+	cancel()
+	silent, end := io.Pipe()
+	context.AfterFunc(w.ctx, func() { _ = end.Close() })
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: silent, Request: r}
 }
 
 func (w *wire) begin(call bool) error {

@@ -1125,8 +1125,7 @@ in between wrote it.
 - Arguments can be up to 256 KiB. The process makes 16 calls at once to each server and answers `notSent` to more.
 - A name in the request can be up to 512 bytes.
 - With streamable HTTP, the process opens the stream for the server's own messages, such as pings, before it makes the
-  call. A server can refuse that `GET`. One that leaves it without an answer holds the call until its deadline, and the
-  outcome is `notSent`.
+  call. If the stream doesn't open within a second, or ends five times, the call goes on without it. A server that needs an answer to its pings can then end the session, and a long call is `unsure`.
 - It reads the list on every call. The kubelet takes about a minute to bring an edit to the pod.
 - A process that restarts forgets its calls. A call that was out then gets no answer, and may have run.
 

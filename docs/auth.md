@@ -874,7 +874,7 @@ starts new ones.
 
 ### Who may call the Slack bridge
 
-`slack.serveWorker` is off by default. It isn't finished, so leave it off. With it on, Temporal keeps
+`slack.serveWorker` is off by default. With it on, Temporal keeps
 the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
 Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs and
 agents' conversations [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something

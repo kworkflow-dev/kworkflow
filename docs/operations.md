@@ -2640,8 +2640,11 @@ reply up to four times. Pass the key it needs. After a
 KiB limit counts them together.
 
 External storage moves each payload at or over a threshold to an S3 bucket and leaves a
-reference of about 500 bytes in history, and it turns off all these limits. The threshold
-can be at most 262144, the reply cap, so every payload too large for the limits goes to
+reference of about 500 bytes in history. It turns off the limits on a reply, on a request for
+input and on the run's result. A rendered step and `spec.output` may then have just under 2 MiB
+in place of 1.5 MiB, because the Temporal SDK refuses either one over 2 MiB, also with external
+storage. The threshold
+can be at most 262144, the reply cap, so every reply too large for the limits goes to
 the bucket. With a larger threshold, every process that reads payloads refuses to start.
 External storage covers long agent replies, large events and task memos. It uses Temporal's
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with

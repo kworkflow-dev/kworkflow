@@ -167,9 +167,8 @@ func tooLarge(kind, what string, v any, limit int) (failure, bool) {
 }
 
 type stepInput struct {
-	Step ir.Step
-	Vars map[string]any
-	// Limit is the run's maxValueBytes, or 0 with external storage.
+	Step  ir.Step
+	Vars  map[string]any
 	Limit int
 }
 
@@ -418,9 +417,9 @@ type runner struct {
 	bounds bounds
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
-	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds
-	// the JSON size of each top-level step's result as the run's result keeps it, and total
-	// their sum.
+	// limit bounds the run's result. It is maxValueBytes, or 0 when external storage holds large
+	// payloads. sizes holds the JSON size of each top-level step's result as the run's result
+	// keeps it, and total their sum.
 	limit int
 	sizes map[string]int
 	total int
@@ -494,6 +493,14 @@ type scope struct {
 	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
 	visit int
 	calls callScope
+}
+
+// valueLimit bounds a rendered step and the declared output, each of which a local activity returns.
+func (r *runner) valueLimit() int {
+	if r.limit == 0 {
+		return maxStoredValueBytes
+	}
+	return maxValueBytes
 }
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
@@ -570,7 +577,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	result := &RunResult{Digest: def.Digest, Steps: top.steps}
 	// A result too large to keep doesn't fail a run whose calls are done, or a called run
 	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
-	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.limit, ""
+	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.valueLimit(), ""
 	if r.in.Call != nil {
 		limit = r.in.Call.MaxOutput
 	}
@@ -745,7 +752,7 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	if err := r.full(ctx, step.Name); err != nil {
 		return StepResult{}, err
 	}
-	limit := r.limit
+	limit := r.valueLimit()
 	if step.Kind == ir.KindWorkflow {
 		if sc == r.top {
 			sc.calls = r.callsOf(ctx, 1, 1)

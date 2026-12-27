@@ -93,6 +93,29 @@ func TestAnOversizedReplyGoesToTheBucket(t *testing.T) {
 	}
 }
 
+// The SDK sends no local activity's result over 2 MiB, even one that the bucket would hold, so
+// without the engine's limit the run would never end.
+func TestAValueOverTheLimitFailsTheRunWithExternalStorage(t *testing.T) {
+	const reply = "${{ steps.a.output.text }}"
+	for kind, edit := range map[string]func(*ir.Definition){
+		engine.ErrResultTooLarge: func(def *ir.Definition) { def.Output = map[string]string{"text": reply} },
+		engine.ErrInputTooLarge: func(def *ir.Definition) {
+			next := def.Steps[0]
+			next.Name, next.Agent = "b", &ir.AgentStep{Agent: "agent", Message: reply}
+			def.Steps = append(def.Steps, next)
+		},
+	} {
+		for size, want := range map[int]string{2<<20 - 17<<10: "", 2 << 20: kind} {
+			t.Run(fmt.Sprintf("%s at %d bytes", kind, size), func(t *testing.T) {
+				_, _, run, _ := startRun(t, fakea2a.Stage{State: string(kagent.StateCompleted), Text: strings.Repeat("x", size)}, edit)
+				if err := run.Get(t.Context(), nil); engine.ErrorType(err) != want {
+					t.Errorf("the run ended with %v, want type %q", err, want)
+				}
+			})
+		}
+	}
+}
+
 // A threshold over the reply cap would keep a payload in history that the engine, with
 // storage on, no longer checks.
 func TestExternalStorageThresholdIsAtMostTheReplyCap(t *testing.T) {
@@ -220,7 +243,7 @@ func terminateTree(tc client.Client, id string) {
 const prompt = "summarise the incident for the on-call channel"
 
 // startRun runs one agent step whose agent reaches stage, on a client from bucketClient.
-func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, client.WorkflowRun, *s3mem.Backend) {
+func startRun(t *testing.T, stage fakea2a.Stage, edits ...func(*ir.Definition)) (commonFlags, client.Client, client.WorkflowRun, *s3mem.Backend) {
 	t.Helper()
 	c, tc, bucket := bucketClient(t)
 
@@ -239,6 +262,9 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 		Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
 		Agent: &ir.AgentStep{Agent: "agent", Message: prompt, Policy: &ir.Policy{Users: []string{"alice"}}},
 	}}}
+	for _, edit := range edits {
+		edit(&def)
+	}
 	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	if err != nil {
 		t.Fatal(err)

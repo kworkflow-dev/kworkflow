@@ -185,7 +185,7 @@ func TestAReplyBeforeTheThreadsWorkflow(t *testing.T) {
 			w.lives()
 			require.Equal(t, []string{"use a channel"}, w.Sent(stubRun))
 			require.Equal(t, 1, w.Calls("MessageRun"))
-			require.Equal(t, "I'm done. 1 message still waited for an agent.", w.shown()[1])
+			require.Equal(t, "I'm done. I didn't get to read 1 message.", w.shown()[1])
 		})
 	}
 }

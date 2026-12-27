@@ -741,7 +741,7 @@ func TestAnAnswerAfterAStop(t *testing.T) {
 	s.answer(1, "I'm listening.")
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while. I start no more agents, so none will read your message. I didn't get to answer 1 message."}, said(fs))
+	require.Equal(t, []string{"<@UALICE> asked me to stop, so I'm stopping. What I've already started can go on for a while. I start no more agents, so none will read your message. I didn't get to answer 1 message."}, said(fs))
 }
 
 const (

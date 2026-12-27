@@ -38,8 +38,8 @@ are in the thread of the message. The phrase gives no title, so the Workflow doe
 
 When `coder` pauses with a question, `askFirst` sends it to `reviewer` first, in the conversation in
 which it reviewed the last commit. So `coder` can ask what a finding means without a maintainer. The
-answer changes neither the review nor its verdict, and the run's Slack thread says that *Review the fix*
-answered a question from *Write the fix*. A maintainer gets the question in the first round, before
+answer changes neither the review nor its verdict, and the run's Slack thread says "I had a question in
+*Write the fix*, and answered it from *Review the fix*." A maintainer gets the question in the first round, before
 any review, and when `reviewer` gives no answer in five minutes. The `maintainers` also decide each tool of
 `coder` that needs an approval. [When the agent asks a
 question](../../docs/runtime.md#when-the-agent-asks-a-question) has the rest.

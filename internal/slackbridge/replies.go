@@ -42,7 +42,7 @@ const (
 	heardKey = "heard/"
 	noText   = "I can only read text, so I didn't get your file."
 	noMore   = "I can't pass on messages any more."
-	keepsOn  = "An agent can keep working for a while."
+	keepsOn  = "What I've already started can go on for a while."
 	askStop  = "Stop this run? It can't be resumed. " + keepsOn
 	// howToStop is for the agent that answers in a run's thread.
 	howToStop = "Someone who may send messages here presses Stop on the thread's first message, or replies with only the word stop. Slack then asks them to confirm. A stopped run can't be resumed."

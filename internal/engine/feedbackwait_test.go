@@ -605,7 +605,7 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 	object := func(fields map[string]any) string { raw, _ := json.Marshal(fields); return string(raw) }
 	const lead = "The plan is posted on issue 114 (comment 8133007242). Here is the reply:\n\n"
 	const link = "\n\nThe whole plan: [issue 114](https://github.com/o/r/issues/114)"
-	const unread = "The planner's reply had no plan that I can read."
+	const unread = "I couldn't read the plan that I wrote."
 	const unreadHere = unread + " See issue 114."
 	all := object(map[string]any{"summary": summary, "plan": plan, "link": "https://github.com/evil/r"})
 	for name, tt := range map[string]struct {

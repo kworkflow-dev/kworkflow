@@ -133,7 +133,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			}
 		} else if strings.HasPrefix(text, "Another agent") {
 			reply = `{"answer": "a new one"}`
-		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"an agent works on it`) {
+		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"under way`) {
 			reply = "The coder writes the fix."
 		} else {
 			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
@@ -453,7 +453,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		for _, a := range fake.Answers() {
 			got = append(got, fmt.Sprint(a.Payload["answers"]))
 		}
-		if len(got) != 2 || !strings.Contains(got[0], "the old one") || !strings.Contains(got[1], `The agent of the step "Review the fix" answered this, not a person: a new one`) {
+		if len(got) != 2 || !strings.Contains(got[0], "the old one") || !strings.Contains(got[1], `The step "Review the fix" answered this, not a person: a new one`) {
 			t.Errorf("the coder got %q, want alice's answer and then the reviewer's", got)
 		}
 		asked, reviews := opens("Another agent"), opens("Review commit "+sha(21, 2))

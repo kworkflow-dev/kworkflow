@@ -20,7 +20,7 @@ import (
 func TestAMessageWhoseHandlingFailed(t *testing.T) {
 	w := newWorld(t, fixing())
 	w.begins()
-	const waits = "<@UALICE>, I can't pass your message on right now. I'll keep trying, so you don't need to send it again."
+	const waits = "<@UALICE>, I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	w.then(func() { w.Always("MessageRun", chattest.Unreadable); w.deliver(w.say(alice, "first")) })
 	w.after(lateAfter-5*time.Second, func() { require.Empty(t, w.posts(), "it may still go") })
 	w.after(10*time.Second, func() { require.Equal(t, []string{waits}, w.shown()) })

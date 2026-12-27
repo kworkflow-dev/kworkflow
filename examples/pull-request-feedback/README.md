@@ -26,7 +26,7 @@ flowchart LR
   for its own, and its author could end the run by closing it.
 - **What people see in Slack.** `show` puts each review and comment in the run's thread, also while `coder` works. A
   review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
-  on the list shows as "(not passed to the agent)". It needs the [Slack bridge](../../docs/slack.md).
+  on the list shows as "(I'm not acting on this)". It needs the [Slack bridge](../../docs/slack.md).
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until
   then it can wait two weeks for the next event, and then it fails with `StepTimedOut`.
 - **Messages.** A maintainer's [message](../../docs/runtime.md#messages-to-a-run) goes to `planner` before the

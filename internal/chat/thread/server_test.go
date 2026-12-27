@@ -269,7 +269,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	s.close(place)
 	s.ends(place)
 	s.eventually(func() bool { return strings.Contains(drawn(s.Posts()[0].Post), "\nDone, ") })
-	require.Equal(t, "I'm done. 2 messages still waited for an agent.", drawn(s.Posts()[9].Post))
+	require.Equal(t, "I'm done. I didn't get to read 2 messages.", drawn(s.Posts()[9].Post))
 	s.record(place.ThreadID(), "chat_thread_v1")
 	s.record(engine.OpenerID(s.id), "chat_opener_v1")
 }

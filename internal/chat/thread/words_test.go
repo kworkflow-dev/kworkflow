@@ -138,9 +138,9 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 		now, line string
 	}{
 		"an agent step":               {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
-		"it ends its last agent":      {ending, "Making sure the last agent has stopped: x, since Jan 2 09:00 UTC", "◷ x · making sure the last agent has stopped"},
+		"it ends its last agent":      {ending, "Making sure the last attempt has stopped: x, since Jan 2 09:00 UTC", "◷ x · making sure the last attempt has stopped"},
 		"on its second time":          {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
-		"parts end their last agents": {parts, "Now: x, since Jan 2 09:00 UTC, making sure 2 agents stopped", "▸ x · 2 of 5 done"},
+		"parts end their last agents": {parts, "Now: x, since Jan 2 09:00 UTC, making sure 2 earlier attempts stopped", "▸ x · 2 of 5 done"},
 		"several parts":               {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
 	} {
 		var run inbox.RunDetail
@@ -164,8 +164,8 @@ func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
 		"one call":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(1) }, "1 tool call" + latest},
 		"no calls":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{} }, ""},
 		"unknown":               {func(*inbox.RunDetail, *engine.StepState) {}, ""},
-		"several agents":        {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.ToolCalls = calls(23) }, "3 agents at work, with 23 tool calls" + latest},
-		"the last of several":   {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.Agents, s.ToolCalls = 1, calls(9) }, "1 agent at work, with 9 tool calls" + latest},
+		"several agents":        {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.ToolCalls = calls(23) }, "3 parts in progress, with 23 tool calls" + latest},
+		"the last of several":   {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.Agents, s.ToolCalls = 1, calls(9) }, "1 part in progress, with 9 tool calls" + latest},
 		"it waits for a person": {func(_ *inbox.RunDetail, s *engine.StepState) { s.Agents, s.ToolCalls = 0, calls(17) }, ""},
 		"the run is stopping":   {func(r *inbox.RunDetail, s *engine.StepState) { r.Stopping, s.ToolCalls = true, calls(17) }, ""},
 	} {

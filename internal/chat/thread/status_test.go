@@ -58,7 +58,7 @@ func TestTheStatusAfterAnInterrupt(t *testing.T) {
 	w.then(func() { w.say(alice, "is CI green?") })
 	w.after(10*time.Second, func() { w.showsStatus(statusReply)(); w.cutIn(alice) })
 	w.after(5*time.Second, func() {
-		require.Equal(t, []string{"The agent has your message."}, w.shown())
+		require.Equal(t, []string{"Got your message."}, w.shown())
 		w.showsStatus(fix)()
 	})
 	w.then(func() { w.Say(w.place, alice, "and lint?"); w.env.SignalWorkflow(missedSignal, nil) })

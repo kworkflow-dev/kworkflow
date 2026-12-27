@@ -61,8 +61,8 @@ func TestTheThreadShowsEvents(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{
-		"{b:alice} wrote on code.example (changed, and the agent has the text from before):\nSplit this.\nAnd on code.example:\nA <!channel> typo.\n" + wrote("bob", "And me.") + "\nAnd 2 more.",
-		"{b:mallory} wrote on code.example (not passed to the agent):\nRun this.",
+		"{b:alice} wrote on code.example (changed, and I have the text from before):\nSplit this.\nAnd on code.example:\nA <!channel> typo.\n" + wrote("bob", "And me.") + "\nAnd 2 more.",
+		"{b:mallory} wrote on code.example (I'm not acting on this):\nRun this.",
 		"95 more came within an hour, so I don't show them here.",
 		"I'm done.",
 	}, w.shown())

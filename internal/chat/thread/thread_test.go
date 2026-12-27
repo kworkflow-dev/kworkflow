@@ -46,6 +46,7 @@ func newWorld(t *testing.T, run inbox.RunDetail) *world {
 func newWorldIn(t *testing.T, suite *testsuite.WorkflowTestSuite, run inbox.RunDetail) *world {
 	w := &world{t: t}
 	fake := chattest.New(func() time.Time { return w.env.Now() })
+	fake.OnPost = func(p chat.Post) { inOneVoice(t, p) }
 	w.Fake, w.activities = fake, &Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Retention: 24 * time.Hour}
 	w.starts(suite, time.Date(2030, 1, 2, 8, 0, 0, 0, time.UTC))
 	fake.SetRun(run)
@@ -411,7 +412,7 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		told := fixing
 		told.MessageReports = []engine.MessageReport{{Step: "implement", Number: 1, At: *clock(9, 1), Report: fixed}}
 		require.Equal(t, []string{
-			"{b:Write the fix} answered:\n> " + fixed,
+			"My answer from {b:Write the fix}:\n> " + fixed,
 			"{b:Write the fix} is done. I'm on to the next step: {b:Review the fix}.",
 		}, follow(t, fixing, told, moves(told, "implement", fixed, "review")))
 	})

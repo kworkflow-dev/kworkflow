@@ -183,12 +183,12 @@ func TestAChangedFirstMessage(t *testing.T) {
 func TestWhyTheAgentDidNotGetAMessage(t *testing.T) {
 	for reason, want := range map[chat.Reason]string{
 		chat.Unmapped:  agentUnmapped,
-		chat.Forbidden: "You may not talk to this agent, so it didn't get your message. Ask an operator for access.",
-		chat.Gone:      "The agent for this conversation doesn't exist, or you may not reach it. Ask an operator to check the bridge's agents.",
-		chat.NoAgent:   "The agent for this conversation doesn't exist, or you may not reach it. Ask an operator to check the bridge's agents.",
-		chat.TooLarge:  "Your message is over 4 KiB, so the agent didn't get it. Send it as shorter messages.",
-		chat.Full:      "This conversation has too many messages waiting, so the agent didn't get yours. Send it again after the next reply.",
-		chat.Invalid:   "kworkflow refused your message, so the agent didn't get it. Tell an operator.",
+		chat.Forbidden: "You don't have access to me here, so I didn't take your message. Ask an operator for access.",
+		chat.Gone:      "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
+		chat.NoAgent:   "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
+		chat.TooLarge:  "Your message is over 4 KiB, so I didn't take it. Send it as shorter messages.",
+		chat.Full:      "This conversation has too many messages waiting, so I didn't take yours. Send it again after my next reply.",
+		chat.Invalid:   "I couldn't take your message. Tell an operator.",
 	} {
 		w, e := newTalk(t, bot+"hello")
 		outcome := chat.Refused
@@ -235,7 +235,7 @@ func TestAMessageNobodyConfirmed(t *testing.T) {
 	w.Always("MessageAgent", chattest.Unreadable)
 	w.after(0, func() { w.deliver(e) })
 	w.lives()
-	require.Equal(t, []string{"kworkflow didn't confirm your message, so the agent may or may not have it. If no reply comes, send it again later."}, w.told(alice))
+	require.Equal(t, []string{"I don't know whether I got your message. If I don't reply, send it again later."}, w.told(alice))
 }
 
 // TestATurnWithoutAReply says why in words of the thread's own, which no agent reads later.
@@ -247,8 +247,8 @@ func TestATurnWithoutAReply(t *testing.T) {
 		"it says nothing": {func(turn *engine.Turn) { turn.State = engine.TurnDone }, agentSilent},
 		"it fails": {func(turn *engine.Turn) {
 			turn.State, turn.Error, turn.ErrorType = engine.TurnFailed, "http://agent.internal", engine.ErrAgentFailed
-		}, "The agent failed before it could answer. Ask again, or tell an operator if it keeps failing."},
-		"it fails in a way nobody knows": {func(turn *engine.Turn) { turn.State = engine.TurnFailed }, "The agent couldn't answer. Ask again, or tell an operator if it keeps failing."},
+		}, "Something went wrong before I could answer. Ask again, or tell an operator if it keeps happening."},
+		"it fails in a way nobody knows": {func(turn *engine.Turn) { turn.State = engine.TurnFailed }, "I couldn't answer. Ask again, or tell an operator if it keeps happening."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, e := newTalk(t, bot+"one")

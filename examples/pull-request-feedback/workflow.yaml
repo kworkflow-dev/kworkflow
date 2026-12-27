@@ -60,7 +60,7 @@ spec:
         ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),
         d.?plan.orValue('')].filter(t, type(t) == string && t != '') +
         [d == {} && !steps.plan.output.text.matches('(^|\\n)\\s*[{]\\s*"') ? steps.plan.output.text :
-        "The planner's reply had no plan that I can read."])[0]) }}
+        "I couldn't read the plan that I wrote."])[0]) }}
       next:
         - to: approvePlan
     approvePlan:
@@ -77,7 +77,7 @@ spec:
           type(d.?plan.orValue(0)) == string && d.plan != '' ? d.plan :
           (steps.plan.output.replies.filter(r, r.text != '' && r.data == {} &&
           !r.text.matches('(^|\\n)\\s*[{]\\s*"')).map(r, [r.text]).last().orValue(
-          ["The planner's reply had no plan that I can read. See issue " + string(input.issue) + '.']))[0]) }}
+          ["I couldn't read the plan that I wrote. See issue " + string(input.issue) + '.']))[0]) }}
 
           ${{ steps.plan.output.data == {} || steps.plan.output.replies.size() < 2 ? '' :
           cel.bind(last, steps.plan.output.replies.last().value(),

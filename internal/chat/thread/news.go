@@ -57,16 +57,16 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		went = "."
 	}
 	for _, m := range run.MessageReports {
-		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{strong(named(run.Descriptions, m.Step)), raw(" answered:")}, m.Report)
+		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{raw("My answer from "), strong(named(run.Descriptions, m.Step)), raw(":")}, m.Report)
 	}
 	for _, a := range run.AgentAnswers {
 		// The count can still grow while the step runs.
 		if now == nil || now.Visit() != a.Visit {
-			questions := " answered a question from "
+			had, them := "I had a question in ", ", and answered it from "
 			if a.Count > 1 {
-				questions = fmt.Sprintf(" answered %d questions from ", a.Count)
+				had, them = fmt.Sprintf("I had %d questions in ", a.Count), ", and answered them from "
 			}
-			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{strong(named(run.Descriptions, a.By)), raw(questions), strong(named(run.Descriptions, a.Step)), raw(".")}, "")
+			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{raw(had), strong(named(run.Descriptions, a.Step)), raw(them), strong(named(run.Descriptions, a.By)), raw(".")}, "")
 		}
 	}
 	for _, s := range run.Steps {

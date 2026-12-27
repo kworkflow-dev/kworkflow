@@ -38,7 +38,7 @@ const (
 )
 
 const (
-	keepsOn = "An agent can keep working for a while."
+	keepsOn = "What I've already started can go on for a while."
 	askStop = "Stop this run? It can't be resumed. " + keepsOn
 )
 
@@ -106,7 +106,7 @@ func now(run inbox.RunDetail) line {
 		out = append(out, raw(", since "), when(*step.Since))
 	}
 	if step.Kind != ir.KindAgent && step.Ending > 0 {
-		out = append(out, raw(", making sure "+countOf(step.Ending, "agent")+" stopped"))
+		out = append(out, raw(", making sure "+countOf(step.Ending, "earlier attempt")+" stopped"))
 	}
 	if step.Kind != ir.KindAgent && step.Retries != nil {
 		out = append(out, chat.PartsTryAgain(*step.Retries)...)
@@ -123,7 +123,7 @@ func toolCalls(run inbox.RunDetail) line {
 	}
 	count := countOf(step.ToolCalls.Count, "tool call")
 	if step.Kind != ir.KindAgent {
-		count = countOf(step.Agents, "agent") + " at work, with " + count
+		count = countOf(step.Agents, "part") + " in progress, with " + count
 	}
 	return line{raw(count + ", the latest "), when(step.ToolCalls.Latest), raw(".")}
 }

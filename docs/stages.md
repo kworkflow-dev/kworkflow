@@ -104,18 +104,20 @@ stage a `description`, so the thread says it in words that a reader knows:
 
 ```yaml
 pushed:
-  description: Wait for the coder's new commit
+  description: Wait for the new commit
   waitEvent:
     sourceRef: {name: github}
     correlation: {key: commit, value: "${{ input.repo + '@' + steps.implement.output.data.sha }}"}
   next: [{to: review}]
 ```
 
-The thread then says "Now: *Wait for the coder's new commit*." Without the description it says
+The thread then says "Now: *Wait for the new commit*." Without the description it says
 "Waiting for *pushed*."
 
 - Write a short instruction, such as "Write the fix". The same text is a row of the checklist, and
   also stands in "I couldn't finish *Write the fix*".
+- Name no agent. The thread speaks as one teammate, so write "Review the fix" and not "Ask the reviewer agent".
+  The same goes for a `title`, a `body`, a `report` and the `result`.
 - Say in a wait's description that it waits, and for what. The thread doesn't add "Waiting for".
 - Keep the description of a stage where an agent works to 38 characters, because
   [Slack's status line](slack.md#the-status-line) cuts a longer one.
@@ -654,8 +656,8 @@ the coder starts. What a message does depends on the stage that runs:
 - **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was,
   except for an empty reply at the end of `output.replies`. So `replies.last()` names no commit, because the
   agent may have pushed one before it failed. Its `next` picks the way on. The message waits for the next listed
-  stage to start, and the thread says "The agent couldn't answer your message. The next agent that takes
-  messages gets it too." Tests: `TestAMessageKeepsTheCodersResult`,
+  stage to start, and the thread says "I couldn't answer your message. I'll try again in the next step that
+  takes messages." Tests: `TestAMessageKeepsTheCodersResult`,
   `TestAFailedAnswerAtADecisionKeepsThePlan`, `TestAnAnswerAfterASkipKeepsTheResult`.
   When a decision or another agent caused the visit, a failure ends the run as usual, also when the agent still
   owes an answer. Test: `TestAFailedRoundAfterAFailedAnswerEndsTheRun`.

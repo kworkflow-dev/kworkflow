@@ -71,7 +71,7 @@ type post struct {
 
 const (
 	unshown = "I couldn't post the whole answer to your message here. Ask again, perhaps for a shorter one, or tell an operator if it keeps failing."
-	unasked = "The agent asks you something that I can't show here. Answer it in the inbox."
+	unasked = "I have a question for you that I can't show here. Answer it in the inbox."
 )
 
 func linePost(key string, l line) post {

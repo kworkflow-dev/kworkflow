@@ -357,7 +357,7 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 - Events with the same `group` make one post. A post shows at most 8, and fewer when they are long, and says how many
   more there are.
 - A later event with the same `link` replaces the text of the one before it. So an edited comment changes its post.
-- A post says "(not passed to the agent)" for an event that the wait refused or that no visit returned before the run ended.
+- A post says "(I'm not acting on this)" for an event that the wait refused or that no visit returned before the run ended.
   It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it
   returned, before or after the change came.
 - Events show in the order in which they reach the run. Those that a source sends at the same moment, such as a
@@ -805,7 +805,7 @@ the planner still has the context in which it wrote the plan. The turn doesn't c
 report of `plan`, or its row in the run's checklist. The planner's session keeps the question, so a later
 step that continues the session sees it.
 
-The coder's answer starts with `The agent of the step "Write the plan" answered this, not a person:`.
+The coder's answer starts with `The step "Write the plan" answered this, not a person:`.
 kagent has no field for who answered. So when a question has choices, the coder gets that sentence and
 then the choice, not the choice alone.
 

@@ -117,7 +117,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"an agent takes messages":        {listens, "I'm on *implement*. The agent gets your message when it finishes what it's doing, if there's time."},
 		"it works again":                 {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
 		"an agent waits for someone":     {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
-		"it ends its last agent":         {ending, "I'm on *implement*. I'm making sure its last agent has stopped before I go on." + waits},
+		"it ends its last agent":         {ending, "I'm on *implement*. I'm making sure the last attempt has stopped before I go on." + waits},
 		"it tries again":                 {failed, "I'm on *implement*. That failed, and I'll try again soon." + waits},
 		"an approval":                    {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
 		"an approval that takes replies": {discussed, discussing},
@@ -126,7 +126,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"reviewers work":                 {reviews, "I'm on *review*. An agent gets your message when *review* is done."},
 		"messages send it back no more":  {limit, "I'm waiting for an event: *checks*. I can't go back to an agent for messages any more, so I'll keep your message for the next step that takes messages."},
 		"no step runs":                   {between, "I'm between two steps." + waits},
-		"it is stopping":                 {stopping, "I'm stopping. An agent can keep working for a while. I start no more agents, so none will read your message."},
+		"it is stopping":                 {stopping, "I'm stopping. What I've already started can go on for a while. I start no more agents, so none will read your message."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, root := replied(t)
@@ -146,7 +146,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 func TestAReplyThatClosedAnApproval(t *testing.T) {
 	for stopping, want := range map[bool]string{
 		false: "I'm on *plan* (2nd time). The agent has your message. After that, I'll ask for the decision again.",
-		true:  "I'm stopping. An agent can keep working for a while. The agent has your message.",
+		true:  "I'm stopping. What I've already started can go on for a while. The agent has your message.",
 	} {
 		s, b, fs, root := replied(t)
 		write(t, b, fs, "C1", root, "UALICE", "why?")
@@ -483,7 +483,7 @@ func TestAPersonStopsARun(t *testing.T) {
 			b.pollOnce(t.Context())
 			b.pollOnce(t.Context())
 			require.Equal(t, []string{
-				"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while.",
+				"<@UALICE> asked me to stop, so I'm stopping. What I've already started can go on for a while.",
 				"I've stopped, as <@UALICE> asked. 1 message still waited for an agent. " + unsure}, said(fs))
 			b.settleUpdates(t)
 			opening := bridgeThreads(fs)[0]

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
@@ -91,8 +92,11 @@ func (s *Server) startedBy(agent string, e *workflowpb.WorkflowExecutionInfo) (b
 	}
 	var m engine.RunMemo
 	err := cmp.Or(s.DataConverter, converter.GetDefaultDataConverter()).FromPayload(e.GetMemo().GetFields()[engine.RunMemoField], &m)
-	if err != nil || m.InitiatorSystem == "" {
-		return false, errors.New("can't read who started the run")
+	if err == nil && m.InitiatorSystem == "" {
+		err = errors.New("the memo names nobody")
+	}
+	if err != nil {
+		return false, fmt.Errorf("can't read who started run %s: %w", e.GetExecution().GetWorkflowId(), err)
 	}
 	return m.InitiatorSystem == engine.SystemAgent && m.Initiator == agent, nil
 }
@@ -122,10 +126,21 @@ func (s *Server) readable(ctx context.Context, agent, id string) (time.Time, err
 	if err != nil {
 		return time.Time{}, err
 	}
-	if mine, _ := s.startedBy(agent, d.RawResponse.GetWorkflowExecutionInfo()); !mine {
+	mine, err := s.startedBy(agent, d.RawResponse.GetWorkflowExecutionInfo())
+	if err != nil {
+		s.unreadable(ctx, err)
+	}
+	if !mine {
 		return time.Time{}, noRun
 	}
 	return since, nil
+}
+
+// unreadable tells the operator why the agent doesn't get a run. The agent learns only that
+// it doesn't, because the run may be someone else's.
+func (s *Server) unreadable(ctx context.Context, err error) {
+	trace.SpanFromContext(ctx).RecordError(err)
+	s.logger.WarnContext(ctx, "run not readable", "error", err)
 }
 
 // listRuns reports the latest runs that scope lets the agent read, in the order Temporal's
@@ -163,6 +178,9 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 			if started {
 				mine, err := s.startedBy(agent, e)
 				if err != nil {
+					if !runs.Incomplete { // one line a call, however many runs it can't read
+						s.unreadable(ctx, err)
+					}
 					runs.Incomplete = true
 				}
 				listed := func(f *workflowpb.WorkflowExecutionInfo) bool {

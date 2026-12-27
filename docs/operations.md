@@ -1961,6 +1961,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
+| `run not readable` at the authoring server, when `listRuns`, `runStatus`, `startRun` or `sendToRun` can't read who started a run | `error`, with the run's ID. The agent learns only that there is no such run, or that the list is incomplete. One line a call |
 | `request failed`, `panic` | `error`, and the `stack` of a panic. The sender got a 503 that doesn't say why |
 | `shutdown cut off requests` | `requests`, the number still open after 10 seconds |
 | `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |

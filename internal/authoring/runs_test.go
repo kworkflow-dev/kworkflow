@@ -1,6 +1,7 @@
 package authoring_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/worker"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -240,6 +242,62 @@ func (noRuns) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecuti
 
 func (noRuns) GetWorkflowHistory(context.Context, string, string, bool, enumspb.HistoryEventFilterType) temporalclient.HistoryEventIterator {
 	panic("no runs")
+}
+
+// ownedRun is a Temporal server whose only run is info.
+type ownedRun struct {
+	temporalclient.Client
+	info *workflowpb.WorkflowExecutionInfo
+}
+
+func (c ownedRun) DescribeWorkflow(context.Context, string, string) (*temporalclient.WorkflowExecutionDescription, error) {
+	return &temporalclient.WorkflowExecutionDescription{RawResponse: &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: c.info}}, nil
+}
+
+func (c ownedRun) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	return &workflowservice.ListWorkflowExecutionsResponse{Executions: []*workflowpb.WorkflowExecutionInfo{c.info, c.info}}, nil
+}
+
+func TestARunWhoseStarterCantBeReadIsLogged(t *testing.T) {
+	id := engine.RunID(testNS, "fix", inbox.RunIDPrefix+"1")
+	wf := &v1alpha1.Workflow{Namespace: testNS, Name: "fix", Spec: v1alpha1.WorkflowSpec{AllowedStarters: &v1alpha1.Starters{Agents: []string{"factory"}}}}
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
+	encrypted := runBy(engine.RunMemo{Initiator: "factory", InitiatorSystem: engine.SystemAgent})
+	encrypted.Memo.Fields[engine.RunMemoField].Metadata[converter.MetadataEncoding] = []byte("binary/another-key")
+	for _, tt := range []struct {
+		name  string
+		info  *workflowpb.WorkflowExecutionInfo
+		cause string
+		lines int // per call
+	}{
+		{"a memo that doesn't decode", encrypted, "binary/another-key", 1},
+		{"a memo without a starter", runBy(engine.RunMemo{}), "the memo names nobody", 1},
+		{"a person's run", runBy(engine.RunMemo{Initiator: "alice", InitiatorSystem: engine.SystemInbox}), "", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.info.Execution = &commonpb.WorkflowExecution{WorkflowId: id}
+			var logs bytes.Buffer
+			web := httptest.NewServer(authoring.NewDirect(kube, ownedRun{info: tt.info}, testNS, ir.Policy{}, nil, nil, 0, slog.New(slog.NewTextHandler(&logs, nil))).
+				Handler(authoring.Tokens{"factory-token": "factory"}.Verify))
+			t.Cleanup(web.Close)
+			cs := connect(t, web.URL, "factory-token")
+			got, _, msg := listRuns(t, cs, map[string]any{"name": "fix"})
+			require.Empty(t, msg)
+			require.Equal(t, tt.lines > 0, got.Incomplete)
+			lines := func() (n int) {
+				for line := range strings.Lines(logs.String()) {
+					if strings.Contains(line, `msg="run not readable"`) && strings.Contains(line, id) && strings.Contains(line, tt.cause) {
+						n++
+					}
+				}
+				return n
+			}
+			require.Equal(t, tt.lines, lines(), "listRuns, which finds two runs")
+			_, _, msg = statusOf(t, cs, id)
+			require.Equal(t, "no run "+id, msg)
+			require.Equal(t, 2*tt.lines, lines(), "listRuns and runStatus")
+		})
+	}
 }
 
 // slowTasks is a Temporal client whose human task listing answers only after the caller's

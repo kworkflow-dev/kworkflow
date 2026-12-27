@@ -1144,7 +1144,7 @@ timestamp.
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
 | The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
-| The bridge stopped trying something | `{ name = "slack give up" }`. `slack.gave_up` is [what](operations.md#slack-alerts) |
+| The bridge stopped trying something | `{ name = "slack give up" }`. `slack.gave_up` is [what](operations.md#slack-alerts). With `slack.serveWorker` on, `{ name = "chat give up" }` and `chat.gave_up` |
 | The bridge crashed | `{ name = "slack panic" }` |
 
 In the trace, `slack.outcome` and `slack.reason` on the first span say how it ended.

@@ -93,7 +93,7 @@ func (t *thread) passOn(ctx workflow.Context, q Queued) string {
 			why = words(messageRefusal(sent.Result))
 		}
 	}
-	t.tellOne(ctx, who, why, q.Cause)
+	t.tellWriter(ctx, q, why)
 	return "refused"
 }
 
@@ -101,7 +101,7 @@ func (t *thread) passOn(ctx workflow.Context, q Queued) string {
 func (t *thread) cardClicked(ctx workflow.Context, q Queued) string {
 	who, c := q.person(), t.card(q.Click.Value)
 	tell := func(l line, outcome string) string {
-		t.tellOne(ctx, who, l, q.Cause)
+		t.tellWriter(ctx, q, l)
 		return outcome
 	}
 	settle := func(note line) {

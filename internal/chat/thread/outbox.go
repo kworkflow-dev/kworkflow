@@ -65,7 +65,7 @@ func (s *Sending) after(ctx workflow.Context, a chat.Attempt, r chat.Result, clo
 	case chat.Refused:
 		s.Refused++
 		s.Next = now.Add(refusedEvery)
-		workflow.GetLogger(ctx).Warn("the chat service refused a post", "post", s.Post.Key, "reason", r.Reason, "trace_id", spanContext(s.Cause).TraceID())
+		workflow.GetLogger(ctx).Warn("the chat service refused a post", "post", s.Post.Key, "reason", r.Reason, traceKey, spanContext(s.Cause).TraceID())
 	default:
 		s.Next = now.Add(cmp.Or(r.Wait, min(time.Duration(s.Tries)*5*time.Second, time.Minute)))
 	}

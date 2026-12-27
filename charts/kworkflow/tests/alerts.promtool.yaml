@@ -879,6 +879,12 @@ tests:
         values: '0x30 1x30'
       - series: 'kw_slack_inbox_calls_total{acting_for="reader",outcome="failed",error="canceled",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '0+1x60'
+      - series: 'kw_chat_calls_total{call="post",outcome="later",reason="limited",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0+1x60'
+      - series: 'kw_chat_gave_up_total{kind="change",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x30'
+      - series: 'kw_chat_gave_up_total{kind="order",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x30'
       - series: 'up{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-controller-a",container="controller"}'
         values: '1x60'
       - series: 'up{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
@@ -985,7 +991,7 @@ tests:
           - exp_labels: {severity: warning, method: chat.update, error: slack_503}
             exp_annotations: {summary: "The bridge's calls to Slack's chat.update keep failing with slack_503", description: "Posts, buttons or status lines in Slack are late, missing or without formatting. In Tempo, search { resource.service.name = \"kworkflow-slack\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
       - {eval_time: 40m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
-  # One lost question fires, and one that was lost before the first scrape does too.
+  # One lost question fires, and so does what was lost before the first scrape, of the bridge and of a thread in Temporal.
   - interval: 1m
     input_series:
       - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
@@ -994,15 +1000,21 @@ tests:
         values: '0x30 1x60'
       - series: 'kw_slack_gave_up_total{kind="event",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '_x30 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '1x210'
+      - series: 'kw_chat_gave_up_total{kind="post",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x60'
     alert_rule_test:
       - {eval_time: 29m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
       - eval_time: 33m
         alertname: KworkflowSlackGaveUp
         exp_alerts:
           - exp_labels: {severity: warning, kind: question}
-            exp_annotations: {summary: "The Slack bridge gave up on something people needed (question)", description: "It doesn't show in Slack, and the bridge won't try again. In Tempo, search { span.slack.gave_up = \"question\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
+            exp_annotations: {summary: "Slack never showed something that people needed (question)", description: "Nothing tries again. In Tempo, search { span.slack.gave_up = \"question\" || span.chat.gave_up = \"question\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
           - exp_labels: {severity: warning, kind: event}
-            exp_annotations: {summary: "The Slack bridge gave up on something people needed (event)", description: "It doesn't show in Slack, and the bridge won't try again. In Tempo, search { span.slack.gave_up = \"event\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
+            exp_annotations: {summary: "Slack never showed something that people needed (event)", description: "Nothing tries again. In Tempo, search { span.slack.gave_up = \"event\" || span.chat.gave_up = \"event\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
+          - exp_labels: {severity: warning, kind: post}
+            exp_annotations: {summary: "Slack never showed something that people needed (post)", description: "Nothing tries again. In Tempo, search { span.slack.gave_up = \"post\" || span.chat.gave_up = \"post\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
       - {eval_time: 50m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
   # One loop hangs while the other goes on.
   - interval: 1m
@@ -1020,7 +1032,25 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, loop: runs, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
             exp_annotations: {summary: "The Slack bridge's loop for runs has made no progress for 10 minutes", description: "Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod. See \"Slack alerts\" in docs/operations.md."}
-  # The inbox is gone, or refuses the bridge's reader.
+  # The bridge takes no calls from the worker, and one that is down answers none.
+  - interval: 1m
+    input_series:
+      - series: 'kw_chat_calls_total{call="read_run",outcome="refused",reason="caller",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0x20 1+10x60'
+      - series: 'kw_chat_calls_total{call="post",outcome="later",reason="unavailable",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0x20 1+10x60'
+      - series: 'kw_chat_calls_total{call="post",outcome="refused",reason="access",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '0x20 1+10x60'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowSlackBridgeUnreachable, exp_alerts: []}
+      - eval_time: 40m
+        alertname: KworkflowSlackBridgeUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, reason: caller}
+            exp_annotations: {summary: "The worker's calls to the Slack bridge keep failing (caller)", description: "Slack shows no news of runs, no questions and no answers until they work again. In Tempo, search { name =~ \"chat .*\" && span.error.type = \"caller\" }. See \"Slack alerts\" in docs/operations.md."}
+          - exp_labels: {severity: critical, reason: unavailable}
+            exp_annotations: {summary: "The worker's calls to the Slack bridge keep failing (unavailable)", description: "Slack shows no news of runs, no questions and no answers until they work again. In Tempo, search { name =~ \"chat .*\" && span.error.type = \"unavailable\" }. See \"Slack alerts\" in docs/operations.md."}
+  # The inbox is gone, or refuses the bridge or its reader.
   - interval: 1m
     input_series:
       - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
@@ -1029,7 +1059,7 @@ tests:
         values: '0x20 1+10x60'
       - series: 'kw_slack_inbox_calls_total{acting_for="reader",outcome="refused",error="inbox_403",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '0x20 1+10x60'
-      - series: 'kw_slack_inbox_calls_total{acting_for="reader",outcome="refused",error="inbox_404",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+      - series: 'kw_slack_inbox_calls_total{acting_for="bridge",outcome="refused",error="inbox_404",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '0x20 1+10x60'
       - series: 'kw_slack_inbox_calls_total{acting_for="person",outcome="refused",error="inbox_401",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '0x20 1+10x60'
@@ -1039,13 +1069,13 @@ tests:
         alertname: KworkflowSlackInboxFailing
         exp_alerts:
           - exp_labels: {severity: warning, error: connection}
-            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with connection", description: "Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search { name = \"slack poll\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with connection", description: "Slack shows no news of runs, and messages, buttons and /kw get an error or no answer. In Tempo, search { resource.service.name = \"kworkflow-slack\" && span.error.type = \"connection\" }. See \"Slack alerts\" in docs/operations.md."}
           - exp_labels: {severity: warning, error: inbox_401}
-            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_401", description: "Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search { name = \"slack poll\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_401", description: "Slack shows no news of runs, and messages, buttons and /kw get an error or no answer. In Tempo, search { resource.service.name = \"kworkflow-slack\" && span.error.type = \"inbox_401\" }. See \"Slack alerts\" in docs/operations.md."}
           - exp_labels: {severity: warning, error: inbox_403}
-            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_403", description: "Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search { name = \"slack poll\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_403", description: "Slack shows no news of runs, and messages, buttons and /kw get an error or no answer. In Tempo, search { resource.service.name = \"kworkflow-slack\" && span.error.type = \"inbox_403\" }. See \"Slack alerts\" in docs/operations.md."}
           - exp_labels: {severity: warning, error: inbox_404}
-            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_404", description: "Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search { name = \"slack poll\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_404", description: "Slack shows no news of runs, and messages, buttons and /kw get an error or no answer. In Tempo, search { resource.service.name = \"kworkflow-slack\" && span.error.type = \"inbox_404\" }. See \"Slack alerts\" in docs/operations.md."}
   # Only what the inbox can't do itself fires. Anyone can send a bad token or hang up.
   - interval: 1m
     input_series:

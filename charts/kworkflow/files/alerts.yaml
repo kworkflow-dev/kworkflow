@@ -63,7 +63,8 @@ groups:
         expr: kw_slack_calls_total{outcome="denied"}
       - record: kworkflow:failures:count
         labels: {alert: KworkflowSlackGaveUp}
-        expr: kw_slack_gave_up_total{kind!~"checklist|buttons"}
+        # The worker counts what a thread in Temporal gave up. Nobody misses anything after the kinds left out.
+        expr: '{__name__=~"kw_slack_gave_up_total|kw_chat_gave_up_total", kind!~"checklist|buttons|change|order"}'
       - record: kworkflow:up:max
         expr: max by (job, instance, pod) (up{job="kworkflow"})
       - record: kworkflow:failures:new15m
@@ -457,11 +458,11 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The Slack bridge gave up on something people needed ({{ $labels.kind }})"
+          summary: "Slack never showed something that people needed ({{ $labels.kind }})"
           description: >-
-            It doesn't show in Slack, and the bridge won't try again. In Tempo, search
-            { span.slack.gave_up = "{{ $labels.kind }}" } for the thread and the cause. "Slack
-            alerts" in docs/operations.md says what each kind is.
+            Nothing tries again. In Tempo, search { span.slack.gave_up = "{{ $labels.kind }}" ||
+            span.chat.gave_up = "{{ $labels.kind }}" } for the thread and the cause. "Slack alerts"
+            in docs/operations.md says what each kind is.
 
       - alert: KworkflowSlackLoopStalled
         expr: time() - kw_slack_loop_progress_timestamp_seconds > 600
@@ -473,13 +474,26 @@ groups:
             Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod.
             See "Slack alerts" in docs/operations.md.
 
+      - alert: KworkflowSlackBridgeUnreachable
+        # caller is the bridge's answer to a ServiceAccount that it doesn't take calls from.
+        expr: sum by (reason) (increase(kw_chat_calls_total{reason=~"no_answer|unavailable|caller"}[10m])) > 3
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The worker's calls to the Slack bridge keep failing ({{ $labels.reason }})"
+          description: >-
+            Slack shows no news of runs, no questions and no answers until they work again. In Tempo,
+            search { name =~ "chat .*" && span.error.type = "{{ $labels.reason }}" }. See "Slack
+            alerts" in docs/operations.md.
+
       - alert: KworkflowSlackInboxFailing
         # A 401 is about the bridge's token. Another 4xx for a person answers what that person asked for.
         expr: >-
           sum by (error) (
             increase(kw_slack_inbox_calls_total{outcome="failed", error!="canceled"}[10m])
             or increase(kw_slack_inbox_calls_total{error="inbox_401"}[10m])
-            or increase(kw_slack_inbox_calls_total{acting_for="reader", error=~"inbox_40[34]"}[10m])
+            or increase(kw_slack_inbox_calls_total{acting_for=~"reader|bridge", error=~"inbox_40[34]"}[10m])
           ) > 3
         for: 10m
         labels:
@@ -487,5 +501,6 @@ groups:
         annotations:
           summary: "The Slack bridge's calls to the inbox keep failing with {{ $labels.error }}"
           description: >-
-            Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search
-            { name = "slack poll" && status = error }. See "Slack alerts" in docs/operations.md.
+            Slack shows no news of runs, and messages, buttons and /kw get an error or no answer. In
+            Tempo, search { resource.service.name = "kworkflow-slack" && span.error.type =
+            "{{ $labels.error }}" }. See "Slack alerts" in docs/operations.md.

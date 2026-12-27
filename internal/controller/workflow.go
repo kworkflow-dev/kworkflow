@@ -25,10 +25,16 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
+// maxMessage is the longest condition message that the CRDs take.
+const maxMessage = 32768
+
 func condition(typ string, generation int64, err error, failReason, okMessage string) metav1.Condition {
 	cond := metav1.Condition{Type: typ, ObservedGeneration: generation}
 	if err != nil {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, failReason, err.Error()
+		if len(cond.Message) > maxMessage {
+			cond.Message = strings.ToValidUTF8(cond.Message[:maxMessage], "")
+		}
 	} else {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, typ, okMessage
 	}

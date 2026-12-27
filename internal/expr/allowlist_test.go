@@ -1,7 +1,6 @@
 package expr
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -96,10 +95,7 @@ func TestDisallowedFunctionsFailAtCheck(t *testing.T) {
 	}
 }
 
-var (
-	holeRE  = regexp.MustCompile(`\$\{\{\s*(.*?)\s*\}\}`)
-	fieldRE = regexp.MustCompile(`^\s*-?\s*(?:if|filter):\s*(.+?)\s*$`)
-)
+var fieldRE = regexp.MustCompile(`(?m)^\s*-?\s*(?:if|filter):[ \t]*(\S.*?)\s*$`)
 
 func TestRepositoryExpressionsAreAllowed(t *testing.T) {
 	var files []string
@@ -134,26 +130,20 @@ func TestRepositoryExpressionsAreAllowed(t *testing.T) {
 }
 
 func expressionsIn(t *testing.T, path string) []string {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
 	var out []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		for _, m := range holeRE.FindAllStringSubmatch(line, -1) {
-			out = append(out, m[1])
-		}
-		if strings.HasSuffix(path, ".go") {
-			continue
-		}
-		if m := fieldRE.FindStringSubmatch(line); m != nil {
-			if v := unquoteYAML(m[1]); v != "" && !strings.Contains(v, "${{") {
-				out = append(out, v)
-			}
+	for _, m := range templateRE.FindAllStringSubmatch(string(data), -1) {
+		out = append(out, m[1])
+	}
+	if strings.HasSuffix(path, ".go") {
+		return out
+	}
+	for _, m := range fieldRE.FindAllStringSubmatch(string(data), -1) {
+		if v := unquoteYAML(m[1]); v != "" && !HasHole(v) {
+			out = append(out, v)
 		}
 	}
 	return out

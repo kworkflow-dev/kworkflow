@@ -908,6 +908,10 @@ func TestCompileErrors(t *testing.T) {
 		{"bad message expression", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Message = "${{ input. }}" }, "analyze"},
 		{"an expression in a description", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Description = "Fix ${{ input.issue }}" }, `step "analyze": description: it is plain text`},
 		{"an unclosed expression in a description", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Description = "Fix ${{ input.issue" }, `step "analyze": description: it is plain text`},
+		{"an unclosed expression in a message", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Message = "Fix ${{ input.issue" }, `step "analyze": message: "${{ input.issue": this ${{ has no }}`},
+		{"a bad expression over two lines", func(w *v1alpha1.Workflow) {
+			w.Spec.Steps[1].Approval.Title = "${{ steps.nope.output\n.text }} Approve?"
+		}, `title: "steps.nope.output\n.text": steps.nope is not an earlier step`},
 		{"bad if", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].If = "((" }, "if"},
 		{"bad output", func(w *v1alpha1.Workflow) { w.Spec.Output["x"] = "${{ nope.a }}" }, "output"},
 		{"if reads a later step", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].If = "steps.approve.output.approved" }, "steps.approve is not an earlier step"},

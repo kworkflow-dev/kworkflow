@@ -1326,6 +1326,12 @@ If it was `false` or unset:
 To roll back, run `helm upgrade` with the older chart and `slack.serveWorker: true`, so that Temporal goes on keeping
 the threads. `helm rollback` alone restores your old values, so it's enough only if they already set that.
 
+The first release that evaluates an expression with a line break also refuses a `${{` without its own `}}`. Older
+releases passed both on as text. A Workflow, trigger or correlation key with either can stop compiling after the
+upgrade, so run the new release's `kworkflow compile -f` on yours first. For the text `${{`, write `${{ '$' }}{{`.
+An open run evaluates such an expression in the steps that it still has to start. The gateway logs `correlation key
+skipped` for a key that doesn't compile and delivers no events by it, as it did before for any wrong key.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

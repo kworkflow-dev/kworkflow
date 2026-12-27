@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc"
@@ -195,6 +196,35 @@ func temporalClient(t *testing.T) client.Client {
 	}
 	t.Cleanup(tc.Close)
 	return tc
+}
+
+// slowFrontend takes 6 seconds to answer a client's first call, 1 more than the SDK waits by default.
+type slowFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+}
+
+func (slowFrontend) GetSystemInfo(ctx context.Context, _ *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(6 * time.Second):
+		return &workflowservice.GetSystemInfoResponse{}, nil
+	}
+}
+
+func TestADialWaitsForASlowTemporal(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer()
+	workflowservice.RegisterWorkflowServiceServer(srv, slowFrontend{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	c := commonFlags{address: lis.Addr().String(), namespace: "kworkflow"}
+	opts, err := c.temporal(t.Context(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	tc, err := dial(opts)
+	require.NoError(t, err)
+	tc.Close()
 }
 
 func checkHealth(t *testing.T, tc client.Client) error {

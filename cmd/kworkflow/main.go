@@ -363,6 +363,17 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 	return opts, nil
 }
 
+// dial connects to Temporal before the process serves /healthz. The SDK's limit of 5 seconds is too short for a busy
+// Temporal (TestADialWaitsForASlowTemporal), and the chart's liveness probe can stop the process after 20 seconds.
+func dial(opts client.Options) (client.Client, error) {
+	opts.ConnectionOptions.GetSystemInfoTimeout = 15 * time.Second
+	tc, err := client.Dial(opts)
+	if err != nil {
+		return nil, fmt.Errorf("dial temporal: %w", err)
+	}
+	return tc, nil
+}
+
 // idleBudgetFlag registers the engine's session idle budget, which every process that
 // compiles a Workflow needs, so that each compiles it the same way.
 func idleBudgetFlag(fs *flag.FlagSet, budget *time.Duration) {
@@ -527,9 +538,9 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tc, err := client.Dial(opts)
+	tc, err := dial(opts)
 	if err != nil {
-		return fmt.Errorf("dial temporal: %w", err)
+		return err
 	}
 	defer tc.Close()
 
@@ -885,9 +896,9 @@ func (f *authoringFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tc, err := client.Dial(opts)
+	tc, err := dial(opts)
 	if err != nil {
-		return fmt.Errorf("dial temporal: %w", err)
+		return err
 	}
 	defer tc.Close()
 	kube, err := ctrlclient.New(ctrl.GetConfigOrDie(), ctrlclient.Options{Scheme: v1alpha1.Scheme})

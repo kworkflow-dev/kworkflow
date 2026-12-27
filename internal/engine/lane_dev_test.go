@@ -407,6 +407,14 @@ func (l lostReplies) ExecuteWorkflow(ctx context.Context, o client.StartWorkflow
 	return run, err
 }
 
+// DescribeWorkflow answers the lane's checks, but not StartLaneRun, which asks whether its start landed.
+func (l lostReplies) DescribeWorkflow(ctx context.Context, id, runID string) (*client.WorkflowExecutionDescription, error) {
+	if strings.Contains(id, l.lose) && activity.GetInfo(ctx).ActivityType.Name == "StartLaneRun" {
+		return nil, serviceerror.NewUnavailable("reply lost")
+	}
+	return l.Client.DescribeWorkflow(ctx, id, runID)
+}
+
 func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")

@@ -17,6 +17,11 @@ const (
 	// answerKey is the key of a click that answered a task, and of a message that says how a task ended
 	// when its own can't change.
 	answerKey = "answer/"
+
+	// A body of over maxBody characters shows at most maxStart of them, about a phone's screen, so that people
+	// don't scroll to the buttons. Once the task is over, at most maxKept stay, or keptStart of a longer one.
+	maxBody, maxStart  = 1000, 700
+	maxKept, keptStart = 500, 350
 )
 
 // Task is a decision or a question as the thread shows it.
@@ -55,6 +60,14 @@ func taskPost(run inbox.RunDetail, task inbox.TaskItem) (p post, body []chat.Par
 		p.Buttons = append(p.Buttons, chat.Button{Action: chat.Answer, Label: label, Answer: &a})
 	}
 	p.Parts = slices.Clone(body)
+	if task.Body != "" {
+		start := engine.Excerpt(task.Body, maxBody, maxStart)
+		p.Parts = append(p.Parts, chat.Part{Markdown: start, Quote: true})
+		if start != task.Body {
+			p.Parts = append(p.Parts, chat.Part{Line: words("The rest is in the inbox."), Small: true})
+		}
+		body = append(body, chat.Part{Markdown: engine.Excerpt(task.Body, maxKept, keptStart), Quote: true})
+	}
 	switch {
 	case task.Kind == engine.KindApproval || task.Kind == engine.KindToolApproval:
 		add("Approve", chat.TaskAnswer{Approved: true})
@@ -68,7 +81,7 @@ func taskPost(run inbox.RunDetail, task inbox.TaskItem) (p post, body []chat.Par
 		p.Parts = append(p.Parts, chat.Part{Line: words("Answer this in the inbox."), Small: true})
 	}
 	if task.DiscussWith != "" {
-		p.Parts = append(p.Parts, chat.Part{Line: discussHint(run, task.DiscussWith), Small: true})
+		p.Parts = append(p.Parts, chat.Part{Line: words(discussHint), Small: true})
 	}
 	return p, body
 }

@@ -49,16 +49,38 @@ spec:
         agentRef:
           name: planner
         message: >-
-          Plan a fix for issue ${{ input.issue }} in ${{ input.repo }}. Reply with the plan, in under 2,000
-          characters. When the data has messages, answer them, and give the whole plan again if it changes.
+          Plan a fix for issue ${{ input.issue }} in ${{ input.repo }}, and post the whole plan as a comment on
+          the issue. Reply with only a JSON object: {"summary": "<what changes and why, in at most two short
+          sentences, without file paths>", "plan": "<the whole plan, in under 2,000 characters>", "link":
+          "<the address of your comment>"}. When the data has messages, reply with {"answer": "<a short
+          answer>"}, and add the new "summary", "plan" and "link" if the plan changes.
         continueFrom: plan
+      # The first of these texts that the reply has. A reply to a message can have only an answer.
+      report: >-
+        ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),
+        d.?plan.orValue('')].filter(t, type(t) == string && t != '') + [steps.plan.output.text])[0]) }}
       next:
         - to: approvePlan
     approvePlan:
       description: Approve the plan
       approval:
         policy: maintainers
-        title: ${{ steps.plan.output.replies.last().value().text }}
+        title: Go ahead with this plan for issue ${{ input.issue }}?
+        # The answer to a message, the summary, and a link to the whole plan. Without a summary it shows the
+        # plan, or else what the planner wrote, and without a link the plan follows the summary.
+        body: |-
+          ${{ steps.plan.output.data == {} || steps.plan.output.replies.size() < 2 ? '' :
+          cel.bind(last, steps.plan.output.replies.last().value(),
+          last.data == {} ? last.text :
+          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
+
+          ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?plan.orValue('')].filter(t,
+          type(t) == string && t != '') + [steps.plan.output.replies.filter(r, r.text != '').last().value().text])[0]) }}
+
+          ${{ cel.bind(d, steps.plan.output.data, cel.bind(link, d.?link.orValue(''),
+          type(d.?summary.orValue(0)) != string || d.summary == '' ? '' :
+          type(link) == string && link.matches('^https://github[.]com/[A-Za-z0-9/_.#-]+$') ?
+          '[The whole plan](' + link + ')' : d.?plan.orValue(''))) }}
       next:
         - to: implement
     implement:

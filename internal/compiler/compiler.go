@@ -904,11 +904,14 @@ func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scop
 	case body != nil && !reads["item"] && !reads["index"] && !readsStep(reads, body):
 		errs = append(errs, errors.New("title reads nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
 	}
+	if err := expr.CheckTemplate(a.Body, scope); err != nil {
+		errs = append(errs, fmt.Errorf("body: %w", err))
+	}
 	pol, ok := policies[a.Policy]
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, Body: a.Body}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

@@ -1274,6 +1274,13 @@ returns `held` and ignores `approval`, so a message that a client sends with it 
 is open. Upgrade the bridge together with the inbox, as the chart does. Let
 each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
 
+The first release after 0.39.0-alpha.7 also reads a reply as JSON when prose comes before an object that has no
+code fence. `output.data` was empty for such a reply. An open run gets the data too, so its next conditions can go
+another way. An open agent step whose question [another agent](stages.md#ask-another-agent-first)
+answered in that form can't replay, so it stays `Running` with `[TMPRL1100]`. Let such runs finish or cancel them
+first. The same release adds `body` to an approval. An older worker ignores the field, so set it in a Workflow
+only once every worker runs the new release.
+
 The first release with `conversation.messagesTo` removes `approval.discussWith`. Let every open run whose Workflow
 sets `discussWith` finish, or cancel it, before the upgrade, because it stays `Running` with
 `[TMPRL1100]` or no longer takes messages at its approval. Then replace the field with
@@ -2694,7 +2701,7 @@ that limit:
   its step with `OutputTooLarge`. `retry.maxAttempts` retries it, because the agent may
   reply with less the next time, and `onFailure: continue` in a `forEach` or `parallel`
   lets the run go on.
-- A step whose rendered message, title, `data`, correlation value or `forEach` items come
+- A step whose rendered message, title and body, `data`, correlation value or `forEach` items come
   to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
   reply several times is the usual cause.
 - The run's result holds every step's latest output. The worker adds up each step's

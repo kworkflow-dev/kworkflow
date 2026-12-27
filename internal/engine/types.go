@@ -94,7 +94,7 @@ const (
 	// ErrOutputTooLarge fails a step whose agent replied, or asked for input, with more
 	// than MaxReplyBytes.
 	ErrOutputTooLarge = "OutputTooLarge"
-	// ErrInputTooLarge fails a step whose rendered message, title, data, correlation value
+	// ErrInputTooLarge fails a step whose rendered message, title and body, data, correlation value
 	// or forEach items exceed maxValueBytes.
 	ErrInputTooLarge = "InputTooLarge"
 	// ErrResultTooLarge fails a run whose output or result would exceed maxValueBytes.
@@ -369,6 +369,8 @@ type TaskInput struct {
 	Step      string
 	Kind      string
 	Title     string
+	// Body is Markdown under the title, or "".
+	Body      string `json:",omitempty"`
 	Questions []kagent.Question
 	Tools     []kagent.Tool
 	Policy    ir.Policy

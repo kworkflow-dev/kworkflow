@@ -638,6 +638,7 @@ func TestListTasksOutageIs503(t *testing.T) {
 
 func TestTaskItemWireShape(t *testing.T) {
 	m := approval()
+	m.Body = "It adds a **test**."
 	m.Tools = []kagent.Tool{{ID: "t1", Name: "deploy", Args: map[string]any{"env": "prod"}}}
 	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "task-1", m)}}
 	w := call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")
@@ -647,7 +648,7 @@ func TestTaskItemWireShape(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Tasks) != 1 {
 		t.Fatalf("%v: %s", err, w.Body)
 	}
-	const want = `{"id":"task-1","kind":"approval","title":"Ship?","namespace":"team-a","workflow":"review","step":"ship",` +
+	const want = `{"id":"task-1","kind":"approval","title":"Ship?","body":"It adds a **test**.","namespace":"team-a","workflow":"review","step":"ship",` +
 		`"tools":[{"id":"t1","name":"deploy","args":{"env":"prod"}}],"createdAt":"2026-01-02T03:00:00Z","deadlineAt":"2026-01-02T04:00:00Z"}`
 	if string(got.Tasks[0]) != want {
 		t.Errorf("task item wire shape changed\n got: %s\nwant: %s", got.Tasks[0], want)

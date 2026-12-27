@@ -29,6 +29,9 @@ func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
 	reply := strings.Repeat("x", 250<<10)
 	output := definition(agentStep("a", "go"))
 	output.Output = map[string]string{"o": strings.Repeat("${{ steps.a.output.text }}", 9)}
+	long := approvalStep(false)
+	long.Approval.Title = strings.Repeat("${{ steps.a.output.text }}", 4)
+	long.Approval.Body = strings.Repeat("${{ steps.a.output.text }}", 4)
 	items := prs(200)
 	for _, it := range items["prs"].([]any) {
 		it.(map[string]any)["body"] = strings.Repeat("b", 8<<10)
@@ -51,6 +54,12 @@ func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
 		name:  "a message that templates a reply nine times",
 		reply: fakea2a.Stage{State: completed, Text: reply},
 		def:   definition(agentStep("a", "go"), agentStep("b", strings.Repeat("${{ steps.a.output.text }}", 9))),
+		want:  engine.ErrInputTooLarge,
+		opens: 1,
+	}, {
+		name:  "a title and a body that fit only alone",
+		reply: fakea2a.Stage{State: completed, Text: reply},
+		def:   definition(agentStep("a", "go"), long),
 		want:  engine.ErrInputTooLarge,
 		opens: 1,
 	}, {

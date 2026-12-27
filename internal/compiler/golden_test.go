@@ -19,7 +19,7 @@ import (
 // every run would see a new revision, so it must be deliberate.
 var exampleDigests = map[string]string{
 	"agent-authoring/jira-dashboard-watch.yaml": "sha256:ae588134ad0571091b9c5f8efea46ef02be5b6a66c99b0917dd972603ef02fdc",
-	"agentevals-regression/workflow.yaml":       "sha256:03d79daa810e8b2aae349cf2035cee67b6a6621ab0f8450d756ddc75ba0e4e85",
+	"agentevals-regression/workflow.yaml":       "sha256:376067698d71a74b2f214d193a8e60cdaace0d88adac4b4fc1aae72e4c5f1e47",
 	"alert-remediation/workflow.yaml":           "sha256:7a00ef79f069bc430d79cd876bfebd0995991210b60003daafa50a998a572f88",
 	"cluster-digest/workflow.yaml":              "sha256:549df93cca46a68e2607de47158768c8c1ab336b8666900fcc3ac774793b93d6",
 	"cost-review/workflow.yaml":                 "sha256:4fe3b732efdfeabdbc8a6acb7ad72e064d2bbbffecaec8ba4ed2fce3dbcaabd0",
@@ -27,9 +27,9 @@ var exampleDigests = map[string]string{
 	"order-approval/workflow.yaml":              "sha256:9f48adf79c899e699bbaf39db81f7def55219eeee2c2b0e47c0510727a7b3999",
 	"pr-review/ci.yaml":                         "sha256:5f570b5b00d855337ae4b0eaf04161c55a50f315ddb89f379882aaaedcb62010",
 	"pr-review/workflow.yaml":                   "sha256:8985faa25e4623fb0216a20ee8d2d5d766849bdc3e89bbd905479685016a73f0",
-	"pull-request-feedback/workflow.yaml":       "sha256:e3ed13dc2cfada5f96181105a66c5ac486dbb239240c27990fedeb574af13c2e",
-	"review-loop/workflow.yaml":                 "sha256:8155ac0c043514411dfb225f4f7a56dc037faf5112fab0d26596b33b9773c3b9",
-	"review-panel/workflow.yaml":                "sha256:36eb7a9e0116267a9a9f9ba2c4f9b8504c9feb8ddae2eac2d332a51cd533eb26",
+	"pull-request-feedback/workflow.yaml":       "sha256:b3d12c0955688e0abc14f033f55767ecda1abeeb645a6d10ebe40564cfbff313",
+	"review-loop/workflow.yaml":                 "sha256:03ff85025bd40121efbfeb5f7e0566fe17576b1fb86abf43a63ba669fd14feb4",
+	"review-panel/workflow.yaml":                "sha256:cf5273f7d119f1d6a8317f8ec62b0f88e4722eb33b55187cf5e4f4279a86f794",
 	"refactor/change-repo.yaml":                 "sha256:aaa5180dad60fb926b357425ffb3ccbab6181de9c3755ed81f20f561d8585ebb",
 	"refactor/refactor-wave.yaml":               "sha256:47d8882f23c5202f182ba2ced58a73fc568dd80dadb56b5ccc399ffb90e4c4ee",
 	"refactor/refactor.yaml":                    "sha256:0096e7b8b0bff2bf7ca57664bc11dd674d951cbedd0a9083f4cf9dee342c0eec",

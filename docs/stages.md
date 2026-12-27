@@ -485,7 +485,7 @@ count either (test `TestAnApprovalDoesNotOutliveAnUnansweredMessage`).
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
 the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
 first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
-with "You're welcome!". After a message at the merge approval, the run goes back there instead, and the title
+with "You're welcome!". After a message at the merge approval, the run goes back there instead, and the body
 shows what the reviewer said. The other visit also gives the reviewer the messages it left unanswered. Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
@@ -558,19 +558,21 @@ stages:
     agent:
       agentRef: {name: planner}
       message: >-
-        Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"plan": "<the plan, in under
-        2,000 characters>"}. When the data has messages, reply with {"answer": "<a short answer>"}.
-        When they change the plan, add the whole new "plan".
+        Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"summary": "<what changes and why, in at most
+        two short sentences>", "plan": "<the whole plan>"}. When the data has messages, reply with
+        {"answer": "<a short answer>"}. When they change the plan, add the whole new "summary" and "plan".
       continueFrom: plan
     next: [{to: approvePlan}]
   approvePlan:
     approval:
       policy: maintainers
-      title: >-
-        ${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }}
+      title: Go ahead with this plan for issue ${{ input.issue }}?
+      body: |-
         ${{ steps.plan.output.replies.size() < 2 ? '' :
         cel.bind(last, steps.plan.output.replies.last().value(),
         last.data == {} ? last.text : last.data.?answer.orValue('')) }}
+
+        ${{ steps.plan.output.data.?summary.or(steps.plan.output.data.?plan).orValue(steps.plan.output.text) }}
     next: [{to: implement}]
   implement:
     agent:
@@ -684,17 +686,21 @@ the coder starts. What a message does depends on the stage that runs:
 - **Deadlines.** Each new approval has the whole `deadline`, and each new wait the stage's whole `timeout`, so
   messages can make a run wait longer. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
-The approver sees only the `title`, so show the plan and the answer there. Ask the planner for JSON, as
-above, because a new `plan` then replaces the old one. A title with `output.text` shows the plan first and
-then each reply, so a changed plan comes below the old one, and the title grows with each message. For a
+The approver sees only the approval's `title` and `body`. Make the title one short question. Put the answer and
+a summary of the plan in the body, and the whole plan where people can open it, such as in a comment on the
+issue, with a link. [`pull-request-feedback`](../examples/pull-request-feedback/) does this. The body is
+Markdown. [Slack](slack.md#the-slack-bridge) shows all of one up to 1,000 characters. Of a longer one it shows up
+to 700, and the inbox has the rest. Ask the planner for JSON, as
+above, because a new `summary` or `plan` then replaces the old one. A body with `output.text` shows the plan first and
+then each reply, so a changed plan comes below the old one, and the body grows with each message. For a
 planner that writes the whole plan as text each time, use
 `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`. An agent can also answer
-only in prose, and then the `plan` key keeps its old value. The title above shows that prose too.
+only in prose, and then the `plan` key keeps its old value. The body above shows that prose too.
 Give the coder `replies: ${{ steps.plan.output.replies }}` in its `data` beside the plan, and tell it that a
 later reply counts over the plan. An entry's `data` is empty when the reply isn't one JSON object, and then
 its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
-`messagesTo` lists `review`, and the title of `approve` ends with the reviewer's answer.
+`messagesTo` lists `review`, and the body of `approve` is the reviewer's answer.
 
 ## Limits
 

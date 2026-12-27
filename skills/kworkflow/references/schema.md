@@ -39,7 +39,8 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps[].agent.askFirst.timeout` | Go duration | Default `5m`, positive | How long the question waits for that agent before a person gets it. At most half of the time the step has left. |
 | `spec.steps[].approval` | object | Exactly one of `agent`, `approval`, `waitEvent`, `workflow`, `parallel` or `forEach` | Waits for a person's decision, with no agent |
 | `spec.steps[].approval.policy` | policy name | Required | Who may decide |
-| `spec.steps[].approval.title` | template | Required | What the approver sees |
+| `spec.steps[].approval.title` | template | Required | What the approver decides, as one short question. Shows as typed |
+| `spec.steps[].approval.body` | template | Optional | Markdown under the title, such as the summary of a plan with a link to the whole. The inbox shows all of it. A Slack thread shows at most 700 characters of one over 1,000 |
 | `spec.steps[].approval.onReject` | `fail` or `continue` | Default `fail` | `continue` records status `rejected` and runs the remaining steps |
 | `spec.steps[].waitEvent` | object | Exactly one of `agent`, `approval`, `waitEvent`, `workflow`, `parallel` or `forEach` | Pauses the run until a correlated event arrives. The step's `timeout` bounds the wait. |
 | `spec.steps[].waitEvent.sourceRef` | object | Required | The source the event comes from |

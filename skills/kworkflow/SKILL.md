@@ -143,7 +143,7 @@ most common compile error.
 
 - **A condition is bare CEL.** A step's `if` and a trigger's `filter` are conditions.
   Write `if: steps.a.status == 'succeeded'`, never `if: ${{ ... }}`.
-- **A template is text with `${{ }}` holes.** `message`, `title`, `data` values, `input`
+- **A template is text with `${{ }}` holes.** `message`, `title`, `body`, `data` values, `input`
   values and `output` values are templates. A template that is exactly one hole keeps the
   value's type, so `${{ input.count }}` stays a number. Any other template is text. A
   whole number prints without a decimal point, and a map or list prints as JSON.
@@ -165,7 +165,7 @@ Each place may read these variables:
 | Place | Variables |
 |---|---|
 | Trigger `filter` and `input` | `event` only |
-| Step `if`, `message`, `title`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
+| Step `if`, `message`, `title`, `body`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
 | `waitEvent` `correlation.value` | `input`, `run`, and `steps.<name>` of earlier steps only. Not `event`. |
 | `waitEvent` `filter` and `show` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
@@ -356,7 +356,7 @@ Each rule prevents a failure that the schema alone does not catch.
    task afterwards. When a part has to happen, check it in a later step, such as a wait for CI.
    Nobody can interrupt an agent in a `parallel` or `forEach`, or one that people talk to in a conversation.
    Read `output.data`, never `json.parse(output.text)`, and put a `data` key in an approval's
-   `title`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
+   `body`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is
    broken" after `{"verdict": "approve"}` leaves the verdict at `approve`. So before a step that can't
    be undone, read the approval from the last reply alone, with
@@ -392,9 +392,9 @@ Each rule prevents a failure that the schema alone does not catch.
    runs never need. To have replies in the thread answered in an agent's words, set
    `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
    step's description, state and `report`, the run's `result`, and what the thread shows, which
-   includes each approval's `title`. While an agent works, the state has the number of its tool calls
+   includes each approval's `title` and `body`. While an agent works, the state has the number of its tool calls
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
-   ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
+   ask about into a `report`, as rule 22 says, or the approval's `body`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
    without tool approvals, because everyone who may send can direct it. With
    `conversation.messagesTo`, it doesn't answer a reply at an approval or a wait: the reply ends that
@@ -1265,11 +1265,11 @@ spec:
       description: Approve the merge
       approval:
         policy: maintainers
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
         # The reviewer's answer, when a maintainer's message sent the run back to it.
-        title: >-
-          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
-          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
+        body: >-
+          ${{ cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? last.text :
+          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
         onReject: continue
       next:
         - when: steps.approve.output.approved
@@ -1355,15 +1355,18 @@ spec:
   stage finishes first, and the agent gets the message before the next stage starts or the run
   ends. List the agents that can act on feedback, such as the planner and the coder, and not the
   reviewers. It needs `stages`. To make it work:
-  - Show the work and the agent's answer in the approval's `title`, because that is all the approver
-    sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
-    `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
+  - Make the approval's `title` one short question, and show the agent's answer and a summary of the work in its
+    `body`, because the approver sees nothing else. Keep it short by asking for JSON such as
+    `{"summary": ..., "plan": ..., "answer": ...}`, with `summary` in at most two short sentences for
+    people and the whole `plan` for the next agent, both only when they change. Link to the whole plan when it
+    has a page. Show the `answer` of the last of `output.replies` and then the summary, and fall back to the
+    plan and then to `output.text`, as
     [docs/stages.md](../../docs/stages.md#send-messages-to-one-agent) does. A reply to a
     message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
-    and then every reply, so a title with it grows with each message, and a changed plan comes below the old
+    and then every reply, so a body with it grows with each message, and a changed plan comes below the old
     one. For a planner that writes the whole plan as text each time, use
     `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`.
-    Keep the title under 3,000 characters, or Slack shows no buttons. An answer only in prose, or in
+    Slack shows at most 700 characters of a body over 1,000, and no buttons for a title over 3,000. An answer only in prose, or in
     broken JSON, leaves the keys as they were, so give the agent that does the approved work
     `output.replies` in its `data` too, and say that a later reply counts over the plan.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.

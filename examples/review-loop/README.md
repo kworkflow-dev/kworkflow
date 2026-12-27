@@ -89,7 +89,7 @@ what the reviewer asked for. It answers while `coder` works, and it can't change
 At the merge approval, a maintainer can ask the reviewer about the change with a message, such as a
 reply in the Slack thread. `coordinator` doesn't answer that one. `messagesTo` lists `review`, which
 worked last, so the message closes the approval and goes to the reviewer, which continues its conversation. The approval opens again as a
-new task, with what the reviewer said at the end of its title. When the maintainer asks for a
+new task, with what the reviewer said in its body. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
 use up the visits that a rejection needs.
 

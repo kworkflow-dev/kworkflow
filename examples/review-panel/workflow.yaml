@@ -88,13 +88,15 @@ spec:
       maxVisits: 20
       approval:
         policy: maintainers
-        # The commit that was reviewed, and the coder's last answer, also one in prose.
+        # The commit that was reviewed.
         title: >-
           Merge ${{ steps.security.output.data.?sha.orValue('an unnamed commit') }} into ${{ input.repo }}?
-          ${{ cel.bind(last, steps.implement.output.replies.last().value(),
-          last.data == {} ? last.text : string(last.data.?answer.orValue(''))) }}
           ${{ [steps.security, steps.tests].all(s, s.output.data.?verdict.orValue('') == 'approve') ? '' :
           'The reviewers still ask for changes.' }}
+        # The coder's last answer, also one in prose.
+        body: >-
+          ${{ cel.bind(last, steps.implement.output.replies.last().value(),
+          last.data == {} ? last.text : last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
         onReject: continue
       next:
         - when: steps.approve.output.approved

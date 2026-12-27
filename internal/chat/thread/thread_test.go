@@ -363,6 +363,36 @@ func follow(t *testing.T, points ...inbox.RunDetail) []string {
 	return out
 }
 
+// TestADecisionWithABody shows what people decide on under the title, and says it once.
+func TestADecisionWithABody(t *testing.T) {
+	const link = "\n\n[The whole plan](https://github.com/o/r/issues/12#issuecomment-1)"
+	planning := runs(issueToPR(), "plan", clock(9, 0))
+	paragraph := strings.TrimSpace(strings.Repeat("Then a **test**. ", 12))
+	for name, tt := range map[string]struct{ body, shown, kept string }{
+		"a summary": {planned + link, "> " + planned + link, planned + link},
+		"a plan": {planned + "\n\n" + strings.Repeat(paragraph+"\n\n", 9), "> " + planned + strings.Repeat("\n\n"+paragraph, 3) + " …\n~ The rest is in the inbox.",
+			planned + "\n\n" + paragraph + " …"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asking := with(moves(planning, "plan", planned, "approve_plan"), "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" })
+			task := approval(gateTask(1), "Go ahead with this plan?")
+			task.Body, task.DiscussWith = strings.TrimSpace(tt.body), "plan"
+			asking.Tasks = []inbox.TaskItem{task}
+			w := newWorld(t, planning)
+			w.begins()
+			w.then(func() { w.show(asking) })
+			w.then(func() {
+				require.Equal(t, []string{"{b:Go ahead with this plan?}\n" + tt.shown + "\n~ Or reply here with a question or a change.\n[Approve]\n[Reject]"}, w.shown(), "and no news of the plan")
+				w.click(w.post(taskKey+task.ID), alice, "Approve")
+				w.show(moves(asking, "approve_plan", "", "implement"))
+			})
+			w.then(w.close)
+			w.lives()
+			require.Equal(t, "{b:Go ahead with this plan?}\n> "+tt.kept+"\n~ <@UALICE> approved.", w.shown()[0])
+		})
+	}
+}
+
 // TestWhatTheThreadSaysOnce has reports that another post of the thread shows too.
 func TestWhatTheThreadSaysOnce(t *testing.T) {
 	planning := runs(issueToPR(), "plan", clock(9, 0))
@@ -524,5 +554,5 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	run.Elsewhere = true
 	require.Equal(t, []string{"I'm waiting for a decision: {b:Approve the plan}. Nobody can give it in this channel, so give it in the inbox."}, follow(t, run, run))
 	run = with(run, "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" })
-	require.Equal(t, "I'm waiting for a decision: Approve the plan. Nobody can give it in this channel, so give it in the inbox.\nNot ready to decide? Reply here with a question or a change, and I'll go back to Write a plan.", plain(askedElsewhere(run)))
+	require.Equal(t, "I'm waiting for a decision: Approve the plan. Nobody can give it in this channel, so give it in the inbox.\nOr reply here with a question or a change.", plain(askedElsewhere(run)))
 }

@@ -111,6 +111,7 @@ type renderedStep struct {
 	Skip    bool
 	Message string
 	Title   string
+	Body    string `json:",omitempty"`
 	Data    map[string]any
 	Value   string
 	Items   []any `json:",omitempty"`
@@ -220,6 +221,12 @@ func renderStep(ctx context.Context, step ir.Step, vars map[string]any) rendered
 			return out
 		}
 		out.Title = expr.Format(title)
+		body, err := b.Value(step.Approval.Body, vars)
+		if err != nil {
+			out.fail("body", err)
+			return out
+		}
+		out.Body = cleaned(expr.Format(body))
 	case ir.KindWaitEvent:
 		out = renderWaitValue(b, step.WaitEvent, vars)
 	case ir.KindWorkflow:
@@ -1274,6 +1281,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		Step:              step.Name,
 		Kind:              KindApproval,
 		Title:             rendered.Title,
+		Body:              rendered.Body,
 		Policy:            policy,
 		Deadline:          minPositive(policy.Deadline, step.Timeout),
 		Initiator:         r.in.Initiator,

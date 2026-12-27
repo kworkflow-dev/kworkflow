@@ -1513,6 +1513,8 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 	withData.Agent.Data = map[string]string{"diff": missing}
 	title := approvalStep(false)
 	title.Approval.Title = missing
+	body := approvalStep(false)
+	body.Approval.Title, body.Approval.Body = "Ship?", missing
 	items := ir.Step{Name: "each", Kind: ir.KindForEach, Timeout: time.Hour, ForEach: &ir.ForEachStep{Items: missing, Concurrency: 1, Steps: []ir.Step{agentStep("a", "go")}}}
 	output := definition(agentStep("a", "go"))
 	output.Output = map[string]string{"risk": missing}
@@ -1524,6 +1526,7 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 		{"if", definition(withIf), "if:"},
 		{"data", definition(withData), "data.diff"},
 		{"title", definition(title), "title:"},
+		{"body", definition(body), "body:"},
 		{"items", definition(items), "items:"},
 		{"correlation value", definition(waitStep(missing, "")), "correlation.value"},
 		{"empty correlation value", definition(waitStep("${{ input.empty }}", "")), "correlation.value is empty"},

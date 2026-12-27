@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,49 @@ func TestWhichEventsStartAThread(t *testing.T) {
 			require.Equal(t, out.Stored, has(t, threads.Client, e.Place.ThreadID()))
 		})
 	}
+}
+
+// TestWhereARunShows tells a bridge the threads of the channels that it serves, and of no others.
+func TestWhereARunShows(t *testing.T) {
+	r, _, threads := serve(t)
+	run := "run/team-a/fix/" + r.place.Channel
+	shows := func(run string, at chat.Place) {
+		opener, err := threads.Client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.OpenerID(run), TaskQueue: threads.Queue, Memo: map[string]any{"thread": at}}, "Other")
+		require.NoError(t, err)
+		require.NoError(t, opener.Get(t.Context(), nil))
+	}
+	shows(run, r.place)
+	elsewhere := r.place
+	elsewhere.Channel = "D1"
+	shows(run+"-direct", elsewhere)
+	ask := func(token, run string) (int, chat.Place) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, ThreadPath+"?run="+url.QueryEscape(run), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out chat.Place
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&out))
+		return w.Code, out
+	}
+	for _, c := range []struct {
+		name, token, run string
+		code             int
+		at               chat.Place
+	}{
+		{"its channel's", "good", run, http.StatusOK, r.place},
+		{"a direct message's", "good", run + "-direct", http.StatusOK, chat.Place{}},
+		{"none", "good", run + "-none", http.StatusOK, chat.Place{}},
+		{"no run", "good", "chat/fake", http.StatusBadRequest, chat.Place{}},
+		{"another ServiceAccount", "another", run, http.StatusOK, chat.Place{}},
+		{"nobody", "", run, http.StatusUnauthorized, chat.Place{}},
+	} {
+		code, at := ask(c.token, c.run)
+		require.Equal(t, c.code, code, c.name)
+		require.Equal(t, c.at, at, c.name)
+	}
+	r.rights = append(r.rights, "fake/direct")
+	_, at := ask("good", run+"-direct")
+	require.Equal(t, elsewhere, at)
 }
 
 // TestAThreadGetsWhatHappensInIt sends the events that start nothing to a thread that has a workflow, and to

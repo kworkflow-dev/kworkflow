@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,9 @@ import (
 const (
 	// EventsPath takes a chat.Event.
 	EventsPath = "/v1/chat/events"
+	// ThreadPath answers with the chat.Place of the thread of the query's run, which is empty when the run has
+	// none in a channel of the bridge's (TestWhereARunShows).
+	ThreadPath = "/v1/chat/thread"
 
 	// maxID is Temporal's limit on a workflow's ID.
 	maxID = 1000
@@ -91,6 +95,7 @@ type limits struct {
 
 var (
 	errInvalid  = httpx.Error(http.StatusBadRequest, "the body must be an event of a person in a chat thread")
+	errRun      = httpx.Error(http.StatusBadRequest, "run must be the ID of a run")
 	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 256 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
 	errPerson   = httpx.Error(http.StatusForbidden, "not allowed to act for this person")
@@ -101,6 +106,7 @@ var (
 // Routes registers the handlers.
 func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+EventsPath, httpx.Handler(h.Logger, h.takeEvent))
+	mux.HandleFunc("GET "+ThreadPath, httpx.Handler(h.Logger, h.findThread))
 }
 
 // read decodes r's body into v, which a ServiceAccount sent.
@@ -124,15 +130,50 @@ func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place
 	if !h.limitsOf(bridge).calls.Allow() {
 		return errTooMany
 	}
+	ok, err := h.serves(ctx, bridge, p, direct)
+	if err == nil && !ok {
+		err = errChannel
+	}
+	return err
+}
+
+func (h *Handler) serves(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) (bool, error) {
 	ok, err := h.Grants.MayReport(ctx, bridge, p.Service+"/"+p.Channel)
 	if err == nil && !ok && direct {
 		// Nobody can list the channels of direct messages before they begin.
 		ok, err = h.Grants.MayReport(ctx, bridge, p.Service+"/direct")
 	}
-	if err == nil && !ok {
-		err = errChannel
+	return ok, err
+}
+
+func (h *Handler) findThread(w http.ResponseWriter, r *http.Request) error {
+	bridge, err := h.Callers.ServiceAccount(r)
+	if err != nil {
+		return err
 	}
-	return err
+	if !h.limitsOf(bridge).calls.Allow() {
+		return errTooMany
+	}
+	run := r.URL.Query().Get("run")
+	if !strings.HasPrefix(run, "run/") || len(run) > maxID {
+		return errRun
+	}
+	at, err := h.Threads.ThreadOf(r.Context(), run)
+	if err != nil {
+		return err
+	}
+	if at.Thread != "" {
+		// A bridge that may report direct messages could claim that any channel is one, so this tells it no more.
+		ok, err := h.serves(r.Context(), bridge, at, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			at = chat.Place{}
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, at)
+	return nil
 }
 
 func (h *Handler) limitsOf(bridge inbox.Identity) *limits {

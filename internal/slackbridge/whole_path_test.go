@@ -18,6 +18,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -166,4 +167,41 @@ spec:
 	}
 	require.LessOrEqual(t, signals, 2*agents+20, "one for each question and one for each answer, and those of the run")
 	t.Logf("%d questions were asked and answered with %d signals in %s", agents, signals, time.Since(began).Round(time.Second))
+}
+
+// TestACommandForAnOpenRun gets a link to the run's thread, which only the server knows.
+func TestACommandForAnOpenRun(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	run := p.begins("open", map[string]any{})
+	first := p.threadOf(run.GetID())
+	p.soon("the opener's memo", func() bool {
+		at, err := p.threads().ThreadOf(t.Context(), run.GetID())
+		return err == nil && at.Thread != ""
+	})
+	lost := false
+	p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/runs/"):
+			writeJSON(w, inbox.Started{ID: run.GetID(), AlreadyOpen: true})
+		case r.URL.Path == intake.ThreadPath && lost:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			return false
+		}
+		return true
+	}))
+	command := func() string {
+		before := len(p.fs.commandReplies())
+		p.fs.send("slash_commands", map[string]any{"command": "/kw", "text": "start team-a/" + p.workflow, "team_id": "T1",
+			"user_id": "UALICE", "trigger_id": "t1", "response_url": p.fs.server.URL + "/response"})
+		p.eventually("an answer to the command", func() bool { return len(p.fs.commandReplies()) == before+1 })
+		return p.fs.commandReplies()[before]
+	}
+	require.Regexp(t, `^This is <\S+/archives/CREVIEW/p`+strings.ReplaceAll(first.ts, ".", "")+`\?thread_ts=`+first.ts+`&cid=CREVIEW\|already under way>, so I started nothing new\.$`, command())
+	lost = true
+	require.Equal(t, "This is already under way in the run `"+run.GetID()+"`, so I started nothing new.", command(), "a failed lookup costs the link alone")
 }

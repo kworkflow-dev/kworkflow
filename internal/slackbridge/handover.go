@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -43,8 +44,7 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	}
 	for {
 		var out intake.Outcome
-		err := c.inbox.send(ctx, http.MethodPost, intake.EventsPath, Person{}, e, &out)
-		countCall(ctx, inboxCalls, err, attribute.String("acting_for", "bridge"))
+		err := c.ask(ctx, http.MethodPost, intake.EventsPath, e, &out)
 		if err == nil {
 			if !out.Stored {
 				because(out.Reason)
@@ -74,6 +74,19 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 		case <-time.After(sendAgain):
 		}
 	}
+}
+
+// ask calls the server as the bridge itself, about the threads that the server keeps.
+func (c *Chat) ask(ctx context.Context, method, path string, body, out any) error {
+	err := c.inbox.send(ctx, method, path, Person{}, body, out)
+	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "bridge"))
+	return err
+}
+
+// threadOf is where run shows, or no place.
+func (c *Chat) threadOf(ctx context.Context, run string) (at chat.Place, err error) {
+	err = c.ask(ctx, http.MethodGet, intake.ThreadPath+"?run="+url.QueryEscape(run), nil, &at)
+	return at, err
 }
 
 // handOver acknowledges evt to Slack once the server has it, or nobody needs it. Slack sends an event again that

@@ -382,7 +382,7 @@ func (b *Bridge) start(ctx context.Context, r request, at place, person Person) 
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", started.ID))
 	if started.AlreadyOpen {
 		conclude(ctx, refused, "already_open")
-		return b.alreadyOpen(started.ID), nil
+		return b.alreadyOpen(ctx, started.ID), nil
 	}
 	conclude(ctx, accepted, "")
 	b.statuses.want(ctx, newThread(started.ID, at.channel, at.ts), starting)
@@ -390,16 +390,33 @@ func (b *Bridge) start(ctx context.Context, r request, at place, person Person) 
 	return "", nil
 }
 
-// alreadyOpen says that run was there first, with a link to its thread when the bridge has one.
-func (b *Bridge) alreadyOpen(run string) string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for thread, id := range b.runs {
-		if channel, ts, _ := strings.Cut(thread, "/"); id == run && b.me.Load() != nil {
-			return "This is <" + b.permalink(channel, ts, ts) + "|already under way>, so I started nothing new."
+// alreadyOpen says that run was there first, with a link to its thread when it has one.
+func (b *Bridge) alreadyOpen(ctx context.Context, run string) string {
+	if at, ok := b.threadOf(ctx, run); ok {
+		if _, err := b.self(ctx); err == nil {
+			return "This is <" + b.permalink(at.channel, at.ts, at.ts) + "|already under way>, so I started nothing new."
 		}
 	}
 	return "This is already under way in the run `" + escape(run) + "`, so I started nothing new."
+}
+
+// threadOf is where run shows. The server knows that when it keeps the threads.
+func (b *Bridge) threadOf(ctx context.Context, run string) (place, bool) {
+	if b.ServerThreads {
+		at, err := b.Chat().threadOf(ctx, run)
+		if err != nil {
+			b.logger.WarnContext(ctx, "look for a run's thread", "run", run, "error", err)
+		}
+		return place{channel: at.Channel, ts: at.Thread}, at.Thread != ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for thread, id := range b.runs {
+		if channel, ts, _ := strings.Cut(thread, "/"); id == run {
+			return place{channel: channel, ts: ts}, true
+		}
+	}
+	return place{}, false
 }
 
 // propose posts a card with exactly what r would start, or says why it can't. rest is what the

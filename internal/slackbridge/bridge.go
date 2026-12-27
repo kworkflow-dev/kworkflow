@@ -2036,7 +2036,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	span.SetAttributes(attribute.String("kworkflow.run", started.ID))
 	if started.AlreadyOpen {
 		conclude(ctx, refused, "already_open")
-		reply(b.alreadyOpen(started.ID))
+		reply(b.alreadyOpen(ctx, started.ID))
 		return
 	}
 	conclude(ctx, accepted, "")

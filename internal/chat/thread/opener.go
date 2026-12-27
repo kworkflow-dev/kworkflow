@@ -60,8 +60,8 @@ func (s Threads) Open(ctx context.Context, run string, place chat.Place) error {
 	return err
 }
 
-// threadOf is the thread of run, or no place when it has none.
-func (s Threads) threadOf(ctx context.Context, run string) (at chat.Place, err error) {
+// ThreadOf is the thread of run, or no place when it has none.
+func (s Threads) ThreadOf(ctx context.Context, run string) (at chat.Place, err error) {
 	d, err := s.Client.DescribeWorkflow(ctx, engine.OpenerID(run), "")
 	if _, none := errors.AsType[*serviceerror.NotFound](err); none {
 		return at, nil

@@ -162,8 +162,8 @@ fi
 short=-short
 ! touched '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)|^internal/engine/|^go\.(mod|sum)$' || short=''
 step "go test${short:+ $short} ${pkgs[*]}" go test -race $short -count=1 -timeout 20m "${pkgs[@]}"
-# -race skips the largest dispatch cases, so CI runs them again without it.
-[ -n "$short" ] || step "largest dispatches without -race" go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
+# -race skips the dispatch test, so CI runs it again without it.
+[ -n "$short" ] || step "dispatches without -race" go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 # internal/expr skips its size and cost-limit tests under -race.
 step "go test ./internal/expr without -race" go test ./internal/expr -count=1
 $plan || echo "The test/e2e and test/load tests don't run here. CI runs them, and test/e2e/README.md says how to run them yourself."

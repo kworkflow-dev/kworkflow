@@ -159,8 +159,8 @@ jobs:
         run: |
           go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out
           tail -n +2 expr.out >> coverage.out
-      # The Test step skips the largest dispatch cases, which take minutes under -race.
-      - name: Test the largest dispatches without the race detector
+      # The Test step skips the dispatch test, whose largest cases take minutes under -race.
+      - name: Test the dispatches without the race detector
         if: needs.scope.outputs.short != 'true'
         env:
           TEMPORAL_ADDRESS: localhost:7233

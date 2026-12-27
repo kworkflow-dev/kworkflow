@@ -164,7 +164,7 @@
           "range": false
         }
       ],
-      "description": "How long ago the slower of the bridge's loops got something done. Empty while slack.serveWorker is on, because the bridge then has no loops. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
+      "description": "How long ago the slower of the bridge's loops got something done. Empty, because the bridge has no loops any more.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -432,7 +432,7 @@
           "legendFormat": "{{call}} {{reason}}"
         }
       ],
-      "description": "Per hour, for the threads that Temporal keeps while slack.serveWorker is on. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."
+      "description": "Per hour, for the threads that Temporal keeps. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."
     },
     {
       "type": "table",

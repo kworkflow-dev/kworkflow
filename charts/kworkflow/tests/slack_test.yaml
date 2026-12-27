@@ -35,9 +35,13 @@ tests:
               resources: [peoplegroups]
               verbs: [impersonate]
               resourceNames: ["oidc:eng", "oidc:ops"]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [chatevents]
+              verbs: [create]
+              resourceNames: [slack/C1]
         documentSelector:
-          path: kind
-          value: ClusterRole
+          path: $[?(@.kind == "ClusterRole")].metadata.name
+          value: kw-slack-impersonator
 
   - it: grants no groups when the config names none
     set:
@@ -53,20 +57,18 @@ tests:
               resources: [people]
               verbs: [impersonate]
               resourceNames: [watcher@example.com]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [chatevents]
+              verbs: [create]
+              resourceNames: [slack/C1]
         documentSelector:
-          path: kind
-          value: ClusterRole
+          path: $[?(@.kind == "ClusterRole")].metadata.name
+          value: kw-slack-impersonator
 
-  - it: signs in to the inbox with a projected token for its audience and no API token
+  - it: signs in to the inbox with a projected token for its audience
     set:
       slack.enabled: true
     asserts:
-      - equal:
-          path: spec.template.spec.automountServiceAccountToken
-          value: false
-        documentSelector:
-          path: kind
-          value: Deployment
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -180,13 +182,37 @@ tests:
       - failedTemplate:
           errorPattern: slack.agents.C1.context must be thread or none
 
-  - it: refuses text for serveWorker
+  - it: refuses the settings of threads outside Temporal
     set:
       slack.enabled: true
-      slack.serveWorker: "false"
+      slack.serveWorker: false
     asserts:
       - failedTemplate:
-          errorPattern: slack.serveWorker must be true or false
+          errorPattern: slack.serveWorker and slack.pollInterval are gone.+docs/operations.md
+
+  - it: refuses a poll interval
+    set:
+      slack.enabled: true
+      slack.pollInterval: 5s
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.serveWorker and slack.pollInterval are gone
+
+  - it: refuses to run without the worker that keeps the threads
+    set:
+      slack.enabled: true
+      worker.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.enabled needs worker.enabled and server.enabled
+
+  - it: refuses to run without the server
+    set:
+      slack.enabled: true
+      server.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.enabled needs worker.enabled and server.enabled
 
   - it: refuses a channel without a reader
     set:
@@ -216,31 +242,9 @@ tests:
       - failedTemplate:
           errorPattern: "slack.people.slack:T1/U1 needs a user"
 
-  - it: serves nothing and gets no Kubernetes access unless it serves the worker
-    set:
-      slack.enabled: true
-    asserts:
-      - hasDocuments:
-          count: 5
-      - notContains:
-          path: spec.template.spec.containers[0].env
-          content: {name: CHAT_CALLER}
-          any: true
-        documentSelector:
-          path: kind
-          value: Deployment
-      - equal:
-          path: spec.template.spec.containers[0].ports
-          value:
-            - {name: metrics, containerPort: 9090}
-        documentSelector:
-          path: kind
-          value: Deployment
-
   - it: serves the worker alone
     set:
       slack.enabled: true
-      slack.serveWorker: true
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -287,7 +291,6 @@ tests:
   - it: may check tokens and do nothing else in Kubernetes
     set:
       slack.enabled: true
-      slack.serveWorker: true
     asserts:
       - equal:
           path: rules
@@ -310,7 +313,6 @@ tests:
   - it: tells the server only of the channels that the config names
     set:
       slack.enabled: true
-      slack.serveWorker: true
       slack.channels:
         - {namespace: team-a, name: triage, channel: C2, reader: {user: watcher}}
         - {namespace: team-a, channel: C1, reader: {user: watcher}}
@@ -329,10 +331,9 @@ tests:
           path: $[?(@.kind == "ClusterRole")].metadata.name
           value: kw-slack-impersonator
 
-  - it: gets nothing of Temporal's when it serves the worker
+  - it: gets nothing of Temporal's
     set:
       slack.enabled: true
-      slack.serveWorker: true
       temporal.address: temporal:7233
       temporal.tls.clientSecret: temporal-client
       payloadEncryption.keysSecret: payload-keys
@@ -342,7 +343,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.containers[0].env
-          count: 7
+          count: 6
       - lengthEqual:
           path: spec.template.spec.volumes
           count: 3

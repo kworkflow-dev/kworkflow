@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"slices"
-	"strings"
 )
 
 // Opening is a RemoteMCPServer that the operator lets the worker call, and what it may call there.
@@ -21,9 +19,6 @@ type Opening struct {
 	Tools []string `json:"tools"`
 	// Secrets are the Secrets in Namespace that this server's headers may come from.
 	Secrets []string `json:"secrets"`
-	// Headers are the headers that the RemoteMCPServer may set. Whoever may edit it could otherwise
-	// have a gateway take the credential elsewhere.
-	Headers []string `json:"headers"`
 	// Broken is what is wrong with the entry. It closes this server alone
 	// (TestABrokenEntryClosesOnlyItself).
 	Broken error `json:"-"`
@@ -69,15 +64,5 @@ func (o Opening) check() error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return errors.New("its url must be http or https, with a host and no user")
 	}
-	if i := slices.IndexFunc(o.Headers, ours); i >= 0 {
-		return fmt.Errorf("no RemoteMCPServer may set the header %q", o.Headers[i])
-	}
 	return nil
-}
-
-// ours says whether the header name is MCP's, or steers the connection.
-func ours(name string) bool {
-	name = strings.ToLower(name)
-	return strings.HasPrefix(name, "mcp-") || strings.HasPrefix(name, "proxy-") ||
-		slices.Contains([]string{"host", "connection", "content-length", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade"}, name)
 }

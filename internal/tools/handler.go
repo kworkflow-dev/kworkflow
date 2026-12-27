@@ -37,9 +37,7 @@ const (
 	maxArguments = 256 << 10
 	maxAnswer    = 1 << 20
 	// maxCalls is for one server (TestASlowServerTakesItsOwnShareAlone).
-	maxCalls = 16
-	// maxRequests is for one call. It leaves room for an answer to a server's ping every 10 s.
-	maxRequests = 64
+	maxCalls    = 16
 	maxName     = 512
 	longestCall = 10 * time.Minute
 	// goodbye is how long a server has to end the session of a call that it answered.

@@ -116,7 +116,7 @@ func newCaller(t *testing.T, server string) *caller {
 
 // opening is the operator's entry for ci/merge.
 func opening(server string) Opening {
-	return Opening{Namespace: "ci", Server: "merge", URL: server, Tools: []string{"act"}, Secrets: []string{"app"}, Headers: []string{"authorization"}}
+	return Opening{Namespace: "ci", Server: "merge", URL: server, Tools: []string{"act"}, Secrets: []string{"app"}}
 }
 
 func (c *caller) list(t *testing.T, openings ...Opening) {
@@ -221,8 +221,9 @@ func TestAServerThatWantsATokenIsRefused(t *testing.T) {
 		"an unchecked certificate":       {"tls": map[string]any{"disableVerify": true}},
 		"a Secret of another server":     secret("Authorization", "Secret", "other"),
 		"a ConfigMap":                    secret("Authorization", "ConfigMap", "app"),
-		"a header that isn't listed":     secret("X-Route-To", "Secret", "app"),
-		"a plain value in such a header": {"headersFrom": []any{map[string]any{"name": "Mcp-Session-Id", "value": "another"}}},
+		"a Host header":                  secret("Host", "Secret", "app"),
+		"an X-Forwarded-Host header":     secret("x-forwarded-HOST", "Secret", "app"),
+		"a plain value in such a header": {"headersFrom": []any{map[string]any{"name": "Forwarded", "value": "host=elsewhere"}}},
 	} {
 		c := newCaller(t, mcp.URL)
 		maps.Copy(c.spec, fields)
@@ -361,9 +362,9 @@ func TestLongNamesAreCutInTheLog(t *testing.T) {
 
 func TestTheLogNamesAHeaderThatIsNotOpen(t *testing.T) {
 	c := newCaller(t, newServer(t, streamJSON).URL)
-	c.spec["headersFrom"] = []any{map[string]any{"name": "X-Route-To", "value": "the-value"}}
+	c.spec["headersFrom"] = []any{map[string]any{"name": "X-Host", "value": "the-value"}}
 	c.call(t, request())
-	require.Contains(t, c.log.String(), "X-Route-To")
+	require.Contains(t, c.log.String(), "X-Host")
 	require.NotContains(t, c.log.String(), "the-value")
 	c.spec["headersFrom"] = []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "another", "key": "token"}}}
 	c.call(t, request())
@@ -461,18 +462,13 @@ func TestLoad(t *testing.T) {
 	entry := func(more string) string { return `{"namespace":"ci","server":"merge",` + more + `}` }
 	good := `"url":"https://mcp.example/a","tools":["act"]`
 	for content, problem := range map[string]string{
-		entry(good):                                                 "",
-		entry(good) + "," + entry(good):                             "twice",
-		entry(`"url":"https://mcp.example/a"`):                      "tools",
-		entry(`"url":"https://a:b@mcp.example/a","tools":["act"]`):  "url",
-		entry(`"url":"mcp.example/a","tools":["act"]`):              "url",
-		entry(`"tool":1,` + good):                                   "unknown field",
-		entry(`"url":"https://mcp.example/a","tools":"act"`):        "tools",
-		entry(good + `,"headers":["Authorization","X-Api-Key"]`):    "",
-		entry(good + `,"headers":["Authorization","mcp-Protocol"]`): "mcp-Protocol",
-		entry(good + `,"headers":["Proxy-Authorization"]`):          "Proxy-Authorization",
-		entry(good + `,"headers":["HOST"]`):                         "HOST",
-		entry(good + `,"headers":["Transfer-Encoding"]`):            "Transfer-Encoding",
+		entry(good):                                                "",
+		entry(good) + "," + entry(good):                            "twice",
+		entry(`"url":"https://mcp.example/a"`):                     "tools",
+		entry(`"url":"https://a:b@mcp.example/a","tools":["act"]`): "url",
+		entry(`"url":"mcp.example/a","tools":["act"]`):             "url",
+		entry(`"tool":1,` + good):                                  "unknown field",
+		entry(`"url":"https://mcp.example/a","tools":"act"`):       "tools",
 	} {
 		require.NoError(t, os.WriteFile(path, []byte("["+content+"]"), 0o600))
 		list, err := Load(path)

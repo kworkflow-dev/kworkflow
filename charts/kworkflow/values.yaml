@@ -503,10 +503,10 @@ tools:
   # credentials, so the worker and the agents don't need them. It has no access to Temporal. See
   # docs/auth.md#who-may-have-a-tool-called.
   enabled: false
-  # -- What the worker may call, as a list of {namespace, server, url, tools, secrets, headers}. server is a
+  # -- What the worker may call, as a list of {namespace, server, url, tools, secrets}. server is a
   # kagent RemoteMCPServer in namespace, and url has to equal its spec.url, or no call goes out. tools
-  # names each tool. headers names each header that the server's headersFrom may set, and secrets the
-  # Secrets in namespace that it reads. The chart grants get on these servers and Secrets by name, and on nothing else in those namespaces.
+  # names each tool. secrets names the Secrets in namespace that the server's headersFrom reads. The
+  # chart grants get on these servers and Secrets by name, and on nothing else in those namespaces.
   # An upgrade that changes the list needs no restart.
   servers: []
   # -- The egress rules of the process's NetworkPolicy, in Kubernetes' format. It reaches DNS and what

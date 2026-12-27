@@ -74,7 +74,7 @@ func TestTheToolsProcessServesOnlyTheWorker(t *testing.T) {
 	}
 	caller := installPart(t, admin, "tools", "CALLER",
 		"responseSigning.publicKeys={k},tools.enabled=true,tools.egress[0].to[0].ipBlock.cidr=10.0.0.1/32",
-		"tools.servers[0].namespace=ci,tools.servers[0].server=merge,tools.servers[0].url="+upstream.URL+",tools.servers[0].tools={act},tools.servers[0].secrets={merge},tools.servers[0].headers={Authorization}")
+		"tools.servers[0].namespace=ci,tools.servers[0].server=merge,tools.servers[0].url="+upstream.URL+",tools.servers[0].tools={act},tools.servers[0].secrets={merge}")
 	var list corev1.ConfigMap
 	require.NoError(t, admin.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "kworkflow", Name: "kw-tools"}, &list))
 	servers := filepath.Join(t.TempDir(), "servers.json")

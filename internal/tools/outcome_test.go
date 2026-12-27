@@ -53,9 +53,11 @@ type server struct {
 	endStream atomic.Value
 }
 
-func start(p protocol, https bool) *server {
+func start(p protocol, https bool) *server { return startWith(p, https, nil) }
+
+func startWith(p protocol, https bool, opts *mcp.ServerOptions) *server {
 	s := &server{answer: "did it"}
-	m := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "0"}, nil)
+	m := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "0"}, opts)
 	m.AddTool(&mcp.Tool{Name: "act", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(_ context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if s.hold != nil {
 			<-s.hold
@@ -345,22 +347,6 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 		require.Equal(t, NotSent, newCaller(t, same.URL).call(t, request()).Outcome)
 		require.Zero(t, elsewhere.requests.Load()+same.ran.Load())
 	}
-}
-
-// With the old transport, the server names the URL that takes the messages.
-func TestAServerThatNamesAnotherHost(t *testing.T) {
-	elsewhere, s := newServer(t, streamJSON), newServer(t, legacySSE)
-	s.onOther = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprintf(w, "event: endpoint\ndata: %s/messages\n\n", elsewhere.URL)
-		_ = http.NewResponseController(w).Flush()
-		<-r.Context().Done()
-	}
-	c := newCaller(t, s.URL)
-	c.spec["protocol"] = "SSE"
-	require.Equal(t, NotSent, c.call(t, request()).Outcome)
-	require.Contains(t, c.log.String(), errElsewhere.Error())
-	require.Zero(t, elsewhere.requests.Load())
 }
 
 // The numbers in the arguments and in the result keep every digit.

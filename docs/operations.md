@@ -1067,8 +1067,7 @@ tools:
       server: github-merge
       url: https://mcp.example.com/github   # equal to the RemoteMCPServer's spec.url
       tools: [merge_pull_request, get_pull_request]
-      headers: [Authorization]              # the headers its headersFrom sets
-      secrets: [github-app]                 # the Secrets they come from
+      secrets: [github-app]                 # the Secrets its headersFrom reads
   egress:
     - to: [{ipBlock: {cidr: 10.0.0.1/32}}]  # the Kubernetes API server
       ports: [{port: 6443}]
@@ -1124,8 +1123,10 @@ in between wrote it.
 
 - The `deadline` is required. The process sends nothing after it, and holds a call for at most 10 minutes.
 - Arguments can be up to 256 KiB. The process makes 16 calls at once to each server and answers `notSent` to more.
-- A call may take 64 HTTP requests, which leaves room for a server that pings every 10 seconds. They end with the call.
 - A name in the request can be up to 512 bytes.
+- With streamable HTTP, the process opens the stream for the server's own messages, such as pings, before it makes the
+  call. A server can refuse that `GET`. One that leaves it without an answer holds the call until its deadline, and the
+  outcome is `notSent`.
 - It reads the list on every call. The kubelet takes about a minute to bring an edit to the pod.
 - A process that restarts forgets its calls. A call that was out then gets no answer, and may have run.
 
@@ -2976,5 +2977,5 @@ generates the table from the code. After you change a flag, run
 | `--temporal-tls-server-name` | `TEMPORAL_TLS_SERVER_NAME` |  | controller, worker, server, authoring, authoring-gitops | Name to verify Temporal's certificate against. Empty means the host in --temporal-address |
 | `--tenancy` | `TENANCY` | `false` | server | Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get |
 | `--tool-hosts` | `TOOL_HOSTS` |  | authoring, authoring-gitops | Comma-separated hosts an authored RemoteMCPServer may reach |
-| `--tool-servers` | `TOOL_SERVERS_FILE` |  | tools | JSON file that lists the RemoteMCPServers open to steps, each with its URL, its tools, and its headers and their Secrets. Read on every call |
+| `--tool-servers` | `TOOL_SERVERS_FILE` |  | tools | JSON file that lists the RemoteMCPServers open to steps, each with its URL, its tools and the Secrets of its headers. Read on every call |
 <!-- flags:end -->

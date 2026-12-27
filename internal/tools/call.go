@@ -2,14 +2,12 @@ package tools
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptrace"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -47,12 +45,11 @@ func (h *Handler) call(ctx context.Context, req Request, opening Opening) ending
 	if headers == nil {
 		return end
 	}
-	target, _ := url.Parse(opening.URL) // Load refuses a list with a bad URL
-	out := &wire{ctx: ctx, base: h.transport, target: target, headers: headers}
+	out := &wire{ctx: ctx, base: h.transport, headers: headers}
 	hc := &http.Client{Transport: out, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	var transport mcp.Transport = &mcp.StreamableClientTransport{Endpoint: opening.URL, HTTPClient: hc, DisableStandaloneSSE: true}
+	var transport mcp.Transport = &mcp.StreamableClientTransport{Endpoint: opening.URL, HTTPClient: hc, MaxEventSize: maxAnswer}
 	if spec.Protocol == "SSE" {
-		transport = &mcp.SSEClientTransport{Endpoint: opening.URL, HTTPClient: hc}
+		transport = &mcp.SSEClientTransport{Endpoint: opening.URL, HTTPClient: hc, MaxEventSize: maxAnswer}
 	}
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "kworkflow", Version: "1"}, &mcp.ClientOptions{
 		Capabilities: &mcp.ClientCapabilities{},
@@ -175,12 +172,12 @@ func (h *Handler) server(ctx context.Context, opening Opening) (*kagent.ServerSp
 func (h *Handler) headers(ctx context.Context, spec kagent.ServerSpec, opening Opening) (http.Header, ending) {
 	out := http.Header{}
 	for _, from := range spec.HeadersFrom {
-		if !slices.ContainsFunc(opening.Headers, func(name string) bool { return strings.EqualFold(name, from.Name) }) {
-			return nil, notSent("open", NotOpen, "the RemoteMCPServer sets a header that the operator's list doesn't name for this server", fmt.Errorf("header %.100q", from.Name))
+		if routes(from.Name) {
+			return nil, notSent("open", NotOpen, "the RemoteMCPServer sets a header that can route the call elsewhere", fmt.Errorf("header %q", from.Name))
 		}
 		value := from.Value
 		if ref := from.ValueFrom; ref != nil {
-			where := fmt.Errorf("header %.100q reads the %s %.100q", from.Name, ref.Type, ref.Name)
+			where := fmt.Errorf("header %q reads the %s %q", from.Name, ref.Type, ref.Name)
 			if ref.Type != "Secret" || !slices.Contains(opening.Secrets, ref.Name) {
 				return nil, notSent("open", NotOpen, "a header comes from a ConfigMap, or from a Secret that the operator's list doesn't name for this server", where)
 			}
@@ -203,40 +200,43 @@ func (h *Handler) headers(ctx context.Context, spec kagent.ServerSpec, opening O
 	return out, ending{}
 }
 
+// routes says whether a server or a proxy can take a request elsewhere because of the header name.
+func routes(name string) bool {
+	name = strings.ToLower(name)
+	for _, prefix := range []string{"proxy-", "x-forwarded-", "x-envoy-", "x-original-", "x-rewrite-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return slices.Contains([]string{"host", "forwarded", "x-host", "connection", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive"}, name)
+}
+
 // newTransport opens a connection for every request. On one that was open before, a refusal reads as a
 // cut after the request was written (TestOutcomeByPhase). It uses no proxy, which would see the credential, and no HTTP/2,
 // which can send a request again.
 func newTransport() *http.Transport {
 	var http1 http.Protocols
 	http1.SetHTTP1(true)
-	return &http.Transport{DisableKeepAlives: true, Protocols: &http1, TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 64 << 10}
+	return &http.Transport{DisableKeepAlives: true, Protocols: &http1, TLSHandshakeTimeout: 10 * time.Second}
 }
 
 // wire is the http.RoundTripper of one call. The MCP client's errors don't say whether the tools/call
-// request was written, so wire does. It sends the credential to target's host alone
-// (TestAServerThatNamesAnotherHost), and writes one tools/call (TestWireSendsOneToolsCall).
+// request was written, so wire does. It writes one tools/call (TestWireSendsOneToolsCall).
 type wire struct {
 	// ctx is the call's. The MCP client sends some requests, such as the answer to a ping, with a context that
 	// outlives the call, so every request gets this one instead (TestNothingOfACallStaysBehind).
 	ctx     context.Context
 	base    http.RoundTripper
-	target  *url.URL
 	headers http.Header
 
-	mu       sync.Mutex
-	requests int
+	mu sync.Mutex
 	// sent says that the tools/call may have been written.
 	sent   bool
 	status int
 	cause  error
 }
 
-var (
-	errElsewhere   = errors.New("the server named another host for its messages")
-	errAgain       = errors.New("the call was sent already")
-	errTooMany     = fmt.Errorf("the call took %d requests", maxRequests)
-	errCertificate = errors.New("the server's certificate isn't trusted, or isn't for this host")
-)
+var errAgain = errors.New("the call was sent already")
 
 // seen says what became of the call. The status is that of the tools/call, or of the last request when
 // none was sent. The cause is an error from before a connection was open, so it holds nothing of a
@@ -249,7 +249,7 @@ func (w *wire) seen() (sent bool, status int, cause error) {
 
 func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	call := isCall(r)
-	if err := w.begin(r, call); err != nil {
+	if err := w.begin(call); err != nil {
 		return nil, err
 	}
 	var connected atomic.Bool
@@ -260,31 +260,23 @@ func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = http.MaxBytesReader(nil, resp.Body, maxAnswer)
+	// On a stream, MaxEventSize is the limit, because progress and pings come before the answer.
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, maxAnswer)
+	}
 	return resp, nil
 }
 
-func (w *wire) begin(r *http.Request, call bool) (err error) {
+func (w *wire) begin(call bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.requests++
-	switch {
-	case r.URL.Scheme != w.target.Scheme || r.URL.Host != w.target.Host:
-		err = errElsewhere
-	case w.requests > maxRequests:
-		err = errTooMany
-	case call && w.sent:
+	if !call {
+		return nil
+	}
+	if w.sent {
 		return errAgain
 	}
-	if err != nil {
-		if !w.sent {
-			w.cause = err
-		}
-		return err
-	}
-	if call {
-		w.sent, w.status, w.cause = true, 0, nil
-	}
+	w.sent, w.status, w.cause = true, 0, nil
 	return nil
 }
 
@@ -298,9 +290,6 @@ func (w *wire) end(call, connected bool, resp *http.Response, err error) {
 	case err == nil:
 		w.status = resp.StatusCode
 	case !connected:
-		if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-			err = errCertificate // the error quotes the names in the certificate
-		}
 		w.status, w.cause = 0, err
 		if call {
 			w.sent = false

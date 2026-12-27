@@ -3,18 +3,17 @@ package tools
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
+	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"runtime/pprof"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -51,37 +50,18 @@ func (c *connections) watch(h *Handler) {
 	}
 }
 
-func events(w http.ResponseWriter, list ...string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	for _, e := range list {
-		_, _ = io.WriteString(w, e+"\n\n")
-	}
-	_ = http.NewResponseController(w).Flush()
-}
-
 func wait(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 
-// TestNothingOfACallStaysBehind has servers that draw requests from the client and hold them.
+// TestNothingOfACallStaysBehind has servers that hold a request until the client gives up.
 func TestNothingOfACallStaysBehind(t *testing.T) {
-	pings := make([]string, 500)
-	for i := range pings {
-		pings[i] = fmt.Sprintf(`data: {"jsonrpc":"2.0","id":"p%d","method":"ping"}`, i)
-	}
-	var id atomic.Int32
-	again := func(w http.ResponseWriter, _ *http.Request) {
-		events(w, fmt.Sprintf("id: %d\nretry: 1\ndata: ", id.Add(1))+`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}`)
-	}
 	for name, tc := range map[string]struct {
-		p                protocol
-		onCall, onAnswer http.HandlerFunc
-		want             Outcome
-		most             int32
+		p      protocol
+		onCall http.HandlerFunc
+		want   Outcome
 	}{
-		"pings":                        {streamSSE, func(w http.ResponseWriter, r *http.Request) { events(w, pings...); wait(w, r) }, wait, Unsure, maxRequests},
-		"a stream to resume":           {streamSSE, again, again, Unsure, maxRequests},
-		"a call":                       {streamJSON, wait, nil, Unsure, 5},
-		"a call, on the old transport": {legacySSE, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }, nil, Unsure, 5},
-		"the session's end":            {streamJSON, reply(200, `{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}`), nil, Answered, 5},
+		"a call":                       {streamJSON, wait, Unsure},
+		"a call, on the old transport": {legacySSE, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }, Unsure},
+		"the session's end":            {streamJSON, reply(200, `{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}`), Answered},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newServer(t, tc.p)
@@ -90,13 +70,6 @@ func TestNothingOfACallStaysBehind(t *testing.T) {
 			s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodDelete {
 					wait(w, r)
-					return
-				}
-				body, _ := io.ReadAll(r.Body)
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				answer := r.Method == http.MethodGet || bytes.Contains(body, []byte(`"id":"p`))
-				if tc.onAnswer != nil && answer {
-					tc.onAnswer(w, r)
 					return
 				}
 				inner.ServeHTTP(w, r)
@@ -114,7 +87,6 @@ func TestNothingOfACallStaysBehind(t *testing.T) {
 			}
 			require.Equal(t, tc.want, c.call(t, req).Outcome)
 			require.Less(t, time.Since(start), testutil.Scale(5*time.Second))
-			require.LessOrEqual(t, conns.opened.Load(), tc.most)
 			require.Eventually(t, func() bool { return conns.open.Load() == 0 }, testutil.Scale(2*time.Second), 5*time.Millisecond, "connections stay open")
 			opened := conns.opened.Load()
 			var left string
@@ -146,9 +118,7 @@ func TestTheSessionEndsWithTheCall(t *testing.T) {
 func TestWireSendsOneToolsCall(t *testing.T) {
 	s := newServer(t, streamJSON)
 	s.onCall = reply(200, "{}")
-	target, err := url.Parse(s.URL)
-	require.NoError(t, err)
-	hc := &http.Client{Transport: &wire{ctx: t.Context(), base: newTransport(), target: target}}
+	hc := &http.Client{Transport: &wire{ctx: t.Context(), base: newTransport()}}
 	post := func() error {
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.URL, strings.NewReader(`{"method":"tools/call"}`))
 		require.NoError(t, err)
@@ -182,13 +152,40 @@ func TestTheServerGetsNoTrace(t *testing.T) {
 	require.False(t, s.traced.Load())
 }
 
-func TestACertificatesNamesAreNotLogged(t *testing.T) {
-	s := start(streamJSON, true)
-	t.Cleanup(s.Close)
-	// httptest's certificate is for example.com and 127.0.0.1.
-	c := newCaller(t, strings.Replace(s.URL, "127.0.0.1", "localhost", 1))
-	c.transport.TLSClientConfig = &tls.Config{RootCAs: s.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
-	require.Equal(t, NotSent, c.call(t, request()).Outcome)
-	require.NotContains(t, c.log.String(), "example.com")
-	require.Contains(t, c.log.String(), errCertificate.Error())
+// TestAServerThatPingsGetsItsAnswers has a tool that lasts five pings. The server ends a session whose
+// client doesn't answer them.
+func TestAServerThatPingsGetsItsAnswers(t *testing.T) {
+	for _, p := range []protocol{streamJSON, streamSSE, legacySSE} {
+		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+			ping := testutil.Scale(200 * time.Millisecond)
+			s := startWith(p, false, &mcp.ServerOptions{KeepAlive: ping})
+			t.Cleanup(func() { s.CloseClientConnections(); s.Close() })
+			s.hold = make(chan struct{})
+			time.AfterFunc(5*ping, func() { close(s.hold) })
+			c := newCaller(t, s.URL)
+			if p == legacySSE {
+				c.spec["protocol"] = "SSE"
+			}
+			require.Equal(t, Answered, c.call(t, request()).Outcome)
+		})
+	}
+}
+
+// Progress doesn't count against the limit of the answer.
+func TestALongStreamBeforeTheAnswer(t *testing.T) {
+	s := newServer(t, streamSSE)
+	s.onCall = func(w http.ResponseWriter, r *http.Request) {
+		var msg struct{ ID json.RawMessage }
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 20 {
+			_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1,\"message\":%q}}\n\n", strings.Repeat("a", maxAnswer/10))
+		}
+		_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[]}}\n\n", msg.ID)
+	}
+	c := newCaller(t, s.URL)
+	require.Equal(t, Answered, c.call(t, request()).Outcome)
+	s.answer, s.onCall = strings.Repeat("a", maxAnswer), nil
+	require.Equal(t, Unsure, c.call(t, request()).Outcome, "an answer over 1 MiB on a stream")
 }

@@ -969,17 +969,14 @@ and does what the worker says, so it checks each of these (`internal/tools`):
 - **The tool.** Only a tool that `tools.servers` lists for that `RemoteMCPServer`. Agents may write
   `RemoteMCPServer`s, so nothing on that object can open it. Test: `TestOnlyListedToolsAreCalled`.
 - **Where the credential goes.** Only to the listed `url`. The process refuses a `RemoteMCPServer` with another
-  URL, follows no redirect and uses no proxy. With the `SSE` protocol, the server names the URL for messages, and
-  it has to be on the same host. Tests: `TestAChangedURLIsRefused`, `TestARedirectIsNotFollowed`,
-  `TestAServerThatNamesAnotherHost`.
+  URL, follows no redirect and uses no proxy. Tests: `TestAChangedURLIsRefused`,
+  `TestARedirectIsNotFollowed`. The process trusts a listed server. With the `SSE` protocol, that server names the URL
+  that takes the messages, and the credential goes there.
 - **What the `RemoteMCPServer` says.** The process refuses one that wants a caller's token (`tokenPassthrough`,
   `actorJwt`), turns off the check of the server's certificate, has a field that this version doesn't know, sets a
-  header that the list doesn't name for this server, or takes one from a ConfigMap or from a Secret that the list doesn't
-  name. Test: `TestAServerThatWantsATokenIsRefused`. The list itself can't name `Host`, `Mcp-*`, `Proxy-*` or another
-  header that steers the connection. Test: `TestLoad`.
-- **What a server can draw.** At most 64 requests for one call, and none after the call ended. At most 16 calls are out
-  to one server, so a slow one doesn't hold up another. Tests: `TestNothingOfACallStaysBehind`,
-  `TestASlowServerTakesItsOwnShareAlone`.
+  header that commonly routes a request, such as `Host` or `X-Forwarded-Host`, or takes a header from a ConfigMap or
+  from a Secret that the list doesn't name for this server. Test: `TestAServerThatWantsATokenIsRefused`. Whoever may
+  edit a listed `RemoteMCPServer` can add any other header to its calls.
 - **What it says about a call.** `notSent` only when no request for the call was written, or when the server
   itself refused it. It believes the server there: a server that does the call and then answers 404 is taken at
   its word. Test: `TestOutcomeByPhase`.

@@ -332,10 +332,8 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 		// The answer can find the task canceled before the cancel's own answer comes
 		// (TestAnAnswerToATaskThatAnInterruptCanceled).
-		if turn.cut(ctx) || turn.heard && ErrorType(err) == ErrTaskEnded {
-			continue
-		}
-		if err != nil {
+		cut := turn.cut(ctx) || turn.heard && ErrorType(err) == ErrTaskEnded
+		if err != nil && !cut {
 			return nil, err
 		}
 		lastKey = key

@@ -346,6 +346,76 @@ func TestAnAnswerToATaskThatAnInterruptCanceled(t *testing.T) {
 	}
 }
 
+// answered has a person approve the first question after 3 seconds, and calls deliver for each try to tell the agent.
+func answered(env *testsuite.TestWorkflowEnvironment, deliver func() error) (asked *int) {
+	var a *engine.Activities
+	asked = new(int)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(3 * time.Second).Return(
+		func(workflow.Context, engine.TaskInput) (*engine.Decision, error) {
+			*asked++
+			return &engine.Decision{Responder: "alice", Approved: true}, nil
+		})
+	env.OnActivity(a.DeliverAnswer, mock.Anything, mock.Anything).Return(func(context.Context, engine.DeliverInput) error { return deliver() })
+	return asked
+}
+
+// The task doesn't take the answer, and still reads as paused with the same question.
+func TestAnAnswerToATaskThatEnded(t *testing.T) {
+	ended := func() error {
+		return temporal.NewNonRetryableApplicationError("task ended before the answer arrived", engine.ErrTaskEnded, nil)
+	}
+	for name, tt := range map[string]struct {
+		press bool
+		want  string
+	}{
+		"without a press":                       {false, engine.ErrTaskEnded},
+		"after a press that kagent never takes": {true, engine.ErrTimedOut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.ToolApproval("t1", "deploy")}, reply("answered")))
+			onCall(fake, "CancelTask", unavailable)
+			env := newEnv(t, fake)
+			asked := answered(env, ended)
+			tell(env, time.Second, "use the helper")
+			if tt.press {
+				interrupt(env, 2*time.Second, 1)
+			}
+			_, err := run(t, env, definition(agentStep("a", "go")), nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || *asked != 1 {
+				t.Errorf("err = %v after %d questions, want %s after one", err, *asked, tt.want)
+			}
+		})
+	}
+}
+
+// The press lands between two tries to give the agent its answer.
+func TestAnInterruptLeavesAnAnswerThatIsUnderWay(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return []fakea2a.Stage{{State: paused, Request: fakea2a.ToolApproval("t1", "deploy")}, {State: working}}
+		}
+		return []fakea2a.Stage{reply("ok")}
+	})
+	env := newEnv(t, fake)
+	tell(env, time.Second, "use the helper")
+	delivered := false
+	answered(env, func() error {
+		if len(fake.Cancels()) == 0 {
+			interrupt(env, 0, 1)
+			return errors.New("unavailable")
+		}
+		delivered = true
+		return nil
+	})
+	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
+		t.Fatal(err)
+	}
+	wantOpenings(t, fake, "", "ctx-0 use the helper")
+	if !delivered {
+		t.Error("the interrupt dropped the answer")
+	}
+}
+
 // kagent took the approval just before the press, so nothing was withdrawn.
 func TestAnAnswerJustBeforeTheInterrupt(t *testing.T) {
 	fake := fakea2a.New(func(i int) []fakea2a.Stage {
@@ -624,7 +694,8 @@ func TestRepeatedPressesAddNothingToTheHistory(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, nil)
 	l.fake.PlanText, l.fake.Plan = nil, hangs
-	onCall(l.fake, "CancelTask", unavailable)
+	var up atomic.Bool
+	onCall(l.fake, "CancelTask", func(n int32, w http.ResponseWriter, r *http.Request) bool { return !up.Load() && unavailable(n, w, r) })
 	l.worker()
 	run := l.start(definition(agentStep("a", "Fix the bug.")), nil)
 	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
@@ -654,6 +725,7 @@ func TestRepeatedPressesAddNothingToTheHistory(t *testing.T) {
 	if after := len(l.history(run.GetID()).Events); after >= before+10 || signals() != 1 {
 		t.Errorf("ten more presses took the run's history from %d to %d events, and the turn got %d signals", before, after, signals())
 	}
+	up.Store(true)
 	l.cancel(run.GetID())
 	_ = run.Get(t.Context(), nil)
 }

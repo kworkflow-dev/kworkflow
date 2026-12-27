@@ -1302,7 +1302,7 @@ arrive either.
     (`TestWhatNobodyDelivered`). After a 429, the bridge makes no such read for any thread for as long as
     Slack asks (`TestThreadsShareSlacksWait`).
   - No read finds a first message that mentions the bot, or a click. When the server is down, the bridge tells the
-    writer of a message to the bot that it can't take the message now, and to send it again without an answer in
+    writer of a message to the bot that it can't take the message now, and to send it again if no answer comes in
     ten minutes. Slack sends the event three more times, over about six minutes. When the server takes none
     of them, the message counts in `kw_slack_gave_up_total` as an `event` if `slack.people` has its writer
     (`TestAMentionWhileTheServerIsDown`). When the bridge itself has no connection, nobody hears of it.

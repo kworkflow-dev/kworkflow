@@ -164,7 +164,7 @@ func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx
 // bot, so only what a person from the config wrote counts (TestAMentionWhileTheServerIsDown).
 func (c *Chat) notStored(ctx context.Context, e chat.Event, r *socketmode.Request, err error) {
 	who := e.Message.Person
-	if e.Kind != chat.Written || who == nil || !e.Direct && !e.Message.Mention || r == nil {
+	if e.Kind != chat.Written || who == nil || !e.Direct && !e.Message.Mention {
 		return
 	}
 	switch {

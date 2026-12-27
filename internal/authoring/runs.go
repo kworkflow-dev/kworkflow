@@ -85,13 +85,18 @@ func (s *Server) scope(ctx context.Context, agent, name string) (prefix string, 
 
 // startedBy says whether the agent started the run e with startRun. The server that starts a
 // run records the initiator in its memo, and a caller can't choose it, as testRunTools and
-// TestStartRun show. It fails when the memo is missing or can't be decoded.
+// TestStartRun show. A run without a memo is one that an event, a schedule or a call started. It
+// fails when the memo names nobody or can't be decoded.
 func (s *Server) startedBy(agent string, e *workflowpb.WorkflowExecutionInfo) (bool, error) {
 	if e.GetType().GetName() != engine.RunWorkflowName {
 		return false, nil
 	}
+	memo, has := e.GetMemo().GetFields()[engine.RunMemoField]
+	if !has {
+		return false, nil
+	}
 	var m engine.RunMemo
-	err := cmp.Or(s.DataConverter, converter.GetDefaultDataConverter()).FromPayload(e.GetMemo().GetFields()[engine.RunMemoField], &m)
+	err := cmp.Or(s.DataConverter, converter.GetDefaultDataConverter()).FromPayload(memo, &m)
 	if err == nil && m.InitiatorSystem == "" {
 		err = errors.New("the memo names nobody")
 	}

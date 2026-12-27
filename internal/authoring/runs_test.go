@@ -272,6 +272,7 @@ func TestARunWhoseStarterCantBeReadIsLogged(t *testing.T) {
 	}{
 		{"a memo that doesn't decode", encrypted, "binary/another-key", 1},
 		{"a memo without a starter", runBy(engine.RunMemo{}), "the memo names nobody", 1},
+		{"a run that an event started, without a memo", &workflowpb.WorkflowExecutionInfo{Type: &commonpb.WorkflowType{Name: engine.RunWorkflowName}}, "", 0},
 		{"a person's run", runBy(engine.RunMemo{Initiator: "alice", InitiatorSystem: engine.SystemInbox}), "", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1623,6 +1623,9 @@ is an object with the changed keys.
   the step reads as `canceled` and keeps the replies it had, with a blank entry last in `output.replies`.
   So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
   `TestAStopDuringATurnForMessagesKeepsTheReply`.
+- **The end.** Once the last step ended, a run can stay open for a moment to tell its mailboxes and its lane.
+  It refuses messages then, so the sender hears that no agent reads the message. Test:
+  `TestAMessageAfterTheLastStageIsRefused`.
 
 ### Interrupt an agent
 

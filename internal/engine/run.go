@@ -464,6 +464,9 @@ type runner struct {
 	owes        string
 	answering   bool
 	historyFull bool
+	// ending says that no agent starts any more, so the run refuses messages while it tells others that it
+	// ends (TestAMessageAfterTheLastStageIsRefused).
+	ending bool
 	// back is the stage that messages sent the run back from, until the run reaches it again, and backEnded says
 	// that they ended a visit of it. passed holds the stages visited since. free is how many of a stage's visits
 	// count toward no limit.
@@ -580,6 +583,8 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	} else {
 		err = r.runSteps(ctx, top, def.Steps)
 	}
+	// Nothing waits between the last look at the messages and this line.
+	r.ending = true
 	r.conclude(ctx)
 	if err != nil {
 		return nil, err

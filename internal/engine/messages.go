@@ -241,7 +241,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			if err := checkMessage(vctx, m); err != nil {
 				return err
 			}
-			if r.stopping() {
+			if r.stopping() || r.ending {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
 			}
 			if r.messages.accepted >= MaxMessages {

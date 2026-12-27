@@ -1,20 +1,28 @@
 package engine_test
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"reflect"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // try is one attempt of an agent step, and at is how long after its run it started.
@@ -288,6 +296,104 @@ func TestAMessageDuringTheWaitGoesToTheNextAttempt(t *testing.T) {
 	for i, want := range []int{1, 2} {
 		if got, _ := (*tries)[i].Data[ir.MessagesKey].([]any); len(got) != want {
 			t.Errorf("attempt %d got the messages %v, want %d", i+1, (*tries)[i].Data[ir.MessagesKey], want)
+		}
+	}
+}
+
+// An outage of kagent fails an attempt with a type that the engine doesn't raise, such as a
+// wrapped Go error or a transport error's.
+func TestAnUnlistedFailureTriesAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err      error
+		attempts int
+	}{
+		"a wrapped Go error":                      {fmt.Errorf("gateway: %w", errors.New("connection refused")), 3},
+		"an unlisted type":                        {temporal.NewApplicationError("down", "OpError"), 3},
+		"no type, marked non-retryable":           {temporal.NewNonRetryableApplicationError("no", "", nil), 1},
+		"an unlisted type marked non-retryable":   {temporal.NewNonRetryableApplicationError("no", "OpError", nil), 1},
+		"a type that ends the step":               {temporal.NewNonRetryableApplicationError("no", engine.ErrExpression, nil), 1},
+		"a type that ends the step, as retryable": {temporal.NewApplicationError("no", engine.ErrStepFailed), 1},
+		"a cancel": {temporal.NewCanceledError(), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, tries := agentEnv(t, "run/1", func(try) error { return tc.err })
+			_, err := run(t, env, definition(tried(3, agentStep("a", "go"))), nil)
+			if err == nil {
+				t.Fatal("the run succeeded")
+			}
+			if len(*tries) != tc.attempts {
+				t.Errorf("%d attempts, want %d", len(*tries), tc.attempts)
+			}
+		})
+	}
+}
+
+// kagent goes away at one point of the first attempt and is back for the second.
+func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
+	t.Cleanup(engine.SetDeliveryBudget(0))
+	ok := works("ok")
+	for name, tt := range map[string]struct {
+		first []fakea2a.Stage
+		down  func(call string) bool
+	}{
+		"the opening": {ok, func(call string) bool { return strings.Contains(call, `"SendMessage"`) }},
+		"a poll": {ok, func(call string) bool {
+			return strings.Contains(call, `"GetTask"`) && strings.Contains(call, `"task-0"`)
+		}},
+		"the answer": {[]fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}}, func(call string) bool {
+			return strings.Contains(call, `"SendMessage"`) && strings.Contains(call, `"task-0"`)
+		}},
+		"the follow-up after a lost reply": {[]fakea2a.Stage{lost}, func(call string) bool {
+			return strings.Contains(call, "cut off before it arrived")
+		}},
+	} {
+		for outage, fail := range map[string]func(http.ResponseWriter){
+			"no connection": func(http.ResponseWriter) { panic(http.ErrAbortHandler) },
+			"HTTP 503":      func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+		} {
+			t.Run(name+"/"+outage, func(t *testing.T) {
+				fake := fakea2a.New(func(i int) []fakea2a.Stage {
+					if i == 0 {
+						return tt.first
+					}
+					return ok
+				})
+				up := fake.Config.Handler
+				var failed, back atomic.Bool
+				fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body)
+					if !back.Load() && tt.down(string(body)) {
+						failed.Store(true)
+						fail(w)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					up.ServeHTTP(w, r)
+				})
+				env := newEnv(t, fake)
+				decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
+				attempts := map[string]bool{}
+				env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+					if info.WorkflowType.Name == engine.AgentStepWorkflowName {
+						attempts[info.WorkflowExecution.ID] = true
+					}
+				})
+				env.SetOnChildWorkflowCompletedListener(func(info *workflow.Info, _ converter.EncodedValue, _ error) {
+					if info.WorkflowType.Name == engine.AgentStepWorkflowName {
+						back.Store(true)
+					}
+				})
+				res, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := res.Steps["a"].Output["text"]; got != "ok" || len(attempts) != 2 || !failed.Load() {
+					t.Errorf("text %v after the attempts %v, want ok after 2", got, attempts)
+				}
+				if most := fake.MaxOpen(); most != 1 {
+					t.Errorf("%d agents were at work at once, want 1", most)
+				}
+			})
 		}
 	}
 }

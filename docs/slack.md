@@ -442,6 +442,7 @@ The second line says what the run does now:
 | "Trying again after a failure: *Write the fix*, today at 10:17 AM." | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
 | "Now: *Review each file*, since today at 10:16 AM, trying 2 parts again from today at 10:17 AM." | Agents of a `parallel` or a `forEach` failed. The first of them starts again at the second time |
 | "Now: choosing what to do next." or "Starting." | The run is between two steps, or before its first |
+| "Making sure the last agent has stopped: *Write the fix*, since today at 11:05 AM." | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
 | "Stopping." | Someone asked the run to stop |
 | "Done, today at 11:20 AM.", "Stopped at *Write the fix*, today at 11:20 AM." or "Stopped, today at 11:20 AM." | The run ended |
 

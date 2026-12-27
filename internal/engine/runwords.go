@@ -194,12 +194,17 @@ func (s StepState) words(at time.Time) string {
 			add("waits for this to happen")
 		case s.TriesAgain():
 			add("its agent failed, and the step tries again in %s", span(s.Retries.Next.Sub(at)))
+		case s.EndsLast():
+			add("makes sure that its last agent has stopped, before it goes on")
 		case s.Kind == ir.KindAgent && s.Agents == 0:
 			add("an agent asked a person something and waits for the answer")
 		case s.Kind == ir.KindAgent:
 			add("an agent works on it")
 		default:
 			add("under way")
+			if s.Ending > 0 {
+				add("makes sure that %s of failed tries stopped", plural(s.Ending, "agent"))
+			}
 			if s.Retries != nil {
 				add("%s failed, and the first tries again in %s", plural(s.Retries.Count, "agent"), span(s.Retries.Next.Sub(at)))
 			}

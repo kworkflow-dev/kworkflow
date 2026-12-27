@@ -30,6 +30,8 @@ type StepState struct {
 	// Agents is how many agents work on the step now. ReadRun counts one that waits for a
 	// person, and Asked takes it off.
 	Agents int `json:"agents,omitempty"`
+	// Ending is how many agents of failed attempts and turns the step makes sure have stopped, before it goes on.
+	Ending int `json:"ending,omitempty"`
 	// Retries are the agents that failed and start again after a wait.
 	Retries *Retries `json:"retries,omitempty"`
 	// ToolCalls are those of the agents at work. Only ReadToolCalls sets it.
@@ -76,8 +78,11 @@ func (s *StepState) Discussed() string {
 
 // AsksSomeone says whether s waits for a person: an approval, or an agent whose question is open.
 func (s *StepState) AsksSomeone() bool {
-	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Retries == nil
+	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Ending == 0 && s.Retries == nil
 }
+
+// EndsLast says whether s makes sure that its last agent has stopped.
+func (s *StepState) EndsLast() bool { return s.Kind == ir.KindAgent && s.Ending > 0 }
 
 // TriesAgain says whether s waits after its agent failed, to start it again.
 func (s *StepState) TriesAgain() bool { return s.Kind == ir.KindAgent && s.Retries != nil }

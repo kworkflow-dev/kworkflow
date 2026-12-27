@@ -4,6 +4,8 @@ A maintainer asks for a change. The `coder` makes it, `security-reviewer` and `t
 the commit at the same time, and a maintainer approves it. When a reviewer asks for changes or the
 maintainer says no, the run goes back to the coder, which continues its conversation.
 
+The coder pushes to the branch `kw/<run id>`, and the reviewers read its latest commit.
+
 People can write to the run at any time, and `conversation.messagesTo: [implement]` says that only the
 coder gets what they write:
 

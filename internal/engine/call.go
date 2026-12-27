@@ -78,8 +78,8 @@ func (r *runner) callsOf(ctx workflow.Context, together, n int) callScope {
 // shareCalls keeps two of Temporal's limits, and passing either one ends the parent with no
 // cleanup (TestWavesAtEveryLimit).
 //
-// A request may hold 4 MiB. A call's input is in it twice, in the render's marker and in the
-// start, so calls that start together share maxValueBytes.
+// A request may hold 4 MiB. A call's input is in the history twice, in the render's marker and in the
+// start, so calls that start together share maxValueBytes. In a fan-out, sendLong spreads them.
 //
 // A history may hold 50 MiB and 51,200 events. The input's two copies and the output each get
 // at most a quarter of what is left of callHistory, so an early wave leaves room for later ones.
@@ -97,8 +97,8 @@ func shareCalls(size, events, together, n int) callScope {
 // It fails when it doesn't fit alone, because Temporal's own limit ends a run with no error and no
 // record of its calls (TestARunStopsBeforeItsHistoryIsFull, TestLongMessagesDoNotOverfillTheHistory).
 //
-// The history's size lacks what this workflow task has sent, up to 3 MiB of long messages and
-// 0.75 MiB of short ones, and fullHistory leaves 5 MiB.
+// The history's size lacks what this workflow task has sent, up to 1.5 MiB of long messages and
+// 0.375 MiB of short ones, and fullHistory leaves 5 MiB.
 //
 // shortcut: only agents and a fan-out's long messages ask for room, so 50 events of over 100 KB that
 // arrive while one step runs can still pass Temporal's limit. Continue-as-new removes the limit.
@@ -242,7 +242,7 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionTimeout: step.Timeout + r.bounds.Backstop,
 	})
-	run := workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, RunInput{
+	in := RunInput{
 		Definition:        ir.Definition{Namespace: def.Namespace, Name: step.Workflow.Workflow, SessionIdleBudget: def.SessionIdleBudget},
 		Input:             input,
 		Initiator:         r.in.Initiator,
@@ -255,7 +255,19 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 			EndsBy:             r.endsBy(sc),
 			MaxOutput:          sc.calls.maxOutput,
 		},
-	})
+	}
+	var run workflow.ChildWorkflowFuture
+	start := func() error {
+		run = workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, in)
+		return nil
+	}
+	send := start
+	if sc.long {
+		send = func() error { return r.sendLong(ctx, step.Name, r.stored(encodedSize(in)), start) }
+	}
+	if err := send(); err != nil {
+		return StepResult{}, err
+	}
 	if cerr := workflow.Await(ctx, run.IsReady); cerr != nil {
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()

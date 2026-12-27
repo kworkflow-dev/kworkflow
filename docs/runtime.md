@@ -825,10 +825,11 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   history is [nearly full](operations.md#large-payloads) starts fewer items at once, and fails with
   `RunTooLarge` when not even one fits. For more, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
-- Items whose messages are long start in groups of up to 3 MiB, because Temporal takes at most
-  4 MiB at once. The next group starts up to a second later. A message is long when it is over
-  384 KiB divided by the items that start together, so 7.8 KB at `concurrency: 50`. Test:
-  `TestAForEachsMessagesFitInARequest`.
+- Items whose messages or call inputs are long start in groups of up to 1.5 MiB, because Temporal takes at
+  most 4 MiB at once and adds up to 2 MiB of replies and events that came meanwhile. Each message counts
+  twice, once when it renders and once when its agent starts. The next group starts up to a second later. A message
+  is long when it is over 192 KiB divided by the items that start together, so 3.9 KB at `concurrency: 50`. Tests:
+  `TestAForEachsMessagesFitInARequest`, `TestLongMessagesAndRepliesFitInAWrite`.
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
 (`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the

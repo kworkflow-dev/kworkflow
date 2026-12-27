@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -9,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
@@ -146,6 +150,74 @@ func TestAForEachPassesOnLargeOutputs(t *testing.T) {
 	if res.Output["bytes"] != float64(n*size) || res.Steps["fixes"].Status != engine.StatusSucceeded || len(l.fake.Opens()) != 2*n {
 		t.Errorf("the run ended with %+v after %d agent tasks, want %d bytes and %d tasks", res, len(l.fake.Opens()), n*size, 2*n)
 	}
+}
+
+// slowRenders makes each local activity take a while, so that what ends meanwhile arrives during the
+// workflow task and not between two.
+type slowRenders struct {
+	interceptor.WorkerInterceptorBase
+	interceptor.ActivityInboundInterceptorBase
+}
+
+func (*slowRenders) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
+	return &slowRenders{ActivityInboundInterceptorBase: interceptor.ActivityInboundInterceptorBase{Next: next}}
+}
+
+func (s *slowRenders) ExecuteActivity(ctx context.Context, in *interceptor.ExecuteActivityInput) (any, error) {
+	if activity.GetInfo(ctx).IsLocalActivity {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return s.Next.ExecuteActivity(ctx, in)
+}
+
+func slowly(o *worker.Options) { o.Interceptors = append(o.Interceptors, &slowRenders{}) }
+
+// Temporal writes what a workflow task sends together with what arrived during it, and a write holds
+// 4 MiB. The replies of the first messages arrive while the next ones render.
+func TestLongMessagesAndRepliesFitInAWrite(t *testing.T) {
+	// Not parallel, because other tests delay the replies past the renders.
+	const n = 30
+	l := newCallLab(t, func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("r", 100<<10)}}
+	})
+	l.worker(slowly)
+	in := prs(n)
+	in["pad"] = strings.Repeat("p", 100<<10)
+	l.result(l.start(definition(forEachStep(n, false, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}"))), in))
+}
+
+// Each item goes whole into its agent's message, so the list and the messages take 4.2 MiB, and 1.5 MiB of
+// events come while the first ones render.
+func TestAForEachsItemsAndMessagesFitInAWrite(t *testing.T) {
+	t.Parallel()
+	const n = 30
+	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
+	l.worker(slowly)
+	in := prs(n)
+	for _, it := range in["prs"].([]any) {
+		it.(map[string]any)["body"] = strings.Repeat("b", engine.MaxValueBytes/n-100)
+	}
+	run := l.start(definition(forEachStep(n, false, agentStep("review", "PR ${{ item.number }} ${{ item.body }}"))), in)
+	for range 8 {
+		if err := l.SignalWorkflow(t.Context(), run.GetID(), "", engine.WaitEventSignal, engine.WaitEvent{Events: []engine.ForwardedEvent{{Event: map[string]any{"body": strings.Repeat("e", 200<<10)}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.result(run)
+}
+
+// The agent's message is in a request twice, 2.9 MiB, and the nine calls' inputs take 1.3 MiB.
+func TestALongMessageAndCallsFitInAWrite(t *testing.T) {
+	t.Parallel()
+	const calls = 9
+	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} }, callable("child", leaf(), "wave"))
+	l.worker()
+	branches := [][]ir.Step{{agentStep("review", "PR 1 ${{ input.long }}")}}
+	for i := range calls {
+		branches = append(branches, []ir.Step{callStep(fmt.Sprint("change", i), "child", false, map[string]string{"n": "1", "pad": "${{ input.pad }}"})})
+	}
+	in := map[string]any{"long": strings.Repeat("l", 1450<<10), "pad": strings.Repeat("p", 150<<10)}
+	l.result(l.start(renamed("wave", definition(parallelStep(false, branches...))), in))
 }
 
 // The long messages take 2.9 MB and the short ones 2.8 MB, and a request holds 4 MiB.

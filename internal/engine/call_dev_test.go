@@ -22,6 +22,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
@@ -171,10 +172,27 @@ func (l *callLab) result(run client.WorkflowRun) *runResult {
 	l.t.Helper()
 	var res runResult
 	if err := run.Get(l.t.Context(), &res); err != nil {
-		l.t.Fatal(err)
+		l.t.Fatalf("%v%s", err, l.terminated(run.GetID()))
 	}
 	l.replay(run.GetID())
 	return &res
+}
+
+// terminated is why Temporal ended the run id and how large its history is, or "" when it didn't.
+func (l *callLab) terminated(id string) string {
+	l.t.Helper()
+	events := l.history(id).Events
+	a := events[len(events)-1].GetWorkflowExecutionTerminatedEventAttributes()
+	if a == nil {
+		return ""
+	}
+	d, err := l.DescribeWorkflow(l.t.Context(), id, "")
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	var details string
+	_ = converter.GetDefaultDataConverter().FromPayloads(a.Details, &details)
+	return fmt.Sprintf(" by %s: %s %s, after %d events and %d bytes", a.Identity, a.Reason, details, len(events), d.RawResponse.WorkflowExecutionInfo.HistorySizeBytes)
 }
 
 func (l *callLab) replay(id string) {

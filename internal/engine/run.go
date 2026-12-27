@@ -687,13 +687,17 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	}
 	limit := r.valueLimit()
 	if sc.together > 0 {
-		limit = maxValueBytes / 4 / sc.together
+		limit = maxValueBytes / 8 / sc.together
 	}
+	most := r.valueLimit()
 	if step.Kind == ir.KindWorkflow {
 		if sc == r.top {
 			sc.calls = r.callsOf(ctx, 1, 1)
 		}
-		limit = sc.calls.maxInput
+		most = sc.calls.maxInput
+		if sc.together == 0 || limit > most {
+			limit = most
+		}
 		if sc.calls.refused != nil {
 			call := *step.Workflow
 			call.Input, step.Workflow = nil, &call
@@ -708,15 +712,15 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	}
 	err := render()
 	// A failure that an older version recorded has no Size, and a second render would not replay.
-	sc.long = rendered.Size > 0 && sc.together > 0 && step.Kind != ir.KindWorkflow
+	sc.long = rendered.Size > 0 && sc.together > 0
 	if sc.long {
 		size := r.stored(rendered.Size)
-		if step.Kind != ir.KindAgent {
+		if step.Kind != ir.KindAgent && step.Kind != ir.KindWorkflow {
 			// The start of a human task follows at once, with the value in its input and its memo
 			// (TestAForEachsApprovalsFitInARequest).
 			size *= 3
 		}
-		if limit = r.valueLimit(); rendered.Size > limit {
+		if limit = most; rendered.Size > limit {
 			err = render()
 		} else {
 			err = r.sendLong(ctx, step.Name, size, render)
@@ -772,16 +776,20 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 }
 
 // sendLong runs send, which writes size bytes of a fan-out's long message, once the history and the
-// request to Temporal have room for them. A request holds 4 MiB, and Temporal terminates a run that
-// sends more. The long messages get 3 MiB of it, and the short ones share the 0.75 MiB that their
-// limit gives them (TestAForEachsMessagesFitInARequest,
-// TestRetriesOfLongMessagesFitInARequest).
+// request to Temporal have room for them. Temporal writes a request together with the events that came
+// since the workflow task started, of which it keeps up to 2 MiB, and it terminates a run whose write is
+// over 4 MiB. So the long messages of a request get 1.5 MiB, and the short ones share the 0.375 MiB
+// that their limit gives them (TestLongMessagesAndRepliesFitInAWrite,
+// TestAForEachsMessagesFitInARequest, TestRetriesOfLongMessagesFitInARequest).
+//
+// shortcut: a step outside a fan-out sends its message twice in one request, so one of 1.5 MiB leaves 1 MiB
+// for events that come meanwhile. When runs reach that, send those messages through here too.
 func (r *runner) sendLong(ctx workflow.Context, step string, size int, send func() error) error {
 	if err := r.longTurn.Lock(ctx); err != nil {
 		return err
 	}
 	defer r.longTurn.Unlock()
-	if r.long+size > 2*maxValueBytes {
+	if r.long+size > maxValueBytes {
 		// A timer ends the request. It can take a second, so not each message gets one.
 		if err := workflow.Sleep(ctx, time.Millisecond); err != nil {
 			return err

@@ -97,6 +97,8 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	if err != nil {
 		return StepResult{}, err
 	}
+	// The request that starts the first items has the list too (TestAForEachsItemsAndMessagesFitInAWrite).
+	r.long += r.stored(encodedSize(items))
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(items))
 	for i, v := range items {

@@ -23,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // deliverTwice has the bridge deliver each of events, and all of them again.
@@ -101,7 +102,8 @@ func TestABurstWithoutAWorker(t *testing.T) {
 	}
 	s.deliverTwice(events...)
 	t.Cleanup(s.work())
-	s.eventually(func() bool { return s.answered() == len(events) })
+	// 200 answers take 18 s with one CPU, the race detector and the other tests around, so the bound is longer than the usual 30.
+	require.Eventually(t, func() bool { return s.answered() == len(events) }, testutil.Scale(2*time.Minute), 20*time.Millisecond)
 	s.deliverTwice(events[0], events[len(events)-1])
 	s.close(place)
 	s.ends(place)

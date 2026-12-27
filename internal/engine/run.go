@@ -907,6 +907,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	}
 	// The step still runs while its report is evaluated (TestAReportWaitsForNoMessage).
 	defer func() { r.now.messagesUntil = time.Time{} }()
+	var left *leftTurn
 	for attempt := 1; ; attempt++ {
 		// Each attempt is a new child with a new messageId, and a retry opens a new session
 		// (TestARetriedContinuationOpensANewSession).
@@ -914,15 +915,21 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			input.ContextID, input.Tenant = "", false
 		}
 		input.Attempt, input.Turn = attempt, 0
-		input.Data = r.takeMessages(ctx, input.Data)
-		deadline := workflow.Now(ctx).Add(input.Timeout)
-		// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
-		// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
-		if sc == r.top {
-			r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
-		}
 		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
-		res, err := r.turn(ctx, id, &input)
+		var res AgentStepResult
+		var deadline time.Time
+		var err error
+		left, err = r.endLeft(ctx, left)
+		if err == nil {
+			input.Data = r.takeMessages(ctx, input.Data)
+			deadline = workflow.Now(ctx).Add(input.Timeout)
+			// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
+			// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
+			if sc == r.top {
+				r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
+			}
+			res, left, err = r.turn(ctx, id, &input)
+		}
 		if err == nil {
 			output := agentOutput(res)
 			if step.Agent.ContinueFrom != "" {
@@ -977,10 +984,10 @@ func (r *runner) waitToRetry(ctx workflow.Context, sc *scope, step ir.Step, id s
 		return err
 	}
 	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", delay, "error", err)
+	r.now.messagesUntil = time.Time{}
 	if delay > 0 {
 		r.retries = append(r.retries, w)
 		r.changed(false)
-		r.now.messagesUntil = time.Time{}
 		err := workflow.Sleep(ctx, delay)
 		r.retries = slices.DeleteFunc(r.retries, func(other *wait) bool { return other == w })
 		r.changed(false)
@@ -1015,7 +1022,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		began := workflow.Now(ctx)
 		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
 		r.messages.queued = nil
-		res, err := r.turn(ctx, id, &in)
+		res, _, err := r.turn(ctx, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
@@ -1081,13 +1088,9 @@ func (r *runner) keeps(step, text string) error {
 // turn runs in's turn of an agent as a child workflow of the attempt id. When an interrupt cuts the turn
 // off, the agent goes on in the next one, which has all that the one before it had and the messages that
 // wait. The result is that of the last turn, with the questions of all. in says which turn that was and
-// what it had.
-func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, error) {
-	ctx = workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-		// Wait for the child's cleanup, or the run could close with an agent task running.
-		WaitForCancellation: true,
-	})
+// what it had. A turn that failed can have left its task running.
+func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
+	ctx = childTurn(ctx)
 	next, began, asked := *in, workflow.Now(ctx), 0
 	for {
 		child := id
@@ -1115,7 +1118,7 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			workflow.GetLogger(ctx).Info("a person interrupted an agent", "step", in.Step, "child", child, "outcome", outcome)
 		}
 		if err != nil || !res.Interrupted {
-			return res, err
+			return res, leftBy(child, next, err), err
 		}
 		in.Turn, in.Data = max(in.Turn, 1)+1, r.takeMessages(ctx, in.Data)
 		next.Message = interruptedTurn + in.Message
@@ -1124,6 +1127,54 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			next.DeadlineAt = began.Add(in.Timeout)
 		}
 	}
+}
+
+// leftTurn is a turn whose task may still run. child is its workflow's ID, and in.Left what it left.
+type leftTurn struct {
+	child string
+	in    AgentStepInput
+}
+
+// leftBy is what the turn child left when it ended with err, or nil when its task is over.
+func leftBy(child string, in AgentStepInput, err error) *leftTurn {
+	var left Left
+	app, failed := errors.AsType[*temporal.ApplicationError](err)
+	_, terminated := errors.AsType[*temporal.TerminatedError](err)
+	switch {
+	case failed && app.Details(&left) == nil && left.Opening.MessageID != "":
+		in.Left = &left
+	case !terminated:
+		return nil
+	case in.Left == nil:
+		in.Left = &left
+	}
+	in.DeadlineAt, in.Timeout = time.Time{}, sendOpeningOptions.ScheduleToCloseTimeout
+	return &leftTurn{child, in}
+}
+
+// endLeft ends the task of left, so that two attempts of a step don't work at once
+// (TestARetryEndsTheTaskTheLastAttemptLeft). When it can't, it returns what is still left. It runs the
+// failed turn's workflow again, because an opening's message ID comes from the workflow's ID.
+func (r *runner) endLeft(ctx workflow.Context, left *leftTurn) (*leftTurn, error) {
+	if left == nil {
+		return nil, nil
+	}
+	r.now.Agents++
+	err := workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), left.child), AgentStepWorkflowName, left.in).Get(ctx, nil)
+	r.now.Agents--
+	if err == nil {
+		return nil, nil
+	}
+	return cmp.Or(leftBy(left.child, left.in, err), left), err
+}
+
+// childTurn is ctx for an agent's child workflow.
+func childTurn(ctx workflow.Context) workflow.Context {
+	return workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		// Wait for the child's cleanup, or the run could close with an agent task running.
+		WaitForCancellation: true,
+	})
 }
 
 // retryable is whether a step with attempts left tries again after err. An error whose type isn't in

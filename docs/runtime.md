@@ -573,7 +573,8 @@ lost the reply. The step finishes the opening. If the opening failed, the step s
 for up to 5 minutes to find the task. It then tries to cancel the task for up to 2 minutes.
 So while kagent is down, a cancelled run can stay open for the rest of the opening's time,
 which is at most 15 minutes or the step's `timeout`, and 7 minutes more. If kagent stays down
-until the step gives up, nothing cancels the task, and it runs until its agent ends it.
+until the step gives up, nothing cancels the task, and it runs until its agent ends it. A step with
+attempts left [tries again to end it](#the-old-task-ends-first), unless the run was cancelled.
 
 ## What an agent step sends
 
@@ -669,6 +670,32 @@ not for a long outage.
   `TestAMessageDuringTheWaitGoesToTheNextAttempt`.
 
 [The steps of a run](#the-steps-of-a-run) show the wait as `retries`.
+
+#### The old task ends first
+
+Two attempts of a step don't have agents at work at the same time. Two such agents could push to one repository.
+A failed attempt cancels its kagent task. When kagent didn't confirm that the task is over, as in an outage,
+the next attempt ends the task before it starts its agent. If kagent took the opening and its reply was lost,
+nobody knows the task's ID. Then the attempt sends that opening again, and kagent answers with the task.
+Test: `TestARetryEndsTheTaskTheLastAttemptLeft`.
+
+- **How long.** The attempt tries for about 8 minutes. If kagent still doesn't say that the task is over, the attempt
+  fails with `AgentFailed` and starts no agent. The attempt after it goes on with the same task. After the last
+  one, the step fails with `the last attempt's agent may still be at work`. The task then runs until its agent
+  ends it, so cancel it in kagent. Test: `TestATryWaitsWhileTheOldTaskCannotBeEnded`.
+- **What people see.** The step shows an agent at work, because the old one may be. A message
+  that comes in this time waits for the next agent. The attempt's `timeout` starts when its own agent does.
+  The `timeout` of a `parallel`, a `forEach` or a `workflow` step around it goes on.
+- **A stop.** The run starts no other agent. It ends once the task is over or the 8 minutes are up.
+  Test: `TestAStopWhileATryEndsTheOldTask`.
+- **An attempt that somebody terminated in Temporal.** Its workflow can't say what it left, so the next attempt sends its
+  opening again to find out. That can take 15 minutes more. Test: `TestARetryAfterATerminatedAttemptEndsItsTask`.
+- **A [locked session](operations.md#locked-sessions).** kagent can't cancel its task. When the task waits for an answer,
+  its agent isn't at work and no answer comes anymore, so the next attempt starts. Test: `TestLockedSessionIsRetriedInANewSession`.
+
+What kworkflow can't rule out: a program that the old agent started can run on in the sandbox after the cancel, as
+after [an interrupt](#interrupt-an-agent). And when kagent never got the old opening, sending it again creates a task. Its
+agent may do some work before the cancel reaches it, but not beside the next attempt's.
 
 ### When the agent asks a question
 

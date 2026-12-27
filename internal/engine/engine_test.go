@@ -1339,12 +1339,12 @@ func refuseFirstSend(fake *fakea2a.Server) {
 func TestRetryStartsAStepAgainAfterItsOpeningWasRefused(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "done"}))
 	t.Cleanup(fake.Close)
-	var inFirstAttempt atomic.Bool
+	var firstAttemptOver atomic.Bool
 	gateway := fake.Config.Handler
 	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if inFirstAttempt.Load() && bytes.Contains(body, []byte(`"SendMessage"`)) {
+		if !firstAttemptOver.Load() && bytes.Contains(body, []byte(`"SendMessage"`)) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -1352,9 +1352,7 @@ func TestRetryStartsAStepAgainAfterItsOpeningWasRefused(t *testing.T) {
 	})
 	env := newSuite().NewTestWorkflowEnvironment()
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
-	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
-		inFirstAttempt.Store(strings.HasSuffix(info.WorkflowExecution.ID, "/a1"))
-	})
+	env.SetOnChildWorkflowCompletedListener(func(*workflow.Info, converter.EncodedValue, error) { firstAttemptOver.Store(true) })
 	step := agentStep("review", "PR 1")
 	step.MaxAttempts = 2
 	res, err := run(t, env, definition(step), nil)

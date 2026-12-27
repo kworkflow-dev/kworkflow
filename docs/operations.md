@@ -1171,7 +1171,9 @@ An open run in which a step already started a second attempt can't replay, so it
 
 In the same release, a step with attempts left tries again when kagent can't be reached. An open run in
 which an older worker ended such a step at once, as in a `parallel` with `onFailure: continue`, can't
-replay either.
+replay either. Nor can one in which somebody terminated an attempt's `AgentStep_v1` workflow and the step then
+tried again. Upgrade every worker before a step tries again. An older one waits for the old task's agent
+to finish instead of [ending it](runtime.md#the-old-task-ends-first).
 
 The same release sends one more private note in threads that Temporal keeps, which exist only with `slack.serveWorker`
 on. Let each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
@@ -2418,7 +2420,8 @@ fails.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
-that send for the whole 5 minutes, such a task stays running until its agent ends it.
+that send for the whole 5 minutes, the step's next attempt
+[tries again](runtime.md#the-old-task-ends-first). Without one, such a task stays running until its agent ends it.
 Cancel it in kagent once the credentials work. Once tenancy is off for an opening that went
 as the invoker, that send fails too, so the task kagent created stays running. Cancel it in
 kagent.
@@ -2760,8 +2763,9 @@ keeps the decision and resends it once a minute until it has tried for 30 minute
 spent waiting for a worker doesn't count, so a decision survives a worker outage of any
 length. An outage between attempts, together with any attempt it cuts short, counts as at
 most one minute. After 30 minutes of trying the engine fails the step with `SessionLocked`,
-and a step with attempts left opens a fresh session and asks again. The inbox shows
-nothing, because the task is decided and closed.
+and a step with attempts left opens a fresh session and asks again. It first tries for about 4
+minutes to cancel the locked task, and goes on without it when the task still reads as paused.
+The inbox shows nothing, because the task is decided and closed.
 
 On kagent v1.0.0-rc3 the idle sweep didn't remove a locked session either. Three days after
 the lock it still read as paused, and the sweep had removed a healthy session beside it. So

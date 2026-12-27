@@ -478,7 +478,8 @@ Each rule prevents a failure that the schema alone does not catch.
     `StepTimedOut`, and after an attempt that couldn't reach kagent. The step waits
     before each new attempt, about 10 seconds, then 30 seconds, 1, 2 and 5 minutes, except after `OutputTooLarge`. No field changes that, and the waits don't count
     toward the step's own `timeout`. Two or three attempts get past a short failure, not a long
-    outage. Around the step, give a `parallel`, `forEach` or `workflow` step a `timeout` with
+    outage. An attempt first makes sure that the last one's agent has stopped, for about 8 minutes at most.
+    If kagent can't confirm that, the attempt fails with `AgentFailed` and starts no agent. Around the step, give a `parallel`, `forEach` or `workflow` step a `timeout` with
     room for the attempts and the waits, because no attempt starts after it. A
     rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is

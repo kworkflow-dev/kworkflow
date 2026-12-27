@@ -117,7 +117,13 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		ContextID: in.ContextID,
 		Tenant:    in.Tenant,
 	}
-	if err := pinOpening(ctx, &opening); err != nil {
+	ends := in.Left != nil && in.Left.Opening.MessageID != ""
+	if ends {
+		opening = in.Left.Opening
+		if opening.Text == "" {
+			opening.Text, opening.Data = in.Message, in.Data
+		}
+	} else if err := pinOpening(ctx, &opening); err != nil {
 		return nil, err
 	}
 	var opened TaskRef
@@ -132,8 +138,43 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		return err
 	}
 
-	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
-	// covers this and the cases that leave a task running.
+	// end ends the step's task. A failed opening may still have created a task whose replies were all lost.
+	// kagent returns the saved task for a repeated opening (InteractionService.PrepareSend in
+	// go/core/internal/service/session/interactions.go at kagent v1.0.1 and v1.1.0), and
+	// TestSendOpeningWireShape pins that the opening's bytes repeat, so one more send finds the task. When
+	// kagent never had the opening, the resend creates a task that the agent may start on before it is
+	// cancelled. Finding the task without a resend is on the roadmap.
+	end := func(ctx workflow.Context) error {
+		if opened.TaskID == "" {
+			if !maybeSent {
+				return nil
+			}
+			err := send(workflow.WithActivityOptions(ctx, resendOpeningOptions))
+			// A session that is gone has no task at work.
+			if ErrorType(err) == ErrConversationLost {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+		ctx = workflow.WithActivityOptions(ctx, cancelTaskOptions)
+		err := workflow.ExecuteActivity(ctx, a.CancelTask, in.Namespace, in.Agent, opened.TaskID, opened.Tenant).Get(ctx, nil)
+		if err != nil && in.Left != nil {
+			// The task of a locked session can't be cancelled, and waits for an answer that no one sends
+			// anymore. AwaitTask succeeds only for a task that isn't at work
+			// (TestLockedSessionIsRetriedInANewSession, TestATryWaitsWhileTheOldTaskCannotBeEnded).
+			ctx = workflow.WithRetryPolicy(ctx, temporal.RetryPolicy{MaximumAttempts: 1})
+			if workflow.ExecuteActivity(ctx, a.AwaitTask, AwaitTaskInput{Namespace: in.Namespace, Agent: in.Agent, TaskID: opened.TaskID, Tenant: opened.Tenant}).Get(ctx, nil) == nil {
+				return nil
+			}
+		}
+		return err
+	}
+
+	// A failed or cancelled step ends its agent task (TestAFailedOpeningCancelsTheTaskItCreated). When it
+	// can't, its error says what it left, and the step ends that before its next attempt
+	// (TestARetryEndsTheTaskTheLastAttemptLeft).
 	defer func() {
 		if askedAgain {
 			outcome := "recovered"
@@ -155,29 +196,29 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()
-		// A failed opening may still have created a task whose replies were all lost. kagent
-		// returns the saved task for a repeated opening (InteractionService.PrepareSend in
-		// go/core/internal/service/session/interactions.go at kagent v1.0.1 and v1.1.0), and
-		// TestSendOpeningWireShape pins that the opening's bytes repeat, so one more send finds
-		// the task. When kagent never had the opening, the resend creates a task that the agent
-		// may start on before it is cancelled. When kagent refuses the resend for its whole
-		// window, a task from an earlier attempt stays running, as a case of
-		// TestAFailedOpeningCancelsTheTaskItCreated shows. Finding the task without a resend is on the
-		// roadmap.
-		if opened.TaskID == "" {
-			if !maybeSent {
-				return
+		cerr := end(dctx)
+		if cerr == nil {
+			if in.Left != nil {
+				res, err = &AgentStepResult{}, nil
 			}
-			if oerr := send(workflow.WithActivityOptions(dctx, resendOpeningOptions)); oerr != nil {
-				workflow.GetLogger(ctx).Warn("could not find the agent task to cancel", "message", opening.MessageID, "error", oerr)
-				return
-			}
+			return
 		}
-		dctx = workflow.WithActivityOptions(dctx, cancelTaskOptions)
-		if cerr := workflow.ExecuteActivity(dctx, a.CancelTask, in.Namespace, in.Agent, opened.TaskID, opened.Tenant).Get(dctx, nil); cerr != nil {
-			workflow.GetLogger(ctx).Warn("could not cancel agent task", "task", opened.TaskID, "error", cerr)
+		workflow.GetLogger(ctx).Warn("could not end the agent's task", "message", opening.MessageID, "task", opened.TaskID, "error", cerr)
+		if in.Left != nil {
+			err = finalError(ErrAgentFailed, "the last attempt's agent may still be at work, and kagent didn't end its task: %s", failureText(cerr))
+		}
+		if !temporal.IsCanceledError(err) {
+			left := Left{Opening: opening, Task: opened}
+			if opening.Text == in.Message {
+				left.Opening.Text, left.Opening.Data = "", nil
+			}
+			err = leaves(err, left)
 		}
 	}()
+	if ends {
+		opened, maybeSent = in.Left.Task, true
+		return nil, errEnds
+	}
 
 	// kagent may create the task before a cancellation reaches the step, so a send finishes
 	// on a disconnected context and the step learns the task ID it has to cancel.
@@ -253,6 +294,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			StartToCloseTimeout:    time.Minute,
 			RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, BackoffCoefficient: 1.5, MaximumInterval: time.Minute},
 		})
+		if in.Left != nil {
+			awaitCtx = workflow.WithRetryPolicy(awaitCtx, temporal.RetryPolicy{MaximumAttempts: 1})
+		}
 		var snap TaskSnapshot
 		err := workflow.ExecuteActivity(awaitCtx, a.AwaitTask, AwaitTaskInput{
 			Namespace: in.Namespace,
@@ -300,6 +344,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			continue
 		}
 
+		if in.Left != nil {
+			return nil, errEnds
+		}
 		switch snap.Outcome {
 		case OutcomeCompleted:
 			if askedAgain && snap.Text == "" {
@@ -342,6 +389,18 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 		lastKey = key
 	}
+}
+
+// errEnds has AgentStep end its task. It doesn't leave the workflow.
+var errEnds = errors.New("the step only ends a task")
+
+// leaves is err with what the step left in its details.
+func leaves(err error, left Left) error {
+	message := err.Error()
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+		message = app.Message()
+	}
+	return temporal.NewApplicationErrorWithOptions(message, ErrorType(err), temporal.ApplicationErrorOptions{NonRetryable: !retryable(err), Details: []any{left}})
 }
 
 func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Request, key string, stepDeadline time.Time) (kagent.Answer, error) {

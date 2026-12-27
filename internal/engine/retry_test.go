@@ -318,17 +318,12 @@ func TestAnUnlistedFailureTriesAgain(t *testing.T) {
 // kagent goes away at one point of the first attempt and is back for the second.
 func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
 	t.Cleanup(engine.SetDeliveryBudget(0))
-	ok := []fakea2a.Stage{{State: completed, Text: "ok"}}
-	var opening atomic.Pointer[string]
+	ok := works("ok")
 	for name, tt := range map[string]struct {
 		first []fakea2a.Stage
 		down  func(call string) bool
 	}{
-		// Each attempt's opening has its own message ID.
-		"the opening": {ok, func(call string) bool {
-			opening.CompareAndSwap(nil, &call)
-			return call == *opening.Load()
-		}},
+		"the opening": {ok, func(call string) bool { return strings.Contains(call, `"SendMessage"`) }},
 		"a poll": {ok, func(call string) bool {
 			return strings.Contains(call, `"GetTask"`) && strings.Contains(call, `"task-0"`)
 		}},
@@ -344,7 +339,6 @@ func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
 			"HTTP 503":      func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
 		} {
 			t.Run(name+"/"+outage, func(t *testing.T) {
-				opening.Store(nil)
 				fake := fakea2a.New(func(i int) []fakea2a.Stage {
 					if i == 0 {
 						return tt.first
@@ -352,10 +346,10 @@ func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
 					return ok
 				})
 				up := fake.Config.Handler
-				var failed atomic.Bool
+				var failed, back atomic.Bool
 				fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					body, _ := io.ReadAll(r.Body)
-					if tt.down(string(body)) {
+					if !back.Load() && tt.down(string(body)) {
 						failed.Store(true)
 						fail(w)
 						return
@@ -365,18 +359,26 @@ func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
 				})
 				env := newEnv(t, fake)
 				decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
-				attempts := 0
+				attempts := map[string]bool{}
 				env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
 					if info.WorkflowType.Name == engine.AgentStepWorkflowName {
-						attempts++
+						attempts[info.WorkflowExecution.ID] = true
+					}
+				})
+				env.SetOnChildWorkflowCompletedListener(func(info *workflow.Info, _ converter.EncodedValue, _ error) {
+					if info.WorkflowType.Name == engine.AgentStepWorkflowName {
+						back.Store(true)
 					}
 				})
 				res, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := res.Steps["a"].Output["text"]; got != "ok" || attempts != 2 || !failed.Load() {
-					t.Errorf("text %v after %d attempts, want ok after 2", got, attempts)
+				if got := res.Steps["a"].Output["text"]; got != "ok" || len(attempts) != 2 || !failed.Load() {
+					t.Errorf("text %v after the attempts %v, want ok after 2", got, attempts)
+				}
+				if most := fake.MaxOpen(); most != 1 {
+					t.Errorf("%d agents were at work at once, want 1", most)
 				}
 			})
 		}

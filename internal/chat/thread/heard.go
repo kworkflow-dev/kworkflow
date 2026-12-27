@@ -289,6 +289,9 @@ func (t *thread) trim() {
 	for _, a := range t.Answers {
 		changes[a.Message] = true
 	}
+	for _, message := range t.EventPosts {
+		changes[message] = true
+	}
 	maps.DeleteFunc(t.Shown, func(message, _ string) bool { return !changes[message] })
 }
 

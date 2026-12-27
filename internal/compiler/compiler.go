@@ -793,9 +793,9 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 	case reads["event"]:
 		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
 	}
+	// From here on, event is the incoming one, which a run started through the inbox gets too.
+	scope.Hidden = nil
 	if w.Filter != "" {
-		// The filter's event is the incoming one, which a run started through the inbox gets too.
-		scope.Hidden = nil
 		if err := expr.Check(w.Filter, scope); err != nil {
 			errs = append(errs, fmt.Errorf("filter: %w", err))
 		}
@@ -815,7 +815,31 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 	}
 	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
 	errs = append(errs, err)
+	if w.Show != nil {
+		out.Show, err = lowerShow(w.Show, scope)
+		errs = append(errs, err)
+	}
 	return out, errors.Join(errs...)
+}
+
+func lowerShow(s *v1alpha1.ShowEvent, scope expr.Scope) (*ir.Show, error) {
+	var errs []error
+	if s.Filter != "" {
+		if err := expr.Check(s.Filter, scope); err != nil {
+			errs = append(errs, fmt.Errorf("show.filter: %w", err))
+		}
+	}
+	for _, f := range []struct {
+		name, template string
+		required       bool
+	}{{"author", s.Author, true}, {"text", s.Text, true}, {"link", s.Link, false}, {"group", s.Group, false}} {
+		if f.required && strings.TrimSpace(f.template) == "" {
+			errs = append(errs, fmt.Errorf("show.%s is blank", f.name))
+		} else if err := expr.CheckTemplate(f.template, scope); err != nil {
+			errs = append(errs, fmt.Errorf("show.%s: %w", f.name, err))
+		}
+	}
+	return &ir.Show{Filter: s.Filter, Author: s.Author, Text: s.Text, Link: s.Link, Group: s.Group}, errors.Join(errs...)
 }
 
 // CompileCorrelation checks each of an EventSource's correlation keys against the event

@@ -135,6 +135,10 @@ type State struct {
 	Cards []Card `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.
 	Told map[string]bool `json:",omitempty"`
+	// Showed is the number of the last post about events that the thread took from the run, and EventPosts has the
+	// messages of those that can still change, by number.
+	Showed     int            `json:",omitempty"`
+	EventPosts map[int]string `json:",omitempty"`
 	// Tasks are those whose end the thread doesn't show yet.
 	Tasks []Task `json:",omitempty"`
 	// Decided are tasks whose posts show how they ended and not yet by whom.
@@ -266,6 +270,9 @@ func (t *thread) fill() {
 	}
 	if t.Shown == nil {
 		t.Shown = map[string]string{}
+	}
+	if t.EventPosts == nil {
+		t.EventPosts = map[int]string{}
 	}
 	if t.Rejecters == nil {
 		t.Rejecters = map[string]string{}

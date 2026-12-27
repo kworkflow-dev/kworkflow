@@ -737,6 +737,30 @@ _Appears in:_
 | `excludeInitiator` |  |
 
 
+#### ShowEvent
+
+
+
+ShowEvent is what the run's chat thread shows of an event. It is evaluated for each event with
+the wait's correlation value, soon after the event arrives, also while another step runs. It
+reads what the wait's filter reads. The thread says which events the run didn't pass on. No
+agent gets a shown event as a message or as a part of the thread. Everyone who can read the
+thread or the run sees it.
+
+
+
+_Appears in:_
+- [WaitEventStep](#waiteventstep)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `filter` _string_ | Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out<br />your agents' own accounts and other bots here. Unset shows every event. |  | Optional: \{\} <br /> |
+| `author` _string_ | Author is a template for who caused the event. At most 40 characters show. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `text` _string_ | Text is a template for what they said. It shows on one line, as plain text, up to 250<br />characters. An event with an empty text isn't shown. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `link` _string_ | Link is a template for the http or https address where people read all of it. A later event<br />with the same link replaces the one before it in its post, such as an edited comment. So give<br />each comment its own address, and not the pull request's. |  | Optional: \{\} <br /> |
+| `group` _string_ | Group is a template for what belongs together, such as the ID of a review. Events with the<br />same group show in one post. An event with an empty group gets a post of its own. |  | Optional: \{\} <br /> |
+
+
 #### Stage
 
 
@@ -931,6 +955,7 @@ _Appears in:_
 | `filter` _string_ | Filter is a CEL condition over each incoming event, read as event. |  | Optional: \{\} <br /> |
 | `collectFor` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | CollectFor is how long the wait goes on after its first matching event, to return what comes<br />close behind it too, such as the comments of one review. At most 10m, and never past the<br />step's timeout. A message that ends the wait ends it at once. Defaults to 0s. |  | Optional: \{\} <br /> |
 | `onTimeout` _[OnTimeout](#ontimeout)_ | OnTimeout decides whether a timeout fails the step or lets the run continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+| `show` _[ShowEvent](#showevent)_ | Show has the run's chat thread show events, also those that the filter refuses. |  | Optional: \{\} <br /> |
 
 
 #### WebhookProfile

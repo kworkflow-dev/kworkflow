@@ -532,7 +532,8 @@ func TestALinksAddress(t *testing.T) {
 func TestAStatusWithoutQuotes(t *testing.T) {
 	const secret = "secret"
 	s := engine.RunStatus{Title: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
-		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}, MessageReports: []engine.MessageReport{{Step: "a", Number: 1, Report: secret}}}
+		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}, MessageReports: []engine.MessageReport{{Step: "a", Number: 1, Report: secret}},
+		Shown: []engine.ShownPost{{Number: 1, Events: []engine.ShownEvent{{Text: secret}}}}}
 	require.Equal(t, engine.RunStatus{Workflow: "w", Steps: []engine.StepState{{Name: "a", Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2}}, {Name: "b"}}}, s.WithoutQuotes())
 	require.Equal(t, secret, s.Steps[0].Back.Report, "the status itself is as it was")
 }

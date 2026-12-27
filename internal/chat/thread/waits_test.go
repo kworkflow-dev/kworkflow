@@ -218,6 +218,18 @@ func TestAnIdleThreadReadsLessOften(t *testing.T) {
 	w.lives()
 }
 
+// TestToolCallsWithoutASignal has the first message count an agent's tool calls after an hour of quiet work.
+func TestToolCallsWithoutASignal(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.after(time.Hour, func() {
+		w.SetRun(with(atWork(), "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: 17, Latest: *clock(9, 0)} }))
+	})
+	w.after(slowRead+time.Minute, func() { require.Contains(t, w.first(), "17 tool calls") })
+	w.then(w.close)
+	w.lives()
+}
+
 // TestAnEditFromBeforeTheCut isn't a message to the run, as the one it changes isn't.
 func TestAnEditFromBeforeTheCut(t *testing.T) {
 	w := newWorld(t, fixing())

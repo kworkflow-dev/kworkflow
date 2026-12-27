@@ -29,8 +29,8 @@ const (
 
 const (
 	// slowRead is how soon a thread reads its run without a signal, for one that got lost
-	// (TestALostSignal). While nothing changes, each wait is twice the one before, up to slowestRead
-	// (TestAnIdleThreadReadsLessOften).
+	// (TestALostSignal). While nothing changes and no agent works, each wait is twice the one before, up to
+	// slowestRead (TestAnIdleThreadReadsLessOften).
 	slowRead    = 5 * time.Minute
 	slowestRead = 30 * time.Minute
 	// holdFor is how long a message waits for a thread that can't be read, to come after those before it.
@@ -314,8 +314,11 @@ func (t *thread) tick(ctx workflow.Context) {
 		if err != nil {
 			return
 		}
-		if every = min(2*every, slowestRead); t.stirred {
+		// Nobody signals an agent's tool calls, which the first message counts (TestToolCallsWithoutASignal).
+		if working, _ := t.atWork(); t.stirred || t.Run != "" && working != "" {
 			every = slowRead
+		} else {
+			every = min(2*every, slowestRead)
 		}
 		t.stirred = false
 		if !sooner {

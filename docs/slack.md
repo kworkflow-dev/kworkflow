@@ -462,7 +462,8 @@ since the latest call doesn't prove a hang, because one tool or the model can ta
 New tool calls change the message at most once a minute for each run, and the bridge never posts
 about them. A count that is lower than the one in the message, or that comes back, shows at the next
 poll. With more than about 30 busy runs, the count of each changes less often, because
-[other changes go first](#limits). The line gives a clock time, because "40 seconds ago" would be wrong before the next
+[other changes go first](#limits). With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge)
+on, the count is at most 5 minutes old (`TestToolCallsWithoutASignal`). The line gives a clock time, because "40 seconds ago" would be wrong before the next
 change. The channel sees the number and the time. It never sees a tool's name, its arguments or
 result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
 `TestToolCallsChangeTheFirstMessageOnceAMinute`, `TestTheThreadCountsToolCalls` and
@@ -820,7 +821,7 @@ line, through the same bridge. These things differ:
 - It changes when the run [tells its thread](runtime.md#how-a-run-tells-its-chat-thread) that
   something changed, and not at a poll. It goes away as before (`TestWhatTheStatusSays`,
   `TestTheStatusOfATalk`). When nothing tells the thread that the run ended, the line can stay for
-  up to 30 minutes, until the thread next reads the run.
+  up to 5 minutes, until the thread next reads the run.
 - After a failed call the thread tries again a minute later, or as long after as Slack asks
   (`TestTheStatusStays`). A text that Slack refuses isn't tried again until the text changes
   (`TestARefusedStatus` in `internal/chat/thread`). A stuck call holds up no message and no answer

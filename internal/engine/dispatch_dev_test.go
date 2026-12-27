@@ -311,7 +311,9 @@ func (s *stubClient) ExecuteWorkflow(_ context.Context, o client.StartWorkflowOp
 }
 
 func (s *stubClient) SignalWithStartWorkflow(_ context.Context, id, _ string, arg any, _ client.StartWorkflowOptions, _ any, _ ...any) (client.WorkflowRun, error) {
-	digest := runDigest(arg)
+	event := arg.(engine.MailboxEvent)
+	event.Accepted = time.Time{}
+	digest := runDigest(event)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.delivered[id]++

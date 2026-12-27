@@ -232,6 +232,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		}
 		for _, key := range seen.Keys {
 			t.Told[key] = true
+			t.showed(key)
 		}
 		if seen.Run != "" && t.Run == "" {
 			first := Shows{Run: seen.Run, First: seen.First, Began: seen.Began}

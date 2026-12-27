@@ -555,7 +555,7 @@ func (a *Activities) startRun(ctx context.Context, t DispatchTarget) error {
 // running. A repeated delivery is a duplicate the mailbox drops.
 func (a *Activities) DeliverAll(ctx context.Context, in DispatchInput) error {
 	return each(ctx, len(in.Mailboxes), func(ctx context.Context, i int) error {
-		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention, Traceparent: traceparent(trace.SpanContextFromContext(ctx))})
+		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention, Accepted: in.Accepted, Traceparent: traceparent(trace.SpanContextFromContext(ctx))})
 	})
 }
 

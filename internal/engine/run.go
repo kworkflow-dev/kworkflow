@@ -369,6 +369,9 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool, 
 		r.openThread(ctx)
 	}
 	result, err := r.start(ctx)
+	// Again, because a run can fail before its first step (TestAMessageToARunThatFailedEarlyIsRefused).
+	r.ending = true
+	r.unsubscribeAll(ctx)
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
 		// signal issued in the task that completes the workflow.
@@ -475,6 +478,7 @@ type runner struct {
 	passed    map[string]bool
 	free      map[string]int
 	news      news
+	shows     *shows
 	waits
 }
 
@@ -570,10 +574,10 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	if graph {
 		r.consumed = map[string]map[string]bool{}
 	}
-	defer r.unsubscribeAll(ctx)
 	if err := r.setTitle(ctx); err != nil {
 		return nil, err
 	}
+	r.startShows(ctx)
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
 	}
@@ -585,6 +589,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	}
 	// Nothing waits between the last look at the messages and this line.
 	r.ending = true
+	r.endShows(ctx)
 	r.conclude(ctx)
 	if err != nil {
 		return nil, err

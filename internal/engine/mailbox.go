@@ -43,8 +43,9 @@ type BufferedEvent struct {
 	Retention time.Duration
 	Size      int
 	Event     map[string]any
-	// Traceparent is MailboxEvent's.
-	Traceparent string `json:",omitempty"`
+	// Traceparent and Accepted are MailboxEvent's.
+	Traceparent string    `json:",omitempty"`
+	Accepted    time.Time `json:",omitzero"`
 }
 
 func (b BufferedEvent) expiry(fallback time.Duration) time.Time {
@@ -69,6 +70,8 @@ type MailboxEvent struct {
 	Retention time.Duration
 	// Traceparent is the span that sent the event, as a W3C traceparent.
 	Traceparent string `json:",omitempty"`
+	// Accepted is when the gateway accepted the event. Events can overtake each other after that.
+	Accepted time.Time `json:",omitzero"`
 }
 
 // WaitEvent is what a mailbox forwards to a run: a new event, or all that it holds for a
@@ -80,8 +83,9 @@ type WaitEvent struct {
 
 type ForwardedEvent struct {
 	Event map[string]any
-	// Traceparent is MailboxEvent's.
-	Traceparent string `json:",omitempty"`
+	// Traceparent and Accepted are MailboxEvent's.
+	Traceparent string    `json:",omitempty"`
+	Accepted    time.Time `json:",omitzero"`
 }
 
 // EventMailbox is the single writer for one correlation key value. Events and
@@ -145,12 +149,12 @@ func (m *MailboxState) event(ctx workflow.Context, e MailboxEvent) {
 	if !slices.ContainsFunc(m.Events, func(b BufferedEvent) bool { return b.ID == id }) {
 		outcome = "buffered"
 		for _, s := range slices.Clone(m.Subscribers) {
-			if m.forward(ctx, s, ForwardedEvent{Event: e.Event, Traceparent: e.Traceparent}) {
+			if m.forward(ctx, s, ForwardedEvent{Event: e.Event, Traceparent: e.Traceparent, Accepted: e.Accepted}) {
 				outcome = "forwarded"
 			}
 		}
 		data, _ := json.Marshal(e.Event)
-		m.buffer(ctx, BufferedEvent{ID: id, At: workflow.Now(ctx), Retention: e.Retention, Size: len(data), Event: e.Event, Traceparent: e.Traceparent})
+		m.buffer(ctx, BufferedEvent{ID: id, At: workflow.Now(ctx), Retention: e.Retention, Size: len(data), Event: e.Event, Traceparent: e.Traceparent, Accepted: e.Accepted})
 	}
 	m.count(ctx, outcome)
 }
@@ -210,7 +214,7 @@ func (m *MailboxState) subscribe(ctx workflow.Context, s Subscriber) {
 	}
 	held := make([]ForwardedEvent, len(m.Events))
 	for i, b := range m.Events {
-		held[i] = ForwardedEvent{Event: b.Event, Traceparent: b.Traceparent}
+		held[i] = ForwardedEvent{Event: b.Event, Traceparent: b.Traceparent, Accepted: b.Accepted}
 	}
 	m.forward(ctx, s, held...)
 }

@@ -121,6 +121,28 @@ spec:
           event.data.sender.login in ['alice', 'bob'])
         # GitHub sends a review and each of its comments as events of their own.
         collectFor: 30s
+        # What people write on the pull request also shows in the run's chat thread, whoever they are. The thread says
+        # when the coder doesn't get it. Bots stay out, and so does the coder, under its account's name.
+        show:
+          filter: >-
+            (has(event.data.review) || has(event.data.comment)) &&
+            cel.bind(said, has(event.data.review) ? event.data.review : event.data.comment,
+            said.user.type == 'User' && said.user.login != 'coder')
+          author: >-
+            ${{ has(event.data.review) ? event.data.review.user.login : event.data.comment.user.login }}
+          # A review can have a verdict and no words, or neither. An empty text doesn't show.
+          text: >-
+            ${{ event.type.endsWith('.deleted') ? 'This comment was deleted.' :
+            !has(event.data.review) ? event.data.comment.body :
+            [{'approved': 'Approved.', 'changes_requested': 'Asked for changes.', 'dismissed': 'This review was dismissed.'}
+            [?event.data.review.state].orValue(''), event.data.review.?body.orValue('')].filter(t, t != null && t != '').join(' ') }}
+          # An edited or deleted comment has the link it had, and changes what the thread shows of it.
+          link: >-
+            ${{ has(event.data.review) ? event.data.review.html_url : event.data.comment.html_url }}
+          # A review and its comments make one post.
+          group: >-
+            ${{ has(event.data.review) ? string(int(event.data.review.id)) :
+            has(event.data.comment.pull_request_review_id) ? string(int(event.data.comment.pull_request_review_id)) : '' }}
       maxVisits: 20
       next:
         - when: steps.feedback.output.events.exists(e, e.type == 'pull_request.closed')

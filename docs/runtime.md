@@ -338,6 +338,49 @@ stage, what doesn't fit comes at the next visits. In `steps` a wait has only one
 sees the rest. The worker logs `a wait returned as many events as it may`. Test:
 `TestABurstOfEventsComesInParts`.
 
+**Show events in the run's thread.** With `show`, a run's chat thread says what people wrote on the pull request,
+also while an agent works and the run isn't at the wait:
+
+```yaml
+waitEvent:
+  # sourceRef, correlation and filter as before
+  show:
+    filter: event.type.startsWith('issue_comment.') && event.data.sender.type == 'User'
+    author: ${{ event.data.comment.user.login }}
+    text: "${{ event.type == 'issue_comment.deleted' ? 'This comment was deleted.' : event.data.comment.body }}"
+    link: ${{ event.data.comment.html_url }}
+```
+
+The fields are expressions, so `show` works with any source. The run evaluates them for each event with the wait's
+key value. Which events the wait's own `filter` takes doesn't matter. The rest is the same for every Workflow:
+
+- Events with the same `group` make one post. A post shows at most 8, and fewer when they are long, and says how many
+  more there are.
+- A later event with the same `link` replaces the text of the one before it. So an edited comment changes its post.
+- A post says "(not passed to the agent)" for an event that the wait refused or that no visit returned before the run ended.
+  It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it
+  returned, before or after the change came.
+- Events show in the order in which they reach the run. Those that a source sends at the same moment, such as a
+  review and its comments, can come in any order. When an edit or a deletion comes before its original, the thread
+  keeps its text and not the original's, because the gateway accepted it later.
+- A run that ends waits up to 30 seconds until it knows its last posts.
+- `author` shows up to 40 characters, and `text` up to 250 on one line, as plain text. An empty `text` doesn't show.
+- In an hour, a run makes at most 20 posts, and 5 that begin with a refused event. One more post counts the others.
+  Strangers can't use up the room of the people whom the wait listens to.
+- A thread shows events within seconds. After many signals it can take [up to 6
+  minutes](#how-a-run-tells-its-chat-thread).
+- No agent gets a shown event as a message, or when it reads the thread. A step gets events only from the wait.
+
+`show` needs a run with a [Slack thread](slack.md). Without one, the run evaluates none of it. Everyone who can
+read the channel or the run sees what `show` gives. A run subscribes when it first reaches a stage's wait, so events from before that show then, if the
+mailbox still has them. Tests: `TestAnEventShowsWhileTheAgentWorks`, `TestStrangersDoNotFloodTheThread`,
+`TestAChangedEventTakesItsPlace`, `TestAnEditCanComeBeforeTheRound`,
+`TestADeletionOvertakesItsComment`, `TestARunEndsAlthoughItsShowsHang`, `TestAReviewShowsInTheRunsThread`.
+
+**When an event didn't show in the thread.** Look for its ID in the worker's logs. The run logs `event for the run's
+chat thread` with an `outcome`, which [the metrics table](operations.md#metrics) explains. With no such line, the run has
+no thread, or the event didn't reach the run.
+
 **When an event didn't wake a run.** Look for the event's ID in the worker's logs. The mailbox logs `event
 forwarded` with the `run`. The run logs `event refused by the wait's filter` with the `step` and the
 `visit`, once for each wait and event. The run's trace has the same as events on its span. With neither
@@ -1278,6 +1321,10 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     `step` that asked, the step whose agent answered as `by`, the `count` of questions, the `visit`, and
     as `at` when the turn that asked ended. It has no question or answer text, and it leaves out attempts
     that failed (test `TestTheRecordOfAgentsAnswers`).
+  - `shown` has the latest 30 posts, and at most 64 KiB, that a wait's [`show`](#waiting-for-events) made for the run's
+    thread, oldest first. Each has its `number`, its `events` with `author`, `text`, `link` and `fate`, and how many `more`
+    it doesn't list. `fate` is `refused` or `changed`, as the thread says it, and absent otherwise. An agent that calls
+    `runStatus` doesn't get it (tests `TestAStatusKeepsTheLatestPosts`, `TestAStatusWithoutQuotes`).
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
   and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
   /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`
@@ -1297,7 +1344,7 @@ for it.
   [`conversation.result`](#reports-and-a-runs-result).
 
 The response never holds a run's output, a step's input or output, or a failure message,
-because any of them can carry step data. The title, the reports and the result are the texts that
+because any of them can carry step data. The title, the reports, `shown` and the result are the texts that
 the Workflow's author chose to show. Only the users in `server.codecAccess` read
 payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-run-data).
 
@@ -1368,6 +1415,7 @@ This holds for every run, whoever or whatever started it. A called run has its o
 | What changes | When the signal goes out |
 |---|---|
 | A step starts or ends | At once after a quiet time, and else 3 seconds after the last signal. After each 20 signals that gap doubles, up to 6 minutes |
+| An event comes that a wait [shows](#waiting-for-events) | As for a step |
 | A person's task opens or closes, a message comes or gets its report, or somebody stops the run | At once, or 3 seconds after the last signal |
 | The run ends | As the run's last act, which waits until Temporal has the signal (`TestARunTellsItsThreadThatItEnded`) |
 
@@ -1625,8 +1673,9 @@ is an object with the changed keys.
   So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
   `TestAStopDuringATurnForMessagesKeepsTheReply`.
 - **The end.** Once the last step ended, a run can stay open for a moment to tell its mailboxes and its lane.
-  It refuses messages then, so the sender hears that no agent reads the message. Test:
-  `TestAMessageAfterTheLastStageIsRefused`.
+  So can a run that failed before its first step. It refuses messages then, so the sender hears that no agent
+  reads the message. Tests: `TestAMessageAfterTheLastStageIsRefused` and
+  `TestAMessageToARunThatFailedEarlyIsRefused`.
 
 ### Interrupt an agent
 

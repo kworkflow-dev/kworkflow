@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/history/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -108,7 +110,11 @@ func (s *service) show(place chat.Place, run inbox.RunDetail) {
 	s.t.Helper()
 	run.ID = s.id
 	s.SetRun(run)
-	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), place.ThreadID(), "", engine.RunChangedSignal, nil))
+	err := s.Client.SignalWorkflow(s.t.Context(), place.ThreadID(), "", engine.RunChangedSignal, nil)
+	if _, ended := errors.AsType[*serviceerror.NotFound](err); ended && run.Close != nil {
+		return // The thread read the end of the run just before the signal.
+	}
+	require.NoError(s.t, err)
 }
 
 func (s *service) close(place chat.Place) {

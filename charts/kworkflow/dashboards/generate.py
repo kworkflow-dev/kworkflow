@@ -339,16 +339,17 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
 
 CALLS = 'kw_slack_calls_total{outcome!="ok", error!="canceled"}'
 INBOX_CALLS = 'kw_slack_inbox_calls_total{outcome!="ok", error!="canceled"}'
+GAVE_UP = '{__name__=~"kw_slack_gave_up_total|kw_chat_gave_up_total"}'
 BRIDGE = 'resource.service.name = "kworkflow-slack"'
 slack = dashboard("kw-slack", "kworkflow / Slack", [
     stat("Connected to Slack", 0, 0, "max(kw_slack_connected)",
          desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds.",
          steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}),
     stat("Last progress", 6, 0, "max(time() - kw_slack_loop_progress_timestamp_seconds)", "s",
-         "How long ago the slower of the bridge's loops got something done. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
+         "How long ago the slower of the bridge's loops got something done. Empty while slack.serveWorker is on, because the bridge then has no loops. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
          steps=[("green", None), ("red", 600)]),
-    stat("Given up (24h)", 12, 0, total("24h", "kw_slack_gave_up_total"),
-         desc="What the bridge stopped trying to do in Slack. The panel below has the kinds.",
+    stat("Given up (24h)", 12, 0, total("24h", GAVE_UP),
+         desc="What the bridge, or a thread in Temporal, stopped trying to do in Slack. The panel below has the kinds.",
          steps=[("green", None), ("orange", 1)]),
     stat("Failed calls to Slack (1h)", 18, 0, total("1h", CALLS),
          desc="Calls that Slack refused, limited or didn't answer. The bridge tries most of them again.",
@@ -357,18 +358,21 @@ slack = dashboard("kw-slack", "kworkflow / Slack", [
            [target(counted("method, error", "1h", CALLS), "{{method}} {{error}}")],
            desc="Per hour, by Web API method and Slack's error. response_url is an answer to /kw, socket a lost connection, and socket.ack an acknowledgement of an event."),
     series("Given up", 12, 4, 12, 8,
-           [target(counted("kind", "1h", "kw_slack_gave_up_total"), "{{kind}}")],
-           desc="Per hour. checklist and buttons are messages that no longer change. Each other kind is something that a person needed and never got."),
+           [target(counted("kind", "1h", GAVE_UP), "{{kind}}")],
+           desc="Per hour. checklist, buttons and change are messages that no longer change, and order is a message taken without a look at those before it. Each other kind is something that a person needed and never got."),
     series("Calls to Slack", 0, 12, 12, 8,
            [target("sum by (method) (rate(kw_slack_calls_total[5m]))", "{{method}}")], "reqps"),
     series("Failed calls to the inbox", 12, 12, 12, 8,
            [target(counted("acting_for, error", "1h", INBOX_CALLS), "{{acting_for}} {{error}}")],
            desc="Per hour. acting_for is reader for the bridge's own reads, and person when it acts for one, who may not be allowed what they asked for."),
-    traces("Recent errors", 0, 20, 24, 10,
-           f'{{ {BRIDGE} && status = error }}'
-           ' | select(span.error.type, span.slack.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)',
+    series("Failed calls of the worker to the bridge", 0, 20, 24, 8,
+           [target(counted("call, reason", "1h", 'kw_chat_calls_total{outcome!="done"}'), "{{call}} {{reason}}")],
+           desc="Per hour, for the threads that Temporal keeps while slack.serveWorker is on. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."),
+    traces("Recent errors", 0, 28, 24, 10,
+           f'{{ ({BRIDGE} || name =~ "chat .*") && status = error }}'
+           ' | select(span.error.type, span.slack.gave_up, span.chat.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)',
            "A row's span ID opens the trace of the event, click, command or poll that the error is in."),
-    logs("Warnings and errors", 0, 30, 24, 10,
+    logs("Warnings and errors", 0, 38, 24, 10,
          '{namespace="$namespace", container="slack"} | json | level=~"WARN|ERROR"',
          "A line's TraceID is the ID of the trace that it's about. docs/operations.md says how to make it a link."),
 ], [datasource_var("tempo", "Tempo", "tempo")])

@@ -255,7 +255,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	done := make(chan error, 1)
 	go func() { done <- b.Run(ctx, p.fs.client()) }()
 	p.eventually("a connection", func() bool { return p.fs.connects() > before && p.fs.connected() })
-	return chat.NewClient(srv.URL, p.token, time.Minute), func() { cancel(); <-done; srv.Close() }
+	return chat.NewClient(srv.URL, p.token, time.Minute, p.logger()), func() { cancel(); <-done; srv.Close() }
 }
 
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
@@ -315,16 +315,16 @@ func (p *wholePath) untilAcked(m humanSaid) {
 	p.eventually("an acknowledgement of "+m.envelope, func() bool {
 		if time.Now().After(next) {
 			next = time.Now().Add(3 * time.Second)
-			p.again(m, m.envelope)
+			p.again(m, m.envelope, 1)
 		}
 		return p.fs.acked(m.envelope)
 	})
 }
 
-func (p *wholePath) again(m humanSaid, envelope string) {
+func (p *wholePath) again(m humanSaid, envelope string, attempt int) {
 	p.fs.mu.Lock()
 	defer p.fs.mu.Unlock()
-	p.fs.push(p.fs.conn, envelope, "events_api", m.payload)
+	p.fs.push(p.fs.conn, envelope, "events_api", m.payload, attempt)
 }
 
 func (p *wholePath) place(ts string) chat.Place {
@@ -421,7 +421,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.fs.mu.Lock()
 		p.fs.acks[m.envelope] = false
 		p.fs.mu.Unlock()
-		p.again(m, m.envelope)
+		p.again(m, m.envelope, 1)
 		p.untilAcked(m)
 		p.handled(m, 2, "the same message twice")
 		p.shown(m)
@@ -631,7 +631,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("ctx-%d", opens), p.agent.Opens()[opens+1]["contextId"], "the planner goes on in its session")
 		p.soon("what the thread says of it", func() bool { return len(in(hasIt)) == 1 })
 		require.NotContains(t, fmt.Sprint(in("message")), "Send my message")
-		p.again(m, "again-"+m.envelope)
+		p.again(m, "again-"+m.envelope, 1)
 		p.eventually("an acknowledgement of the same message", func() bool { return p.fs.acked("again-" + m.envelope) })
 
 		p.ready.Store(true)
@@ -672,7 +672,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.eventually("a second connection", func() bool { return p.conn() != first })
 		m := p.ask()
 		p.fs.mu.Lock()
-		p.fs.push(first, "to-the-first", "events_api", m.payload)
+		p.fs.push(first, "to-the-first", "events_api", m.payload, 0)
 		p.fs.mu.Unlock()
 		p.eventually("both acknowledge", func() bool { return p.fs.acked("to-the-first") && p.fs.acked(m.envelope) })
 		p.handled(m, 2, "the message from both bridges")

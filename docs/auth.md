@@ -873,7 +873,7 @@ starts new ones.
 
 ### Who may call the Slack bridge
 
-`slack.serveWorker` is off by default. It isn't finished, so leave it off. With it on, Temporal keeps
+`slack.serveWorker` is off by default. With it on, Temporal keeps
 the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
 Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs and
 agents' conversations [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
@@ -913,6 +913,18 @@ The bridge has no access to Temporal. With `slack.serveWorker` on, it sends each
 and click to `POST /v1/chat/events`, and acknowledges it to Slack only once the server says that Temporal
 has it or that no thread needs it. The route takes only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
 token gets 401, and any other identity 403 (`internal/chat/intake`, tests `TestOnlyAServiceAccountIsAChatBridge` and `TestWhatABridgeMayNotSay`).
+
+The bridge calls two more routes as itself, under the same checks of who calls:
+
+- `GET /v1/chat/thread?run=<run ID>` says where a run shows, so that `/kw start` can link to a run that is already
+  open. It names a thread only in a channel that the bridge has a grant for. The grant `slack/direct` counts for threads
+  that began in direct messages, as their workflows recorded it (`TestWhereARunShows`).
+- `POST /v1/chat/missed` has the threads of a workspace look for messages that nobody delivered. Slack may send no event
+  for what people wrote while the bridge had no connection. The bridge names its channels, and gets 403 before the
+  server looks for threads if it has a grant for none of them (`TestNobodyScansWithoutAGrant`). The server asks the threads that are open, and those
+  whose last message is at most a day old, in the channels that the bridge has a grant for
+  (`TestWhoMayHaveThreadsLook`, `TestAThreadThatEndedIsReadForADay`). It answers with the threads that it couldn't
+  ask within 25 seconds, and the bridge names those in its next call (`TestALookThatIsCutShort`).
 
 The server checks what the bridge says against RBAC grants in `inbox.kworkflow.dev`, with
 SubjectAccessReviews whose answers it keeps for 10 seconds:

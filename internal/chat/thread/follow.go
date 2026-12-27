@@ -32,7 +32,9 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	var a *Activities
 	var seen RunSeen
 	began := workflow.Now(ctx)
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}, Cause: t.cause}).Get(ctx, &seen); err != nil {
+	err := t.await(ctx, workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}, Cause: t.cause}), &seen)
+	t.unread = err != nil || seen.Outcome != chat.Done
+	if err != nil {
 		return false
 	}
 	if seen.Outcome != chat.Done {
@@ -51,6 +53,18 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	}
 	t.runAt, t.refusedAt, t.decide = began, time.Time{}, true
 	return true
+}
+
+// await waits for read, and notes when that takes unreadFor.
+func (t *thread) await(ctx workflow.Context, read workflow.Future, seen any) error {
+	// AwaitWithTimeout would leave its timer to fire after each read, which costs the thread history.
+	timing, stop := workflow.WithCancel(ctx)
+	defer stop()
+	late := workflow.NewTimer(timing, unreadFor)
+	if workflow.Await(ctx, func() bool { return read.IsReady() || late.IsReady() }) == nil && !read.IsReady() {
+		t.unread = true
+	}
+	return read.Get(ctx, seen)
 }
 
 // final says that a read that is refused for why stays refused. An operator can change the other reasons.
@@ -309,9 +323,9 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	t.heardAll(ctx, replies)
 }
 
-// lookAgain has the thread decide again after d, once for what (TestALongWaitThatTheChecklistHides).
+// lookAgain has the thread decide again after d, once for what (TestAHiddenWaitInALoop).
 func (t *thread) lookAgain(ctx workflow.Context, what string, d time.Duration) {
-	if t.looks == what {
+	if d <= 0 || t.looks == what {
 		return
 	}
 	t.looks = what

@@ -587,7 +587,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
 	if len(bridges) > 0 {
-		if err := registerChat(ctx, w, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
+		if err := registerChat(ctx, logger, w, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
 			return err
 		}
 		logger.InfoContext(ctx, "running chat threads", "bridges", f.chatBridges)
@@ -599,14 +599,14 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 }
 
 // registerChat has w run the chat threads of bridges, the URL of each chat service's bridge.
-func registerChat(ctx context.Context, w worker.Registry, tc client.Client, namespace string, bridges map[string]string, tokenFile string) error {
+func registerChat(ctx context.Context, logger *slog.Logger, w worker.Registry, tc client.Client, namespace string, bridges map[string]string, tokenFile string) error {
 	ns, err := tc.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: namespace})
 	if err != nil {
 		return fmt.Errorf("read the retention of temporal namespace %q: %w", namespace, err)
 	}
 	clients := map[string]*chat.Client{}
 	for service, url := range bridges {
-		clients[service] = chat.NewClient(url, tokenFile, time.Minute)
+		clients[service] = chat.NewClient(url, tokenFile, time.Minute, logger)
 	}
 	thread.Register(w, &thread.Activities{Bridges: clients, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue},
 		Retention: ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()})

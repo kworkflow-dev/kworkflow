@@ -96,7 +96,7 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 	call := func(token string) chat.Result {
 		file := filepath.Join(t.TempDir(), "token")
 		require.NoError(t, os.WriteFile(file, []byte(token), 0o600))
-		return chat.NewClient(srv.URL, file, testutil.Scale(10*time.Second)).Tell(t.Context(), chat.TellCall{Place: chat.Place{Channel: "C1"}, Person: "U1"})
+		return chat.NewClient(srv.URL, file, testutil.Scale(10*time.Second), slog.New(slog.DiscardHandler)).Tell(t.Context(), chat.TellCall{Place: chat.Place{Channel: "C1"}, Person: "U1"})
 	}
 	worker := token("kworkflow", "kw-worker", "kworkflow-chat")
 	require.Eventually(t, func() bool { return call(worker).Outcome == chat.Done }, testutil.Scale(10*time.Second), 10*time.Millisecond)

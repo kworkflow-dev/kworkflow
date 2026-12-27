@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -29,13 +32,14 @@ const (
 type Client struct {
 	url, tokenFile string
 	http           *http.Client
+	logger         *slog.Logger
 }
 
 // NewClient returns a client of the bridge at url, such as http://kworkflow-bridge:8080. tokenFile holds
 // the worker's ServiceAccount token for the bridge's audience. The client reads it on every call,
-// because the kubelet replaces it.
-func NewClient(url, tokenFile string, timeout time.Duration) *Client {
-	return &Client{url: strings.TrimSuffix(url, "/"), tokenFile: tokenFile, http: &http.Client{
+// because the kubelet replaces it. logger gets why no answer came, which a Result leaves out.
+func NewClient(url, tokenFile string, timeout time.Duration, logger *slog.Logger) *Client {
+	return &Client{url: strings.TrimSuffix(url, "/"), tokenFile: tokenFile, logger: logger, http: &http.Client{
 		Timeout: timeout, Transport: otelhttp.NewTransport(http.DefaultTransport),
 		// A redirect would take the call elsewhere.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -115,38 +119,50 @@ func (c *Client) call(ctx context.Context, name string, in traced, out answer, l
 	r := out.result()
 	defer func() { conclude(ctx, calls, name, r) }()
 	*r = lost
+	fail := func(err error, instead Result) {
+		*r = instead
+		span.RecordError(err)
+		c.logger.WarnContext(ctx, "call a chat bridge", "call", name, "outcome", r.Outcome, "reason", r.Reason, "error", err)
+	}
 	body, err := json.Marshal(in)
-	if err != nil || len(body) > maxBody {
-		*r = Result{Outcome: Refused, Reason: Invalid}
+	if err == nil && len(body) > maxBody {
+		err = fmt.Errorf("the call is over %d bytes", maxBody)
+	}
+	if err != nil {
+		fail(err, Result{Outcome: Refused, Reason: Invalid})
 		return
 	}
 	token, err := os.ReadFile(c.tokenFile)
 	if err != nil {
-		*r = Result{Outcome: Later, Reason: Unavailable}
+		fail(err, Result{Outcome: Later, Reason: Unavailable})
 		return
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+pathPrefix+name, bytes.NewReader(body))
 	if err != nil {
-		*r = Result{Outcome: Refused, Reason: Invalid}
+		fail(err, Result{Outcome: Refused, Reason: Invalid})
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if e, ok := errors.AsType[*net.OpError](err); ok && e.Op == "dial" {
-			*r = Result{Outcome: Later, Reason: Unavailable}
+		if e, ok := errors.AsType[*url.Error](err); ok {
+			err = e.Err
 		}
+		if e, ok := errors.AsType[*net.OpError](err); ok && e.Op == "dial" {
+			lost = Result{Outcome: Later, Reason: Unavailable}
+		}
+		fail(err, lost)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	// Something between the two can answer in the bridge's place, and it knows no Outcome.
 	var said Result
-	if err != nil || json.Unmarshal(data, &said) != nil || said.Outcome == "" {
-		return
+	if err == nil && (json.Unmarshal(data, &said) != nil || said.Outcome == "" || json.Unmarshal(data, out) != nil) {
+		err = fmt.Errorf("status %d without an answer of a bridge", resp.StatusCode)
 	}
-	if json.Unmarshal(data, out) != nil {
-		*r = lost
+	if err != nil {
+		fail(err, lost)
 	}
 }

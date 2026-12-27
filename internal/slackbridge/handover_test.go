@@ -255,7 +255,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	done := make(chan error, 1)
 	go func() { done <- b.Run(ctx, p.fs.client()) }()
 	p.eventually("a connection", func() bool { return p.fs.connects() > before && p.fs.connected() })
-	return chat.NewClient(srv.URL, p.token, time.Minute), func() { cancel(); <-done; srv.Close() }
+	return chat.NewClient(srv.URL, p.token, time.Minute, p.logger()), func() { cancel(); <-done; srv.Close() }
 }
 
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {

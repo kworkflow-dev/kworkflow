@@ -111,7 +111,7 @@ func (anyone) Review(_ context.Context, token string) (authenticationv1.UserInfo
 
 // Serve starts a bridge to f, and returns a client of it. Two calls make two bridges.
 func (f *Fake) Serve(t testing.TB) *chat.Client {
-	return chat.NewClient(f.Bridge(t), Token(t), time.Minute)
+	return chat.NewClient(f.Bridge(t), Token(t), time.Minute, slog.New(slog.DiscardHandler))
 }
 
 // Bridge starts a bridge to f, and returns its URL.

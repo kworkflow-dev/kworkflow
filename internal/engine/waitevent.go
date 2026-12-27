@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -129,10 +130,14 @@ func renderWaitValue(b *expr.Budget, w *ir.WaitEventStep, vars map[string]any) r
 		out.fail("correlation.value", err)
 		return out
 	}
-	if s := expr.Format(v); s != "" {
+	switch s := expr.Format(v); {
+	case s == "":
+		return renderedStep{Err: "correlation.value is empty"}
+	case len(s) > maxWaitValue:
+		return renderedStep{Err: fmt.Sprintf("correlation.value is %d bytes, more than the %d it may have", len(s), maxWaitValue), ErrType: ErrInputTooLarge}
+	default:
 		return renderedStep{Value: s}
 	}
-	return renderedStep{Err: "correlation.value is empty"}
 }
 
 // matched holds the indexes of the events a filter accepted, and their size as JSON. The last

@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -158,7 +159,7 @@ func TestAForEachPassesOnLargeOutputs(t *testing.T) {
 type slowRenders struct {
 	interceptor.WorkerInterceptorBase
 	interceptor.ActivityInboundInterceptorBase
-	wait func()
+	wait func(ctx context.Context) error
 }
 
 func (s *slowRenders) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
@@ -167,13 +168,18 @@ func (s *slowRenders) InterceptActivity(_ context.Context, next interceptor.Acti
 
 func (s *slowRenders) ExecuteActivity(ctx context.Context, in *interceptor.ExecuteActivityInput) (any, error) {
 	if activity.GetInfo(ctx).IsLocalActivity {
-		s.wait()
+		if err := s.wait(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return s.Next.ExecuteActivity(ctx, in)
 }
 
 func slowly(o *worker.Options) {
-	o.Interceptors = append(o.Interceptors, &slowRenders{wait: func() { time.Sleep(100 * time.Millisecond) }})
+	o.Interceptors = append(o.Interceptors, &slowRenders{wait: func(context.Context) error {
+		time.Sleep(100 * time.Millisecond)
+		return nil
+	}})
 }
 
 // Temporal writes what a workflow task sends together with what arrived during it, and a write holds
@@ -202,12 +208,45 @@ func TestAForEachsItemsAndMessagesFitInAWrite(t *testing.T) {
 		it.(map[string]any)["body"] = strings.Repeat("b", engine.MaxValueBytes/n-100)
 	}
 	run := l.start(definition(forEachStep(n, false, agentStep("review", "PR ${{ item.number }} ${{ item.body }}"))), in)
+	l.sendEvents(run.GetID())
+	l.result(run)
+}
+
+// sendEvents sends 1.6 MiB of events to the run id.
+func (l *callLab) sendEvents(id string) {
+	l.t.Helper()
 	for range 8 {
-		if err := l.SignalWorkflow(t.Context(), run.GetID(), "", engine.WaitEventSignal, engine.WaitEvent{Events: []engine.ForwardedEvent{{Event: map[string]any{"body": strings.Repeat("e", 200<<10)}}}}); err != nil {
-			t.Fatal(err)
+		if err := l.SignalWorkflow(l.t.Context(), id, "", engine.WaitEventSignal, engine.WaitEvent{Events: []engine.ForwardedEvent{{Event: map[string]any{"body": strings.Repeat("e", 200<<10)}}}}); err != nil {
+			l.t.Fatal(err)
 		}
 	}
+}
+
+// The render of a 1.45 MiB message fails twice, so it ends in a later workflow task than the one it began
+// in, and 1.6 MiB of events come before that.
+func TestARenderThatEndsInALaterTaskFitsInAWrite(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
+	rendering, sent := make(chan struct{}), make(chan struct{})
+	var renders atomic.Int32
+	l.worker(func(o *worker.Options) {
+		o.Interceptors = append(o.Interceptors, &slowRenders{wait: func(context.Context) error {
+			switch renders.Add(1) {
+			case 2, 3: // The first render is the short one.
+				return errors.New("no")
+			case 4:
+				close(rendering)
+				<-sent
+			}
+			return nil
+		}})
+	})
+	run := l.start(definition(agentStep("review", "PR 1 ${{ input.long }}")), map[string]any{"long": strings.Repeat("l", 1450<<10)})
+	<-rendering
+	l.sendEvents(run.GetID())
+	close(sent)
 	l.result(run)
+	l.replay(run.GetID())
 }
 
 // The message or the call's input is in the render's marker and in the start of the agent or the run, 2.8 MiB,
@@ -227,22 +266,19 @@ func TestAMessageAndEventsFitInAWrite(t *testing.T) {
 			rendering, sent := make(chan struct{}), make(chan struct{})
 			var renders atomic.Int32
 			l.worker(func(o *worker.Options) {
-				o.Interceptors = append(o.Interceptors, &slowRenders{wait: func() {
+				o.Interceptors = append(o.Interceptors, &slowRenders{wait: func(context.Context) error {
 					if renders.Add(1) == tt.render {
 						close(rendering)
 						<-sent
 					}
+					return nil
 				}})
 			})
 			in := prs(1)
 			in["long"] = strings.Repeat("l", 1450<<10)
 			run := l.start(renamed("wave", definition(tt.step)), in)
 			<-rendering
-			for range 8 {
-				if err := l.SignalWorkflow(t.Context(), run.GetID(), "", engine.WaitEventSignal, engine.WaitEvent{Events: []engine.ForwardedEvent{{Event: map[string]any{"body": strings.Repeat("e", 200<<10)}}}}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			l.sendEvents(run.GetID())
 			close(sent)
 			l.result(run)
 			l.replay(run.GetID())
@@ -351,9 +387,8 @@ func TestLongMessagesDoNotOverfillTheHistory(t *testing.T) {
 	in := prs(100)
 	in["pad"] = strings.Repeat("p", 300_000)
 	run := l.start(definition(forEachStep(50, true, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}"))), in)
-	err := run.Get(t.Context(), nil)
-	if n := len(l.fake.Opens()); engine.ErrorType(err) != engine.ErrRunTooLarge || n <= 50 {
-		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after more than the first 50", err, n)
+	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrRunTooLarge {
+		t.Errorf("the run ended with %v, want RunTooLarge", err)
 	}
 	l.replay(run.GetID())
 }

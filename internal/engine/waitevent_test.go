@@ -26,6 +26,24 @@ func waitStep(value, filter string) ir.Step {
 	}}
 }
 
+func TestACorrelationValueOver8KiBFailsTheStep(t *testing.T) {
+	for name, step := range map[string]ir.Step{
+		"alone":        waitStep("${{ input.v }}", ""),
+		"in a forEach": forEachStep(1, false, waitStep("${{ input.v }}", "")),
+	} {
+		env, subscribed := newEnv(t, nil), 0
+		env.OnActivity("Subscribe", mock.Anything, mock.Anything).Return(func(context.Context, engine.SubscribeInput) error {
+			subscribed++
+			return nil
+		})
+		in := prs(1)
+		in["v"] = strings.Repeat("v", 8<<10+1)
+		if _, err := run(t, env, definition(step), in); engine.ErrorType(err) != engine.ErrInputTooLarge || subscribed != 0 {
+			t.Errorf("%s: the run ended with %v after %d subscribes, want InputTooLarge after none", name, err, subscribed)
+		}
+	}
+}
+
 // approveAfter is an approval step whose human decides after d.
 func approveAfter(env *testsuite.TestWorkflowEnvironment, d time.Duration) ir.Step {
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(d).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)

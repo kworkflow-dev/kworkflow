@@ -46,7 +46,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps[].waitEvent.sourceRef.name` | DNS name | Required | An `EventSource` in the workflow's namespace with `spec.correlation` |
 | `spec.steps[].waitEvent.correlation` | object | Required | Which of the source's keys to wait on |
 | `spec.steps[].waitEvent.correlation.key` | string | Required, a key of the source's `correlation.keys` | The key name |
-| `spec.steps[].waitEvent.correlation.value` | template over `input`, `run` and earlier `steps` | Required, cannot read `event` | The key value to wait for. A value that reads no `steps` subscribes when the run starts, so an event that arrives during earlier steps is kept. |
+| `spec.steps[].waitEvent.correlation.value` | template over `input`, `run` and earlier `steps` | Required, cannot read `event`, at most 8 KiB | The key value to wait for. A value that reads no `steps` subscribes when the run starts, so an event that arrives during earlier steps is kept. |
 | `spec.steps[].waitEvent.filter` | condition | Optional | Tested against each correlated event, read as `event`. `input`, `run` and earlier `steps` are in scope too. The step ends with every event that passes once there is one, and `collectFor` keeps it open for more. |
 | `spec.steps[].waitEvent.collectFor` | Go duration | Default `0s`, at most `10m` | How long the wait goes on after its first matching event, to return what comes close behind it too. Never past the step's `timeout`. A message that ends the wait ends it at once. |
 | `spec.steps[].waitEvent.show` | object | Optional | Shows events in the run's chat thread, also those that `filter` refuses and those that come while another step runs. Every field reads what `filter` reads. |

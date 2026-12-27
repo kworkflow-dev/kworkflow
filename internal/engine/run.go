@@ -705,7 +705,11 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	var rendered renderedStep
 	render := func(limit, size int) (err error) {
 		r.rendering += size
-		defer func() { r.rendering -= size }()
+		defer func() {
+			// The render can end in a later workflow task, which then sends it.
+			r.meter(ctx)
+			r.rendering -= size
+		}()
 		if rendered, err = evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit}); err != nil {
 			return expressionFailed("step "+step.Name, err)
 		}
@@ -746,11 +750,6 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	if sc == r.top {
 		r.begin(ctx, step)
 	}
-	// A human task's start has the title in its input and its memo, and a wait's subscribe has the value.
-	size := 2*r.stored(len(rendered.Title)) + r.stored(len(rendered.Value))
-	if err := r.charge(ctx, step.Name, size, size); err != nil {
-		return StepResult{}, stepError(step.Name, err)
-	}
 	var sr StepResult
 	switch step.Kind {
 	case ir.KindAgent:
@@ -786,11 +785,7 @@ func (r *runner) charge(ctx workflow.Context, step string, size, need int) error
 		if err := r.admit(ctx, step, need); err != nil {
 			return err
 		}
-		// The history grows only between two workflow tasks.
-		n := workflow.GetInfo(ctx).GetCurrentHistoryLength()
-		if r.sentIn != n {
-			r.sentIn, r.sent = n, r.rendering
-		}
+		n := r.meter(ctx)
 		if r.sent == 0 || r.sent+size <= maxRequest {
 			r.sent += size
 			return nil
@@ -799,6 +794,16 @@ func (r *runner) charge(ctx workflow.Context, step string, size, need int) error
 			return err
 		}
 	}
+}
+
+// meter starts sent again in a new workflow task, and returns the history's length, which grows only
+// between two of them (TestARenderThatEndsInALaterTaskFitsInAWrite).
+func (r *runner) meter(ctx workflow.Context) int {
+	n := workflow.GetInfo(ctx).GetCurrentHistoryLength()
+	if r.sentIn != n {
+		r.sentIn, r.sent = n, r.rendering
+	}
+	return n
 }
 
 // pause ends the request to Temporal with a timer, unless another step has since the history had n events.
@@ -811,7 +816,7 @@ func (r *runner) pause(ctx workflow.Context, n int) error {
 		return nil
 	}
 	err := workflow.Sleep(ctx, time.Millisecond)
-	if r.sentIn == n {
+	if err == nil && r.sentIn == n {
 		// The history of the SDK's test environment doesn't grow.
 		r.sent = r.rendering
 	}
@@ -1280,6 +1285,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	}
 	if sc == r.top {
 		task.DiscussWith = r.messagesTo(step.Name)
+	}
+	// The task's input and its memo have the title.
+	size := 2 * r.stored(len(task.Title))
+	if err := r.charge(ctx, step.Name, size, size); err != nil {
+		return StepResult{}, err
 	}
 	execute := executeHumanTask
 	if task.DiscussWith != "" {

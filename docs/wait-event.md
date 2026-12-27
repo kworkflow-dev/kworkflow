@@ -138,7 +138,7 @@ agent, approval or waitEvent".
 |---|---|
 | `sourceRef` | A `LocalRef` to an `EventSource`, so a run can only wait on sources in its own namespace. |
 | `correlation.key` | A key name from that source's `correlation.keys`. |
-| `correlation.value` | A template over `input`, `run` and earlier `steps`. It cannot read `event`, so inside a `waitEvent` step `event` means only the incoming event. A trigger maps what a wait needs from the starting event into `input`. |
+| `correlation.value` | A template over `input`, `run` and earlier `steps`, at most 8 KiB. It cannot read `event`, so inside a `waitEvent` step `event` means only the incoming event. A trigger maps what a wait needs from the starting event into `input`. |
 | `filter` | Optional bare CEL over each incoming event. `event` is the incoming event, as in a trigger filter, and `input`, `steps` and `run` are in scope. |
 | `show` | Optional. What the run's chat thread [shows of each event](runtime.md#waiting-for-events): `filter`, `author`, `text`, `link` and `group`, all over the incoming `event`. |
 | `onTimeout` | `fail`, the default, fails the step with `StepTimedOut`. `continue` ends the step with status `timed_out` and lets the run continue. |

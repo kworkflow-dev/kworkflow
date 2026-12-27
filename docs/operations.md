@@ -2695,10 +2695,10 @@ that limit:
   its step with `OutputTooLarge`. `retry.maxAttempts` retries it, because the agent may
   reply with less the next time, and `onFailure: continue` in a `forEach` or `parallel`
   lets the run go on.
-- A step whose rendered message, title, `data`, correlation value or `forEach` items come
+- A step whose rendered message, title, `data` or `forEach` items come
   to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
   reply several times is the usual cause. An approval gets a third of that, 512 KiB, because
-  its task holds the title twice.
+  its task holds the title twice, and a wait's correlation value gets 8 KiB.
 - A declared `spec.output` over 1.5 MiB fails the run with `ResultTooLarge`. A run that was
   called or made calls ends without the output instead.
 - A run's history holds every step's output, and a run may fill 45 MiB or 46,000 events of it.

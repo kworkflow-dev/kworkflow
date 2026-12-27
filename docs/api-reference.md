@@ -912,7 +912,9 @@ _Appears in:_
 
 
 
-WaitEventStep pauses the run until a correlated event arrives.
+WaitEventStep pauses the run until a correlated event arrives. Its output has every matching
+event that arrived by then as events, and the first as event. In a stage, an event that comes
+between two visits is there at the next.
 
 
 

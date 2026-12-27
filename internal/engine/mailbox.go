@@ -52,12 +52,16 @@ func (b BufferedEvent) expiry(fallback time.Duration) time.Time {
 }
 
 // Subscriber is one run's waitEvent step. The mailbox drops it after Until, so a run that
-// ended without unsubscribing is cleaned up.
+// ended without unsubscribing is cleaned up. Execution is the run's Temporal run ID. A run
+// that was reset has another one, and may have lost the events it got before.
 type Subscriber struct {
-	Run   string
-	Step  string
-	Until time.Time
+	Run       string
+	Step      string
+	Until     time.Time
+	Execution string
 }
+
+func (s Subscriber) same(x Subscriber) bool { return x.Run == s.Run && x.Step == s.Step }
 
 // MailboxEvent is the event signal. Retention is the source's at accept time.
 type MailboxEvent struct {
@@ -67,9 +71,14 @@ type MailboxEvent struct {
 	Traceparent string `json:",omitempty"`
 }
 
-// WaitEvent is what a mailbox forwards to a run.
+// WaitEvent is what a mailbox forwards to a run: a new event, or all that it holds for a
+// new subscriber.
 type WaitEvent struct {
-	Step  string
+	Step   string
+	Events []ForwardedEvent
+}
+
+type ForwardedEvent struct {
 	Event map[string]any
 	// Traceparent is MailboxEvent's.
 	Traceparent string `json:",omitempty"`
@@ -136,7 +145,7 @@ func (m *MailboxState) event(ctx workflow.Context, e MailboxEvent) {
 	if !slices.ContainsFunc(m.Events, func(b BufferedEvent) bool { return b.ID == id }) {
 		outcome = "buffered"
 		for _, s := range slices.Clone(m.Subscribers) {
-			if m.forward(ctx, s, e.Event, e.Traceparent) {
+			if m.forward(ctx, s, ForwardedEvent{Event: e.Event, Traceparent: e.Traceparent}) {
 				outcome = "forwarded"
 			}
 		}
@@ -187,34 +196,42 @@ func (m *MailboxState) count(ctx workflow.Context, outcome string) {
 	count(ctx, "kw_correlated_events_total", map[string]string{"namespace": m.Namespace, "source": m.Source, "key": m.Key, "outcome": outcome})
 }
 
-// subscribe adds or replaces a subscriber and forwards every buffered event to it. The run
-// dedupes, so a repeated subscribe is harmless.
+// subscribe adds a subscriber and forwards every buffered event to it in one signal, so its
+// wait sees them together (TestAFirstVisitTakesWhatTheMailboxHeldOnTheDevServer). One that
+// the mailbox has already got each of them, so a repeated subscribe only moves its Until
+// (TestMailboxSendsASubscriberItHasNothingAgain).
 func (m *MailboxState) subscribe(ctx workflow.Context, s Subscriber) {
 	m.expire(workflow.Now(ctx))
+	known := slices.ContainsFunc(m.Subscribers, func(x Subscriber) bool { return s.same(x) && x.Execution == s.Execution })
 	m.unsubscribe(s)
 	m.Subscribers = append(m.Subscribers, s)
-	for _, b := range m.Events {
-		if !m.forward(ctx, s, b.Event, b.Traceparent) {
-			return
-		}
+	if known || len(m.Events) == 0 {
+		return
 	}
+	held := make([]ForwardedEvent, len(m.Events))
+	for i, b := range m.Events {
+		held[i] = ForwardedEvent{Event: b.Event, Traceparent: b.Traceparent}
+	}
+	m.forward(ctx, s, held...)
 }
 
 func (m *MailboxState) unsubscribe(s Subscriber) {
-	m.Subscribers = slices.DeleteFunc(m.Subscribers, func(x Subscriber) bool { return x.Run == s.Run && x.Step == s.Step })
+	m.Subscribers = slices.DeleteFunc(m.Subscribers, s.same)
 }
 
 // forward signals the run and drops the subscriber when the signal fails, as it does when
 // the run has closed (TestMailboxDropsASubscriberWhoseRunClosed).
-func (m *MailboxState) forward(ctx workflow.Context, s Subscriber, event map[string]any, traceparent string) bool {
+func (m *MailboxState) forward(ctx workflow.Context, s Subscriber, events ...ForwardedEvent) bool {
 	logger := workflow.GetLogger(ctx)
-	err := workflow.SignalExternalWorkflow(ctx, s.Run, "", WaitEventSignal, WaitEvent{Step: s.Step, Event: event, Traceparent: traceparent}).Get(ctx, nil)
+	err := workflow.SignalExternalWorkflow(ctx, s.Run, "", WaitEventSignal, WaitEvent{Step: s.Step, Events: events}).Get(ctx, nil)
 	if err != nil {
 		logger.Info("subscriber dropped", "run", s.Run, "step", s.Step, "error", err)
 		m.unsubscribe(s)
 		return false
 	}
-	logger.Info("event forwarded", "event", event["id"], "run", s.Run, "step", s.Step)
+	for _, e := range events {
+		logger.Info("event forwarded", "event", e.Event["id"], "run", s.Run, "step", s.Step)
+	}
 	return true
 }
 

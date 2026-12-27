@@ -23,6 +23,7 @@ const (
 	namespaceAttr   = attribute.Key("kworkflow.namespace")
 	workflowAttr    = attribute.Key("kworkflow.workflow")
 	runAttr         = attribute.Key("kworkflow.run")
+	eventAttr       = attribute.Key("kworkflow.event.id")
 	stepAttr        = attribute.Key("kworkflow.step")
 	visitAttr       = attribute.Key("kworkflow.visit")
 	attemptAttr     = attribute.Key("kworkflow.attempt")
@@ -133,7 +134,12 @@ func traceMessage(ctx workflow.Context, sent TaskRef) {
 	}
 }
 
-// traceEvent links the run's span to the event that ended step's wait. A mailbox's signals carry no
+// traceRefused adds an event that the filter of step's wait refused to the run's span.
+func traceRefused(ctx workflow.Context, step, id string) {
+	workflowSpan(ctx).AddEvent("event refused by the wait's filter", trace.WithAttributes(stepAttr.String(step), eventAttr.String(id)))
+}
+
+// traceEvent links the run's span to an event that step's wait returned. A mailbox's signals carry no
 // span, so the event brings its own.
 func traceEvent(ctx workflow.Context, step, traceparent string) {
 	if sc := spanContext(traceparent); sc.IsValid() {

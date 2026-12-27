@@ -1,0 +1,142 @@
+# A GitHub issue labelled kworkflow gets a plan, a maintainer approves it, and the coder agent opens a pull
+# request. From then on the run waits for feedback on the pull request until it is merged or closed. A review,
+# a comment or a failed CI run goes to the coder, which continues its conversation. All that came while the
+# coder worked is there at the next wait, and the coder gets it in one round.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: github-pull-requests
+  namespace: kagent
+spec:
+  webhook:
+    profile: github
+    secretRef:
+      name: github-hook
+      keys: [current]
+  correlation:
+    keys:
+      # An event that lacks the field a key reads has no value for that key.
+      branch: ${{ event.data.repository.full_name + ':' + event.data.pull_request.head.ref }}
+      # A comment on the pull request itself comes as issue_comment, and a CI run lists its pull requests.
+      pullRequest: >-
+        ${{ (has(event.data.pull_request) ? [event.data.pull_request.number] :
+        has(event.data.workflow_run) ? event.data.workflow_run.pull_requests.map(p, p.number) :
+        [event.data.issue.number]).map(n, event.data.repository.full_name + '#' + string(int(n))) }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: pull-request-feedback
+  namespace: kagent
+spec:
+  humanPolicies:
+    maintainers:
+      users: [alice, bob]
+  conversation:
+    title: 'issue #${{ input.issue }}: ${{ input.title }}'
+    allowedSenders:
+      policies: [maintainers]
+    # A maintainer's message goes to the planner before the approval, and then to the coder.
+    messagesTo: [plan, implement]
+  start: plan
+  stages:
+    plan:
+      description: Plan the fix
+      agent:
+        agentRef:
+          name: planner
+        message: >-
+          Plan a fix for issue ${{ input.issue }} in ${{ input.repo }}. Reply with the plan, in under 2,000
+          characters. When the data has messages, answer them, and give the whole plan again if it changes.
+        continueFrom: plan
+      next:
+        - to: approvePlan
+    approvePlan:
+      description: Approve the plan
+      approval:
+        policy: maintainers
+        title: ${{ steps.plan.output.replies.last().value().text }}
+      next:
+        - to: implement
+    implement:
+      description: Write the fix
+      timeout: 4h
+      agent:
+        agentRef:
+          name: coder
+        policy: maintainers
+        message: >-
+          Carry out the plan for issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
+          kw/issue-${{ input.issue }} and open or update its pull request. If the data has feedback, address
+          each item. Answer a comment on the pull request, at its link. Say in a few sentences what you did.
+        data:
+          plan: ${{ steps.plan.output.text }}
+          # Empty in the first round, and after a message.
+          feedback: >-
+            ${{ steps.feedback.output.events.map(e, has(e.data.workflow_run) ?
+            {'kind': 'CI ' + e.data.workflow_run.conclusion, 'link': e.data.workflow_run.html_url} :
+            cel.bind(said, has(e.data.review) ? e.data.review : e.data.comment,
+            {'kind': e.type, 'from': e.data.sender.login, 'text': said.?body.orValue(''), 'link': said.html_url})) }}
+        continueFrom: implement
+      report: ${{ steps.implement.output.text }}
+      maxVisits: 20
+      next:
+        - when: steps.opened.status == 'succeeded'
+          to: feedback
+        - to: opened
+    # GitHub says which pull request the branch has, and not the coder.
+    opened:
+      description: Find the pull request
+      timeout: 10m
+      waitEvent:
+        sourceRef:
+          name: github-pull-requests
+        correlation:
+          key: branch
+          value: ${{ input.repo + ':kw/issue-' + string(input.issue) }}
+        filter: event.type in ['pull_request.opened', 'pull_request.reopened', 'pull_request.synchronize']
+      next:
+        - to: feedback
+    feedback:
+      description: Wait for feedback or the merge
+      timeout: 336h
+      waitEvent:
+        sourceRef:
+          name: github-pull-requests
+        correlation:
+          key: pullRequest
+          value: ${{ input.repo + '#' + string(int(steps.opened.output.event.data.pull_request.number)) }}
+        # List who may tell the coder what to do. The coder's own account must not be on the list, or its
+        # answers start the next round.
+        filter: >-
+          event.type == 'pull_request.closed' ||
+          (event.type == 'workflow_run.completed' && event.data.workflow_run.conclusion in ['failure', 'timed_out']) ||
+          (event.type in ['issue_comment.created', 'pull_request_review.submitted', 'pull_request_review_comment.created'] &&
+          event.data.sender.login in ['alice', 'bob'])
+      maxVisits: 20
+      next:
+        - when: steps.feedback.output.events.exists(e, e.type == 'pull_request.closed')
+          to: end
+        - to: implement
+  output:
+    merged: ${{ steps.feedback.output.events.exists(e, e.type == 'pull_request.closed' && e.data.pull_request.merged) }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: pull-request-feedback
+  namespace: kagent
+spec:
+  workflowRef:
+    name: pull-request-feedback
+  sources:
+    - eventSourceRef:
+        name: github-pull-requests
+  filter: event.type == 'issues.labeled' && event.data.label.name == 'kworkflow'
+  concurrency:
+    group: pull-request-feedback
+    key: ${{ event.data.repository.full_name + '#' + string(event.data.issue.number) }}
+  input:
+    issue: ${{ event.data.issue.number }}
+    title: ${{ event.data.issue.title }}
+    repo: ${{ event.data.repository.full_name }}

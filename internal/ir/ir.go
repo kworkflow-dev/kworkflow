@@ -223,6 +223,21 @@ func Leaves(steps []Step) iter.Seq[Step] {
 	}
 }
 
+// Reach is the names in from and every name that edges lead to from them.
+func Reach(from []string, edges map[string][]string) map[string]bool {
+	seen := map[string]bool{}
+	from = slices.Clone(from)
+	for len(from) > 0 {
+		n := from[len(from)-1]
+		from = from[:len(from)-1]
+		if !seen[n] {
+			seen[n] = true
+			from = append(from, edges[n]...)
+		}
+	}
+	return seen
+}
+
 // WorkflowStep calls the Workflow named Workflow: it starts a run of it in the same
 // namespace and waits for the run to end.
 type WorkflowStep struct {

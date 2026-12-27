@@ -305,7 +305,8 @@ Each key value has a mailbox, an `EventMailbox_v1` workflow with ID
 every key value it has, and a waiting run subscribes to its mailbox. Both use
 Signal-With-Start, so the mailbox sees them in one order whichever comes first. The mailbox
 keeps each event for the `retention` its source had when the event arrived, at most 24
-hours, for runs that have not subscribed yet, and forwards it to each run that has. A run
+hours, for runs that have not subscribed yet, and forwards it to each run that has. A new subscriber
+gets everything that the mailbox holds, in one signal. A run
 whose correlation value reads only `input` and `run` subscribes when it starts, so an event
 that arrives during earlier steps waits for it.
 
@@ -316,6 +317,26 @@ flowchart LR
 	mailbox -- "kw-wait-event signal" --> run
 	run -. "unsubscribe" .-> mailbox
 ```
+
+The step ends once an event matches its `filter`, and returns every matching event that has arrived by
+then, in the order they came. `output.events` lists them, and `output.event` is the first. The wait
+doesn't stay open for more, so of ten review comments sent at once to a run that already waits, the
+first can come alone and the others at the stage's next visit. When the step was skipped, timed out or
+[ended on a message](stages.md#send-messages-to-one-agent), `output.events` is empty and there is no
+`output.event`. The run's result keeps only `events`. Tests: `TestAWaitReturnsEveryEventThatWaits`,
+`TestAFirstVisitTakesWhatTheMailboxHeldOnTheDevServer`.
+
+One visit returns at most 200 events, which is also the most that a `forEach` takes. The waits of a
+Workflow share 768 KiB of event JSON equally, half of what [a run's results](operations.md#large-payloads) may hold, and
+in a `forEach` the items share the step's part. A visit returns its first event whatever its size. In a
+stage, what doesn't fit comes at the next visits. In `steps` a wait has only one visit, so the run never
+sees the rest. The worker logs `a wait returned as many events as it may`. Test:
+`TestABurstOfEventsComesInParts`.
+
+**When an event didn't wake a run.** Look for the event's ID in the worker's logs. The mailbox logs `event
+forwarded` with the `run`. The run logs `event refused by the wait's filter` with the `step` and the
+`visit`, once for each wait and event. The run's trace has the same as events on its span. With neither
+line, the event had another key value, or came before the run subscribed and longer ago than `retention`.
 
 A key that outlives one run, such as a branch, can hold events from before the run. To skip
 them, compare a time in the event with `run.startedAt`, a CEL timestamp, as in
@@ -834,11 +855,19 @@ a run of `steps`.
 On each visit, an agent stage opens a new kagent session with a new message ID, and an
 approval stage opens a new human task. The IDs of a stage's child workflows, and the names
 its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
-the stage starts, for the stage's `timeout`. A wait never takes an event that an earlier
-visit of the same wait took. Different waits, in other stages or in another branch of the
-same `parallel`, can each take one event, as in a run of `steps`. A forward meant for an
-earlier visit reaches no wait. An event that arrives between visits stays in the mailbox
-for the source's retention, and the next visit receives it.
+the stage starts, for the stage's `timeout` and a day. A run that can come back to the stage keeps that
+subscription, so an event that arrives between visits is there at the next one. The mailbox sends the
+run each event once, and a visit costs the same history whatever the mailbox holds
+(`TestAReturnCostsTheSameWhateverTheMailboxHolds`). Each visit asks for the stage's `timeout` again. When
+the run was away for longer than the subscription lasted, it gets what the mailbox still holds. A visit
+with another correlation value drops the old subscription, and the end of the run drops them all. A stage
+that no path leads back to unsubscribes when it ends.
+
+A wait never takes an event that an earlier visit of the same wait took. Each visit tests the
+events again that earlier visits refused, because the `filter` can read what other stages did
+since. Different waits, in other stages or in another branch of the same `parallel`, can each take
+one event, as in a run of `steps`. While a run keeps a subscription, each event with that key costs it
+about three history events, also while an agent works, so use a key that only the run's own events have.
 
 `stages` maps each stage's name to a step without `name`, up to 200 stages, plus:
 

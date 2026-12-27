@@ -719,12 +719,12 @@ type SubscribeInput struct {
 }
 
 // Subscribe signals a subscription to its mailbox, starting the mailbox if none is
-// running. The mailbox replaces the same subscriber and forwards its buffer again, which
-// the run dedupes. Workflow code can't Signal-With-Start, so this is an activity.
+// running. Workflow code can't Signal-With-Start, so this is an activity.
 func (a *Activities) Subscribe(ctx context.Context, in SubscribeInput) error {
 	// The mailbox can outlive the run, so its span stays out of the run's trace.
 	ctx, span := newTrace(ctx, "subscribe to mailbox", runAttr.String(in.Subscriber.Run))
 	defer span.End()
+	in.Subscriber.Execution = activity.GetInfo(ctx).WorkflowExecution.RunID
 	return a.signalMailbox(ctx, in.MailboxKey, ir.MaxRetention, SubscribeSignal, in.Subscriber)
 }
 

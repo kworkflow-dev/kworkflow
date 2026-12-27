@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -12,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -132,7 +135,7 @@ func TestAnEventThatComesTwiceShowsOnce(t *testing.T) {
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
 	require.Equal(t, []string{`1: alice "hi"`}, posts(queryStatus(t, env)))
-	require.Contains(t, logs.String(), "event=e1 outcome=duplicate")
+	require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome="))
 }
 
 // TestAChangedEventTakesItsPlace, whoever may tell the agent what to do. The agent doesn't get the change of what it had.
@@ -337,4 +340,121 @@ func TestShownEventsOnTheDevServer(t *testing.T) {
 	l.result(run)
 	l.replay(run.GetID())
 	l.record(run.GetID(), "workflow_run_shown_events_v1")
+}
+
+// TestAnEditCanComeBeforeTheRound that returns what it changed. The coder gets the text from before, and the post says so.
+func TestAnEditCanComeBeforeTheRound(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	mb.arrive(time.Minute, "7", remark("e1", "alice", "start", "1"))
+	mb.arrive(10*time.Minute, "7", remark("e2", "alice", "Use a map.", "2"))
+	for i, text := range []string{"Use a set.", "Use a list."} {
+		edit := remark(fmt.Sprint("edit", i), "alice", text, "2")
+		edit["edit"] = true
+		mb.arrive(time.Duration(11+i)*time.Minute, "7", edit)
+	}
+	mb.arrive(5*time.Hour, "7", comment("merged"))
+	def := shown(5, hour(env, "gap", "feedback", 5))
+	def.Stages[0].WaitEvent.Filter = "event.id == 'merged' || event.who == 'alice' && !has(event.edit)"
+	env.RegisterDelayedCallback(func() {
+		require.Equal(t, []string{`1: alice "start"`, `2: alice "Use a list." refused`}, posts(queryStatus(t, env)))
+	}, 30*time.Minute)
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: alice "start"`, `2: alice "Use a list." changed`}, posts(queryStatus(t, env)))
+}
+
+// TestAFilterThatFailsRefusesAStranger, so strangers can't hide a review by events that the filter can't read.
+func TestAFilterThatFailsRefusesAStranger(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	mb.arrive(time.Minute, "7", comment("e0"))
+	for i := range 25 {
+		mb.arrive(2*time.Minute+time.Duration(i)*time.Second, "7", remark(fmt.Sprint("m", i), "mallory", "spam", fmt.Sprint("m", i)))
+	}
+	review := remark("a1", "alice", "Real review.", "a1")
+	review["from"] = "alice"
+	mb.arrive(10*time.Minute, "7", review)
+	mb.arrive(5*time.Hour, "7", comment("merged"))
+	def := shown(5, hour(env, "gap", "feedback", 5))
+	def.Stages[0].WaitEvent.Filter = "event.id in ['e0', 'merged'] || event.from == 'alice'"
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	got := posts(queryStatus(t, env))
+	require.Len(t, got, 7)
+	require.Equal(t, []string{`1: mallory "spam" refused`, "6: +20", `7: alice "Real review."`}, []string{got[0], got[5], got[6]})
+}
+
+// TestADeletionOvertakesItsComment, which was accepted before it and arrives after it.
+func TestADeletionOvertakesItsComment(t *testing.T) {
+	env, _, logs := showEnv(t)
+	began := env.Now()
+	arrive := func(d time.Duration, accepted int, ev map[string]any) {
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: "feedback/v1", Events: []engine.ForwardedEvent{{Event: ev, Accepted: began.Add(time.Duration(accepted) * time.Second)}}})
+		}, d)
+	}
+	gone := remark("gone", "alice", "This was deleted.", "1")
+	gone["edit"] = true
+	arrive(time.Minute, 2, gone)
+	arrive(2*time.Minute, 1, remark("e1", "alice", "The password is 1234.", "1"))
+	arrive(time.Hour, 3, comment("merged"))
+	def := shown(5)
+	def.Stages[0].WaitEvent.Filter = "event.id == 'merged' || event.who == 'alice' && !has(event.edit)"
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: alice "This was deleted." changed`}, posts(queryStatus(t, env)))
+	require.Contains(t, logs.String(), "event=e1 outcome=old")
+}
+
+// TestARunEndsAlthoughItsShowsHang when someone cancels it, and names the events that it didn't show.
+func TestARunEndsAlthoughItsShowsHang(t *testing.T) {
+	env, mb, logs := showEnv(t)
+	env.OnActivity(engine.EvalShows, mock.Anything, mock.Anything).After(10*time.Second).Return(nil, errors.New("slow"))
+	for i := range 100 {
+		mb.arrive(time.Minute, "7", remark(fmt.Sprint("e", i), "alice", "hi", fmt.Sprint(i)))
+	}
+	began, ended := env.Now(), time.Time{}
+	env.OnSignalExternalWorkflow(mock.Anything, "lane/x", "", engine.RunClosedSignal, mock.Anything).Return(func(_, _, _, _ string, _ any) error {
+		ended = env.Now()
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	env.RegisterDelayedCallback(env.CancelWorkflow, 2*time.Minute)
+	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: shown(5), Lane: "lane/x"})
+	require.True(t, temporal.IsCanceledError(env.GetWorkflowError()), env.GetWorkflowError())
+	// The evaluation in progress ends first.
+	require.LessOrEqual(t, ended.Sub(began), 2*time.Minute+45*time.Second)
+	require.Contains(t, logs.String(), "event=e99 outcome=failed")
+}
+
+// TestTwoWaitsOnOneKeyShowAnEventOnce, also when one of them subscribes after the other has shown it.
+func TestTwoWaitsOnOneKeyShowAnEventOnce(t *testing.T) {
+	env, mb, logs := showEnv(t)
+	mb.arrive(time.Minute, "7", remark("e1", "alice", "one", "1"))
+	mb.arrive(3*time.Hour, "7", remark("e2", "alice", "two", "2"))
+	mb.arrive(5*time.Hour, "7", comment("merged"))
+	def := shown(5, hour(env, "gap", "feedback", 5))
+	other := def.Stages[0]
+	other.Name, other.Next = "other", []ir.Transition{to("gap")}
+	def.Start, def.Stages[1].Next, def.Stages = "other", []ir.Transition{to("other")}, append(def.Stages, other)
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: alice "one"`, `2: alice "two"`}, posts(queryStatus(t, env)))
+	require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome="))
+	require.Contains(t, logs.String(), "event=e2 outcome=duplicate")
+}
+
+// TestAWaitShowsWithTheItemOfItsLatestVisit, because the items of a forEach can change between visits.
+func TestAWaitShowsWithTheItemOfItsLatestVisit(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	wait := shown(5).Stages[0].Step
+	wait.WaitEvent.Show.Author = "${{ item }}"
+	each := forEachStep(1, false, wait)
+	each.ForEach.Items = "${{ ['round ' + string(steps.gap.visits)] }}"
+	gap := hour(env, "gap", ir.End, 5)
+	gap.Next = []ir.Transition{when("steps.gap.visits < 2", "each"), to(ir.End)}
+	mb.arrive(time.Minute, "7", remark("e1", "alice", "one", "1"))
+	mb.arrive(2*time.Hour, "7", remark("e2", "alice", "two", "2"))
+	_, err := runWith(t, env, graph("each", stage(each, 5, to("gap")), gap))
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: round 0 "one"`, `2: round 1 "two"`}, posts(queryStatus(t, env)))
 }

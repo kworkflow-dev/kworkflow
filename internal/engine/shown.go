@@ -31,6 +31,8 @@ const (
 	// counts the rest.
 	maxPassedHourly  = 20
 	maxRefusedHourly = 5
+	// maxEndShows is how long a run that ends waits for its last posts.
+	maxEndShows = 30 * time.Second
 )
 
 // ShownFate says whether a shown event reached the run's steps. It is "" for one that did or still can.
@@ -62,8 +64,9 @@ type ShownEvent struct {
 	// Traceparent is MailboxEvent's.
 	Traceparent string `json:"traceparent,omitempty"`
 	id          string
-	// had says that a wait returned what this event replaced.
-	had bool
+	accepted    time.Time
+	// was has the IDs of the events with the same link that this one shows in place of.
+	was []string
 }
 
 // verdict is what the run's waits made of an event.
@@ -91,6 +94,8 @@ type shows struct {
 	began           time.Time
 	passed, refused int
 	over            int
+	// stop ends the evaluation of what is due.
+	stop workflow.CancelFunc
 }
 
 // dueEvent is an event that waits for the show of step.
@@ -108,7 +113,8 @@ func (r *runner) startShows(ctx workflow.Context) {
 	}
 	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}}
 	// A cancelled run still shows what came before.
-	dctx, _ := workflow.NewDisconnectedContext(ctx)
+	dctx, stop := workflow.NewDisconnectedContext(ctx)
+	r.shows.stop = stop
 	workflow.Go(dctx, func(ctx workflow.Context) {
 		for workflow.Await(ctx, func() bool { return r.signals.Len() > 0 || len(r.shows.due) > 0 }) == nil {
 			r.shows.busy = true
@@ -121,7 +127,8 @@ func (r *runner) startShows(ctx workflow.Context) {
 	})
 }
 
-// endShows waits for the shows of what came. What no wait returned by then reached no step.
+// endShows waits up to maxEndShows for the shows of what came, and gives the rest up
+// (TestARunEndsAlthoughItsShowsHang). What no wait returned by then reached no step.
 func (r *runner) endShows(ctx workflow.Context) {
 	if r.shows == nil {
 		return
@@ -129,7 +136,13 @@ func (r *runner) endShows(ctx workflow.Context) {
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	r.receive()
-	_ = workflow.Await(dctx, func() bool { return len(r.shows.due) == 0 && !r.shows.busy })
+	done := func() bool { return len(r.shows.due) == 0 && !r.shows.busy }
+	if !done() {
+		if ok, _ := workflow.AwaitWithTimeout(dctx, maxEndShows, done); !ok {
+			r.shows.stop()
+			_ = workflow.Await(dctx, done)
+		}
+	}
 	for _, p := range r.shows.posts {
 		for _, e := range p.Events {
 			r.judge(e.id, refused)
@@ -143,7 +156,9 @@ func (r *runner) showLater(c *cursor, events ...ForwardedEvent) {
 		return
 	}
 	for _, e := range events {
-		r.shows.due = append(r.shows.due, dueEvent{c.step, c.sc, e})
+		if !r.shows.shown[eventID(e.Event)] {
+			r.shows.due = append(r.shows.due, dueEvent{c.step, c.sc, e})
+		}
 	}
 }
 
@@ -237,10 +252,8 @@ func renderShow(b *expr.Budget, w *ir.WaitEventStep, vars map[string]any) (rende
 		switch ok, err := b.Bool(w.Filter, vars); {
 		case errors.Is(err, context.DeadlineExceeded):
 			return rendered{}, err
-		case err != nil:
-			// The filter can read a step that hasn't run yet.
-			out.Verdict = untested
 		case !ok:
+			// Also when the filter fails, as in matchEvents. The wait tests the event again on its next visit.
 			out.Verdict = refused
 		}
 	}
@@ -284,16 +297,19 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 	if s.verdicts[id] == untested {
 		s.verdicts[id] = one.Verdict
 	}
-	e := ShownEvent{Author: one.Author, Text: one.Text, Link: one.Link, Traceparent: ev.Traceparent, id: id}
+	e := ShownEvent{Author: one.Author, Text: one.Text, Link: one.Link, Traceparent: ev.Traceparent, id: id, accepted: ev.Accepted}
 	if e.Link != "" && s.links[e.Link] {
 		for i, p := range s.posts {
 			if j := slices.IndexFunc(p.Events, func(x ShownEvent) bool { return x.Link == e.Link }); j >= 0 {
-				old := p.Events[j]
-				e.had = old.had || s.verdicts[old.id] == returned
+				old, outcome := p.Events[j], outcomeChanged
+				if e.accepted.Before(old.accepted) {
+					old, e, outcome = e, old, outcomeOld
+				}
+				e.was = slices.Concat(e.was, old.was, []string{old.id})
 				e.Fate = s.fate(e)
 				s.posts[i].Events[j] = e
 				r.changed(false)
-				return outcomeChanged, p.Number
+				return outcome, p.Number
 			}
 		}
 		return outcomeOld, 0
@@ -353,7 +369,7 @@ func (s *shows) fate(e ShownEvent) ShownFate {
 	switch {
 	case s.verdicts[e.id] != refused:
 		return ""
-	case e.had:
+	case slices.ContainsFunc(e.was, func(id string) bool { return s.verdicts[id] == returned }):
 		return ShownChanged
 	}
 	return ShownRefused
@@ -362,13 +378,13 @@ func (s *shows) fate(e ShownEvent) ShownFate {
 // judge notes what a wait made of the event with id. What one wait returned stays that for the others.
 func (r *runner) judge(id string, v verdict) {
 	s := r.shows
-	if s == nil || s.verdicts[id] == returned {
+	if s == nil || s.verdicts[id] == returned || s.verdicts[id] == v {
 		return
 	}
 	s.verdicts[id] = v
 	for _, p := range s.posts {
 		for j, e := range p.Events {
-			if fate := s.fate(e); e.id == id && fate != e.Fate {
+			if fate := s.fate(e); fate != e.Fate {
 				p.Events[j].Fate = fate
 				r.changed(false)
 			}

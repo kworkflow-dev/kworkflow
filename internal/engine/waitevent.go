@@ -52,8 +52,9 @@ type feed struct {
 	readers int
 	seen    map[string]bool
 	events  []map[string]any
-	// traces holds the traceparent of each event by the event's id.
-	traces     map[string]string
+	// forwards holds what the mailbox sent of each event by the event's id. An event that a visit gave back has no
+	// Traceparent there any more.
+	forwards   map[string]ForwardedEvent
 	subscribed workflow.Future
 	needs      map[string]time.Time
 }
@@ -103,7 +104,7 @@ func (r *runner) add(e WaitEvent) {
 		var added []ForwardedEvent
 		for _, ev := range e.Events {
 			if id := eventID(ev.Event); !f.seen[id] {
-				f.seen[id], f.traces[id] = true, ev.Traceparent
+				f.seen[id], f.forwards[id] = true, ev
 				f.events = append(f.events, ev.Event)
 				added = append(added, ev)
 			}
@@ -356,7 +357,7 @@ func (r *runner) subscribe(ctx workflow.Context, sc *scope, step ir.Step, value 
 		// The event that started the run can carry the key the run waits on. It doesn't end
 		// the wait (TestWaitEventDoesNotMatchTheEventThatStartedTheRun).
 		self, _ := r.in.Event["id"].(string)
-		f = &feed{key: key, name: sc.path(step.Name), seen: map[string]bool{self: true}, traces: map[string]string{}, needs: map[string]time.Time{}}
+		f = &feed{key: key, name: sc.path(step.Name), seen: map[string]bool{self: true}, forwards: map[string]ForwardedEvent{}, needs: map[string]time.Time{}}
 		r.feeds[key] = f
 	}
 	var added []map[string]any
@@ -369,7 +370,7 @@ func (r *runner) subscribe(ctx workflow.Context, sc *scope, step ir.Step, value 
 	// The wait's scope can differ from that of its last visit.
 	c.step, c.sc = step, sc
 	for _, ev := range added {
-		r.showLater(c, ForwardedEvent{Event: ev, Traceparent: f.traces[eventID(ev)]})
+		r.showLater(c, f.forwards[eventID(ev)])
 	}
 	c.next, c.joined = 0, false
 	// Subscribe can retry for as long as its ScheduleToCloseTimeout before the mailbox has
@@ -478,7 +479,7 @@ func (r *runner) giveBack(site string, output map[string]any) {
 		delete(r.consumed[site], eventID(ev))
 		if c, ok := r.subs[site]; ok {
 			// The run's span has its link already.
-			delete(c.feed.traces, eventID(ev))
+			c.feed.forwards[eventID(ev)] = ForwardedEvent{Event: ev, Accepted: c.feed.forwards[eventID(ev)].Accepted}
 		}
 		if r.shows != nil {
 			r.shows.verdicts[eventID(ev)] = accepted
@@ -604,7 +605,7 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			}
 			for _, ev := range events {
 				id := eventID(ev)
-				traceEvent(ctx, step.Name, c.feed.traces[id])
+				traceEvent(ctx, step.Name, c.feed.forwards[id].Traceparent)
 				r.judge(id, returned)
 				if r.consumed != nil {
 					r.consumed[site][id] = true

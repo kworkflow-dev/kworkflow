@@ -358,10 +358,12 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
   more there are.
 - A later event with the same `link` replaces the text of the one before it. So an edited comment changes its post.
 - A post says "(not passed to the agent)" for an event that the wait refused or that no visit returned before the run ended.
-  It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it had
-  returned.
+  It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it
+  returned, before or after the change came.
 - Events show in the order in which they reach the run. Those that a source sends at the same moment, such as a
-  review and its comments, can come in any order.
+  review and its comments, can come in any order. When an edit or a deletion comes before its original, the thread
+  keeps its text and not the original's, because the gateway accepted it later.
+- A run that ends waits up to 30 seconds until it knows its last posts.
 - `author` shows up to 40 characters, and `text` up to 250 on one line, as plain text. An empty `text` doesn't show.
 - In an hour, a run makes at most 20 posts, and 5 that begin with a refused event. One more post counts the others.
   Strangers can't use up the room of the people whom the wait listens to.
@@ -369,10 +371,11 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
   minutes](#how-a-run-tells-its-chat-thread).
 - No agent gets a shown event as a message, or when it reads the thread. A step gets events only from the wait.
 
-`show` needs a run with a [Slack thread](slack.md). Without one, the run evaluates none of it. Everyone who can read the channel or the run sees what
-`show` gives. A run subscribes when it first reaches a stage's wait, so events from before that show then, if the
+`show` needs a run with a [Slack thread](slack.md). Without one, the run evaluates none of it. Everyone who can
+read the channel or the run sees what `show` gives. A run subscribes when it first reaches a stage's wait, so events from before that show then, if the
 mailbox still has them. Tests: `TestAnEventShowsWhileTheAgentWorks`, `TestStrangersDoNotFloodTheThread`,
-`TestAChangedEventTakesItsPlace`, `TestAReviewShowsInTheRunsThread`.
+`TestAChangedEventTakesItsPlace`, `TestAnEditCanComeBeforeTheRound`,
+`TestADeletionOvertakesItsComment`, `TestARunEndsAlthoughItsShowsHang`, `TestAReviewShowsInTheRunsThread`.
 
 **When an event didn't show in the thread.** Look for its ID in the worker's logs. The run logs `event for the run's
 chat thread` with an `outcome`, which [the metrics table](operations.md#metrics) explains. With no such line, the run has

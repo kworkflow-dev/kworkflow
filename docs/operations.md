@@ -1306,7 +1306,15 @@ skipped or timed out is `{events: []}` and not `{}`, so test its `status` or `ha
 The first release in which Temporal keeps every Slack thread has no `slack.serveWorker` and no
 `slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. With
 `helm upgrade --reuse-values`, add `--set slack.serveWorker=null,slack.pollInterval=null`. If `slack.serveWorker`
-was `true`, nothing else changes. If it was `false` or unset:
+was `true`, end the open threads before the upgrade, because this release can't replay them. To go on in such a
+thread afterwards, mention the bot in it:
+
+```shell
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade \
+  --query "WorkflowType = 'ChatThread_v1' AND ExecutionStatus = 'Running'"
+```
+
+If it was `false` or unset:
 
 - Let the open runs finish before the upgrade. Otherwise their Slack threads get no news and no end after it, and a
   reply there doesn't reach the run, and its writer hears nothing. To bring such a thread back, mention the bot in it.

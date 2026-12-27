@@ -193,8 +193,8 @@ spec:
         # The reviewer's answer, when a maintainer's message sent the run back to it.
         title: >-
           Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          has(steps.review.output.data.answer) && type(steps.review.output.data.answer) == string &&
-          steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
+          steps.review.output.replies.last().?data.?answer
+          .optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('') }}
         onReject: continue
         discussWith: review
       next:

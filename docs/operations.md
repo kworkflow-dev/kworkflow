@@ -1266,7 +1266,10 @@ The first release after 0.39.0-alpha.5 sends a reply at an approval with `discus
 named there, also when the Workflow sets `conversation.agent`. Open runs replay. The button "Send my message
 to the agent" under an older answer does nothing any more, and the run never got the message above it. Send
 that message again. What the agent says to such a message now adds to its step's result, so a title with
-`output.text` shows the plan and then each reply. `POST /v1/runs/{namespace}/{id}/messages` no longer
+`output.text` shows the plan and then each reply. Over 3,000 characters, Slack shows no buttons for it. For a
+planner that returns the whole plan as text each time, use
+`${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}` in the title. An empty string in a later reply no longer
+changes a key of `output.data`. `POST /v1/runs/{namespace}/{id}/messages` no longer
 returns `held` and ignores `approval`, so a message that a client sends with it closes whichever approval
 is open. Upgrade the bridge together with the inbox, as the chart does. With `slack.serveWorker` on, let
 each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.

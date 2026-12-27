@@ -1236,8 +1236,8 @@ spec:
         # The reviewer's answer, when a maintainer's message sent the run back to it.
         title: >-
           Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          has(steps.review.output.data.answer) && type(steps.review.output.data.answer) == string &&
-          steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
+          steps.review.output.replies.last().?data.?answer
+          .optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('') }}
         onReject: continue
         discussWith: review
       next:
@@ -1320,11 +1320,13 @@ spec:
     sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
     `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
     [docs/stages.md](../../docs/stages.md#discuss-an-approval-with-an-agent) does. A reply to a
-    message changes only the `data` keys it sends, so the plan stays. `output.text` has the plan and
-    then every reply, so a title with it grows with each message, and a changed plan comes below the old one.
+    message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
+    and then every reply, so a title with it grows with each message, and a changed plan comes below the old
+    one. For a planner that writes the whole plan as text each time, use
+    `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`.
     Keep the title under 3,000 characters, or Slack shows no buttons. An answer only in prose, or in
-    broken JSON, leaves the keys as they were, so give the later entries of `output.replies` to the
-    agent that does the approved work.
+    broken JSON, leaves the keys as they were, so give the agent that does the approved work
+    `output.replies` in its `data` too, and say that a later reply counts over the plan.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
   - Don't raise `maxVisits` for questions. After a message closes an approval, the first

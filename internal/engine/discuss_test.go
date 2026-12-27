@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,33 +232,37 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 // jsonPlanned is planned with a planner that replies in JSON, and the title that docs/stages.md recommends.
 func jsonPlanned() ir.Definition {
 	def := planned(10)
-	def.Stages[1].Approval.Title = "${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }} ${{ steps.plan.output.replies.size() < 2 ? '' : steps.plan.output.replies.last().?data.?answer.orValue(steps.plan.output.replies.last().?text.orValue('')) }}"
+	def.Stages[1].Approval.Title = "${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }} ${{ steps.plan.output.replies.size() < 2 ? '' : cel.bind(last, steps.plan.output.replies.last().value(), last.data == {} ? last.text : last.data.?answer.orValue('')) }}"
 	def.Stages[2].Agent.Message = "Code ${{ steps.plan.output.data.plan }}."
 	return def
 }
 
-// Three messages, one after the other, each close an approval. A planner in text has the plan and every
+// Messages, one after the other, each close an approval. A planner in text has the plan and every
 // answer in the title.
 func TestAnAnswerAtADecisionKeepsThePlan(t *testing.T) {
 	text := planned(10)
 	text.Stages[2].Agent.Message = "Code ${{ steps.plan.output.text }}."
+	whole := planned(10)
+	whole.Stages[1].Approval.Title = "${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}"
+	whole.Stages[2].Agent.Message = "Code ${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}."
 	for name, tt := range map[string]struct {
 		def     ir.Definition
 		replies []string
 		titles  []string
 		code    string
 	}{
-		"in JSON": {jsonPlanned(), []string{`{"plan": "A"}`, `{"answer": "yes"}`, "It is safe.", `{"plan": "B", "answer": "changed"}`}, []string{"A ", "A yes", "A It is safe.", "B changed"}, "Code B."},
-		"in text": {text, []string{"A", "yes", "yes", "B"}, []string{"A", "A\n\nyes", "A\n\nyes", "A\n\nyes\n\nB"}, "Code A\n\nyes\n\nB."},
+		"in JSON":                {jsonPlanned(), []string{`{"plan": "A"}`, `{"answer": "yes"}`, "It is safe.", `{"plan": "B", "answer": "changed"}`, `{"plan": "", "answer": "no"}`, `{"plan": "C"}`}, []string{"A ", "A yes", "A It is safe.", "B changed", "B no", "C "}, "Code C."},
+		"the whole plan in text": {whole, []string{"A", "A, safe", "B"}, []string{"A", "A, safe", "B"}, "Code B."},
+		"in text":                {text, []string{"A", "yes", "yes", "B"}, []string{"A", "A\n\nyes", "A\n\nyes", "A\n\nyes\n\nB"}, "Code A\n\nyes\n\nB."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(func(i int) []fakea2a.Stage { return []fakea2a.Stage{reply(append(tt.replies, "done")[i])} })
 			env := newEnv(t, fake)
 			g := watchGates(env)
-			for i := range 3 {
+			for i := range len(tt.replies) - 1 {
 				send(env, time.Duration(i+1)*time.Hour, engine.Message{From: "bob", Text: fmt.Sprint(i)})
 			}
-			g.answer(5*time.Hour, 4, engine.Response{Responder: "alice", Approved: true})
+			g.answer(10*time.Hour, len(tt.replies), engine.Response{Responder: "alice", Approved: true})
 			if _, err := run(t, env, tt.def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
@@ -268,7 +273,7 @@ func TestAnAnswerAtADecisionKeepsThePlan(t *testing.T) {
 			if !slices.Equal(titles, tt.titles) {
 				t.Errorf("titles = %q, want %q", titles, tt.titles)
 			}
-			if got := messages(fake)[4]; !strings.HasPrefix(got, tt.code) {
+			if got := messages(fake)[len(tt.replies)]; !strings.HasPrefix(got, tt.code) {
 				t.Errorf("the coder was told %q, want %q", got, tt.code)
 			}
 		})
@@ -319,6 +324,62 @@ func TestAFailedAnswerAtADecisionKeepsThePlan(t *testing.T) {
 			}
 			if got := messages(fake)[2]; !strings.HasPrefix(got, "Code A.") || !slices.Equal(texts(t, fake.Opens()[2]), []string{"is it safe?"}) {
 				t.Errorf("the coder was told %q with %q", got, texts(t, fake.Opens()[2]))
+			}
+		})
+	}
+}
+
+// The planner fails while its task may still run. The approval opens again only once that task is over.
+func TestAFailedAnswerEndsItsTask(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		t.Run(fmt.Sprintf("kagent ends the task %t", back), func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				return []fakea2a.Stage{[]fakea2a.Stage{reply(`{"plan": "A"}`), {State: string(kagent.StateAuthRequired)}, reply("done")}[i]}
+			})
+			var up atomic.Bool
+			onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, r *http.Request) bool {
+				return !up.Load() && unavailable(0, w, r)
+			})
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			onceOver(env, "/s/plan/v2/a1", func() { up.Store(back) })
+			send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+			g.answer(20*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+			_, err := run(t, env, jsonPlanned(), map[string]any{})
+			if _, again := g.opened[gateID(2)]; again != back || (err == nil) != back {
+				t.Errorf("the approval opened again: %t, and the run ended with %v", again, err)
+			}
+		})
+	}
+}
+
+// Only a failure of the planner keeps its result. A stop still cancels its step, and a planner without a
+// result still fails the run.
+func TestAnAnswerThatCannotKeepThePlan(t *testing.T) {
+	for name, tt := range map[string]struct {
+		skipped bool
+		opens   []fakea2a.Stage
+		want    string
+	}{
+		"the run is stopped":      {false, []fakea2a.Stage{reply("plan"), {State: working}}, "canceled"},
+		"the planner has no plan": {true, []fakea2a.Stage{{State: failed}}, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage { return tt.opens[i : i+1] }))
+			g := watchGates(env)
+			def := planned(3)
+			def.Stages[1].Approval.Title = "Go ahead?"
+			if tt.skipped {
+				def.Stages[0].If = "steps.plan.visits > 1"
+			}
+			def.Result = &ir.Result{Text: "${{ steps.plan.status }}"}
+			send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+			env.RegisterDelayedCallback(env.CancelWorkflow, time.Hour+5*time.Second)
+			if _, err := run(t, env, def, map[string]any{}); err == nil {
+				t.Fatal("the run completed")
+			}
+			if got := queryStatus(t, env).Result.Text; got != tt.want || len(g.opened) != 1 {
+				t.Errorf("the planner's step is %s after %d approvals, want %s after 1", got, len(g.opened), tt.want)
 			}
 		})
 	}

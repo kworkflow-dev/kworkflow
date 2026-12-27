@@ -505,7 +505,8 @@ approvePlan:
     title: >-
       ${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }}
       ${{ steps.plan.output.replies.size() < 2 ? '' :
-      steps.plan.output.replies.last().?data.?answer.orValue(steps.plan.output.replies.last().?text.orValue('')) }}
+      cel.bind(last, steps.plan.output.replies.last().value(),
+      last.data == {} ? last.text : last.data.?answer.orValue('')) }}
     discussWith: plan
   next: [{to: implement}]
 ```
@@ -524,7 +525,7 @@ opens again as a new task with the plan and the planner's answer.
   names [an agent that answers](slack.md#an-agent-that-answers) there.
 - **The plan stays.** What the planner says to a message adds to its result, as a reply to
   [a message while it works](runtime.md#a-message-while-an-agent-works) does. In `output.data`, only the
-  keys that it sends change. `output.text` keeps the plan and has the new reply under it, and
+  keys that it sends with a value change. `output.text` keeps the plan and has the new reply under it, and
   `output.replies` lists each reply. So after `{"answer": "yes"}`, `output.data.plan` is still the plan,
   in the next title and for the coder. When something other than a message sends the run back to the
   planner, such as a rejection, its reply replaces the result. Tests:
@@ -532,8 +533,8 @@ opens again as a new task with the plan and the planner's answer.
 - **An agent that fails.** When the planner fails or says nothing, its result stays as it was, and the
   approval opens again with the same plan. The message waits for the next agent step, and the thread
   says "The agent couldn't answer your message. The next agent that starts gets it too." That needs a
-  result to keep, so a planner that never succeeded still fails the run. Test:
-  `TestAFailedAnswerAtADecisionKeepsThePlan`.
+  result to keep, so a planner that never succeeded still fails the run. Tests:
+  `TestAFailedAnswerAtADecisionKeepsThePlan` and `TestAnAnswerThatCannotKeepThePlan`.
 - **Several messages.** The planner gets every message that arrived before its step starts,
   in order. A message sent while it works goes to it
   [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
@@ -562,10 +563,11 @@ opens again as a new task with the plan and the planner's answer.
 
 The approver sees only the `title`, so show the plan and the answer there. Ask the planner for JSON, as
 above, because a new `plan` then replaces the old one. A title with `output.text` shows the plan first and
-then each reply, so a changed plan comes below the old one, and the title grows with each message. An
-agent can also answer only in prose, and then the `plan` key keeps its old value. The title above shows
-that prose too. Give the later entries of `output.replies` to the agent that does the approved work. An
-entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
+then each reply, so a changed plan comes below the old one, and the title grows with each message. For a
+planner that writes the whole plan as text each time, use
+`${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`. An agent can also answer only in prose, and then the `plan` key keeps its old value. The title above shows
+that prose too. Give the coder `replies: ${{ steps.plan.output.replies }}` in its `data` beside the plan,
+and tell it that a later reply counts over the plan. An entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

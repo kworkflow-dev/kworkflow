@@ -1497,14 +1497,14 @@ is an object with the changed keys.
 - **`output.data`.** The top-level keys of a later reply's JSON object replace those of the reply
   before. After `{"verdict": "approve", "findings": []}`, the reply `{"verdict": "changes"}` changes
   the verdict and keeps `findings`. A reply such as "ok, done" changes no key, and neither does a
-  `null`. A list or an object is one value, so a later `findings` replaces the whole list. Test:
+  `null` or an empty string. A list or an object is one value, so a later `findings` replaces the whole list. Test:
   `TestAReplyToAMessageAddsToTheResult`.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
   reply that repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
   new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
 - **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
-  wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
+  wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` or an empty string in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
   it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
   The last entry is `{text: "", data: {}}` when messages got no answer, because their turn failed, a stop

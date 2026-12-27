@@ -908,7 +908,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
 	var had map[string]any
-	if earlier := sc.steps[step.Name]; sc == r.top && r.discussing && earlier.Status == StatusSucceeded {
+	if earlier := sc.steps[step.Name]; r.discussing && earlier.Status == StatusSucceeded {
 		had = earlier.Output
 	}
 	// The step still runs while its report is evaluated (TestAReportWaitsForNoMessage).
@@ -977,6 +977,10 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			workflow.GetLogger(ctx).Warn("an agent could not answer a message that closed an approval, so its step keeps the result it had",
 				"step", step.Name, "attempt", attempt, "error", err)
 			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
+			// The next step's agent must not work beside this one (TestAFailedAnswerEndsItsTask).
+			if err := r.endLeft(ctx, left); err != nil {
+				return StepResult{}, err
+			}
 			return StepResult{Status: StatusSucceeded, Output: had}, nil
 		}
 		if err := r.waitToRetry(ctx, sc, step, id, attempt, err); err != nil {
@@ -1038,7 +1042,7 @@ func (r *runner) adds(step string, output map[string]any, res AgentStepResult) e
 		output["text"], output["replies"] = text, append(replies, alone["replies"].([]map[string]any)...)
 	}
 	changed := alone["data"].(map[string]any)
-	maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
+	maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil || v == "" })
 	maps.Copy(output["data"].(map[string]any), changed)
 	output["taskId"], output["contextId"] = res.TaskID, res.ContextID
 	return nil

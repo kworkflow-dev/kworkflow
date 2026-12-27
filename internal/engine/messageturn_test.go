@@ -203,13 +203,14 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 		data    map[string]any
 		kept    []any
 	}{
-		"prose":              {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve"), []any{first, said("You're welcome!", none)}},
-		"broken JSON":        {[]string{review, broken}, review + "\n\n" + broken, object("approve"), []any{first, said(broken, none)}},
-		"mixed JSON":         {[]string{review, mixed}, review + "\n\n" + mixed, object("approve"), []any{first, said(mixed, none)}},
-		"a changed key":      {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes"), []any{first, said(`{"verdict": "changes"}`, changes)}},
-		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"note": "b"}`, map[string]any{"note": "b"})}},
-		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"sha": null}`, map[string]any{"sha": nil})}},
-		"the same reply":     {[]string{review, review + "\n"}, review, object("approve"), []any{first}},
+		"prose":               {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve"), []any{first, said("You're welcome!", none)}},
+		"broken JSON":         {[]string{review, broken}, review + "\n\n" + broken, object("approve"), []any{first, said(broken, none)}},
+		"mixed JSON":          {[]string{review, mixed}, review + "\n\n" + mixed, object("approve"), []any{first, said(mixed, none)}},
+		"a changed key":       {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes"), []any{first, said(`{"verdict": "changes"}`, changes)}},
+		"a new key":           {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"note": "b"}`, map[string]any{"note": "b"})}},
+		"a null keeps a key":  {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"sha": null}`, map[string]any{"sha": nil})}},
+		"a blank keeps a key": {[]string{`{"sha": "a"}`, `{"sha": ""}`}, "{\"sha\": \"a\"}\n\n{\"sha\": \"\"}", map[string]any{"sha": "a"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"sha": ""}`, map[string]any{"sha": ""})}},
+		"the same reply":      {[]string{review, review + "\n"}, review, object("approve"), []any{first}},
 		"fenced replies": {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"},
 			[]any{said("Done:\n```json\n{\"sha\": \"a\"}\n```", map[string]any{"sha": "a"}), said("Now:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"})}},
 		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", none, []any{said("The plan.", none), said("Use the helper.", none)}},

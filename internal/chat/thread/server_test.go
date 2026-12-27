@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/history/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -108,7 +110,11 @@ func (s *service) show(place chat.Place, run inbox.RunDetail) {
 	s.t.Helper()
 	run.ID = s.id
 	s.SetRun(run)
-	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), place.ThreadID(), "", engine.RunChangedSignal, nil))
+	err := s.Client.SignalWorkflow(s.t.Context(), place.ThreadID(), "", engine.RunChangedSignal, nil)
+	if _, ended := errors.AsType[*serviceerror.NotFound](err); ended && run.Close != nil {
+		return // The thread read the end of the run just before the signal.
+	}
+	require.NoError(s.t, err)
 }
 
 func (s *service) close(place chat.Place) {
@@ -246,21 +252,24 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	require.NoError(t, s.Deliver(t.Context(), s.Click(task, alice, "Approve")))
 	writing := moves(asking, "approve_plan", "", "implement")
 	writing.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved, Bridged: true}}
-	next(writing, 3)
+	next(about(writing, 1, []engine.ShownEvent{remark("alice", "Split this.", "1")}), 4)
+	writing = about(writing, 1, []engine.ShownEvent{remark("alice", "Split them.", "1")})
+	next(writing, 4)
+	s.eventually(func() bool { return drawn(s.Posts()[3].Post) == wrote("alice", "Split them.") })
 	for i, text := range []string{"how far are you?", "and the tests?"} {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
 		s.Reply(place, s.id, i+1, "Nearly there.")
 		s.signals(place)
-		s.eventually(func() bool { return len(s.Posts()) == 5+i })
+		s.eventually(func() bool { return len(s.Posts()) == 6+i })
 	}
 	onCI := moves(writing, "implement", fixed, "ci")
-	next(onCI, 6)
-	next(moves(onCI, "ci", passed, "review"), 7)
+	next(onCI, 7)
+	next(moves(onCI, "ci", passed, "review"), 8)
 	s.close(place)
 	s.ends(place)
 	s.eventually(func() bool { return strings.Contains(drawn(s.Posts()[0].Post), "\nDone, ") })
-	require.Equal(t, "I'm done. 2 messages still waited for an agent.", drawn(s.Posts()[8].Post))
+	require.Equal(t, "I'm done. 2 messages still waited for an agent.", drawn(s.Posts()[9].Post))
 	s.record(place.ThreadID(), "chat_thread_v1")
 	s.record(engine.OpenerID(s.id), "chat_opener_v1")
 }

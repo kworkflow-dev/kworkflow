@@ -12,6 +12,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // TestAMessageWhoseHandlingFailed stays owed while the inbox is down, and those after it wait for it. A
@@ -53,6 +54,30 @@ func TestANoteWhoseAnswerIsLost(t *testing.T) {
 	w.lives()
 	require.Equal(t, []string{"I'm on {b:Write the fix}.", "I'm on {b:Write the fix}."}, w.told(alice))
 	require.Equal(t, []string{"I'm done."}, w.shown())
+}
+
+// TestANoteThatNobodySees counts as given up when it was for a person with an account, and not for a stranger.
+func TestANoteThatNobodySees(t *testing.T) {
+	kind := map[string]string{"kind": lostPrivate}
+	before := metricstest.Value(t, "kw_chat_gave_up_total", kind)
+	given := func() float64 { return metricstest.Value(t, "kw_chat_gave_up_total", kind) - before }
+	carol := chat.Person{ID: "UCAROL"}
+	w := newWorld(t, fixing())
+	press := func(who chat.Person, action chat.Action) chat.Event {
+		at := w.env.Now()
+		return chat.Event{Kind: chat.Clicked, Place: w.place, Message: chat.Message{ID: "1", At: at}, Click: &chat.Click{Action: action, Value: "gone", Person: who, At: at}}
+	}
+	w.Always("Tell", chattest.Refused)
+	w.begins()
+	w.then(func() {
+		w.say(carol, "me too")
+		w.deliver(press(carol, chat.Start))
+	})
+	w.then(func() { require.Zero(t, given()) })
+	w.then(func() { w.deliver(press(alice, chat.Start)) })
+	w.then(func() { require.EqualValues(t, 1, given()) })
+	w.then(w.close)
+	w.lives()
 }
 
 // TestASlowReadHoldsUpNobody has the slow read of the run wait out a rate limit while somebody writes, and
@@ -214,6 +239,18 @@ func TestAnIdleThreadReadsLessOften(t *testing.T) {
 	w.after(time.Second, func() { before = reads() })
 	w.after(slowRead, func() { require.Equal(t, 1, reads()-before, "the slow reads begin again"); w.deliver(status) })
 	w.after(2*slowRead-time.Minute, func() { require.Equal(t, 1, reads()-before, "and slow down again, also when an event comes twice") })
+	w.then(w.close)
+	w.lives()
+}
+
+// TestToolCallsWithoutASignal has the first message count an agent's tool calls after an hour of quiet work.
+func TestToolCallsWithoutASignal(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.after(time.Hour, func() {
+		w.SetRun(with(atWork(), "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: 17, Latest: *clock(9, 0)} }))
+	})
+	w.after(slowRead+time.Minute, func() { require.Contains(t, w.first(), "17 tool calls") })
 	w.then(w.close)
 	w.lives()
 }

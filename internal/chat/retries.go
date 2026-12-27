@@ -11,6 +11,12 @@ const (
 	// TriesAgain goes before the step's name in a run's first message, and TryingAgain after it in the checklist.
 	TriesAgain  = "Trying again after a failure: "
 	TryingAgain = "trying again"
+	// EndsLast goes before the step's name in a run's first message, and EndingLast after it in the checklist,
+	// while the step makes sure that its last agent has stopped.
+	EndsLast   = "Making sure the last agent has stopped: "
+	EndingLast = "making sure the last agent has stopped"
+	// EndsLastNow ends the answer to a person who asks or writes meanwhile.
+	EndsLastNow = ". I'm making sure its last agent has stopped before I go on."
 	// TriesSoon ends the answer to a person who asks or writes meanwhile.
 	TriesSoon = ". That failed, and I'll try again soon."
 )

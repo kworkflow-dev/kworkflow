@@ -19,15 +19,6 @@ import (
 // StartSignal carries a DispatchTarget to its lane.
 const StartSignal = "start"
 
-// runCheckInterval is how often a lane asks Temporal whether its run has closed without
-// saying so. A terminated run never says.
-var runCheckInterval = 15 * time.Minute
-
-// laneLinger is how long an idle lane waits for a retried StartRuns to deliver an event
-// again: the dispatch's retry window, with slack for a Signal-With-Start sent just before
-// the window ends to land, since Temporal cancels the attempt but not the request.
-var laneLinger = startRunOptions.ScheduleToCloseTimeout + startRunOptions.StartToCloseTimeout
-
 // A run signals its lane from the task before the one that records its close, so the lane
 // confirms the close with DescribeRun and, while Temporal still shows the run open, asks
 // again every settleInterval, settleChecks times. lateCloseCheck is also how long after a
@@ -45,9 +36,8 @@ var checkRunOptions = workflow.ActivityOptions{
 }
 
 var laneStartOptions = workflow.ActivityOptions{
-	ScheduleToCloseTimeout: 5 * time.Minute,
-	StartToCloseTimeout:    30 * time.Second,
-	RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: time.Minute},
+	StartToCloseTimeout: 30 * time.Second,
+	RetryPolicy:         &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: time.Minute},
 }
 
 // LaneState is one concurrency key value's run in flight and the newest event waiting
@@ -72,6 +62,8 @@ type LaneState struct {
 	// CancelRequested is an operator's cancel of the lane, which a new run of the lane
 	// would not otherwise see.
 	CancelRequested bool `json:",omitempty"`
+
+	bounds bounds
 }
 
 // LaneTarget is a DispatchTarget a lane has admitted.
@@ -155,7 +147,8 @@ func StartInLane(ctx context.Context, c LaneClient, queue string, t DispatchTarg
 
 const maxSeen = 1024
 
-func RunLane(ctx workflow.Context, st LaneState) error {
+func RunLane(ctx workflow.Context, st LaneState, b bounds) error {
+	st.bounds = b
 	var a *Activities
 	uncancelled, done := workflow.NewDisconnectedContext(ctx)
 	defer done()
@@ -178,7 +171,7 @@ func RunLane(ctx workflow.Context, st LaneState) error {
 		sel.AddReceive(workflow.GetSignalChannel(uncancelled, StartSignal), func(c workflow.ReceiveChannel, _ bool) {
 			var t DispatchTarget
 			c.Receive(uncancelled, &t)
-			st.IdleUntil = workflow.Now(ctx).Add(laneLinger)
+			st.IdleUntil = workflow.Now(ctx).Add(st.bounds.LaneLinger)
 			if !st.has(t.WorkflowID) {
 				st.recheck(uncancelled, a)
 			}
@@ -284,7 +277,7 @@ func (st *LaneState) recheck(ctx workflow.Context, a *Activities) {
 }
 
 func (st *LaneState) forget(ctx workflow.Context) {
-	window := workflow.Now(ctx).Add(-laneLinger)
+	window := workflow.Now(ctx).Add(-st.bounds.LaneLinger)
 	st.Seen = slices.DeleteFunc(st.Seen, func(s SeenRun) bool { return s.At.Before(window) })
 }
 
@@ -309,7 +302,9 @@ func (st *LaneState) start(ctx workflow.Context, a *Activities) {
 	logger := workflow.GetLogger(ctx)
 	at := workflow.Now(ctx)
 	var running bool
-	err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, laneStartOptions), a.StartLaneRun, run).Get(ctx, &running)
+	opts := laneStartOptions
+	opts.ScheduleToCloseTimeout = st.bounds.LaneStart
+	err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, opts), a.StartLaneRun, run).Get(ctx, &running)
 	if err != nil {
 		logger.Error("run start unconfirmed, holding the key until a check", "run", t.WorkflowID, "error", err)
 		st.hold(t.WorkflowID, workflow.Now(ctx).Add(lateCloseCheck))
@@ -321,7 +316,7 @@ func (st *LaneState) start(ctx workflow.Context, a *Activities) {
 		return
 	}
 	if running {
-		st.hold(t.WorkflowID, workflow.Now(ctx).Add(runCheckInterval))
+		st.hold(t.WorkflowID, workflow.Now(ctx).Add(st.bounds.LaneCheck))
 	}
 	logger.Info("run started", "run", t.WorkflowID, "running", running)
 	st.count(ctx, "started")
@@ -334,7 +329,7 @@ func (st *LaneState) hold(run string, nextCheck time.Time) {
 func (st *LaneState) cancel(ctx workflow.Context, a *Activities) {
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, cancelTaskOptions), a.CancelRun, st.Running).Get(ctx, nil); err != nil {
 		workflow.GetLogger(ctx).Warn("could not cancel the run", "run", st.Running, "error", err)
-		st.CancelBackoff = min(max(2*st.CancelBackoff, lateCloseCheck), runCheckInterval)
+		st.CancelBackoff = min(max(2*st.CancelBackoff, lateCloseCheck), st.bounds.LaneCheck)
 		if again := workflow.Now(ctx).Add(st.CancelBackoff); again.Before(st.NextCheck) {
 			st.NextCheck = again
 		}
@@ -360,7 +355,7 @@ func (st *LaneState) settle(ctx workflow.Context, a *Activities) {
 
 // check asks Temporal about Running, and answers "" when it could not.
 func (st *LaneState) check(ctx workflow.Context, a *Activities) RunState {
-	st.NextCheck = workflow.Now(ctx).Add(runCheckInterval)
+	st.NextCheck = workflow.Now(ctx).Add(st.bounds.LaneCheck)
 	var state RunState
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, checkRunOptions), a.DescribeRun, st.Running).Get(ctx, &state); err != nil {
 		workflow.GetLogger(ctx).Warn("could not check the run", "run", st.Running, "error", err)

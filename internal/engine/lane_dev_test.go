@@ -30,11 +30,27 @@ import (
 
 const devNamespace = "kworkflow"
 
-// sharedStartTimeout is laneStartOptions' ScheduleToCloseTimeout in the parallel lane tests.
-const sharedStartTimeout = 15 * time.Second
+// startTimeout is LaneStart in the tests whose lane loses a start.
+const startTimeout = 15 * time.Second
 
-// stopTimeout lets a worker finish its workflow task before its test restores a setting that
-// the task reads.
+func laneBounds(linger, check time.Duration) engine.Bounds {
+	b := engine.ProductBounds()
+	b.LaneLinger, b.LaneCheck = linger, check
+	return b
+}
+
+func startBounds() engine.Bounds {
+	b := engine.ProductBounds()
+	b.LaneStart = startTimeout
+	return b
+}
+
+func registerLane(w worker.Worker, b engine.Bounds) {
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, st engine.LaneState) error { return engine.RunLane(ctx, st, b) },
+		workflow.RegisterOptions{Name: engine.LaneWorkflowName})
+}
+
+// stopTimeout lets a worker finish its workflow task before its test ends.
 const stopTimeout = 10 * time.Second
 
 func devClient(t *testing.T) client.Client {
@@ -55,13 +71,13 @@ func heldRun(ctx workflow.Context, in engine.RunInput) error {
 	return nil
 }
 
-func devWorker(t *testing.T, c client.Client, queue string, opts worker.Options, dispatch any) worker.Worker {
+func devWorker(t *testing.T, c client.Client, queue string, opts worker.Options, b engine.Bounds, dispatch any) worker.Worker {
 	t.Helper()
 	opts.WorkerStopTimeout = stopTimeout
 	w := worker.New(c, queue, opts)
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(dispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
+	registerLane(w, b)
 	w.RegisterActivity(&engine.Activities{Temporal: c})
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
@@ -77,11 +93,11 @@ type devLane struct {
 	queue string
 }
 
-func newDevLane(t *testing.T, c client.Client, opts worker.Options) *devLane {
+func newDevLane(t *testing.T, c client.Client, opts worker.Options, b engine.Bounds) *devLane {
 	t.Helper()
 	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
-	devWorker(t, c, d.queue, opts, engine.EventDispatch)
+	devWorker(t, c, d.queue, opts, b, engine.EventDispatch)
 	return d
 }
 
@@ -114,6 +130,25 @@ func (d *devLane) finish(id string) {
 	if err := d.c.SignalWorkflow(context.Background(), id, "", "finish", nil); err != nil {
 		d.t.Fatal(err)
 	}
+}
+
+// finishAndClose ends a run and returns how long its lane may take to free the key. A lane checks five times
+// in 4 seconds for the close, and again after LateCloseCheck (TestLaneConfirmsACloseBeforeItStartsTheNextRun).
+func (d *devLane) finishAndClose(run string) time.Duration {
+	d.t.Helper()
+	finished := time.Now()
+	d.finish(run)
+	d.awaitStatus(run, enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, time.Minute)
+	desc, err := d.c.DescribeWorkflow(context.Background(), run, "")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	took := desc.WorkflowCloseTime.Sub(finished)
+	if took < 4*time.Second {
+		return 20 * time.Second
+	}
+	d.t.Logf("%s took %s to close", run, took)
+	return engine.LateCloseCheck + 20*time.Second
 }
 
 func (d *devLane) status(id string) enumspb.WorkflowExecutionStatus {
@@ -180,7 +215,7 @@ func (d *devLane) awaitStatus(id string, want enumspb.WorkflowExecutionStatus, l
 
 func TestLaneWaitsWithoutAnActivitySlot(t *testing.T) {
 	c := devClient(t)
-	d := newDevLane(t, c, worker.Options{MaxConcurrentActivityExecutionSize: 2})
+	d := newDevLane(t, c, worker.Options{MaxConcurrentActivityExecutionSize: 2}, engine.ProductBounds())
 	for i := range 2 {
 		tg := d.target(fmt.Sprint("key", i), fmt.Sprint("busy", i), ir.Queue)
 		d.dispatch(tg)
@@ -196,7 +231,7 @@ func TestLaneWaitsWithoutAnActivitySlot(t *testing.T) {
 
 func TestLaneKeepsTheKeyAcrossAReset(t *testing.T) {
 	c := devClient(t)
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, engine.ProductBounds())
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
@@ -221,8 +256,7 @@ func TestLaneKeepsTheKeyAcrossAReset(t *testing.T) {
 	if d.exists(e2.WorkflowID) {
 		t.Fatal("e2 started while the reset e1 was still running: two runs of one key overlap")
 	}
-	d.finish(e1.WorkflowID)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
 	if status := d.status(e1.WorkflowID); status != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
 		t.Errorf("e1 is %s, want completed before e2 started", status)
 	}
@@ -230,9 +264,7 @@ func TestLaneKeepsTheKeyAcrossAReset(t *testing.T) {
 
 func TestLaneFreesTheKeyAfterATermination(t *testing.T) {
 	c := devClient(t)
-	t.Cleanup(engine.SetRunCheckInterval(2 * time.Second))
-	t.Cleanup(engine.SetLaneLinger(time.Second))
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, laneBounds(time.Second, 2*time.Second))
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
@@ -242,8 +274,7 @@ func TestLaneFreesTheKeyAfterATermination(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.awaitStart(e2.WorkflowID, 20*time.Second)
-	d.finish(e2.WorkflowID)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, d.finishAndClose(e2.WorkflowID))
 	// The key's next event starts a new lane under the completed one's ID.
 	e3 := d.target("k", "e3", ir.Queue)
 	d.dispatch(e3)
@@ -254,7 +285,7 @@ func TestLaneFreesTheKeyAfterATermination(t *testing.T) {
 // The lane would look for the terminated run 15 minutes later by itself.
 func TestLaneRechecksATerminatedRunOnTheDevServer(t *testing.T) {
 	c := devClient(t)
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, engine.ProductBounds())
 	e1, e2 := d.target("k", "e1", ir.Skip), d.target("k", "e2", ir.Skip)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
@@ -270,8 +301,7 @@ func TestLaneRechecksATerminatedRunOnTheDevServer(t *testing.T) {
 
 func TestOneLaneTakesRacingEvents(t *testing.T) {
 	c := devClient(t)
-	t.Cleanup(engine.SetLaneLinger(time.Second))
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, laneBounds(time.Second, engine.RunCheckInterval))
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	var wg sync.WaitGroup
 	for _, tg := range []engine.DispatchTarget{e1, e2} {
@@ -296,10 +326,8 @@ func TestOneLaneTakesRacingEvents(t *testing.T) {
 	if d.exists(second) {
 		t.Fatalf("%s and %s run at once", first, second)
 	}
-	d.finish(first)
-	d.awaitStart(second, 20*time.Second)
-	d.finish(second)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
+	d.awaitStart(second, d.finishAndClose(first))
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, d.finishAndClose(second))
 }
 
 func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devLane {
@@ -310,7 +338,7 @@ func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devL
 	w := worker.New(c, d.queue, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
+	registerLane(w, startBounds())
 	w.RegisterActivityWithOptions(a.StartLaneRun, activity.RegisterOptions{Name: "StartLaneRun"})
 	w.RegisterActivityWithOptions(a.DescribeRun, activity.RegisterOptions{Name: "DescribeRun"})
 	w.RegisterActivityWithOptions(a.CancelRun, activity.RegisterOptions{Name: "CancelRun"})
@@ -340,7 +368,6 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 		t.Skip("takes tens of seconds on the dev server")
 	}
 	t.Parallel()
-	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
 	for _, policy := range []ir.ConcurrencyPolicy{ir.Skip, ir.Queue} {
 		t.Run(string(policy), func(t *testing.T) {
 			t.Parallel()
@@ -358,8 +385,7 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 				e3 := d.target("k", "e3", ir.Queue)
 				d.dispatch(e3)
 				time.Sleep(2 * time.Second)
-				d.finish(e1.WorkflowID)
-				d.awaitStart(e3.WorkflowID, 20*time.Second)
+				d.awaitStart(e3.WorkflowID, d.finishAndClose(e1.WorkflowID))
 				last = e3
 			}
 			d.finish(last.WorkflowID)
@@ -383,6 +409,8 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 type lostReplies struct {
 	client.Client
 	lose string
+	// describes loses the replies to StartLaneRun's DescribeWorkflow too.
+	describes bool
 }
 
 func (l lostReplies) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
@@ -393,42 +421,51 @@ func (l lostReplies) ExecuteWorkflow(ctx context.Context, o client.StartWorkflow
 	return run, err
 }
 
-func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
+func (l lostReplies) DescribeWorkflow(ctx context.Context, id, runID string) (*client.WorkflowExecutionDescription, error) {
+	if l.describes && strings.Contains(id, l.lose) && activity.GetInfo(ctx).ActivityType.Name == "StartLaneRun" {
+		return nil, serviceerror.NewUnavailable("reply lost")
+	}
+	return l.Client.DescribeWorkflow(ctx, id, runID)
+}
+
+func TestLaneHoldsTheKeyWhenItsStartLosesItsReply(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
 	t.Parallel()
 	c := devClient(t)
-	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
-	ns := testutil.Queue(t)
-	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
-	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
-	w.RegisterActivity(&engine.Activities{Temporal: lostReplies{Client: c, lose: "/e1"}})
-	if err := w.Start(); err != nil {
-		t.Fatal(err)
+	for name, describes := range map[string]bool{"the start's": false, "the start's and the describe's": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ns := testutil.Queue(t)
+			w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
+			w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
+			w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
+			registerLane(w, startBounds())
+			w.RegisterActivity(&engine.Activities{Temporal: lostReplies{Client: c, lose: "/e1", describes: describes}})
+			if err := w.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(w.Stop)
+			d := &devLane{t: t, c: c, ns: ns, queue: ns}
+			e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
+			d.dispatch(e1)
+			d.awaitStart(e1.WorkflowID, 20*time.Second)
+			time.Sleep(startTimeout + 5*time.Second)
+			d.dispatch(e2)
+			time.Sleep(5 * time.Second)
+			if d.exists(e2.WorkflowID) {
+				t.Fatalf("%s started while %s, whose start lost its reply, was running", e2.WorkflowID, e1.WorkflowID)
+			}
+			d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
+			d.finish(e2.WorkflowID)
+		})
 	}
-	t.Cleanup(w.Stop)
-	d := &devLane{t: t, c: c, ns: ns, queue: ns}
-	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
-	d.dispatch(e1)
-	d.awaitStart(e1.WorkflowID, 20*time.Second)
-	time.Sleep(sharedStartTimeout + 5*time.Second)
-	d.dispatch(e2)
-	time.Sleep(5 * time.Second)
-	if d.exists(e2.WorkflowID) {
-		t.Fatalf("%s started while %s, whose start lost its reply, was running", e2.WorkflowID, e1.WorkflowID)
-	}
-	d.finish(e1.WorkflowID)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
-	d.finish(e2.WorkflowID)
 }
 
 func TestLaneCancelledFinishesItsRunOnTheDevServer(t *testing.T) {
 	c := devClient(t)
-	t.Cleanup(engine.SetLaneLinger(5 * time.Second))
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, laneBounds(5*time.Second, engine.RunCheckInterval))
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
@@ -440,21 +477,17 @@ func TestLaneCancelledFinishesItsRunOnTheDevServer(t *testing.T) {
 	if d.exists(e2.WorkflowID) {
 		t.Fatalf("%s started while %s was running, after the lane was cancelled", e2.WorkflowID, e1.WorkflowID)
 	}
-	d.finish(e1.WorkflowID)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
-	d.finish(e2.WorkflowID)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED, d.finishAndClose(e2.WorkflowID))
 }
 
 func TestLaneFreesTheKeyOfARunThatHadClosedOnTheDevServer(t *testing.T) {
 	c := devClient(t)
-	t.Cleanup(engine.SetLaneLinger(time.Second))
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, laneBounds(time.Second, engine.RunCheckInterval))
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
-	d.finish(e1.WorkflowID)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, d.finishAndClose(e1.WorkflowID))
 	d.dispatch(e1)
 	d.dispatch(e2)
 	if took := d.awaitStart(e2.WorkflowID, 20*time.Second); took > 10*time.Second {
@@ -468,8 +501,7 @@ func TestLaneFreesTheKeyOfARunThatHadClosedOnTheDevServer(t *testing.T) {
 
 func TestLaneCancelledStillDropsARetryOnTheDevServer(t *testing.T) {
 	c := devClient(t)
-	t.Cleanup(engine.SetLaneLinger(10 * time.Second))
-	d := newDevLane(t, c, worker.Options{})
+	d := newDevLane(t, c, worker.Options{}, laneBounds(10*time.Second, engine.RunCheckInterval))
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Skip)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
@@ -504,12 +536,11 @@ func TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer(t *testing.T) {
 	}
 	c := devClient(t)
 	const linger = 30 * time.Second
-	t.Cleanup(engine.SetLaneLinger(linger))
-	t.Cleanup(engine.SetRunCheckInterval(5 * time.Second))
+	within := laneBounds(linger, 5*time.Second)
 	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
 	live := liveTemporal{t, c}
-	w := devWorker(t, c, d.queue, worker.Options{}, engine.EventDispatch)
+	w := devWorker(t, c, d.queue, worker.Options{}, within, engine.EventDispatch)
 	e1, e2, e3 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue), d.target("k", "e3", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
@@ -531,15 +562,15 @@ func TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Until(admitted.Add(linger + 3*time.Second)))
-	devWorker(t, c, d.queue, worker.Options{}, engine.EventDispatch)
+	devWorker(t, c, d.queue, worker.Options{}, within, engine.EventDispatch)
 	d.awaitQuiet(d.laneID("k"), time.Second, 20*time.Second)
 	events = live.history(d.laneID("k")).Events
 	signals := startSignals(t, events, e2.WorkflowID)
 	if len(signals) != 2 || !timerFiredBefore(events, signals[1]) || !taskStartedAfter(t, events, signals[1]).After(admitted.Add(linger)) {
 		t.Fatal("scenario not reached: e2's retry did not wait behind a fired timer for a task after e2's window")
 	}
-	d.finish(e1.WorkflowID)
-	for start := time.Now(); time.Since(start) < 20*time.Second && !d.exists(e2.WorkflowID) && !d.exists(e3.WorkflowID); {
+	limit := d.finishAndClose(e1.WorkflowID)
+	for start := time.Now(); time.Since(start) < limit && !d.exists(e2.WorkflowID) && !d.exists(e3.WorkflowID); {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if ran2, ran3 := d.exists(e2.WorkflowID), d.exists(e3.WorkflowID); ran2 || !ran3 {
@@ -549,7 +580,7 @@ func TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer(t *testing.T) {
 	d.awaitStatus(e3.WorkflowID, enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
 	d.awaitQuiet(d.laneID("k"), time.Second, 20*time.Second)
 	// The test records the lane while it is open, because its close depends on the shortened
-	// laneLinger, which TestReplayRecordedHistories doesn't set.
+	// LaneLinger, which TestReplayRecordedHistories doesn't set.
 	live.record(d.laneID("k"), "run_lane_retry_behind_timer_v1")
 }
 
@@ -627,14 +658,13 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	}
 	t.Parallel()
 	c := devClient(t)
-	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
 	ns := testutil.Queue(t)
 	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
+	registerLane(w, startBounds())
 	// The lane tries at 0, 2, 6 and 14 s, then waits until 44 s. The refusals end in that wait.
-	refusedUntil := time.Now().Add(sharedStartTimeout + engine.LateCloseCheck/2)
+	refusedUntil := time.Now().Add(startTimeout + engine.LateCloseCheck/2)
 	w.RegisterActivity(&engine.Activities{Temporal: refusedStarts{Client: c, id: "/e1", until: refusedUntil}})
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
@@ -647,9 +677,9 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	if early := time.Until(refusedUntil); early > 0 {
 		t.Errorf("e1 started %s too early, while refusedStarts still refused it", early)
 	}
-	d.finish(e1.WorkflowID)
+	limit := d.finishAndClose(e1.WorkflowID)
 	d.dispatch(e2)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, limit)
 	d.finish(e2.WorkflowID)
 }
 
@@ -668,7 +698,7 @@ func TestALaneTakesTwoFullBursts(t *testing.T) {
 	startWorker := func() worker.Worker {
 		w := worker.New(c, d.queue, worker.Options{})
 		w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
-		w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
+		registerLane(w, engine.ProductBounds())
 		w.RegisterActivity(&engine.Activities{Temporal: c})
 		if err := w.Start(); err != nil {
 			t.Fatal(err)

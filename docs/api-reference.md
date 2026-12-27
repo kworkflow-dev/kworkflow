@@ -63,7 +63,6 @@ _Appears in:_
 | `policy` _string_ |  |  | Required: \{\} <br /> |
 | `title` _string_ | Title is shown to the approver. May contain $\{\{ \}\} expressions. |  | Required: \{\} <br /> |
 | `onReject` _[OnReject](#onreject)_ | OnReject decides whether a rejection fails the run or lets it continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
-| `discussWith` _string_ | DiscussWith names an agent stage with a path to this one. A message to the run then<br />closes the approval without a decision and sends the run to that stage, whatever next<br />says, so the agent can answer before the approval opens again. Only a stage's own<br />approval step may set it. After each such message, the first visit to each stage doesn't<br />count toward its maxVisits. After 10 in one run, the approval stays open and messages<br />wait for the next agent step. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 
 
 #### AskFirst
@@ -135,8 +134,9 @@ _Appears in:_
 | `place` _[ConversationPlace](#conversationplace)_ | Place says where people see the run's work. thread, the default, gives the run a thread when it<br />starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it<br />ends well before that. none gives it no thread, so its human tasks show only in the inbox. When<br />someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with<br />allowedStarters.requests. With none, conversation.agent answers only messages sent through the<br />inbox API. |  | Enum: [thread whenNeeded none] <br />Optional: \{\} <br /> |
 | `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine drops invisible format characters, folds the title to<br />one line and cuts it to 200 characters. Everyone who may read the run sees it. When it<br />fails to evaluate, the run goes on without a title. |  | Optional: \{\} <br /> |
 | `checklist` _string array_ | Checklist names the top-level steps or stages that the checklist in the run's Slack thread<br />shows, in the order it shows them. Put a stage after the stages that lead to it, because<br />when the run returns to a stage, the ones listed after it are to do again. A step left out<br />has no row, and its questions and failures are still posted. When it is unset, the<br />checklist shows every step, each after the ones that lead to it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
-| `agent` _[LocalRef](#localref)_ | Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.<br />Everyone who may send the run a message may talk to it. With each message it gets where the<br />run is: its title, what each step does, did and waits for, the steps' reports and the run's<br />result. It also gets what the thread shows, such as the title of each approval, and nothing<br />else of what a step produced.<br />The message still goes to the run, except while an approval with discussWith is open: then a<br />button under the answer sends it. Name an agent without tools, because it does what the<br />people in the thread ask of it. When it is unset, or doesn't answer within a minute, the<br />thread gets a fixed answer. |  | Optional: \{\} <br /> |
+| `agent` _[LocalRef](#localref)_ | Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.<br />Everyone who may send the run a message may talk to it. With each message it gets where the<br />run is: its title, what each step does, did and waits for, the steps' reports and the run's<br />result. It also gets what the thread shows, such as the title of each approval, and nothing<br />else of what a step produced.<br />The message still goes to the run. When it ends an approval or a waitEvent, as messagesTo says,<br />the agent there gets the message, and this one doesn't answer it. Name an agent without tools,<br />because it does what the people in the thread ask of it. When it is unset, or doesn't answer<br />within a minute, the thread gets a fixed answer. |  | Optional: \{\} <br /> |
 | `result` _[ConversationResult](#conversationresult)_ | Result is what the last message in the run's Slack thread adds to how the run ended. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
+| `messagesTo` _string array_ | MessagesTo names the agent stages that take the run's messages, such as the one that writes the<br />change. No other agent gets one. A message goes to the listed stage that started last. While<br />that stage works, its agent gets the message when it finishes its turn. A stage that is one<br />approval or one waitEvent ends at once with the status replied, and the run goes to the listed<br />stage whatever next says. Any other stage ends first, and the run goes to the listed stage<br />before the next stage starts or the run ends. The visits that<br />a message causes on the way back count toward no maxVisits. Once the run's history is half full, messages<br />wait until a listed stage starts again. When it is unset, the next agent step<br />to start gets the messages, and they end nothing. Only a Workflow with stages may set it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
 | `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
 
 
@@ -737,6 +737,30 @@ _Appears in:_
 | `excludeInitiator` |  |
 
 
+#### ShowEvent
+
+
+
+ShowEvent is what the run's chat thread shows of an event. It is evaluated for each event with
+the wait's correlation value, soon after the event arrives, also while another step runs. It
+reads what the wait's filter reads. The thread says which events the run didn't pass on. No
+agent gets a shown event as a message or as a part of the thread. Everyone who can read the
+thread or the run sees it.
+
+
+
+_Appears in:_
+- [WaitEventStep](#waiteventstep)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `filter` _string_ | Filter is a CEL condition over the event. An event that it refuses isn't shown. Leave out<br />your agents' own accounts and other bots here. Unset shows every event. |  | Optional: \{\} <br /> |
+| `author` _string_ | Author is a template for who caused the event. At most 40 characters show. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `text` _string_ | Text is a template for what they said. It shows on one line, as plain text, up to 250<br />characters. An event with an empty text isn't shown. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `link` _string_ | Link is a template for the http or https address where people read all of it. A later event<br />with the same link replaces the one before it in its post, such as an edited comment. So give<br />each comment its own address, and not the pull request's. |  | Optional: \{\} <br /> |
+| `group` _string_ | Group is a template for what belongs together, such as the ID of a review. Events with the<br />same group show in one post. An event with an empty group gets a post of its own. |  | Optional: \{\} <br /> |
+
+
 #### Stage
 
 
@@ -760,7 +784,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
-| `report` _string_ | Report says what came out of the step, such as<br />$\{\{ steps.review.output.data.verdict \}\}. May contain $\{\{ \}\} expressions over input, run and<br />steps, evaluated each time the step ends, except when it was skipped or its failure ends the<br />run. The engine drops invisible format characters, folds the report to one line and cuts it<br />to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a<br />message when the step ends, if conversation.checklist has the step. When people send messages<br />while the step's agent works, the thread also shows the report on each of its replies to them<br />alone, unless the reply is blank or changes nothing in the report. Everyone who may read the<br />run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to<br />evaluate, the run goes on without it. |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,<br />and all of it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it<br />fails to evaluate, the run goes on without it. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 | `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
@@ -833,7 +857,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
-| `report` _string_ | Report says what came out of the step, such as<br />$\{\{ steps.review.output.data.verdict \}\}. May contain $\{\{ \}\} expressions over input, run and<br />steps, evaluated each time the step ends, except when it was skipped or its failure ends the<br />run. The engine drops invisible format characters, folds the report to one line and cuts it<br />to 500 characters. The run's Slack thread shows its start in the checklist, and all of it in a<br />message when the step ends, if conversation.checklist has the step. When people send messages<br />while the step's agent works, the thread also shows the report on each of its replies to them<br />alone, unless the reply is blank or changes nothing in the report. Everyone who may read the<br />run and everyone in its Slack channel sees it, and Temporal stores it. When it fails to<br />evaluate, the run goes on without it. |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,<br />and all of it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it<br />fails to evaluate, the run goes on without it. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 
@@ -912,7 +936,9 @@ _Appears in:_
 
 
 
-WaitEventStep pauses the run until a correlated event arrives.
+WaitEventStep pauses the run until a correlated event arrives. Its output has every matching
+event that arrived by then as events, and the first as event. In a stage, an event that comes
+between two visits is there at the next.
 
 
 
@@ -927,7 +953,9 @@ _Appears in:_
 | `sourceRef` _[LocalRef](#localref)_ | SourceRef names an EventSource in the workflow's namespace. |  | Required: \{\} <br /> |
 | `correlation` _[WaitCorrelation](#waitcorrelation)_ |  |  | Required: \{\} <br /> |
 | `filter` _string_ | Filter is a CEL condition over each incoming event, read as event. |  | Optional: \{\} <br /> |
+| `collectFor` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | CollectFor is how long the wait goes on after its first matching event, to return what comes<br />close behind it too, such as the comments of one review. At most 10m, and never past the<br />step's timeout. A message that ends the wait ends it at once. Defaults to 0s. |  | Optional: \{\} <br /> |
 | `onTimeout` _[OnTimeout](#ontimeout)_ | OnTimeout decides whether a timeout fails the step or lets the run continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+| `show` _[ShowEvent](#showevent)_ | Show has the run's chat thread show events, also those that the filter refuses. |  | Optional: \{\} <br /> |
 
 
 #### WebhookProfile

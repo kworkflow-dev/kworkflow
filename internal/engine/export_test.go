@@ -1,18 +1,14 @@
 package engine
 
-import (
-	"sync"
-	"testing"
-	"time"
-)
+import "time"
 
-const SettleChecks = settleChecks
+const JoinFor = joinFor
 
 const MaxValueBytes = maxValueBytes
 
 var Checklist = checklist
 
-var Describe, MaxStateSteps, Deliveries = describe, maxStateSteps, deliveries
+var Describe, MaxStateSteps = describe, maxStateSteps
 
 // BeganAgain is s with a turn that began at a time.
 func BeganAgain(s StepState, at time.Time) StepState {
@@ -20,64 +16,23 @@ func BeganAgain(s StepState, at time.Time) StepState {
 	return s
 }
 
-var Address = address
-
-var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger
-
-func SetRunCheckInterval(d time.Duration) func() {
-	prev := runCheckInterval
-	runCheckInterval = d
-	return func() { runCheckInterval = prev }
-}
-
-func SetLaneLinger(d time.Duration) func() {
-	prev := laneLinger
-	laneLinger = d
-	return func() { laneLinger = prev }
-}
+var Address, EvalShows = address, evalShows
 
 const LateCloseCheck = lateCloseCheck
 
-var LaneStartTimeout, StartRunTimeout = laneStartOptions.ScheduleToCloseTimeout, startRunOptions.ScheduleToCloseTimeout
+type Bounds = bounds
 
-func ShareLaneStartTimeout(t *testing.T, d time.Duration) {
-	share(t, &laneStartOptions.ScheduleToCloseTimeout, d)
-}
-
-type sharedSetting struct {
-	tests int
-	prev  time.Duration
-}
+var ProductBounds = productBounds
 
 var (
-	sharedMu sync.Mutex
-	shared   = map[*time.Duration]*sharedSetting{}
+	RunCheckInterval, LaneLinger      = productBounds().LaneCheck, productBounds().LaneLinger
+	LaneStartTimeout, StartRunTimeout = productBounds().LaneStart, startRunOptions.ScheduleToCloseTimeout
 )
 
-// share sets a package setting for parallel tests that need the same value, and the last of
-// them to end restores it. A parallel test whose worker reads the setting must share it too.
-func share(t *testing.T, setting *time.Duration, d time.Duration) {
-	t.Helper()
-	sharedMu.Lock()
-	defer sharedMu.Unlock()
-	s := shared[setting]
-	if s == nil {
-		s = &sharedSetting{prev: *setting}
-		shared[setting] = s
-		*setting = d
-	}
-	if *setting != d {
-		t.Fatalf("a parallel test set this to %s, want %s", *setting, d)
-	}
-	s.tests++
-	t.Cleanup(func() {
-		sharedMu.Lock()
-		defer sharedMu.Unlock()
-		if s.tests--; s.tests == 0 {
-			*setting = s.prev
-			delete(shared, setting)
-		}
-	})
+// Within gives a, and the worker that it is registered on, bounds of their own.
+func Within(a *Activities, b Bounds) *Activities {
+	a.bounds = &b
+	return a
 }
 
 var StartTarget = (*Activities).startRun
@@ -86,25 +41,11 @@ const MaxBatches = maxBatches
 
 var SendOpeningOptions = sendOpeningOptions
 
-func SetDeliveryBudget(d time.Duration) func() {
-	prev := deliveryBudget
-	deliveryBudget = d
-	return func() { deliveryBudget = prev }
-}
-
 const MaxTreeRuns, MaxCallOutput = maxTreeRuns, maxCallOutput
 
 func ShareCalls(size, events, together, n int) (maxInput, maxOutput int, refused error) {
 	c := shareCalls(size, events, together, n)
 	return c.maxInput, c.maxOutput, c.refused
-}
-
-// ShareCallBounds shortens how long a called run loads and how long its caller waits for one
-// that can't run.
-func ShareCallBounds(t *testing.T, load, cancel, stuck time.Duration) {
-	share(t, &loadBound, load)
-	share(t, &cancelBound, cancel)
-	share(t, &backstop, stuck)
 }
 
 var KnownFailure = knownFailure

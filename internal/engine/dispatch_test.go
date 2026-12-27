@@ -475,7 +475,9 @@ func TestEventDispatchDeliversToEachMailbox(t *testing.T) {
 	pr := engine.MailboxKey{Namespace: "ns", Source: "github", Key: "pr", Value: "7"}
 	event := map[string]any{"id": "evt"}
 	c := &mocks.Client{}
-	c.On("SignalWithStartWorkflow", mock.Anything, commit.ID(), engine.EventSignal, engine.MailboxEvent{Event: event, Retention: time.Hour}, mock.Anything, engine.MailboxWorkflowName, mock.Anything).
+	c.On("SignalWithStartWorkflow", mock.Anything, commit.ID(), engine.EventSignal, mock.MatchedBy(func(e engine.MailboxEvent) bool {
+		return !e.Accepted.IsZero() && reflect.DeepEqual(e, engine.MailboxEvent{Event: event, Retention: time.Hour, Accepted: e.Accepted})
+	}), mock.Anything, engine.MailboxWorkflowName, mock.Anything).
 		Return(nil, nil).Once()
 	c.On("SignalWithStartWorkflow", mock.Anything, pr.ID(), mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, errors.New("mailbox is gone"))
@@ -520,6 +522,7 @@ func TestMailboxActivitiesSignalWithStart(t *testing.T) {
 	if _, err := env.ExecuteActivity(a.Subscribe, engine.SubscribeInput{MailboxKey: key, Subscriber: sub}); err != nil {
 		t.Fatal(err)
 	}
+	sub.Execution = "default-test-run-id"
 	want := []struct {
 		signal    string
 		arg       any

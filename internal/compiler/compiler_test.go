@@ -713,6 +713,14 @@ func TestCompileWaitEvent(t *testing.T) {
 		{"value reads a later step", func(w *v1alpha1.WaitEventStep) { w.Correlation.Value = "${{ steps.after.output }}" }, "correlation.value: "},
 		{"filter reads a later step", func(w *v1alpha1.WaitEventStep) { w.Filter = "steps.after.status == 'succeeded'" }, "filter: steps.after is not an earlier step"},
 		{"filter in the template dialect", func(w *v1alpha1.WaitEventStep) { w.Filter = "${{ event.type == 'x' }}" }, "filter: a condition is bare CEL"},
+		{"show without its author", func(w *v1alpha1.WaitEventStep) { w.Show = &v1alpha1.ShowEvent{Author: " ", Text: "a"} }, "show.author is blank"},
+		{"show without its text", func(w *v1alpha1.WaitEventStep) { w.Show = &v1alpha1.ShowEvent{Author: "a"} }, "show.text is blank"},
+		{"show's filter in the template dialect", func(w *v1alpha1.WaitEventStep) {
+			w.Show = &v1alpha1.ShowEvent{Filter: "${{ true }}", Author: "a", Text: "b"}
+		}, "show.filter: a condition is bare CEL"},
+		{"show reads a later step", func(w *v1alpha1.WaitEventStep) {
+			w.Show = &v1alpha1.ShowEvent{Author: "a", Text: "b", Link: "${{ steps.after.output }}"}
+		}, "show.link: "},
 		{"unknown onTimeout", func(w *v1alpha1.WaitEventStep) { w.OnTimeout = "retry" }, `unknown onTimeout "retry"`},
 	}
 	for _, tt := range tests {
@@ -726,6 +734,23 @@ func TestCompileWaitEvent(t *testing.T) {
 				t.Fatalf("got %v, want an error containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestShowIsLowered with the event of a run that the inbox can start, whose own event isn't there.
+func TestShowIsLowered(t *testing.T) {
+	wf := valid()
+	step := waitStep("ci", "${{ input.sha }}")
+	step.WaitEvent.Show = &v1alpha1.ShowEvent{Filter: "event.a == input.a", Author: "${{ event.b }}", Text: "${{ event.c }}", Link: "${{ event.d }}", Group: "${{ event.e }}"}
+	wf.Spec.Steps = append(wf.Spec.Steps, step)
+	wf.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ir.Show{Filter: "event.a == input.a", Author: "${{ event.b }}", Text: "${{ event.c }}", Link: "${{ event.d }}", Group: "${{ event.e }}"}
+	if got := def.Steps[len(def.Steps)-1].WaitEvent.Show; got == nil || *got != want {
+		t.Errorf("show = %+v, want %+v", got, want)
 	}
 }
 

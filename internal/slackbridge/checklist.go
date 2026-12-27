@@ -42,7 +42,8 @@ type bits []chat.Piece
 func raw(text string) chat.Piece    { return chat.Piece{Text: text} }
 func strong(text string) chat.Piece { return chat.Piece{Text: text, Bold: true} }
 
-const dateFormat = "{date_short_pretty} at {time}"
+// dateFormat has no "Today", because Slack writes it with a capital and a date can stand within a sentence.
+const dateFormat = "{date_short} at {time}"
 
 func fallback(at time.Time) string { return at.UTC().Format("Jan 2 15:04 UTC") }
 
@@ -199,6 +200,9 @@ func now(run inbox.RunDetail) bits {
 	case step.Since != nil:
 		out = append(out, raw(", since "), chat.Piece{At: *step.Since})
 	}
+	if step.Kind != ir.KindAgent && step.Ending > 0 {
+		out = append(out, raw(", making sure "+countOf(step.Ending, "agent")+" stopped"))
+	}
 	if step.Kind != ir.KindAgent && step.Retries != nil {
 		out = append(out, chat.PartsTryAgain(*step.Retries)...)
 	}
@@ -226,6 +230,8 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 		return "Waiting for a decision: "
 	case step.AsksSomeone():
 		return "Waiting for an answer: "
+	case step.EndsLast():
+		return chat.EndsLast
 	case step.TriesAgain():
 		return chat.TriesAgain
 	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
@@ -330,10 +336,13 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
 		}
+		if step.EndsLast() {
+			note = strings.TrimPrefix(note+", "+chat.EndingLast, ", ")
+		}
 		if step.TriesAgain() {
 			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
 		}
-		if step.AsksSomeone() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
+		if step.AsksSomeone() || step.EndsLast() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
 			return waiting, note
 		}
 		return underWay, note
@@ -402,15 +411,12 @@ func askedElsewhere(run inbox.RunDetail) []threadPost {
 		what = "a decision"
 	}
 	text := fmt.Sprintf("I'm waiting for %s: %s%s. Nobody can give it in this channel, so give it in the inbox.", what, bold(named(run.Descriptions, step.Name)), again(*step))
-	if step.DiscussWith != "" {
-		text += "\n\n" + discussHint(run, step.DiscussWith)
+	if step.Kind == ir.KindApproval && step.MessagesTo != "" {
+		text += "\n\n" + discussHint(run, step.MessagesTo)
 	}
 	return []threadPost{linePost(fmt.Sprintf("elsewhere/%s/%d", step.Name, step.Times), text)}
 }
 
 func discussHint(run inbox.RunDetail, with string) string {
-	if run.Agent != "" {
-		return fmt.Sprintf("Not ready to decide? Ask me about it here. To change it, reply with what you want, and press the button under my answer. Then I'll go back to %s.", bold(named(run.Descriptions, with)))
-	}
 	return fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(run.Descriptions, with)))
 }

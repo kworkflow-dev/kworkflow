@@ -64,41 +64,48 @@ func named(name string, step ir.Step) ir.Step {
 	return step
 }
 
-// mailbox stands in for the mailboxes: each subscription gets every buffered event for
-// its value, as a real mailbox forwards its buffer to a new subscriber.
+// mailbox stands in for the mailboxes: each new subscriber gets every buffered event for
+// its value, as from a real mailbox (TestMailboxSendsASubscriberItHasNothingAgain).
 type mailbox struct {
 	env    *testsuite.TestWorkflowEnvironment
 	mu     sync.Mutex
 	buffer map[string][]map[string]any
 	values []string
 	paths  []string
+	// known maps each subscriber's path to its value.
+	known map[string]string
 }
 
 func newMailbox(env *testsuite.TestWorkflowEnvironment) *mailbox {
-	m := &mailbox{env: env, buffer: map[string][]map[string]any{}}
+	m := &mailbox{env: env, buffer: map[string][]map[string]any{}, known: map[string]string{}}
 	var a *engine.Activities
 	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.values = append(m.values, in.Value)
 		m.paths = append(m.paths, in.Subscriber.Step)
-		for _, ev := range m.buffer[in.Value] {
-			env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: in.Subscriber.Step, Event: ev})
+		if held := m.buffer[in.Value]; len(held) > 0 && m.known[in.Subscriber.Step] == "" {
+			env.SignalWorkflow(engine.WaitEventSignal, forwarded(in.Subscriber.Step, held...))
 		}
+		m.known[in.Subscriber.Step] = in.Value
 		return nil
 	})
 	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
 	return m
 }
 
-// arrive buffers ev for value at d after the run starts, and forwards it to the wait at
-// path as if the run were subscribed.
-func (m *mailbox) arrive(d time.Duration, value, path string, ev map[string]any) {
+// arrive buffers ev for value at d after the run starts, and forwards it to the run's
+// subscribers for value.
+func (m *mailbox) arrive(d time.Duration, value string, ev map[string]any) {
 	m.env.RegisterDelayedCallback(func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.buffer[value] = append(m.buffer[value], ev)
-		m.env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: path, Event: ev})
+		for path, of := range m.known {
+			if of == value {
+				m.env.SignalWorkflow(engine.WaitEventSignal, forwarded(path, ev))
+			}
+		}
 	}, d)
 }
 
@@ -734,7 +741,7 @@ func TestARevisitedForEachReadsAStepThatDidNotRunAsSkipped(t *testing.T) {
 }
 
 func eventID(res *engine.RunResult, step string) any {
-	ev, _ := res.Steps[step].Output["event"].(map[string]any)
+	ev := firstEvent(res.Steps[step].Output)
 	return ev["id"]
 }
 
@@ -782,7 +789,9 @@ func TestWaitsInTwoStagesTakeTheSameEvent(t *testing.T) {
 func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
 	env := newEnv(t, nil)
 	mb := newMailbox(env)
-	mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success"), ciEvent("e2", "success")}
+	mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success")}
+	// e2 comes while w3 waits for its minute on the first visit.
+	mb.arrive(30*time.Second, "abc", ciEvent("e2", "success"))
 	w3 := named("w3", waitStep("${{ input.sha }}", "event.data.conclusion == 'failure'"))
 	w3.Timeout, w3.WaitEvent.ContinueOnTimeout = time.Minute, true
 	w1, w2 := named("w1", waitStep("${{ input.sha }}", success)), named("w2", waitStep("${{ input.sha }}", success))
@@ -799,8 +808,7 @@ func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
 	}
 }
 
-// A wait ends on one event, and a later visit of it waits for a new one. The mailbox
-// forwards its buffer again on each subscription, and the run ignores the event it took.
+// A later visit of a wait waits for a new event, and not for one that an earlier visit took.
 // The new event can arrive while the run is between visits or during the second.
 func TestARevisitedWaitTakesANewEvent(t *testing.T) {
 	for name, at := range map[string]time.Duration{"between visits": 30 * time.Minute, "during the second visit": 90 * time.Minute} {
@@ -808,7 +816,7 @@ func TestARevisitedWaitTakesANewEvent(t *testing.T) {
 			env := newEnv(t, nil)
 			mb := newMailbox(env)
 			mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success")}
-			mb.arrive(at, "abc", "ci/v2", ciEvent("e2", "success"))
+			mb.arrive(at, "abc", ciEvent("e2", "success"))
 			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
 			ci := waitStep("${{ input.sha }}", success)
 			ci.WaitEvent.Early = false
@@ -939,7 +947,7 @@ func TestARevisitedWaitIgnoresALateForwardForTheLastVisit(t *testing.T) {
 	mb.buffer["abc1"] = []map[string]any{ciEvent("e1", "success")}
 	mb.buffer["abc2"] = []map[string]any{ciEvent("e2", "success")}
 	env.RegisterDelayedCallback(func() {
-		env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: mb.paths[0], Event: ciEvent("late", "success")})
+		env.SignalWorkflow(engine.WaitEventSignal, forwarded(mb.paths[0], ciEvent("late", "success")))
 	}, 30*time.Minute)
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
 	ci := waitStep("${{ input.sha + string(steps.ci.visits) }}", success)

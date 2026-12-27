@@ -758,10 +758,10 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	return nil
 }
 
-// pause is how long to wait after the last of fails failures in a row, err. It is at least as long as
-// Slack asks.
-func (b *Bridge) pause(fails int, err error) time.Duration {
-	wait := min(b.interval<<min(fails-1, 10), time.Minute)
+// pause is how long to wait after the last of fails failures in a row, err. base is the wait after the
+// first. It is at least as long as Slack asks.
+func pause(base time.Duration, fails int, err error) time.Duration {
+	wait := min(base<<min(fails-1, 10), time.Minute)
 	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
 		wait = max(wait, limited.RetryAfter)
 	}
@@ -773,7 +773,7 @@ func (b *Bridge) pause(fails int, err error) time.Duration {
 // unless a message came since.
 func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 	t.fails++
-	wait := b.pause(t.fails, err)
+	wait := pause(b.interval, t.fails, err)
 	b.mu.Lock()
 	refused := mayNot(err) && t.reader.User == t.sender.User
 	if mayNot(err) {
@@ -941,12 +941,16 @@ func (p *replyPost) hint(t *talk, turn engine.Turn, near []string) {
 // limit, so several at once could pass it.
 var rendering sync.Mutex
 
-// render is an agent's text as the posts that show it. whole is false when it is too long.
-func (b *apis) render(ctx context.Context, text string) (posts []replyPost, whole bool) {
+// render is an agent's text as the posts that show it, all in a quote when quoted. whole is false when it is too long.
+func (b *apis) render(ctx context.Context, text string, quoted bool) (posts []replyPost, whole bool) {
 	rendering.Lock()
 	defer rendering.Unlock()
 	read := truncate(text, maxSource)
-	parts, whole := split(b.pieces(ctx, read, markdown))
+	nodes := b.pieces(ctx, read, markdown)
+	if quoted {
+		nodes = inQuote(nodes)
+	}
+	parts, whole := split(nodes)
 	for _, part := range parts {
 		posts = append(posts, replyPost{written(part), rendered(part)})
 	}
@@ -960,7 +964,7 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []re
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
 	}
-	posts, whole := b.render(ctx, text)
+	posts, whole := b.render(ctx, text, false)
 	if turn.NewSession {
 		note := noteReread
 		if t.agent.Context == contextNone {

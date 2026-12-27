@@ -28,7 +28,7 @@ const (
 // gist is the start of a report in quotation marks, cut between two words where it can be. The
 // report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist).
 func gist(report string) string {
-	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'").Replace(report)
+	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'").Replace(strings.Join(strings.Fields(report), " "))
 	if r := []rune(out); len(r) > maxGist {
 		out = string(r[:maxGist-1])
 		if i := strings.LastIndexByte(out, ' '); i > maxGist/2 {
@@ -56,7 +56,7 @@ func from(run inbox.RunDetail, step string) bits {
 // quoted is a report as a quote under lead. The quote shows its text as typed, so nothing in it mentions anyone or passes for a line of the bridge
 // (TestAReportCannotPassForTheBridge). text is the same for notifications and screen readers.
 func quoted(lead bits, report string) (text string, elements []slack.RichTextElement) {
-	return lead.typed() + escape("\n> "+report), []slack.RichTextElement{
+	return lead.typed() + escape("\n> "+strings.ReplaceAll(report, "\n", "\n> ")), []slack.RichTextElement{
 		slack.NewRichTextSection(lead.elements()...),
 		&slack.RichTextQuote{Type: slack.RTEQuote, Elements: bits{raw(report)}.elements()},
 	}

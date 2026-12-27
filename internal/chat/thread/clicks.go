@@ -21,8 +21,6 @@ func (t *thread) clicked(ctx workflow.Context, q Queued) string {
 			return "invalid"
 		}
 		return t.decided(ctx, who, *q.Click.Answer, q.Cause)
-	case chat.PassOn:
-		return t.passOn(ctx, q)
 	case chat.Start, chat.Cancel:
 		return t.cardClicked(ctx, q)
 	case chat.Interrupt:
@@ -55,53 +53,11 @@ func (t *thread) decided(ctx workflow.Context, who string, a chat.TaskAnswer, ca
 	return "too_late"
 }
 
-// passOn sends the run a message that an approval kept back, for its writer and as it reads now
-// (TestAskingForChanges).
-func (t *thread) passOn(ctx workflow.Context, q Queued) string {
-	who, a := q.Click.Person.ID, t.answer(q.Click.Value)
-	var why line
-	switch {
-	case a == nil || a.Did == deleted:
-		why = words(messageGone)
-	case a.Person != who:
-		why = line{raw("Only "), person(a.Person), raw(" can pass that message on. Reply with your own.")}
-	case a.Number > 0:
-		return "ignored"
-	case a.Final:
-		why = words(decisionIsOver)
-	case a.Text == "":
-		why = words(messageForgotten)
-	default:
-		r := a.Reply
-		r.Cause = q.Cause
-		sent := t.message(ctx, retried, r, chat.RunMessageCall{Approval: a.Held})
-		t.readRun = true
-		// Others can have answered meanwhile, which moves the answers.
-		a = t.answer(q.Click.Value)
-		switch {
-		case sent.Outcome == chat.Done:
-			if a != nil {
-				a.Number, a.Final = sent.Sent.Number, false
-			}
-			t.Kept = slices.DeleteFunc(t.Kept, func(id string) bool { return id == r.ID })
-			return "taken"
-		case sent.Reason == chat.Over:
-			why = words(noMore)
-		case sent.Reason == chat.ApprovalOver:
-			why = words(decisionIsOver)
-		default:
-			why = words(messageRefusal(sent.Result))
-		}
-	}
-	t.tellOne(ctx, who, why, q.Cause)
-	return "refused"
-}
-
 // cardClicked starts or cancels what a card proposes.
 func (t *thread) cardClicked(ctx workflow.Context, q Queued) string {
 	who, c := q.person(), t.card(q.Click.Value)
 	tell := func(l line, outcome string) string {
-		t.tellOne(ctx, who, l, q.Cause)
+		t.tellWriter(ctx, q, l)
 		return outcome
 	}
 	settle := func(note line) {

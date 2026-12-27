@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -23,6 +24,7 @@ const (
 	namespaceAttr   = attribute.Key("kworkflow.namespace")
 	workflowAttr    = attribute.Key("kworkflow.workflow")
 	runAttr         = attribute.Key("kworkflow.run")
+	eventAttr       = attribute.Key("kworkflow.event.id")
 	stepAttr        = attribute.Key("kworkflow.step")
 	visitAttr       = attribute.Key("kworkflow.visit")
 	attemptAttr     = attribute.Key("kworkflow.attempt")
@@ -31,6 +33,7 @@ const (
 	interruptedAttr = attribute.Key("kworkflow.interrupted")
 	failureAttr     = attribute.Key("kworkflow.failure.type")
 	contextAttr     = attribute.Key("kworkflow.agent.context_id")
+	leftAttr        = attribute.Key("kworkflow.agent.last_task")
 	agentAttr       = attribute.Key("kworkflow.agent.trace_id")
 )
 
@@ -46,7 +49,7 @@ func NewTracingInterceptor(tracer trace.Tracer) (interceptor.Interceptor, error)
 		Tracer: tracer, SpanContextKey: traceSpanKey{}, DisableSignalTracing: true,
 		SpanStarter: func(ctx context.Context, t trace.Tracer, name string, opts ...trace.SpanStartOption) trace.Span {
 			_, span := t.Start(ctx, name, opts...)
-			if name == "RunActivity:AwaitTask" {
+			if name == "RunActivity:AwaitTask" || name == "RunActivity:ShowStatus" {
 				return pollSpan{span}
 			}
 			return span
@@ -54,12 +57,12 @@ func NewTracingInterceptor(tracer trace.Tracer) (interceptor.Interceptor, error)
 	})
 }
 
-// pollSpan is the span of one AwaitTask poll. It records no exception for a task that hasn't changed,
-// which is how a poll ends while an agent works (TestAPollOfAWorkingAgentIsNoException).
+// pollSpan is the span of an activity that ends each try with a benign error while an agent works, because Temporal then
+// makes the next one. It records no exception for that error (TestAPollOfAWorkingAgentIsNoException).
 type pollSpan struct{ trace.Span }
 
 func (s pollSpan) RecordError(err error, opts ...trace.EventOption) {
-	if ErrorType(err) != errNoChange {
+	if e, ok := errors.AsType[*temporal.ApplicationError](err); !ok || e.Category() != temporal.ApplicationErrorCategoryBenign {
 		s.Span.RecordError(err, opts...)
 	}
 }
@@ -132,7 +135,12 @@ func traceMessage(ctx workflow.Context, sent TaskRef) {
 	}
 }
 
-// traceEvent links the run's span to the event that ended step's wait. A mailbox's signals carry no
+// traceRefused adds an event that the filter of step's wait refused to the run's span.
+func traceRefused(ctx workflow.Context, step, id string) {
+	workflowSpan(ctx).AddEvent("event refused by the wait's filter", trace.WithAttributes(stepAttr.String(step), eventAttr.String(id)))
+}
+
+// traceEvent links the run's span to an event that step's wait returned. A mailbox's signals carry no
 // span, so the event brings its own.
 func traceEvent(ctx workflow.Context, step, traceparent string) {
 	if sc := spanContext(traceparent); sc.IsValid() {

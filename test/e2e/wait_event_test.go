@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"go.temporal.io/sdk/client"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -46,6 +48,7 @@ func (s queueStarter) ExecuteWorkflow(ctx context.Context, o client.StartWorkflo
 type race struct {
 	ctx  context.Context
 	tc   client.Client
+	kube kclient.Client
 	mux  *http.ServeMux
 	name string
 
@@ -90,7 +93,7 @@ func newRace(t *testing.T, ctx context.Context, retention time.Duration) *race {
 			},
 		}},
 	).Build()
-	r := &race{ctx: ctx, tc: tc, mux: http.NewServeMux(), name: name}
+	r := &race{ctx: ctx, tc: tc, kube: kube, mux: http.NewServeMux(), name: name}
 	(&gateway.Gateway{Kube: kube, Temporal: queueStarter{tc, queue}, Logger: slog.New(slog.DiscardHandler)}).Routes(r.mux)
 	// Nothing on this queue may outlive the test: a dispatch, run or mailbox still open
 	// when the worker stops would stay open with no worker to close it.
@@ -158,7 +161,7 @@ func (c commit) opened() string {
 }
 
 // received checks that the run's wait ended on the event and, unless forwards is
-// negative, that the mailbox forwarded the run that many events in all.
+// negative, that the mailbox forwarded to the run that many times in all.
 func (c commit) received(run, eventID string, forwards int) {
 	if run == "" {
 		return
@@ -175,8 +178,8 @@ func (c commit) received(run, eventID string, forwards int) {
 		c.t.Errorf("run %s: %v", run, err)
 		return
 	}
-	if ev, _ := res.Steps["ci"].Output["event"].(map[string]any); ev["id"] != eventID {
-		c.t.Errorf("run %s matched %v, want %s", run, ev["id"], eventID)
+	if events, _ := res.Steps["ci"].Output["events"].([]any); len(events) != 1 || events[0].(map[string]any)["id"] != eventID {
+		c.t.Errorf("run %s matched %v, want only %s", run, events, eventID)
 	}
 	if forwards < 0 {
 		return
@@ -240,6 +243,71 @@ func TestWaitEventRace(t *testing.T) {
 		ib := &inbox.Inbox{Temporal: r.tc, Logger: slog.New(slog.DiscardHandler)}
 		waitFor(t, 30*time.Second, "the wait to count as open", func() bool { return waiting(t, ib, "kw_event_waits_open") >= 1 })
 		c.received(run, c.passed(2), 1)
+	})
+
+	// The run comes back to its wait until CI passes. Its first visit takes both failures, and
+	// the mailbox sends it nothing twice.
+	t.Run("a run that comes back to its wait", func(t *testing.T) {
+		r := newRace(t, ctx, 20*time.Second)
+		var wf v1alpha1.Workflow
+		if err := r.kube.Get(ctx, kclient.ObjectKey{Namespace: testNS, Name: r.name}, &wf); err != nil {
+			t.Fatal(err)
+		}
+		ci := wf.Spec.Steps[0]
+		ci.WaitEvent.Filter = "event.type == 'check_suite.completed'"
+		wf.Spec = v1alpha1.WorkflowSpec{Start: "ci", Stages: map[string]v1alpha1.Stage{"ci": {
+			Timeout: ci.Timeout, WaitEvent: ci.WaitEvent,
+			Next: []v1alpha1.Transition{
+				{When: "steps.ci.output.events.exists(e, e.data.check_suite.conclusion == 'success')", To: "end"},
+				{To: "ci"},
+			},
+		}}}
+		if err := r.kube.Update(ctx, &wf); err != nil {
+			t.Fatal(err)
+		}
+		c := r.commit(t, "again")
+		mailboxGot := func(signal string, want int) func() bool {
+			return func() bool {
+				n, err := signals(ctx, r.tc, c.mailbox(), signal)
+				return err == nil && n >= want
+			}
+		}
+		c.completed(1, "failure")
+		c.completed(2, "failure")
+		waitFor(t, 30*time.Second, "the mailbox to buffer both failures", mailboxGot(engine.EventSignal, 2))
+		run := c.opened()
+		waitFor(t, 30*time.Second, "the run to come back to its wait", mailboxGot(engine.SubscribeSignal, 2))
+		c.received(run, c.passed(3), 2)
+	})
+
+	// The run already waits when two results come, as it does when GitHub sends a review.
+	t.Run("a wait collects two events", func(t *testing.T) {
+		r := newRace(t, ctx, 20*time.Second)
+		var wf v1alpha1.Workflow
+		if err := r.kube.Get(ctx, kclient.ObjectKey{Namespace: testNS, Name: r.name}, &wf); err != nil {
+			t.Fatal(err)
+		}
+		wf.Spec.Steps[0].WaitEvent.CollectFor.Duration = 10 * time.Second
+		if err := r.kube.Update(ctx, &wf); err != nil {
+			t.Fatal(err)
+		}
+		c := r.commit(t, "collect")
+		run := c.opened()
+		waitFor(t, 30*time.Second, "the run to subscribe", func() bool { return r.exists(c.mailbox()) })
+		want := []string{c.passed(1), c.passed(2)}
+		var res engine.RunResult
+		if err := r.tc.GetWorkflow(ctx, run, "").Get(ctx, &res); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, ev := range res.Steps["ci"].Output["events"].([]any) {
+			got = append(got, ev.(map[string]any)["id"].(string))
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("the wait returned %v, want both events %v", got, want)
+		}
 	})
 
 	t.Run("both at once, 20 times", func(t *testing.T) {

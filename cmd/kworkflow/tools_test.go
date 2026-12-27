@@ -29,14 +29,18 @@ func TestTheToolsProcessNeedsItsList(t *testing.T) {
 	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "none"))
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	list := filepath.Join(t.TempDir(), "servers.json")
+	var log bytes.Buffer
 	start := func(args ...string) error {
-		return run(t.Context(), slog.New(slog.DiscardHandler), "tools", append(args, "--metrics-addr", "127.0.0.1:0", "--listen", "127.0.0.1:0"))
+		return run(t.Context(), slog.New(slog.NewJSONHandler(&log, nil)), "tools", append(args, "--metrics-addr", "127.0.0.1:0", "--listen", "127.0.0.1:0"))
 	}
 	require.ErrorContains(t, start(), "required")
 	require.ErrorContains(t, start("--caller", "a"), "required")
 	require.ErrorContains(t, start("--caller", "a", "--tool-servers", list), "--tool-servers")
 	require.NoError(t, os.WriteFile(list, []byte(`[{"namespace":"ci","server":"merge","url":"http://a","tools":["act"]}]`), 0o600))
 	require.ErrorContains(t, start("--caller", "a", "--tool-servers", list), "no Kubernetes config")
+	require.NoError(t, os.WriteFile(list, []byte(`[{"namespace":"ci","server":"merge"}]`), 0o600))
+	require.ErrorContains(t, start("--caller", "a", "--tool-servers", list), "no Kubernetes config")
+	require.Contains(t, log.String(), "it needs a namespace, a server and tools")
 }
 
 // TestTheToolsProcessServesOnlyTheWorker runs the process as its ServiceAccount, with the access that the
@@ -69,8 +73,8 @@ func TestTheToolsProcessServesOnlyTheWorker(t *testing.T) {
 		require.NoError(t, admin.Create(t.Context(), server))
 	}
 	caller := installPart(t, admin, "tools", "CALLER",
-		"responseSigning.publicKeys={k},tools.enabled=true,tools.egress[0].ports[0].port=6443",
-		"tools.servers[0].namespace=ci,tools.servers[0].server=merge,tools.servers[0].url="+upstream.URL+",tools.servers[0].tools={act},tools.servers[0].secrets={merge}")
+		"responseSigning.publicKeys={k},tools.enabled=true,tools.egress[0].to[0].ipBlock.cidr=10.0.0.1/32",
+		"tools.servers[0].namespace=ci,tools.servers[0].server=merge,tools.servers[0].url="+upstream.URL+",tools.servers[0].tools={act},tools.servers[0].secrets={merge},tools.servers[0].headers={Authorization}")
 	var list corev1.ConfigMap
 	require.NoError(t, admin.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "kworkflow", Name: "kw-tools"}, &list))
 	servers := filepath.Join(t.TempDir(), "servers.json")

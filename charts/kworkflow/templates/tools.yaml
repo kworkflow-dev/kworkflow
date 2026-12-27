@@ -1,18 +1,35 @@
 {{- if .Values.tools.enabled }}
 {{- $tools := .Values.tools }}
 {{- if not $tools.servers }}
-{{- fail "set tools.servers to the RemoteMCPServers that steps may call, each with its url, tools and secrets" }}
+{{- fail "set tools.servers to the RemoteMCPServers that steps may call, each with its url, tools, secrets and headers" }}
 {{- end }}
 {{- if not $tools.egress }}
 {{- fail "set tools.egress to the Kubernetes API server and the MCP servers: the process reaches nothing else" }}
 {{- end }}
+{{- range $tools.egress }}
+{{- if or (not .to) (has dict .to) }}
+{{- fail "each rule in tools.egress needs a to with a destination, because a rule without one allows every address" }}
+{{- end }}
+{{- end }}
 {{- $byNamespace := dict }}
 {{- $seen := dict }}
-{{- range $tools.servers }}
+{{- range $server := $tools.servers }}
 {{- if not (and .namespace .server .url .tools) }}
 {{- fail "tools.servers each need a namespace, a server, a url and tools" }}
 {{- end }}
 {{- $key := printf "%s/%s" .namespace .server }}
+{{- with omit . "namespace" "server" "url" "tools" "secrets" "headers" }}
+{{- fail (printf "tools.servers: %s has the unknown field %s" $key (keys . | sortAlpha | first)) }}
+{{- end }}
+{{- if not (regexMatch "^https?://[^/@?#]+([/?][^#]*)?$" (toString .url)) }}
+{{- fail (printf "tools.servers: the url of %s must be http or https, with a host and no user" $key) }}
+{{- end }}
+{{- range $field := list "tools" "secrets" "headers" }}
+{{- $names := get $server $field }}
+{{- if and $names (not (kindIs "slice" $names)) }}
+{{- fail (printf "tools.servers: %s of %s must be a list" $field $key) }}
+{{- end }}
+{{- end }}
 {{- if hasKey $seen $key }}
 {{- fail (printf "tools.servers has %s twice" $key) }}
 {{- end }}

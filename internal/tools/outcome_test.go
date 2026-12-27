@@ -41,6 +41,8 @@ type server struct {
 	answer               string
 	arguments            atomic.Value
 	header               atomic.Value
+	// traced says that a request had a traceparent.
+	traced atomic.Bool
 	// hold keeps the tool busy until it is closed.
 	hold chan struct{}
 	// beforeCall runs when the client has its session and before the server lets it go on.
@@ -91,6 +93,9 @@ func (s *server) restart() { h := s.mcp(); s.inner.Store(&h) }
 func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	s.requests.Add(1)
 	s.header.Store(r.Header.Get("Authorization"))
+	if r.Header.Get("Traceparent") != "" {
+		s.traced.Store(true)
+	}
 	body, _ := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	next := *s.inner.Load()
@@ -245,7 +250,7 @@ func outcomeCases() []outcomeCase {
 			t.Cleanup(func() { _ = l.Close() })
 			url := "http://" + l.Addr().String()
 			c.spec["url"] = url
-			c.list(t, Opening{Namespace: "ci", Server: "merge", URL: url, Tools: []string{"act"}, Secrets: []string{"app"}})
+			c.list(t, opening(url))
 		}})
 }
 

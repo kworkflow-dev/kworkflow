@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,24 +39,35 @@ const (
 	credential = "Bearer the-credential"
 )
 
-// cluster holds one RemoteMCPServer, ci/merge, and the Secrets in ci.
+// cluster holds the RemoteMCPServers ci/merge and ci/other, and the Secrets in ci.
 type cluster struct {
 	client.Reader
-	spec    map[string]any
-	secrets map[string]string
+	spec, other map[string]any
+	secrets     map[string]string
+	// forbidden is the object that the process's Role doesn't name.
+	forbidden string
+	// deadline is that of the last read.
+	deadline atomic.Value
 }
 
-func (c *cluster) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+func (c *cluster) Get(ctx context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	missing := apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+	if deadline, ok := ctx.Deadline(); ok {
+		c.deadline.Store(deadline)
+	}
+	if key.Name == c.forbidden {
+		return apierrors.NewForbidden(schema.GroupResource{}, key.Name, nil)
+	}
 	if key.Namespace != "ci" {
 		return missing
 	}
 	switch obj := obj.(type) {
 	case *unstructured.Unstructured:
-		if key.Name != "merge" || c.spec == nil {
+		spec := map[string]map[string]any{"merge": c.spec, "other": c.other}[key.Name]
+		if spec == nil {
 			return missing
 		}
-		obj.Object["spec"] = maps.Clone(c.spec)
+		obj.Object["spec"] = maps.Clone(spec)
 	case *corev1.Secret:
 		value, ok := c.secrets[key.Name]
 		if !ok {
@@ -95,11 +107,16 @@ func newCaller(t *testing.T, server string) *caller {
 		"headersFrom": []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "app", "key": "token"}}}}
 	c.Handler = &Handler{Kube: c.cluster, Tokens: identities{"good": worker, "stranger": "system:serviceaccount:kw:other", "nameless": ""}, Worker: worker,
 		Openings: filepath.Join(t.TempDir(), "servers.json"), Logger: slog.New(slog.NewJSONHandler(c.log, nil))}
-	c.list(t, Opening{Namespace: "ci", Server: "merge", URL: server, Tools: []string{"act"}, Secrets: []string{"app"}})
+	c.list(t, opening(server))
 	srv := httptest.NewServer(c.Routes())
 	t.Cleanup(srv.Close)
 	c.url = srv.URL
 	return c
+}
+
+// opening is the operator's entry for ci/merge.
+func opening(server string) Opening {
+	return Opening{Namespace: "ci", Server: "merge", URL: server, Tools: []string{"act"}, Secrets: []string{"app"}, Headers: []string{"authorization"}}
 }
 
 func (c *caller) list(t *testing.T, openings ...Opening) {
@@ -179,7 +196,8 @@ func TestAnEditedListHoldsForTheNextCall(t *testing.T) {
 	c.list(t)
 	require.Equal(t, NotOpen, c.call(t, request()).Type)
 	require.NoError(t, os.WriteFile(c.Openings, []byte("{"), 0o600))
-	require.Equal(t, Unreachable, c.call(t, request()).Type)
+	require.Equal(t, NotOpen, c.call(t, request()).Type)
+	require.Contains(t, c.log.String(), "unexpected end of JSON input")
 }
 
 func TestAChangedURLIsRefused(t *testing.T) {
@@ -203,9 +221,8 @@ func TestAServerThatWantsATokenIsRefused(t *testing.T) {
 		"an unchecked certificate":       {"tls": map[string]any{"disableVerify": true}},
 		"a Secret of another server":     secret("Authorization", "Secret", "other"),
 		"a ConfigMap":                    secret("Authorization", "ConfigMap", "app"),
-		"a Host header":                  secret("Host", "Secret", "app"),
-		"an X-Forwarded-Host header":     secret("x-forwarded-HOST", "Secret", "app"),
-		"a plain value that sets a host": {"headersFrom": []any{map[string]any{"name": "Forwarded", "value": "host=elsewhere"}}},
+		"a header that isn't listed":     secret("X-Route-To", "Secret", "app"),
+		"a plain value in such a header": {"headersFrom": []any{map[string]any{"name": "Mcp-Session-Id", "value": "another"}}},
 	} {
 		c := newCaller(t, mcp.URL)
 		maps.Copy(c.spec, fields)
@@ -219,6 +236,11 @@ func TestAServerThatWantsATokenIsRefused(t *testing.T) {
 	c = newCaller(t, mcp.URL)
 	c.secrets = nil
 	require.Equal(t, Unreachable, c.call(t, request()).Type, "a Secret that doesn't exist")
+	for _, name := range []string{"merge", "app"} {
+		c = newCaller(t, mcp.URL)
+		c.forbidden = name
+		require.Equal(t, NotOpen, c.call(t, request()).Type, "the Role doesn't name "+name)
+	}
 	require.Zero(t, mcp.requests.Load())
 	c = newCaller(t, mcp.URL)
 	maps.Copy(c.spec, map[string]any{"tokenPassthrough": false, "sseReadTimeout": "5m", "allowedNamespaces": map[string]any{"from": "All"}, "tls": map[string]any{"disableVerify": false}})
@@ -257,7 +279,7 @@ func TestACallAfterItsDeadlineIsNotSent(t *testing.T) {
 		req.Deadline = deadline
 		a := c.call(t, req)
 		require.Equal(t, NotSent, a.Outcome, name)
-		require.Equal(t, Unreachable, a.Type, name)
+		require.Equal(t, Refused, a.Type, name)
 		require.Contains(t, a.Reason, "deadline", name)
 	}
 	require.Zero(t, mcp.requests.Load())
@@ -269,23 +291,83 @@ func TestACallAfterItsDeadlineIsNotSent(t *testing.T) {
 	require.Zero(t, mcp.posts.Load())
 }
 
-func TestOnlySoManyCallsAreOut(t *testing.T) {
-	mcp := newServer(t, streamJSON)
-	mcp.hold = make(chan struct{})
-	c := newCaller(t, mcp.URL)
+func TestASlowServerTakesItsOwnShareAlone(t *testing.T) {
+	slow := newServer(t, streamJSON)
+	slow.hold = make(chan struct{})
+	c := newCaller(t, slow.URL)
+	healthy := opening(newServer(t, streamJSON).URL)
+	healthy.Server = "other"
+	c.other = maps.Clone(c.spec)
+	c.other["url"] = healthy.URL
+	c.list(t, opening(slow.URL), healthy)
 	done := make(chan Answer, maxCalls)
 	for range maxCalls {
 		go func() { done <- c.call(t, request()) }()
 	}
-	require.Eventually(t, func() bool { return mcp.posts.Load() == maxCalls }, testutil.Scale(20*time.Second), 10*time.Millisecond)
+	require.Eventually(t, func() bool { return slow.posts.Load() == maxCalls }, testutil.Scale(20*time.Second), 10*time.Millisecond)
 	a := c.call(t, request())
 	require.Equal(t, NotSent, a.Outcome)
 	require.Equal(t, Unreachable, a.Type)
-	close(mcp.hold)
+	req := request()
+	req.Server = "other"
+	require.Equal(t, Answered, c.call(t, req).Outcome)
+	close(slow.hold)
 	for range maxCalls {
 		require.Equal(t, Answered, (<-done).Outcome)
 	}
 	require.Equal(t, Answered, c.call(t, request()).Outcome)
+}
+
+func TestACallEndsAfterTenMinutes(t *testing.T) {
+	c := newCaller(t, newServer(t, streamJSON).URL)
+	req := request()
+	req.Deadline = time.Now().Add(24 * time.Hour)
+	require.Equal(t, Answered, c.call(t, req).Outcome)
+	require.WithinDuration(t, time.Now().Add(10*time.Minute), c.deadline.Load().(time.Time), testutil.Scale(20*time.Second))
+}
+
+func TestABrokenEntryClosesOnlyItself(t *testing.T) {
+	c := newCaller(t, newServer(t, streamJSON).URL)
+	good, err := json.Marshal(opening(c.spec["url"].(string)))
+	require.NoError(t, err)
+	broken := `{"tols":["act"],"namespace":"ci","server":"other","url":"http://a"}`
+	require.NoError(t, os.WriteFile(c.Openings, []byte("["+broken+","+string(good)+"]"), 0o600))
+	labels := map[string]string{"namespace": "ci", "server": "other", "type": NotOpen}
+	before := metricstest.Value(t, "kw_tool_calls_total", labels)
+	req := request()
+	req.Server = "other"
+	a := c.call(t, req)
+	require.Equal(t, NotOpen, a.Type)
+	require.Contains(t, a.Reason, `unknown field "tols"`)
+	require.Contains(t, c.log.String(), "tols")
+	require.InDelta(t, before+1, metricstest.Value(t, "kw_tool_calls_total", labels), 0)
+	require.Equal(t, Answered, c.call(t, request()).Outcome)
+}
+
+func TestLongNamesAreCutInTheLog(t *testing.T) {
+	c := newCaller(t, newServer(t, streamJSON).URL)
+	long := strings.Repeat("n", 40<<10)
+	for name, change := range map[string]func(*Request){
+		"namespace": func(r *Request) { r.Namespace = long }, "server": func(r *Request) { r.Server = long }, "tool": func(r *Request) { r.Tool = long },
+		"id": func(r *Request) { r.ID = long }, "run": func(r *Request) { r.Run = long }, "step": func(r *Request) { r.Step = long },
+	} {
+		req := request()
+		change(&req)
+		c.log.Reset()
+		require.Equal(t, Refused, c.call(t, req).Type, name)
+		require.Less(t, c.log.Len(), 2<<10, name)
+	}
+}
+
+func TestTheLogNamesAHeaderThatIsNotOpen(t *testing.T) {
+	c := newCaller(t, newServer(t, streamJSON).URL)
+	c.spec["headersFrom"] = []any{map[string]any{"name": "X-Route-To", "value": "the-value"}}
+	c.call(t, request())
+	require.Contains(t, c.log.String(), "X-Route-To")
+	require.NotContains(t, c.log.String(), "the-value")
+	c.spec["headersFrom"] = []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "another", "key": "token"}}}
+	c.call(t, request())
+	require.Contains(t, c.log.String(), "another")
 }
 
 // TestNoArgumentIsLogged looks for everything secret in the log, the spans, the metrics and the reasons.
@@ -359,35 +441,55 @@ func TestNamesThatAreNotListedAreNoLabels(t *testing.T) {
 	c := newCaller(t, newServer(t, streamJSON).URL)
 	count := func(labels map[string]string) float64 { return metricstest.Value(t, "kw_tool_calls_total", labels) }
 	ours := map[string]string{"namespace": "ci", "server": "merge", "tool": "act", "outcome": "ok"}
-	ok, refused := count(ours), count(map[string]string{"outcome": "not_sent", "tool": ""})
+	unlisted := map[string]string{"namespace": "ci", "server": "merge", "outcome": "not_sent", "type": NotOpen, "tool": ""}
+	ok, refused := count(ours), count(unlisted)
 	require.Equal(t, Answered, c.call(t, request()).Outcome)
 	req := request()
 	req.Tool = "made-up"
 	require.Equal(t, NotOpen, c.call(t, req).Type)
 	require.InDelta(t, ok+1, count(ours), 0)
-	require.InDelta(t, refused+1, count(map[string]string{"outcome": "not_sent", "tool": ""}), 0)
+	require.InDelta(t, refused+1, count(unlisted), 0)
 	require.Zero(t, count(map[string]string{"tool": "made-up"}))
+	req.Server = "made-up"
+	require.Equal(t, NotOpen, c.call(t, req).Type)
+	require.Zero(t, count(map[string]string{"server": "made-up"}))
 	require.NotZero(t, metricstest.Value(t, "kw_tool_call_seconds", ours))
 }
 
 func TestLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "servers.json")
-	good := `{"namespace":"ci","server":"merge","url":"https://mcp.example/a","tools":["act"]}`
+	entry := func(more string) string { return `{"namespace":"ci","server":"merge",` + more + `}` }
+	good := `"url":"https://mcp.example/a","tools":["act"]`
 	for content, problem := range map[string]string{
-		"[" + good + "]":              "",
-		"[" + good + "," + good + "]": "twice",
-		`[{"namespace":"ci","server":"merge","url":"https://mcp.example/a"}]`:                          "tools",
-		`[{"namespace":"ci","server":"merge","url":"https://a:b@mcp.example/a","tools":["act"]}]`:      "url",
-		`[{"namespace":"ci","server":"merge","url":"mcp.example/a","tools":["act"]}]`:                  "url",
-		`[{"namespace":"ci","server":"merge","url":"https://mcp.example/a","tools":["act"],"tool":1}]`: "unknown field",
+		entry(good):                                                 "",
+		entry(good) + "," + entry(good):                             "twice",
+		entry(`"url":"https://mcp.example/a"`):                      "tools",
+		entry(`"url":"https://a:b@mcp.example/a","tools":["act"]`):  "url",
+		entry(`"url":"mcp.example/a","tools":["act"]`):              "url",
+		entry(`"tool":1,` + good):                                   "unknown field",
+		entry(`"url":"https://mcp.example/a","tools":"act"`):        "tools",
+		entry(good + `,"headers":["Authorization","X-Api-Key"]`):    "",
+		entry(good + `,"headers":["Authorization","mcp-Protocol"]`): "mcp-Protocol",
+		entry(good + `,"headers":["Proxy-Authorization"]`):          "Proxy-Authorization",
+		entry(good + `,"headers":["HOST"]`):                         "HOST",
+		entry(good + `,"headers":["Transfer-Encoding"]`):            "Transfer-Encoding",
 	} {
+		require.NoError(t, os.WriteFile(path, []byte("["+content+"]"), 0o600))
+		list, err := Load(path)
+		require.NoError(t, err)
+		for _, o := range list {
+			require.Equal(t, "ci/merge", o.Namespace+"/"+o.Server)
+			if problem == "" {
+				require.NoError(t, o.Broken, content)
+				continue
+			}
+			require.ErrorContains(t, o.Broken, problem)
+		}
+	}
+	for _, content := range []string{"", "{}", "[] x"} {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 		_, err := Load(path)
-		if problem == "" {
-			require.NoError(t, err)
-			continue
-		}
-		require.ErrorContains(t, err, problem)
+		require.Error(t, err, content)
 	}
 	_, err := Load(filepath.Join(t.TempDir(), "none"))
 	require.Error(t, err)

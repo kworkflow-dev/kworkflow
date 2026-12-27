@@ -963,8 +963,12 @@ and does what the worker says, so it checks each of these (`internal/tools`):
   `TestAServerThatNamesAnotherHost`.
 - **What the `RemoteMCPServer` says.** The process refuses one that wants a caller's token (`tokenPassthrough`,
   `actorJwt`), turns off the check of the server's certificate, has a field that this version doesn't know, sets a
-  header that can route the request, such as `Host` or `X-Forwarded-Host`, or takes a header from a ConfigMap or from a
-  Secret that the list doesn't name for this server. Test: `TestAServerThatWantsATokenIsRefused`.
+  header that the list doesn't name for this server, or takes one from a ConfigMap or from a Secret that the list doesn't
+  name. Test: `TestAServerThatWantsATokenIsRefused`. The list itself can't name `Host`, `Mcp-*`, `Proxy-*` or another
+  header that steers the connection. Test: `TestLoad`.
+- **What a server can draw.** At most 64 requests for one call, and none after the call ended. At most 16 calls are out
+  to one server, so a slow one doesn't hold up another. Tests: `TestNothingOfACallStaysBehind`,
+  `TestASlowServerTakesItsOwnShareAlone`.
 - **What it says about a call.** `notSent` only when no request for the call was written, or when the server
   itself refused it. It believes the server there: a server that does the call and then answers 404 is taken at
   its word. Test: `TestOutcomeByPhase`.
@@ -979,7 +983,7 @@ and `get` `/openid/v1/jwks`. The process gets no Temporal address, certificate o
 |---|---|---|
 | The worker's token for `kworkflow-tools` leaks, or someone takes over the worker's pod | The holder calls the listed tools with any arguments, as the servers' credentials. They don't learn a credential | List only the tools that steps need. The token holds for this audience alone. The NetworkPolicy keeps other pods out. Each call has a log line |
 | Someone who may write in the server's namespace edits the `RemoteMCPServer` | Calls stop. The credential stays with the listed URL and the Secrets listed for that server | The checks above |
-| Someone takes over the process's pod | They have every credential in the Secrets that `tools.servers` names | The Role names each Secret, and the NetworkPolicy's egress names each destination |
+| Someone takes over the process's pod | They have every credential in the Secrets that `tools.servers` names | The Role names each Secret, and the NetworkPolicy's egress names each destination. It leaves port 53 open to every address, because clusters run DNS in different places. Data can leave there |
 
 ### What a conversation keeps of a thread
 

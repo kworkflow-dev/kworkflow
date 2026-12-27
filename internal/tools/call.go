@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
@@ -31,15 +33,11 @@ func (h *Handler) call(ctx context.Context, req Request, opening Opening) ending
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if ctx.Err() != nil {
-		return notSent("open", Unreachable, "the call's deadline has passed", nil)
+	name := opening.Namespace + "/" + opening.Server
+	if !h.take(name) {
+		return notSent("open", Unreachable, fmt.Sprintf("%d calls of this server are out already", maxCalls), nil)
 	}
-	select {
-	case h.slots <- struct{}{}:
-		defer func() { <-h.slots }()
-	default:
-		return notSent("open", Unreachable, fmt.Sprintf("%d calls are out already", maxCalls), nil)
-	}
+	defer h.give(name)
 
 	spec, end := h.server(ctx, opening)
 	if spec == nil {
@@ -50,7 +48,7 @@ func (h *Handler) call(ctx context.Context, req Request, opening Opening) ending
 		return end
 	}
 	target, _ := url.Parse(opening.URL) // Load refuses a list with a bad URL
-	out := &wire{base: h.transport, target: target, headers: headers, deadline: deadline}
+	out := &wire{ctx: ctx, base: h.transport, target: target, headers: headers}
 	hc := &http.Client{Transport: out, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var transport mcp.Transport = &mcp.StreamableClientTransport{Endpoint: opening.URL, HTTPClient: hc, DisableStandaloneSSE: true}
 	if spec.Protocol == "SSE" {
@@ -62,7 +60,7 @@ func (h *Handler) call(ctx context.Context, req Request, opening Opening) ending
 		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
 	}).Connect(ctx, transport, nil)
 	if err != nil {
-		_, status, cause := out.settle()
+		_, status, cause := out.seen()
 		end := notSent("connect", Unreachable, "no MCP session opened", cause)
 		if kind := refusal(status); kind != "" {
 			end.Type, end.Reason = kind, fmt.Sprintf("the server refused a session with HTTP %d", status)
@@ -70,14 +68,45 @@ func (h *Handler) call(ctx context.Context, req Request, opening Opening) ending
 		end.status = status
 		return end
 	}
-	// It ends the session at the server, which can take longer than the call may.
-	defer func() { go func() { _ = session.Close() }() }()
+	defer leave(ctx, session)
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: req.Tool, Arguments: req.Arguments})
-	sent, status, cause := out.settle()
+	sent, status, cause := out.seen()
 	end = result(res, err, sent, status, cause)
 	end.phase, end.status = "call", status
 	return end
+}
+
+// take gives a call one of the maxCalls places of the server name, and give takes it back.
+func (h *Handler) take(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.out[name] == maxCalls {
+		return false
+	}
+	h.out[name]++
+	return true
+}
+
+func (h *Handler) give(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.out[name]--
+}
+
+// leave ends the session at the server, if the server is quick about it and ctx lasts.
+func leave(ctx context.Context, session *mcp.ClientSession) {
+	ctx, cancel := context.WithTimeout(ctx, goodbye)
+	defer cancel()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = session.Close()
+	}()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+	}
 }
 
 // result says what became of a call. The client's error can quote the server, so only its JSON-RPC code
@@ -126,6 +155,8 @@ func (h *Handler) server(ctx context.Context, opening Opening) (*kagent.ServerSp
 		return nil, notSent("open", NotOpen, "the RemoteMCPServer has a field that this version doesn't know", err)
 	}
 	switch {
+	case apierrors.IsForbidden(err):
+		return nil, notSent("open", NotOpen, "the process's Role doesn't let it read the RemoteMCPServer", err)
 	case err != nil:
 		return nil, notSent("open", Unreachable, "the RemoteMCPServer can't be read", err)
 	case spec == nil:
@@ -144,38 +175,32 @@ func (h *Handler) server(ctx context.Context, opening Opening) (*kagent.ServerSp
 func (h *Handler) headers(ctx context.Context, spec kagent.ServerSpec, opening Opening) (http.Header, ending) {
 	out := http.Header{}
 	for _, from := range spec.HeadersFrom {
-		if routes(from.Name) {
-			return nil, notSent("open", NotOpen, "the RemoteMCPServer sets a header that can route the call elsewhere", nil)
+		if !slices.ContainsFunc(opening.Headers, func(name string) bool { return strings.EqualFold(name, from.Name) }) {
+			return nil, notSent("open", NotOpen, "the RemoteMCPServer sets a header that the operator's list doesn't name for this server", fmt.Errorf("header %.100q", from.Name))
 		}
 		value := from.Value
 		if ref := from.ValueFrom; ref != nil {
+			where := fmt.Errorf("header %.100q reads the %s %.100q", from.Name, ref.Type, ref.Name)
 			if ref.Type != "Secret" || !slices.Contains(opening.Secrets, ref.Name) {
-				return nil, notSent("open", NotOpen, "a header comes from a ConfigMap, or from a Secret that the operator's list doesn't name for this server", nil)
+				return nil, notSent("open", NotOpen, "a header comes from a ConfigMap, or from a Secret that the operator's list doesn't name for this server", where)
 			}
 			var secret corev1.Secret
-			if err := h.Kube.Get(ctx, client.ObjectKey{Namespace: opening.Namespace, Name: ref.Name}, &secret); err != nil {
+			err := h.Kube.Get(ctx, client.ObjectKey{Namespace: opening.Namespace, Name: ref.Name}, &secret)
+			if apierrors.IsForbidden(err) {
+				return nil, notSent("open", NotOpen, "the process's Role doesn't let it read a Secret of the server's headers", err)
+			}
+			if err != nil {
 				return nil, notSent("open", Unreachable, "a Secret of the server's headers can't be read", err)
 			}
 			data, ok := secret.Data[ref.Key]
 			if !ok {
-				return nil, notSent("open", Unreachable, "a Secret of the server's headers doesn't have the key", nil)
+				return nil, notSent("open", Unreachable, "a Secret of the server's headers doesn't have the key", where)
 			}
 			value = string(data)
 		}
 		out.Set(from.Name, value)
 	}
 	return out, ending{}
-}
-
-// routes says whether a server or a proxy can take a request elsewhere because of the header name.
-func routes(name string) bool {
-	name = strings.ToLower(name)
-	for _, prefix := range []string{"proxy-", "x-forwarded-", "x-envoy-", "x-original-", "x-rewrite-"} {
-		if strings.HasPrefix(name, prefix) {
-			return true
-		}
-	}
-	return slices.Contains([]string{"host", "forwarded", "x-host", "connection", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive"}, name)
 }
 
 // newTransport opens a connection for every request. On one that was open before, a refusal reads as a
@@ -189,33 +214,36 @@ func newTransport() *http.Transport {
 
 // wire is the http.RoundTripper of one call. The MCP client's errors don't say whether the tools/call
 // request was written, so wire does. It sends the credential to target's host alone
-// (TestAServerThatNamesAnotherHost), and lets one tools/call through (TestWhatElseAServerAnswers).
+// (TestAServerThatNamesAnotherHost), and writes one tools/call (TestWireSendsOneToolsCall).
 type wire struct {
-	base     http.RoundTripper
-	target   *url.URL
-	headers  http.Header
-	deadline time.Time
+	// ctx is the call's. The MCP client sends some requests, such as the answer to a ping, with a context that
+	// outlives the call, so every request gets this one instead (TestNothingOfACallStaysBehind).
+	ctx     context.Context
+	base    http.RoundTripper
+	target  *url.URL
+	headers http.Header
 
-	mu sync.Mutex
-	// tried says that a tools/call came by, and sent that it may have been written.
-	tried, sent bool
-	status      int
-	cause       error
+	mu       sync.Mutex
+	requests int
+	// sent says that the tools/call may have been written.
+	sent   bool
+	status int
+	cause  error
 }
 
 var (
-	errElsewhere = errors.New("the server named another host for its messages")
-	errLate      = errors.New("the call's deadline has passed")
-	errAgain     = errors.New("the call was over already")
+	errElsewhere   = errors.New("the server named another host for its messages")
+	errAgain       = errors.New("the call was sent already")
+	errTooMany     = fmt.Errorf("the call took %d requests", maxRequests)
+	errCertificate = errors.New("the server's certificate isn't trusted, or isn't for this host")
 )
 
-// settle ends the call, so that wire refuses a tools/call that comes later. The status is that of the tools/call, or of
-// the last request when none was sent. The cause is an error from before a connection was open, so it
-// holds nothing of a request or an answer.
-func (w *wire) settle() (sent bool, status int, cause error) {
+// seen says what became of the call. The status is that of the tools/call, or of the last request when
+// none was sent. The cause is an error from before a connection was open, so it holds nothing of a
+// request or an answer.
+func (w *wire) seen() (sent bool, status int, cause error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.tried = true
 	return w.sent, w.status, w.cause
 }
 
@@ -225,7 +253,7 @@ func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	var connected atomic.Bool
-	r = r.Clone(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+	r = r.Clone(httptrace.WithClientTrace(w.ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
 	maps.Copy(r.Header, w.headers)
 	resp, err := w.base.RoundTrip(r)
 	w.end(call, connected.Load(), resp, err)
@@ -239,12 +267,13 @@ func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 func (w *wire) begin(r *http.Request, call bool) (err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.requests++
 	switch {
 	case r.URL.Scheme != w.target.Scheme || r.URL.Host != w.target.Host:
 		err = errElsewhere
-	case !time.Now().Before(w.deadline):
-		err = errLate
-	case call && w.tried:
+	case w.requests > maxRequests:
+		err = errTooMany
+	case call && w.sent:
 		return errAgain
 	}
 	if err != nil {
@@ -254,7 +283,7 @@ func (w *wire) begin(r *http.Request, call bool) (err error) {
 		return err
 	}
 	if call {
-		w.tried, w.sent, w.status, w.cause = true, true, 0, nil
+		w.sent, w.status, w.cause = true, 0, nil
 	}
 	return nil
 }
@@ -269,6 +298,9 @@ func (w *wire) end(call, connected bool, resp *http.Response, err error) {
 	case err == nil:
 		w.status = resp.StatusCode
 	case !connected:
+		if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+			err = errCertificate // the error quotes the names in the certificate
+		}
 		w.status, w.cause = 0, err
 		if call {
 			w.sent = false

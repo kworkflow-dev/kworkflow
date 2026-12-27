@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -17,7 +19,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -35,8 +36,14 @@ const (
 
 	maxArguments = 256 << 10
 	maxAnswer    = 1 << 20
-	maxCalls     = 32
-	longestCall  = 10 * time.Minute
+	// maxCalls is for one server (TestASlowServerTakesItsOwnShareAlone).
+	maxCalls = 16
+	// maxRequests is for one call. It leaves room for an answer to a server's ping every 10 s.
+	maxRequests = 64
+	maxName     = 512
+	longestCall = 10 * time.Minute
+	// goodbye is how long a server has to end the session of a call that it answered.
+	goodbye = time.Second
 )
 
 // Request is one call of a tool.
@@ -68,12 +75,16 @@ const (
 	Unsure Outcome = "unsure"
 )
 
-// The types of an Answer that isn't Answered. Only Unreachable is worth another try.
+// The types of an Answer that isn't Answered.
 const (
+	// Unreachable means that the same call can work later.
 	Unreachable = "ToolUnreachable"
-	NotOpen     = "ToolNotOpen"
-	Refused     = "ToolRefused"
-	CallUnsure  = "ToolCallUnsure"
+	// NotOpen means that the operator's list, the process's Role or the RemoteMCPServer has to change.
+	NotOpen = "ToolNotOpen"
+	// Refused means that the request or the credential has to change.
+	Refused = "ToolRefused"
+	// CallUnsure goes with Unsure.
+	CallUnsure = "ToolCallUnsure"
 )
 
 // Answer is what became of a Request.
@@ -105,17 +116,12 @@ func notSent(phase, kind, reason string, cause error) ending {
 	return ending{Outcome: NotSent, Type: kind, Reason: reason, phase: phase, cause: cause}
 }
 
-// tokenReview says who a Kubernetes token belongs to, or returns an *httpx.StatusError that refuses it.
-type tokenReview interface {
-	Review(ctx context.Context, token string) (authenticationv1.UserInfo, error)
-}
-
 // Handler makes calls for one ServiceAccount.
 type Handler struct {
 	// Kube reads RemoteMCPServers and the Secrets that their headers come from.
 	Kube client.Reader
 	// Tokens checks a token for Audience. *gateway.Callers does.
-	Tokens tokenReview
+	Tokens httpx.TokenReview
 	// Worker is the username of the ServiceAccount that may call. Without it, nobody may
 	// (TestOnlyTheWorkerMayCall).
 	Worker string
@@ -125,12 +131,14 @@ type Handler struct {
 	Logger   *slog.Logger
 
 	transport *http.Transport
-	slots     chan struct{}
+	mu        sync.Mutex
+	// out counts the calls that are out, by server.
+	out map[string]int
 }
 
 // Routes returns the handler of calls. It takes up the caller's trace.
 func (h *Handler) Routes() http.Handler {
-	h.transport, h.slots = newTransport(), make(chan struct{}, maxCalls)
+	h.transport, h.out = newTransport(), map[string]int{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+Path, h.serve)
 	return otelhttp.NewHandler(mux, "tools")
@@ -139,7 +147,7 @@ func (h *Handler) Routes() http.Handler {
 var (
 	meter    = metrics.Provider().Meter("kworkflow")
 	calls, _ = meter.Int64Counter("kw_tool_calls_total",
-		metric.WithDescription("Calls of MCP tools for a step, by namespace, server, tool and outcome."))
+		metric.WithDescription("Calls of MCP tools for a step, by namespace, server, tool, outcome and type."))
 	callSeconds, _ = meter.Float64Histogram("kw_tool_call_seconds", metric.WithUnit("s"),
 		metric.WithDescription("Time to the end of a call of an MCP tool for a step."))
 )
@@ -152,8 +160,12 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 
 	var req Request
 	var opening *Opening
-	status, end := h.admit(ctx, r)
+	end := notSent("open", Refused, "the caller's token isn't the worker's", nil)
+	status := httpx.Admit(ctx, h.Logger, h.Tokens, h.Worker, r.Header)
 	admitted := status == http.StatusOK
+	if status == http.StatusServiceUnavailable {
+		end = notSent("open", Unreachable, "the caller's token couldn't be checked", nil)
+	}
 	if admitted {
 		if end = parse(w, r, &req); end.Outcome == "" {
 			opening, end = h.open(req)
@@ -171,23 +183,6 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, status, end.Answer)
 }
 
-// admit says whether r comes from the worker.
-func (h *Handler) admit(ctx context.Context, r *http.Request) (int, ending) {
-	user, err := h.Tokens.Review(ctx, httpx.BearerToken(r.Header))
-	if e, ok := errors.AsType[*httpx.StatusError](err); ok && e.Status < http.StatusInternalServerError {
-		return e.Status, notSent("open", Refused, "the caller's token isn't good", nil)
-	}
-	if err != nil {
-		h.Logger.ErrorContext(ctx, "review a caller's token", "error", err)
-		return http.StatusServiceUnavailable, notSent("open", Unreachable, "the caller's token couldn't be checked", nil)
-	}
-	if h.Worker == "" || user.Username != h.Worker {
-		h.Logger.WarnContext(ctx, "refused a caller that isn't the worker", "caller", user.Username)
-		return http.StatusForbidden, notSent("open", Refused, "the caller isn't the worker", nil)
-	}
-	return http.StatusOK, ending{}
-}
-
 func parse(w http.ResponseWriter, r *http.Request, req *Request) ending {
 	body, err := httpx.ReadBody(w, r, maxArguments+16<<10, httpx.Error(http.StatusRequestEntityTooLarge, "too large"))
 	if err != nil || json.Unmarshal(body, req) != nil {
@@ -196,7 +191,18 @@ func parse(w http.ResponseWriter, r *http.Request, req *Request) ending {
 	if req.Arguments = bytes.TrimSpace(req.Arguments); len(req.Arguments) == 0 || string(req.Arguments) == "null" {
 		req.Arguments = json.RawMessage("{}")
 	}
+	long := false
+	for _, name := range []*string{&req.Namespace, &req.Server, &req.Tool, &req.ID, &req.Run, &req.Step} {
+		if len(*name) > maxName {
+			// The log and the span get what is left.
+			*name, long = strings.ToValidUTF8((*name)[:maxName], ""), true
+		}
+	}
 	switch {
+	case long:
+		return notSent("open", Refused, fmt.Sprintf("a name is over %d bytes", maxName), nil)
+	case !req.Deadline.After(time.Now()):
+		return notSent("open", Refused, "the call has no deadline, or a deadline that has passed", nil)
 	case len(req.Arguments) > maxArguments:
 		return notSent("open", Refused, "the arguments are over 256 KiB", nil)
 	case req.Arguments[0] != '{':
@@ -205,21 +211,26 @@ func parse(w http.ResponseWriter, r *http.Request, req *Request) ending {
 	return ending{}
 }
 
-// open finds what the operator says about req's server, if req's tool is open there.
+// open finds what the operator says about req's server, and whether req's tool is open there.
 func (h *Handler) open(req Request) (*Opening, ending) {
 	list, err := Load(h.Openings)
 	if err != nil {
-		return nil, notSent("open", Unreachable, "the list of open servers can't be read", err)
+		return nil, notSent("open", NotOpen, "the operator's list isn't a JSON list that can be read", err)
 	}
 	i := slices.IndexFunc(list, func(o Opening) bool { return o.Namespace == req.Namespace && o.Server == req.Server })
-	if i < 0 || !slices.Contains(list[i].Tools, req.Tool) {
-		return nil, notSent("open", NotOpen, "the operator's list doesn't have this tool of this server", nil)
+	switch {
+	case i < 0:
+		return nil, notSent("open", NotOpen, "the operator's list doesn't have this server", nil)
+	case list[i].Broken != nil:
+		return &list[i], notSent("open", NotOpen, "the operator's list has a mistake in this server's entry: "+list[i].Broken.Error(), nil)
+	case !slices.Contains(list[i].Tools, req.Tool):
+		return &list[i], notSent("open", NotOpen, "the operator's list doesn't have this tool of this server", nil)
 	}
 	return &list[i], ending{}
 }
 
-// record traces and counts a call. A caller chose the names of a call that isn't open, so the
-// metrics leave them out (TestNamesThatAreNotListedAreNoLabels).
+// record traces and counts a call. The metrics leave out a name that the operator's list doesn't have,
+// because the caller made it up (TestNamesThatAreNotListedAreNoLabels).
 func (h *Handler) record(ctx context.Context, start time.Time, req Request, opening *Opening, end ending) {
 	outcome := map[Outcome]string{Answered: "ok", NotSent: "not_sent", Unsure: "unsure"}[end.Outcome]
 	if end.IsError {
@@ -227,9 +238,12 @@ func (h *Handler) record(ctx context.Context, start time.Time, req Request, open
 	}
 	var labels []attribute.KeyValue
 	if opening != nil {
-		labels = []attribute.KeyValue{attribute.String("namespace", opening.Namespace), attribute.String("server", opening.Server), attribute.String("tool", req.Tool)}
+		labels = []attribute.KeyValue{attribute.String("namespace", opening.Namespace), attribute.String("server", opening.Server)}
+		if slices.Contains(opening.Tools, req.Tool) {
+			labels = append(labels, attribute.String("tool", req.Tool))
+		}
 	}
-	set := metric.WithAttributes(append(labels, attribute.String("outcome", outcome))...)
+	set := metric.WithAttributes(append(labels, attribute.String("outcome", outcome), attribute.String("type", end.Type))...)
 	calls.Add(ctx, 1, set)
 	callSeconds.Record(ctx, time.Since(start).Seconds(), set)
 

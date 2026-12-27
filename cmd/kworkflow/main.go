@@ -1062,15 +1062,21 @@ func (f *toolsFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
 	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
 	fs.StringVar(&f.caller, "caller", "", "Username of the only ServiceAccount that may have tools called, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker")
-	fs.StringVar(&f.servers, "tool-servers", "", "JSON file that lists the RemoteMCPServers open to steps, each with its URL, its tools and the Secrets of its headers. Read on every call")
+	fs.StringVar(&f.servers, "tool-servers", "", "JSON file that lists the RemoteMCPServers open to steps, each with its URL, its tools, and its headers and their Secrets. Read on every call")
 }
 
 func (f *toolsFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.caller == "" || f.servers == "" {
 		return errors.New("--caller and --tool-servers are required")
 	}
-	if _, err := tools.Load(f.servers); err != nil {
+	list, err := tools.Load(f.servers)
+	if err != nil {
 		return fmt.Errorf("--tool-servers: %w", err)
+	}
+	for _, o := range list {
+		if o.Broken != nil {
+			logger.ErrorContext(ctx, "a server in --tool-servers is closed", "namespace", o.Namespace, "server", o.Server, "error", o.Broken)
+		}
 	}
 	cfg, err := ctrl.GetConfig()
 	if err != nil {

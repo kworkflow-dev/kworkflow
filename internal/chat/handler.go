@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
-	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
@@ -37,7 +35,7 @@ import (
 type Handler struct {
 	Bridge Bridge
 	// Tokens checks a token for the audience that only this bridge takes. *gateway.Callers does.
-	Tokens tokenReview
+	Tokens httpx.TokenReview
 	// Worker is the username of the ServiceAccount that may call, such as
 	// system:serviceaccount:kworkflow:kworkflow-worker. Whoever has its token can post as the bot, read
 	// the channels the bot reads, and act for each person the bridge knows. Without it, nobody may call
@@ -46,11 +44,6 @@ type Handler struct {
 	Logger *slog.Logger
 	// Now is the clock for Attempt, or nil for time.Now.
 	Now func() time.Time
-}
-
-// tokenReview says who a Kubernetes token belongs to, or returns an *httpx.StatusError that refuses it.
-type tokenReview interface {
-	Review(ctx context.Context, token string) (authenticationv1.UserInfo, error)
 }
 
 // Routes returns the handler of all calls. It takes up the caller's trace.
@@ -77,7 +70,10 @@ func route[In traced, Out any, P interface {
 		ctx, span := otel.Tracer(scope).Start(r.Context(), "chat serve "+name)
 		defer span.End()
 		var out Out
-		status, refused := h.admit(ctx, r)
+		status, refused := httpx.Admit(ctx, h.Logger, h.Tokens, h.Worker, r.Header), Result{Outcome: Refused, Reason: Caller}
+		if status == http.StatusServiceUnavailable {
+			refused = Result{Outcome: Later, Reason: Unavailable}
+		}
 		if status == http.StatusOK {
 			var in In
 			body, err := httpx.ReadBody(w, r, maxBody, httpx.Error(http.StatusRequestEntityTooLarge, "too large"))
@@ -98,23 +94,6 @@ func route[In traced, Out any, P interface {
 		conclude(ctx, served, name, result)
 		httpx.WriteJSON(w, status, out)
 	})
-}
-
-// admit says whether r comes from the worker, and refuses it with a Result otherwise.
-func (h *Handler) admit(ctx context.Context, r *http.Request) (status int, refused Result) {
-	user, err := h.Tokens.Review(ctx, httpx.BearerToken(r.Header))
-	if e, ok := errors.AsType[*httpx.StatusError](err); ok && e.Status < http.StatusInternalServerError {
-		return e.Status, Result{Outcome: Refused, Reason: Caller}
-	}
-	if err != nil {
-		h.Logger.ErrorContext(ctx, "review a chat caller's token", "error", err)
-		return http.StatusServiceUnavailable, Result{Outcome: Later, Reason: Unavailable}
-	}
-	if h.Worker == "" || user.Username != h.Worker {
-		h.Logger.WarnContext(ctx, "refused a caller that isn't the worker", "caller", user.Username)
-		return http.StatusForbidden, Result{Outcome: Refused, Reason: Caller}
-	}
-	return http.StatusOK, Result{}
 }
 
 func (h *Handler) until(t time.Time) time.Duration {

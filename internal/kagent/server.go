@@ -9,7 +9,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ServerSpec is a RemoteMCPServer's spec as kagent v1.1.0 defines it.
+// ServerSpec is a RemoteMCPServer's spec as kagent v1.1.0 defines it. Some fields are here only so that
+// ReadServer knows them.
 type ServerSpec struct {
 	Description       string          `json:"description"`
 	Protocol          string          `json:"protocol"`

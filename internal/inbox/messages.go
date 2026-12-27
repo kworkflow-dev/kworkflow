@@ -153,11 +153,9 @@ type messageRequest struct {
 	Context *engine.MessageContext `json:"context"`
 	// Place is the chat thread that the message came from, which hears when the agent's turn changes.
 	Place *engine.ChatPlace `json:"place"`
-	// Answer asks the agent in the run's conversation.agent to answer the message. A run without
-	// one takes the message as any other.
+	// Answer asks the agent in the run's conversation.agent to answer the message, unless it goes to the agent
+	// that an open approval is discussed with. A run without conversation.agent takes the message as any other.
 	Answer bool `json:"answer"`
-	// Approval is the open approval that the message is to end, as AskedMessage.Held names it.
-	Approval string `json:"approval"`
 }
 
 // actAs is the person the caller sends as: the caller, or the person the Impersonate-User
@@ -300,15 +298,14 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 			return err
 		}
 	}
-	msg.KeepApproval, msg.Approval = agent != "", req.Approval
 	key := updateID(c, req.ID)
 	sent, err := b.send(ctx, c, run, msg, key)
-	out := AskedMessage{SentMessage: sent, Held: engine.OpenApproval(err)}
-	if err != nil && out.Held == "" {
+	if err != nil {
 		return err
 	}
-	if agent != "" && strings.TrimSpace(req.Text) != "" {
-		msg.KeepApproval, msg.Number, msg.Held, msg.System, msg.Context, msg.Place = false, out.Number, out.Held, engine.SystemInbox, req.Context, req.Place
+	out := AskedMessage{SentMessage: sent}
+	if agent != "" && !sent.Discussed {
+		msg.Number, msg.System, msg.Context, msg.Place = sent.Number, engine.SystemInbox, req.Context, req.Place
 		out.Turn = b.startTurn(ctx, engine.RunConversationKey(ns, agent, runID), runID, msg, key)
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, out)
@@ -379,8 +376,7 @@ func (b *Inbox) admit(ctx context.Context, c Caller, ns, runID, text string, sin
 	return run, msg, err
 }
 
-// send puts msg in run's queue. When the run kept an approval open, the receipt has only id, and the
-// error is the run's own, for engine.OpenApproval.
+// send puts msg in run's queue.
 func (b *Inbox) send(ctx context.Context, c Caller, run workflow.Execution, msg engine.Message, id string) (SentMessage, error) {
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   run.ID,
@@ -397,9 +393,6 @@ func (b *Inbox) send(ctx context.Context, c Caller, run workflow.Execution, msg 
 	if _, limited := errors.AsType[*serviceerror.FailedPrecondition](err); limited {
 		// Temporal's limit on a run's updates.
 		return SentMessage{}, errNoMoreMessages
-	}
-	if engine.OpenApproval(err) != "" {
-		return sent, err
 	}
 	if err != nil {
 		se := classify(err)

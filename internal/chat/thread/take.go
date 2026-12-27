@@ -182,7 +182,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		if q.Message.Mention && q.Message.At.Before(call.Asked) {
 			call.Asked = q.Message.At
 		}
-		// A click passes on or starts what a message says now.
+		// A click starts what a message says now.
 		if id, at := t.asks(q.Click); id != "" {
 			call.Watch = append(call.Watch, id)
 			if at.Before(call.Since) {
@@ -306,15 +306,7 @@ func (t *thread) place() {
 
 // asks is the message that a click is for, and when it was written.
 func (t *thread) asks(c *chat.Click) (id string, at time.Time) {
-	if c == nil {
-		return "", at
-	}
-	switch c.Action {
-	case chat.PassOn:
-		if a := t.answer(c.Value); a != nil {
-			return a.ID, a.At
-		}
-	case chat.Start:
+	if c != nil && c.Action == chat.Start {
 		if card := t.card(c.Value); card != nil && !card.Gone {
 			return card.ID, card.At
 		}
@@ -468,12 +460,10 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		t.tellOne(ctx, r.Person, words(askOther), r.Cause)
 		return "request_in_a_runs_thread"
 	case sent.Outcome == chat.Done:
-		r.Number, r.Held, r.Turn, r.By = sent.Sent.Number, sent.Sent.Held, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
+		r.Number, r.Discussed, r.Turn, r.By = sent.Sent.Number, sent.Sent.Discussed, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
 		r.wrote(r.Text)
 		t.Owed = append(t.Owed, r)
-		if r.Number > 0 {
-			t.Offers = append(t.Offers, Offer{Number: r.Number, Person: r.Person, Cause: r.Cause})
-		}
+		t.Offers = append(t.Offers, Offer{Number: r.Number, Person: r.Person, Cause: r.Cause})
 		t.expect(ctx, r)
 		return "taken"
 	case sent.Reason == chat.Unmapped:
@@ -537,8 +527,7 @@ func (t *thread) changed(ctx workflow.Context, q Queued) string {
 	t.withdraw(ctx, id)
 	if q.Kind == chat.Deleted {
 		did = deleted
-		t.Owed = slices.DeleteFunc(t.Owed, func(r Reply) bool { return r.ID == id })
-		t.Kept = slices.DeleteFunc(t.Kept, func(kept string) bool { return kept == id })
+		t.Owed = slices.DeleteFunc(t.Owed, func(r Reply) bool { return r.ID == id && !r.Discussed })
 		t.Unplaced = slices.DeleteFunc(t.Unplaced, func(u Queued) bool { return u.Message.ID == id })
 	}
 	for i := range t.Unplaced {

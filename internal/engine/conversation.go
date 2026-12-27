@@ -155,9 +155,8 @@ type Turn struct {
 	// NewSession says the turn opened a new session because the conversation's session was
 	// gone, so the agent no longer has the earlier turns.
 	NewSession bool `json:"newSession,omitempty"`
-	// Number and Held are as in Message.
-	Number int    `json:"number,omitempty"`
-	Held   string `json:"heldFor,omitempty"`
+	// Number is Message's.
+	Number int `json:"number,omitempty"`
 	// Context and Place are only on a turn that hasn't finished, and a read of the turns leaves them out
 	// (TestContextEndsWithItsTurn, TestAConversationTellsTheThreadOfAMessage).
 	Context *MessageContext `json:"context,omitempty"`
@@ -264,7 +263,7 @@ func (c *conversation) accept(ctx workflow.Context, m Message) (int, error) {
 
 // turnOf is the turn that m becomes when the conversation takes it now.
 func (c *conversation) turnOf(ctx workflow.Context, m Message) Turn {
-	return Turn{N: c.Started + 1, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Held: m.Held, Context: m.Context, Place: m.Place}
+	return Turn{N: c.Started + 1, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Context: m.Context, Place: m.Place}
 }
 
 // size is what t takes without its context.
@@ -396,7 +395,7 @@ func (c *conversation) aboutRun(ctx workflow.Context, t Turn, around *turnContex
 	}
 	var about AboutRun
 	var a *Activities
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, readRunOptions), a.ReadRunWords, c.Run, t.Number, t.Held).Get(ctx, &about); err != nil {
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, readRunOptions), a.ReadRunWords, c.Run, t.Number).Get(ctx, &about); err != nil {
 		return err
 	}
 	in.Message, in.Policy, in.FailOnMissing = turnMessage(t, around, &about), nil, false

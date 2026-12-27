@@ -460,7 +460,9 @@ type runner struct {
 	replies int
 	visited map[string]bool
 	free    map[string]int
-	news    news
+	// discussing says that the stage that runs answers a message that closed an approval.
+	discussing bool
+	news       news
 	waits
 }
 
@@ -910,6 +912,10 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	if strings.TrimSpace(input.Message) == "" {
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
+	var had map[string]any
+	if earlier := sc.steps[step.Name]; r.discussing && earlier.Status == StatusSucceeded {
+		had = earlier.Output
+	}
 	// The step still runs while its report is evaluated (TestAReportWaitsForNoMessage).
 	defer func() { r.now.messagesUntil = time.Time{} }()
 	var left *leftTurn
@@ -920,7 +926,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			input.ContextID, input.Tenant = "", false
 		}
 		input.Attempt, input.Turn = attempt, 0
-		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
+		id, began := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt), workflow.Now(ctx)
 		var res AgentStepResult
 		var deadline time.Time
 		var err error
@@ -934,8 +940,11 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			}
 			res, left, err = r.turn(ctx, id, &input)
 		}
+		output := agentOutput(res)
+		if err == nil && had != nil {
+			output, err = had, r.adds(step.Name, had, res)
+		}
 		if err == nil {
-			output := agentOutput(res)
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
@@ -967,7 +976,17 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		}
 		input.Data = rendered.Data
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
-			return StepResult{}, err
+			if had == nil || temporal.IsCanceledError(err) {
+				return StepResult{}, err
+			}
+			workflow.GetLogger(ctx).Warn("an agent could not answer a message that closed an approval, so its step keeps the result it had",
+				"step", step.Name, "attempt", attempt, "error", err)
+			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
+			// The next step's agent must not work beside this one (TestAFailedAnswerEndsItsTask).
+			if err := r.endLeft(ctx, left); err != nil {
+				return StepResult{}, err
+			}
+			return StepResult{Status: StatusSucceeded, Output: had}, nil
 		}
 		if err := r.waitToRetry(ctx, sc, step, id, attempt, err); err != nil {
 			return StepResult{}, err
@@ -1011,6 +1030,29 @@ func agentOutput(res AgentStepResult) map[string]any {
 	return map[string]any{"text": res.Text, "data": maps.Clone(data), "replies": []map[string]any{{"text": res.Text, "data": data}}, "taskId": res.TaskID, "contextId": res.ContextID}
 }
 
+// adds puts what step's agent says later into output, the step's result: a new reply in text and
+// replies, and the keys that it changes in data (TestAReplyToAMessageAddsToTheResult,
+// TestAnAnswerAtADecisionKeepsThePlan).
+func (r *runner) adds(step string, output map[string]any, res AgentStepResult) error {
+	reply := strings.TrimSpace(res.Text)
+	if reply == "" {
+		return finalError(ErrAgentFailed, "the agent sent a blank reply")
+	}
+	replies, alone := output["replies"].([]map[string]any), agentOutput(res)
+	if reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
+		text := strings.TrimSpace(output["text"].(string) + "\n\n" + res.Text)
+		if err := r.keeps(step, text); err != nil {
+			return err
+		}
+		output["text"], output["replies"] = text, append(replies, alone["replies"].([]map[string]any)...)
+	}
+	changed := alone["data"].(map[string]any)
+	maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil || v == "" })
+	maps.Copy(output["data"].(map[string]any), changed)
+	output["taskId"], output["contextId"] = res.TaskID, res.ContextID
+	return nil
+}
+
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails or says nothing leaves its
@@ -1018,7 +1060,6 @@ func agentOutput(res AgentStepResult) map[string]any {
 // cancel and a failed turn's task that kagent doesn't end return an error, and output still holds what the
 // agent said before it (TestAStopDuringATurnForMessagesKeepsTheReply).
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
-	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
 	// An accepted interrupt gets its turn, however late the turn before it ended
 	// (TestAnInterruptAtTheLastMinuteGetsItsTurn).
@@ -1032,15 +1073,8 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		}
 		in.Asked += res.Asked
 		taken := in.Data[ir.MessagesKey].([]QueuedMessage)
-		text, alone := output["text"].(string), agentOutput(res)
-		reply := strings.TrimSpace(res.Text)
-		if err == nil && reply == "" {
-			err = finalError(ErrAgentFailed, "the agent sent a blank reply")
-		}
-		if err == nil && reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
-			replies = append(replies, alone["replies"].([]map[string]any)...)
-			text = strings.TrimSpace(text + "\n\n" + res.Text)
-			err = r.keeps(step.Name, text)
+		if err == nil {
+			err = r.adds(step.Name, output, res)
 		}
 		if err != nil {
 			r.returnMessages(in.Data)
@@ -1057,10 +1091,6 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			r.changed(true)
 			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: taken[len(taken)-1].number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
 		}
-		changed := alone["data"].(map[string]any)
-		maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
-		maps.Copy(data, changed)
-		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID
 	}
 	return nil
 }

@@ -527,16 +527,16 @@ func TestADiscussionInTheThread(t *testing.T) {
 
 	write(t, b, fs, "C1", root, "UALICE", "why?")
 	seen(ended("plan 1", "A message sent this back to the agent."))
-	seen("plan 2")
+	seen("plan 1\n\nplan 2")
 	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 
 	b.HandleInteraction(t.Context(), approveOn(first))
 	told := fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" })
 	require.Len(t, told, 1)
 	require.Contains(t, told[0].text, "this is already over, or it doesn't exist")
-	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 2" })[0]))
+	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 1\n\nplan 2" })[0]))
 	seen("I'm done.")
-	require.Equal(t, 1, count(threadTexts(fs), ended("plan 2", "<@UALICE> approved.")))
+	require.Equal(t, 1, count(threadTexts(fs), ended("plan 1…", "<@UALICE> approved.")))
 }
 
 // TestAPersonTalksToTheAgentThatWorks writes to a coder in the run's thread while it works, with

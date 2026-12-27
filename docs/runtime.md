@@ -1406,24 +1406,17 @@ whether an agent step has the message.
 covers the other answers and who may send.
 
 With `"answer": true`, the agent in the Workflow's `conversation.agent` answers the message too. The
-body of the 202 then also has `turn`, the number of the agent's turn, or `held`, or both:
+body of the 202 then also has `turn`, the number of the agent's turn:
 
 - `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
   [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
   while the run is open. A turn has a minute from when the message arrived.
-- `held` says that the run didn't take the message, because an approval with `discussWith` is open and
-  the message would have closed it. It names that approval, such as `"approvePlan/2"` for the second
-  time the run asks. A held message adds nothing to the run's history.
-- To send a held message on, send it again without `answer` and with `"approval": "approvePlan/2"`. The
-  run takes a message with `approval` only while that approval is open, and otherwise the answer is
-  412. Test: `TestAMessageForOneApproval`.
-- To learn whether the run has a held message, such as after a request that got no answer, send its `id`
-  with a blank text, `"answer": true` and `"approval"`. That sends nothing and asks no agent. The answer
-  has the message's `number` when the run has it. Otherwise it is 412, or a `held` that names the
-  approval open now. Test:
+- `discussed` is true when an approval with `discussWith` was open as the run took the message. The
+  agent [named there](stages.md#discuss-an-approval-with-an-agent) then gets the message, so there is
+  no `turn`. If a decision closed the approval first, the next agent step gets the message. Test:
   `TestARunsAgentAnswersAMessage`.
-- Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
-  the message all the same, unless it is `held`.
+- Without `turn` and `discussed`, no agent answers: the Workflow names none, or there is no such
+  Agent. The run has the message all the same.
 - A bridge can add the `context` and the `place` that a conversation's message takes.
 
 A run has one conversation, and its turns run one at a time. An agent that works on a step
@@ -1492,7 +1485,9 @@ that. So "use the helper instead" reaches the coder that is writing the code, an
 reviewer after it. A person who can't wait for the turn's end [interrupts the agent](#interrupt-an-agent). Test: `TestAMessageReachesTheAgentThatWorks`.
 
 The first turn's reply is the step's result. A turn for messages can add to it or change it. It
-can't erase it, fail the step or start the task over.
+can't erase it, fail the step or start the task over. The same holds when a message
+[sends an approval back to its agent](stages.md#discuss-an-approval-with-an-agent): that visit adds to the
+result of the visit before.
 
 The agent gets fixed text with the messages in its `data`. The text says that people sent them
 while it worked, that it should do what they ask if it fits the task, and that its work and its last
@@ -1502,14 +1497,14 @@ is an object with the changed keys.
 - **`output.data`.** The top-level keys of a later reply's JSON object replace those of the reply
   before. After `{"verdict": "approve", "findings": []}`, the reply `{"verdict": "changes"}` changes
   the verdict and keeps `findings`. A reply such as "ok, done" changes no key, and neither does a
-  `null`. A list or an object is one value, so a later `findings` replaces the whole list. Test:
+  `null` or an empty string. A list or an object is one value, so a later `findings` replaces the whole list. Test:
   `TestAReplyToAMessageAddsToTheResult`.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
   reply that repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
   new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
 - **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
-  wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
+  wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` or an empty string in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
   it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
   The last entry is `{text: "", data: {}}` when messages got no answer, because their turn failed, a stop

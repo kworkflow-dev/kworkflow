@@ -283,7 +283,7 @@ func TestAMessageDuringTheWaitGoesToTheNextAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for number := 1; number <= 2; number++ {
-		if fate := (engine.RunView{RunStatus: during}).Fate(number, ""); fate != engine.FateNextAgent {
+		if fate := (engine.RunView{RunStatus: during}).Fate(number); fate != engine.FateNextAgent {
 			t.Errorf("the fate of message %d is %d, want %d", number, fate, engine.FateNextAgent)
 		}
 	}

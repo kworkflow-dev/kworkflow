@@ -786,7 +786,6 @@ func TestRespond(t *testing.T) {
 			{"invalid", nil, nil, temporal.NewApplicationError("bad", engine.ErrInvalidResponse), http.StatusUnprocessableEntity, "bad", "invalid"},
 			// The worker doesn't trust the inbox's key, which no responder can fix.
 			{"unsigned", nil, nil, temporal.NewApplicationError("unsigned", engine.ErrUnsigned), http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
-			{"over", nil, nil, temporal.NewApplicationError("over", engine.ErrApprovalOver), http.StatusPreconditionFailed, "over", "conflict"},
 			{"too many at once", nil, nil, temporal.NewApplicationError("full", engine.ErrQueueFull), http.StatusTooManyRequests, "full", "limited"},
 			{"no such task", serviceerror.NewNotFound("gone"), nil, nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
 			{"closed task", nil, serviceerror.NewNotFound("gone"), nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},

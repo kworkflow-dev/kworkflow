@@ -20,13 +20,12 @@ const runPreamble = ` You speak as "I" for one run of a workflow, in its chat th
 
 // deliveries are the values of a message's "delivery".
 var deliveries = map[Fate]string{
-	FateTaken:     "An agent of a step has this message.",
-	FateTurnEnd:   "The agent that works now gets this message when it finishes what it's doing, if there's time. Until then it doesn't see it.",
-	FateDiscussed: "This message closes the open decision. The agent that did the work gets it, and then people are asked for the decision again.",
-	FateNextAgent: "The next agent that starts gets this message. An agent that already works doesn't see it.",
-	FateNoAgent:   "No agent of a step gets this message, because the run starts no more agents.",
-	FateHeld:      "No agent of a step got this message, because it would have closed the open decision. The button under your answer sends it to the agent that did the work, as a request for changes. The button approves nothing.",
-	FateHeldPast:  "No agent of a step got this message. The run kept it back for a decision that is over now.",
+	FateTaken:      "An agent of a step has this message.",
+	FateTurnEnd:    "The agent that works now gets this message when it finishes what it's doing, if there's time. Until then it doesn't see it.",
+	FateDiscussed:  "This message closes the open decision. The agent that did the work gets it, and then people are asked for the decision again.",
+	FateNextAgent:  "The next agent that starts gets this message. An agent that already works doesn't see it.",
+	FateUnanswered: "The agent that should answer this message couldn't. The next agent that starts gets it.",
+	FateNoAgent:    "No agent of a step gets this message, because the run starts no more agents.",
 }
 
 const (
@@ -80,8 +79,8 @@ var readRunOptions = workflow.ActivityOptions{
 }
 
 // ReadRunWords reads where the run with workflow ID run is, and what becomes of the message that
-// number and held name, as in RunView.Fate.
-func (a *Activities) ReadRunWords(ctx context.Context, run string, number int, held string) (AboutRun, error) {
+// number names, as in RunView.Fate.
+func (a *Activities) ReadRunWords(ctx context.Context, run string, number int) (AboutRun, error) {
 	v, err := ReadRun(ctx, a.Temporal, run, time.Time{})
 	if err != nil {
 		return AboutRun{}, err
@@ -94,7 +93,7 @@ func (a *Activities) ReadRunWords(ctx context.Context, run string, number int, h
 			activity.GetLogger(ctx).Warn("read the tool calls of a run's agents", "run", run, "error", err)
 		}
 	}
-	return AboutRun{Delivery: deliveries[v.Fate(number, held)], Run: describe(v, time.Now())}, nil
+	return AboutRun{Delivery: deliveries[v.Fate(number)], Run: describe(v, time.Now())}, nil
 }
 
 // describe leaves out reports, the first steps' first, and then the result, until the rest fits

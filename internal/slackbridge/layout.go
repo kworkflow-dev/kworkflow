@@ -357,8 +357,6 @@ func buttonsOf(all []chat.Button) (buttons []slack.BlockElement, instead []strin
 			id = startAction
 		case chat.Cancel:
 			id = cancelAction
-		case chat.PassOn:
-			id = passOnKey
 		case chat.Open:
 			id, value = fmt.Sprint(linkKey, i), ""
 		}

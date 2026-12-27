@@ -58,7 +58,7 @@ func TestAPersonInterruptsTheAgent(t *testing.T) {
 
 // TestOnlyAMessageForTheTurnsEndGetsTheButton leaves out those that reach an agent another way.
 func TestOnlyAMessageForTheTurnsEndGetsTheButton(t *testing.T) {
-	for name, run := range map[string]inbox.RunDetail{"the next agent": atWork(), "an approval": discussed()} {
+	for name, run := range map[string]inbox.RunDetail{"the next agent": atWork(), "an approval": deciding("lead")} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, run)
 			w.begins()

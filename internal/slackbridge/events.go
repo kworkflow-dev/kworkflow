@@ -172,8 +172,6 @@ func clickOf(button *slack.BlockAction) (click chat.Click, ok bool) {
 		click.Action = chat.Start
 	case cancelAction:
 		click.Action = chat.Cancel
-	case passOnKey:
-		click.Action = chat.PassOn
 	case string(chat.Interrupt):
 		click.Action = chat.Interrupt
 	default:

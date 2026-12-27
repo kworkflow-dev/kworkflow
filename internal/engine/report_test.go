@@ -287,6 +287,32 @@ func TestReviewLoopCountsTheLastVerdict(t *testing.T) {
 	}
 }
 
+// Two messages, one after the other, close the merge approval. Its title and the review's report show the
+// answer to the last one only.
+func TestReviewLoopShowsTheLastAnswer(t *testing.T) {
+	const sha, approve = "abcdef0123456789abcdef0123456789abcdef01", `{"verdict": "approve", "findings": []`
+	replies := []string{`{"sha": "` + sha + `"}`, approve + `}`, approve + `, "answer": "It adds a test."}`, approve + `}`}
+	env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage { return []fakea2a.Stage{reply(replies[i])} }))
+	g := watchGates(env)
+	newMailbox(env).buffer["o/r@"+sha] = []map[string]any{{"id": "1", "type": "workflow_run.completed", "data": map[string]any{"workflow_run": map[string]any{
+		"name": "YOUR-CI-WORKFLOW", "conclusion": "success", "html_url": "https://github.com/o/r/actions/runs/1", "pull_requests": []any{}}}}}
+	send(env, time.Hour, engine.Message{From: "bob", Text: "what does it add?"})
+	send(env, 2*time.Hour, engine.Message{From: "bob", Text: "thanks"})
+	var reports []string
+	for _, at := range []time.Duration{90 * time.Minute, 150 * time.Minute} {
+		env.RegisterDelayedCallback(func() { reports = append(reports, queryStatus(t, env).Steps[2].Report) }, at)
+	}
+	env.RegisterDelayedCallback(env.CancelWorkflow, 3*time.Hour)
+	_, err := run(t, env, *exampleLoop(t), map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"})
+	require.Equal(t, []string{"It adds a test. Nothing to change.", "Nothing to change."}, reports, err)
+	var titles []string
+	for visit := range 3 {
+		titles = append(titles, g.opened[strings.Replace(gateID(visit+1), "/ok/", "/approve/", 1)].Title)
+	}
+	merge := "Merge the fix for issue 12 at " + sha + "?"
+	require.Equal(t, []string{merge, merge + " It adds a test.", merge}, titles, err)
+}
+
 func TestReviewLoopReportsShowNoJSON(t *testing.T) {
 	def := exampleLoop(t)
 	report := func(step string) string {

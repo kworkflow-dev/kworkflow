@@ -143,19 +143,23 @@ func TestAKilledWorker(t *testing.T) {
 			t.Cleanup(kill)
 
 			e := s.Say(s.channel, alice, bot+"one")
-			events := []chat.Event{e, s.Say(e.Place, bob, "two"), s.Say(e.Place, bob, bot)}
+			second := s.Say(e.Place, bob, "two")
 			var delivered sync.WaitGroup
 			delivered.Go(func() {
-				for i, event := range events {
-					if i == 2 && step != "tell" {
-						// A note that the kill cuts off goes out twice, which only the last step is about.
-						<-dead
-					}
-					// The bridge gives a delivery that got no answer again.
+				// The bridge gives a delivery that got no answer again.
+				deliver := func(event chat.Event) {
 					for s.Deliver(t.Context(), event) != nil && t.Context().Err() == nil {
 						time.Sleep(100 * time.Millisecond)
 					}
 				}
+				deliver(e)
+				deliver(second)
+				if step != "tell" {
+					// A note that the kill cuts off goes out twice, which only the last step is about. The
+					// worker would also find this message when it reads the thread.
+					<-dead
+				}
+				deliver(s.Say(e.Place, bob, bot))
 			})
 			// until has the agent answer what it gets until is.
 			until := func(is func() bool) {

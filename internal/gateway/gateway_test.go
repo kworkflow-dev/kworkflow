@@ -1000,9 +1000,15 @@ func TestGenericHMACProfile(t *testing.T) {
 			h := newServer(t, starter, src, secret, trigger("t", "generic", "review", func(s *v1alpha1.WorkflowTriggerSpec) {
 				s.Filter = "event.type == 'thing.happened'"
 			}))
-			w := postGeneric(h, signStandardWebhook(tt.key, "e-1", time.Now(), genericBody), genericBody)
+			delivery := signStandardWebhook(tt.key, "e-1", time.Now(), genericBody)
+			w := postGeneric(h, delivery, genericBody)
 			if w.Code != http.StatusAccepted {
 				t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+			}
+			postGeneric(h, delivery, genericBody)
+			postGeneric(h, signStandardWebhook(tt.key, "e-2", time.Now(), genericBody), genericBody)
+			if len(starter.starts) != 3 || starter.starts[1].options.ID != starter.starts[0].options.ID || starter.starts[2].options.ID == starter.starts[0].options.ID {
+				t.Errorf("a replay must reuse the dispatch ID and a new delivery ID must not: %d starts", len(starter.starts))
 			}
 			run := starter.starts[0].input.Target(0).Run
 			if run.Initiator != "svc" || run.Event["data"].(map[string]any)["number"] != float64(42) {

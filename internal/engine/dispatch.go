@@ -64,7 +64,7 @@ func EventDispatch(ctx workflow.Context, in DispatchInput) (*DispatchResult, err
 	// Delivery goes first, so a run waiting for this event doesn't wait behind the batches.
 	var delivered workflow.Future
 	if len(in.Mailboxes) > 0 {
-		delivered = schedule(a.DeliverAll, DispatchInput{EventID: in.EventID, Event: in.Event, Retention: in.Retention, Mailboxes: in.Mailboxes})
+		delivered = schedule(a.DeliverAll, DispatchInput{EventID: in.EventID, Event: in.Event, Retention: in.Retention, Mailboxes: in.Mailboxes, Accepted: workflow.GetInfo(ctx).WorkflowStartTime})
 	}
 
 	// Targets of one Workflow share a batch, so a batch carries few Definitions.

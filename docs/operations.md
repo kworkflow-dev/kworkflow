@@ -1469,6 +1469,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `group` is `<agent>/<group>` for an agent-authored trigger or Workflow. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
 | `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. A workflow task that counted a drop and then failed is retried, and the retry counts and logs the drop again, so the counter can read more than the drops. A retry never hides a drop. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
+| `kw_shown_events_total` | counter | `namespace`, `workflow`, `outcome` | Events that a wait with [`show`](runtime.md#waiting-for-events) got. `shown` is a new one in the run's thread, and `changed` a new text for one that is there. `counted` was over a limit, so the thread only counts it. The others don't show: `filtered` (`show.filter` refused it), `empty` (no text), `duplicate`, `old` (a change of one that left the run's last 30 posts, or an event that came after a later change of it) and `failed` (an expression failed, or the run ended before it was evaluated). |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED`, `MESSAGE_ID_REUSED`, `INVALID_SESSION`, or `UNAUTHORIZED` when kagent answers 401 or 403), or `unknown`. |
@@ -2060,6 +2061,8 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `tool call` (`"audit":true`), for each call that the worker has the [tools process](#call-an-mcp-tool-without-a-model) make | `run`, `step`, `call`, `namespace`, `server`, `tool`, `outcome`, `is_error`, `phase` (`open`, `connect` or `call`), `status`, `type`, `reason` and `error`. Never the arguments, a header or the answer |
 | Mailbox | `WorkflowID=mbx/...`, `event` and the target `run` |
 | `event refused by the wait's filter`, once for each `waitEvent` step and event | `WorkflowID`, the run's, `step`, `visit` and `event` |
+| `event for the run's chat thread`, for each event that a wait with `show` got | `WorkflowID`, the run's, `step`, `event`, `outcome` and `post`, its number in the run's `shown` |
+| `an event's show failed, and the evalShows activity's result says why` | The same. With the `outcome` `shown`, only its link was no good |
 | `a wait returned as many events as it may` | `WorkflowID`, the run's, `step` and the number of `events` it returned |
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
@@ -2132,6 +2135,8 @@ kagent      the agent's spans
 - `RunWorkflow:WorkflowRun_v1` links to each event that a `waitEvent` step returned. An event that the step's
   filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
   `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`).
+- `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
+  span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`
   when a `waitEvent` step opened it, and a lane's spans are in the trace of the event that
   opened it.

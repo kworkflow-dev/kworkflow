@@ -449,6 +449,8 @@ type DispatchInput struct {
 	Targets           []Target        `json:",omitempty"`
 	Retention         time.Duration   `json:",omitempty"`
 	Mailboxes         []MailboxKey    `json:",omitempty"`
+	// Accepted is MailboxEvent's. EventDispatch sets it.
+	Accepted time.Time `json:",omitzero"`
 }
 
 // Target is one run to start, with its Definition's index in DispatchInput.Definitions.

@@ -20,6 +20,9 @@ flowchart LR
   `coder` reports no number and no commit. Anyone can fork a public repository and open a pull request from a branch
   named `kw/issue-3`. Without the test of `head.repo` in the filter of `opened`, the run would take that pull request
   for its own, and its author could end the run by closing it.
+- **What people see in Slack.** `show` puts each review and comment in the run's thread, also while `coder` works. A
+  review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
+  on the list shows as "(not passed to the agent)". It needs the [Slack bridge](../../docs/slack.md).
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until
   then it can wait two weeks for the next event, and then it fails with `StepTimedOut`.
 - **Messages.** A maintainer's [message](../../docs/runtime.md#messages-to-a-run) goes to `planner` before the
@@ -36,8 +39,8 @@ a person sees the change. [Wait for feedback](../../docs/stages.md#wait-for-feed
 - The `coder` and `planner` agents. `coder` pushes to `kw/issue-<number>` and opens the pull request, and
   [GitHub access](../../docs/github-access.md) covers its credentials. `planner` needs only to read.
 - In the filter of `feedback`, the GitHub logins whose words `coder` follows, in place of `alice` and `bob`.
-  Leave out the account that `coder` writes as.
-- For a public repository, the same logins in the `pullRequest` key, so that comments of strangers reach no run. Each
+  Leave out the account that `coder` writes as. Put that account's login in `show.filter`, in place of `coder`.
+- For a public repository, the same logins in the `pullRequest` key, so that comments of strangers reach no run and don't show in its thread. Each
   event with the key is a signal to the run, and
   [Temporal takes 10,000](../../docs/runtime.md#stages) for one run. Give the key an empty list for the others.
 - The `maintainers` users, who must exist in the inbox tokens or sign in through OIDC.

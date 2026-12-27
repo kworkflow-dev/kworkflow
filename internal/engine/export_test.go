@@ -16,7 +16,7 @@ func BeganAgain(s StepState, at time.Time) StepState {
 	return s
 }
 
-var Address = address
+var Address, EvalShows = address, evalShows
 
 const LateCloseCheck = lateCloseCheck
 

@@ -80,6 +80,8 @@ type RunStatus struct {
 	MessageReports []MessageReport `json:"messageReports,omitempty"`
 	// AgentAnswers count the questions that agents answered in place of a person, oldest first.
 	AgentAnswers []AgentAnswers `json:"agentAnswers,omitempty"`
+	// Shown are the latest posts about events that the author of a wait has the run's thread show, oldest first.
+	Shown []ShownPost `json:"shown,omitempty"`
 	// Stopping says that someone or something canceled the run and it hasn't closed yet.
 	Stopping bool `json:"stopping,omitempty"`
 }
@@ -132,7 +134,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		s := RunStatus{Workflow: def.Name, Title: r.title, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Stopping: r.stopping()}
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Shown: r.shownPosts(), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
 			// of time.Now. No history records what a query reads.
@@ -187,7 +189,7 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
 // RunView is a run's RunStatus with when it ran, and how it failed. It holds no step input or
-// output, except what the Workflow's author puts in Title. A closed run whose worker can't
+// output, except what the Workflow's author puts in Title or has the thread show. A closed run whose worker can't
 // replay it has no RunStatus.
 type RunView struct {
 	ID     string     `json:"id"`

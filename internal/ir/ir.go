@@ -314,6 +314,16 @@ type WaitEventStep struct {
 	ContinueOnTimeout bool
 	Early             bool
 	CollectFor        time.Duration `json:",omitempty"`
+	Show              *Show         `json:",omitempty"`
+}
+
+// Show is what the run's chat thread shows of an event. Filter is a condition over it, and the others are templates.
+type Show struct {
+	Filter string `json:",omitempty"`
+	Author string
+	Text   string
+	Link   string `json:",omitempty"`
+	Group  string `json:",omitempty"`
 }
 
 // MaxRetention is the default and the longest a mailbox keeps an event no run has

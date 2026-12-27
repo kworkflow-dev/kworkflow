@@ -161,7 +161,7 @@ Each place may read these variables:
 | Trigger `filter` and `input` | `event` only |
 | Step `if`, `message`, `title`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
 | `waitEvent` `correlation.value` | `input`, `run`, and `steps.<name>` of earlier steps only. Not `event`. |
-| `waitEvent` `filter` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
+| `waitEvent` `filter` and `show` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
 | A step inside a `forEach` | The same, plus `item` and `index`. Earlier steps are the steps before the `forEach` and the earlier steps of its own item. |
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
@@ -174,7 +174,7 @@ The variables hold these values:
 | Variable | Holds |
 |---|---|
 | `input.<name>` | The values the trigger's `input` produced |
-| `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
+| `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in the `filter` and `show` of a `waitEvent`, where it is the incoming event. A workflow that sets `allowedStarters` may read it only there. See [references/events.md](references/events.md). |
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name), `startedAt` (when the run started, a CEL timestamp) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for a stage that a message ended or kept from starting, see `conversation.messagesTo` under [Loops](#loops). A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
@@ -400,7 +400,7 @@ Each rule prevents a failure that the schema alone does not catch.
    input becomes `input`, so send every key the expressions read. The input may be at most
    64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6 bytes.
    Such a run has no event, so the compiler refuses `allowedStarters` on a workflow whose
-   expressions read `event` outside a `waitEvent` filter. Read `input` instead. The person
+   expressions read `event` outside the `filter` and `show` of a `waitEvent`. Read `input` instead. The person
    becomes a verified initiator, so `starter` and `excludeInitiator` match them.
    To let those people ask for a run in Slack, add a phrase for it, such as
    `requests: [{text: 'fix issue <issue:number>', input: {repo: acme/shop}}]`. The phrase and
@@ -910,6 +910,13 @@ spec:
   separate events. Without `collectFor`, a run that already waits takes the first alone and spends a round of the
   agent on it. With `collectFor: 30s`, the wait returns all that came within 30 seconds of the first match. The
   most is `10m`.
+- **Add `show` when people should see the events in the run's chat thread.** It shows them within seconds, also while
+  an agent works, and marks those that the wait doesn't pass on. No agent gets a shown event, so `show` replaces neither
+  `filter` nor `data`. Leave out bots and the agent's own account in `show.filter`. Give `link` the address of the comment and
+  not of the pull request, because a later event with the same link replaces the text, as an edit does. Give `group` the
+  review's ID, so that a review and its comments make one post. GitHub sends `null` for the body of a review
+  without words, and an ID as a number: `string(int(event.data.review.id))`. `show` does nothing without
+  the Slack bridge, or with `place: none`. `examples/pull-request-feedback` has a whole one.
 - **Give two waits on one key filters that tell their events apart.** Only visits of one
   stage never take the same event twice. Every wait on a key value can test every buffered
   event, including one another wait in the run already matched. That holds for sequential

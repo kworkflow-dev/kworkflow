@@ -148,6 +148,7 @@ func (t *thread) say(ctx workflow.Context) {
 		// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
 		run.Stopping = run.Close == nil && (run.Stopping || t.Stopper != "")
 		t.revise(ctx, run)
+		t.reviseEvents(ctx, run)
 		t.endTasks(ctx, run)
 		t.showEnded(ctx)
 		t.sayTalk(ctx)
@@ -267,6 +268,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	var posts []post
 	if !over {
+		t.tellEvents(ctx, run)
 		posts = askedElsewhere(run)
 	}
 	if hiddenWait(run) {

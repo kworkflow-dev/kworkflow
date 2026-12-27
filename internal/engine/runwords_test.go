@@ -140,7 +140,7 @@ func TestTheRunsAgentLeavesRequestsToTheRun(t *testing.T) {
 	open := messages(fake)[0]
 	for _, want := range []string{
 		"don't refuse it, don't say that you can't do it, and never send the person elsewhere with it",
-		`When "text" asks no question, reply with only the word ` + engine.NothingToSay + ".",
+		`When "text" asks no question, reply with only these words: ` + engine.NothingToSay,
 		"never say that you did, or that you or anyone will",
 		"tells the person that itself, so say nothing about it",
 	} {

@@ -152,7 +152,7 @@ func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whol
 		case strings.TrimSpace(p.Markdown) != "":
 			flush()
 			posts, all := b.render(ctx, p.Markdown, p.Quote)
-			others(!p.Quote, posts, all)
+			others(true, posts, all)
 			agent = agent || !p.Quote
 		case strings.TrimSpace(p.Typed) != "":
 			flush()

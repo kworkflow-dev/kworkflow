@@ -108,8 +108,8 @@ func now(run inbox.RunDetail) line {
 	switch {
 	case step.TriesAgain():
 		out = append(out, raw(", "), when(step.Retries.Next))
-	case until != nil:
-		out = append(out, raw(", until "), when(*until))
+	case until != nil && step.Since != nil:
+		out = append(out, raw(", for at most "+howLong(until.Sub(*step.Since))))
 	case step.Since != nil:
 		out = append(out, raw(", since "), when(*step.Since))
 	}

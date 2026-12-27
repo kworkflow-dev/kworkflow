@@ -100,8 +100,8 @@ func TestTheRunsAgentAnswers(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{
-		"~ <@UALICE>: \"why a channel?\"\n" + passedOn + "\nIt *blocks*.",
-		"~ <@UBOB>: \"how far are you?…\"\n" + passedOn + "\nNot far.",
+		"~ <@UALICE>: \"why a channel?\"\n" + passedOn + "\n> It *blocks*.",
+		"~ <@UBOB>: \"how far are you?…\"\n" + passedOn + "\n> Not far.",
 		"I'm done. 2 messages still waited for an agent.",
 	}, w.shown())
 }
@@ -114,18 +114,19 @@ func TestWhichReplyAnAnswerIsFor(t *testing.T) {
 	w.after(5*time.Second, func() { w.reply(1, "Because.") })
 	w.then(w.close)
 	w.lives()
-	require.Equal(t, passedOn+"\nBecause.", w.shown()[0])
+	require.Equal(t, passedOn+"\n> Because.", w.shown()[0])
 }
 
 // TestWhatBecomesOfAMessageComesFirst has an agent that refuses the request, and agents with nothing to say.
 func TestWhatBecomesOfAMessageComesFirst(t *testing.T) {
 	const refusal = "I can't change that here. Open a new request."
 	for reply, want := range map[string]string{
-		refusal:            passedOn + "\n" + refusal,
-		"OK":               passedOn,
-		" *ok.*\n":         passedOn,
-		" ":                passedOn,
-		"OK, CI is green.": passedOn + "\nOK, CI is green.",
+		refusal:                 passedOn + "\n> " + refusal,
+		"No question here.":     passedOn,
+		" *no question here*\n": passedOn,
+		"OK.":                   passedOn + "\n> OK.",
+		" ":                     passedOn,
+		"OK, CI is green.":      passedOn + "\n> OK, CI is green.",
 	} {
 		w := newWorld(t, atWork())
 		w.begins()
@@ -134,6 +135,36 @@ func TestWhatBecomesOfAMessageComesFirst(t *testing.T) {
 		w.then(w.close)
 		w.lives()
 		require.Equal(t, []string{want, "I'm done. 1 message still waited for an agent."}, w.shown(), "%q", reply)
+	}
+}
+
+// TestAnAnswerThatWaitsStaysTrue has an agent take the message while the chat service takes no posts, or while the
+// thread doesn't know whether it took one. What happens after people see the post changes nothing.
+func TestAnAnswerThatWaitsStaysTrue(t *testing.T) {
+	const has = "The agent has your message.\n> CI is green."
+	for name, tt := range map[string]struct {
+		fault chattest.Fault
+		want  string
+	}{
+		"nobody can post":    {chattest.Refused, has},
+		"its answer is lost": {chattest.Fault{Lost: true}, has},
+		"people see it":      {chattest.Fault{}, passedOn + "\n> CI is green."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, atWork())
+			w.begins()
+			w.then(func() { w.say(alice, "is CI green?") })
+			w.after(5*time.Second, func() { w.Always("Post", tt.fault); w.reply(1, "CI is green.") })
+			w.after(10*time.Second, func() {
+				run := w.Run(stubRun)
+				run.Waiting = nil
+				w.show(run)
+			})
+			w.after(10*time.Second, func() { w.Always("Post", chattest.Fault{}) })
+			w.after(10*time.Minute, func() { require.Equal(t, []string{tt.want}, w.shown()) })
+			w.then(w.close)
+			w.lives()
+		})
 	}
 }
 
@@ -150,7 +181,7 @@ func TestASlowAgent(t *testing.T) {
 	w.after(10*time.Second, func() { w.Reply(w.place, stubRun, 2, "Now I can.") })
 	w.after(engine.RunTurnTimeout, w.close)
 	w.lives()
-	require.Equal(t, passedOn+"\nNow I can.", w.shown()[1], "the read at the end of its time has it")
+	require.Equal(t, passedOn+"\n> Now I can.", w.shown()[1], "the read at the end of its time has it")
 }
 
 // TestAnAnswerToAnOlderText has a run that took a message before its writer changed it, and a thread that
@@ -294,7 +325,7 @@ func held(t *testing.T, run inbox.RunDetail) (*world, *chat.Event) {
 	w.then(func() { *asked = w.say(alice, "is it safe?") })
 	w.after(5*time.Second, func() { w.reply(1, "I can't see the plan itself.") })
 	w.then(func() {
-		require.Equal(t, []string{keptBack + "\nI can't see the plan itself.\n[" + passOn + "]"}, w.shown())
+		require.Equal(t, []string{keptBack + "\n> I can't see the plan itself.\n[" + passOn + "]"}, w.shown())
 	})
 	return w, asked
 }
@@ -328,7 +359,7 @@ func TestAskingForChanges(t *testing.T) {
 		w.show(run)
 	})
 	w.then(func() {
-		require.Equal(t, []string{"The agent has your message. After that, I'll ask for the decision again.\nI can't see the plan itself."}, w.shown())
+		require.Equal(t, []string{"The agent has your message. After that, I'll ask for the decision again.\n> I can't see the plan itself."}, w.shown())
 	})
 	w.then(w.close)
 	w.lives()
@@ -371,7 +402,7 @@ func TestWhatAPersonDeletesGoes(t *testing.T) {
 			case gone:
 				require.Equal(t, replyRemoved+"\n"+passedOn, shown[0])
 			case posted:
-				require.Equal(t, "~ <@UALICE>"+editedAfter+"\n"+passedOn+"\nI got "+secret, shown[0])
+				require.Equal(t, "~ <@UALICE>"+editedAfter+"\n"+passedOn+"\n> I got "+secret, shown[0])
 			default:
 				require.Equal(t, passedOn+"\n<@UALICE>"+editedBefore, shown[0])
 			}
@@ -416,9 +447,9 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 func TestAnAnswerWaitsForAReadThatHasTheMessage(t *testing.T) {
 	run := fixing()
 	th := &thread{Owed: []Reply{{ID: "a", Number: 1}, {ID: "b", Late: true}}}
-	require.Empty(t, th.answerable(run))
+	require.Empty(t, th.answerable(run, time.Time{}))
 	run.Messages = 1
-	require.Len(t, th.answerable(run), 1)
+	require.Len(t, th.answerable(run, time.Time{}), 1, time.Time{})
 	run.Close = clock(9, 0)
-	require.Len(t, th.answerable(run), 2)
+	require.Len(t, th.answerable(run, time.Time{}), 2, time.Time{})
 }

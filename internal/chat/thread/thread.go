@@ -177,6 +177,8 @@ type thread struct {
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
+	// looks is what lookAgain last had a timer for.
+	looks string
 	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
 	// readRun, readTurns, readTalk and readThread ask for a read, and decide for a look at what to say. A read that a

@@ -179,8 +179,8 @@ review:
   [what comes next](slack.md#what-the-bridge-posts). A step that `conversation.checklist` leaves out
   gets no such message.
 - A report can be Markdown, and keeps its line breaks. One of up to 500 characters shows in full. A longer
-  one is cut to 350 characters or fewer, at the end of a paragraph, a sentence or a line, and not inside
-  code (test `TestALongReportEndsWell`).
+  one is cut to 350 characters or fewer, at the end of a paragraph, a sentence, a line or a word, and where
+  it can not inside code (test `TestALongReportEndsWell`).
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the

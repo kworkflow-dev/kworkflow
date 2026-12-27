@@ -52,16 +52,16 @@ func TestAPersonInterruptsTheAgent(t *testing.T) {
 		w.cutIn(bob)
 	})
 	w.then(func() {
-		require.Equal(t, []string{canInterrupt + interruptNow, "The agent has your message."}, w.told(bob))
+		require.Equal(t, []string{canInterrupt + interruptNow, alreadyHas}, w.told(bob))
 		w.close()
 	})
 	w.lives()
 	require.Equal(t, 2, w.Calls("InterruptRun"))
 }
 
-// TestAnInterruptEndsTheWaitForAnAnswer has the writer press while the agent that answers people is at work. What it
-// says later is about the time before, so it doesn't show. An agent that takes the message by itself loses nothing.
-func TestAnInterruptEndsTheWaitForAnAnswer(t *testing.T) {
+// TestAnInterruptedAgentHasTheMessage has the writer press while the agent that answers people is at work. What
+// that one says later is about the time before, so it doesn't show. Otherwise an answer stays.
+func TestAnInterruptedAgentHasTheMessage(t *testing.T) {
 	const has = "The agent has your message."
 	taken := func(w *world) {
 		run := w.Run(stubRun)
@@ -73,9 +73,9 @@ func TestAnInterruptEndsTheWaitForAnAnswer(t *testing.T) {
 		want   string
 	}{
 		"the writer interrupts":                   {func(w *world) { w.cutIn(alice) }, has},
-		"the agent finishes before the interrupt": {func(w *world) { taken(w); w.cutIn(alice) }, has},
-		"the agent finishes":                      {taken, has + "\nCI is green."},
-		"the interrupt is refused":                {func(w *world) { w.Always("InterruptRun", chattest.Refused); w.cutIn(alice) }, turnsEnd + "\nCI is green."},
+		"the agent finishes before the interrupt": {func(w *world) { taken(w); w.cutIn(alice) }, has + "\n> CI is green."},
+		"the agent finishes":                      {taken, has + "\n> CI is green."},
+		"the interrupt is refused":                {func(w *world) { w.Always("InterruptRun", chattest.Refused); w.cutIn(alice) }, turnsEnd + "\n> CI is green."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := takesMessages()
@@ -88,37 +88,50 @@ func TestAnInterruptEndsTheWaitForAnAnswer(t *testing.T) {
 			w.after(10*time.Second, func() { require.Equal(t, []string{tt.want}, w.shown()) })
 			w.then(func() { w.say(alice, "and lint?") })
 			w.after(10*time.Second, func() { w.reply(2, "Lint too.") })
-			w.after(10*time.Second, func() { require.Equal(t, turnsEnd+"\nLint too.", w.shown()[1]) })
+			w.after(10*time.Second, func() { require.Equal(t, turnsEnd+"\n> Lint too.", w.shown()[1]) })
 			w.then(w.close)
 			w.lives()
 		})
 	}
 }
 
-// TestAnAnswerWaitsForTheInterruptedTurn has the agent take a while to stop, and an earlier message still wait.
-func TestAnAnswerWaitsForTheInterruptedTurn(t *testing.T) {
-	run := takesMessages()
-	run.Agent = "lead"
-	w := newWorld(t, run)
-	w.begins()
-	w.then(func() { w.say(bob, "why?"); w.say(alice, "use a channel") })
-	w.after(10*time.Second, func() {
-		// The run takes the press, and its agent goes on for now.
-		w.Always("InterruptRun", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
-		w.cutIn(alice)
-	})
-	w.after(10*time.Second, func() {
-		require.Empty(t, w.shown())
-		run := w.Run(stubRun)
-		run.Waiting = nil
-		w.show(run)
-	})
-	w.after(10*time.Second, func() {
-		require.Len(t, w.shown(), 1)
-		require.Contains(t, w.shown()[0], "The agent has your message.")
-	})
-	w.then(w.close)
-	w.lives()
+// TestAnAgentThatDoesNotStop goes on after the run took the press. The answer waits for a minute, and then the
+// thread says what is so.
+func TestAnAgentThatDoesNotStop(t *testing.T) {
+	for name, tt := range map[string]struct {
+		then func(*inbox.RunDetail)
+		want string
+		told []string
+	}{
+		"it works on":           {func(*inbox.RunDetail) {}, turnsEnd + "\n> CI is green.", []string{interrupting, stillWorks}},
+		"it stops in time":      {func(d *inbox.RunDetail) { d.Waiting = nil }, "The agent has your message.", []string{interrupting}},
+		"its step ends instead": {func(d *inbox.RunDetail) { d.Current().TakesMessages = false }, passedOn + "\n> CI is green.", []string{interrupting}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := takesMessages()
+			run.Agent = "lead"
+			w := newWorld(t, run)
+			w.begins()
+			w.then(func() { w.say(alice, "is CI green?") })
+			w.after(10*time.Second, func() {
+				w.Always("InterruptRun", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
+				w.cutIn(alice)
+			})
+			w.after(10*time.Second, func() { w.reply(1, "CI is green.") })
+			w.after(10*time.Second, func() {
+				require.Empty(t, w.shown())
+				run := w.Run(stubRun)
+				tt.then(&run)
+				w.show(run)
+			})
+			w.then(func() {
+				require.Equal(t, []string{tt.want}, w.shown())
+				require.Equal(t, tt.told, w.told(alice)[1:])
+			})
+			w.then(w.close)
+			w.lives()
+		})
+	}
 }
 
 // TestOnlyAMessageForTheTurnsEndGetsTheButton leaves out those that reach an agent another way.
@@ -183,7 +196,7 @@ func TestAPressThatInterruptsNothing(t *testing.T) {
 		run   func(*inbox.RunDetail)
 		want  string
 	}{
-		"the agent finished":    {run: func(d *inbox.RunDetail) { d.Waiting = nil }, want: "The agent has your message."},
+		"the agent finished":    {run: func(d *inbox.RunDetail) { d.Waiting = nil }, want: alreadyHas},
 		"no agent takes it now": {run: func(d *inbox.RunDetail) { d.Current().TakesMessages = false }, want: notInterrupted + " " + passedOn},
 		"the run stops":         {run: func(d *inbox.RunDetail) { d.Stopping = true }, want: notInterrupted + " I start no more agents, so none will read your message."},
 		"not allowed":           {fault: refused(chat.Forbidden), want: mayNotCutIn},
@@ -227,7 +240,7 @@ func TestAnInterruptDoesNotWait(t *testing.T) {
 		w.cutIn(alice)
 	})
 	w.then(func() {
-		require.Equal(t, "The agent has your message.", w.told(alice)[1])
+		require.Equal(t, alreadyHas, w.told(alice)[1])
 		w.Always("MessageRun", chattest.Fault{})
 	})
 	w.after(3*time.Minute, w.close)

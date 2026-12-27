@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -74,45 +75,39 @@ func cleaned(text string) string {
 	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
-// excerpt is the start of a Markdown text that is too long for a report. It ends with a paragraph, or else
-// with a sentence or a line, and not inside code or bold text.
+// excerpt is the start of a Markdown text that is too long for a report, at least half of maxExcerpt. It ends
+// with a paragraph, or else with a sentence, a line or a word, and where it can not inside code or bold text.
 func excerpt(text string) string {
 	all := []rune(text)
 	if len(all) <= maxReport {
 		return text
 	}
+	const closeCode = "\n```\n…"
+	longest := maxExcerpt - utf8.RuneCountInString(closeCode)
 	whole := func(end int) bool {
 		head := string(all[:end])
 		return strings.Count(head, "`")%2 == 0 && strings.Count(head, "**")%2 == 0 && all[end-1] != ':'
 	}
-	last := func(from int, ends func(int) bool) int {
-		for i := maxExcerpt; i > from; i-- {
-			if ends(i) && whole(i) {
+	anywhere := func(int) bool { return true }
+	last := func(ends, and func(int) bool) int {
+		for i := longest; i > maxExcerpt/2; i-- {
+			if ends(i) && and(i) {
 				return i
 			}
 		}
 		return 0
 	}
-	end := cmp.Or(
-		last(maxExcerpt/2, func(i int) bool { return all[i] == '\n' && all[i+1] == '\n' }),
-		last(0, func(i int) bool {
-			// The dot after a number can be that of a list.
-			sentence := strings.ContainsRune(".!?", all[i-1]) && i > 1 && !unicode.IsDigit(all[i-2])
-			return all[i] == '\n' || all[i] == ' ' && sentence
-		}),
-		last(0, func(i int) bool { return all[i] == ' ' }),
-	)
-	if end == 0 {
-		// It begins with a long block of code, or has no space.
-		end = maxExcerpt
-		if i := strings.LastIndexAny(string(all[:end]), "\n "); i > 0 {
-			end = len([]rune(string(all[:end])[:i]))
-		}
+	paragraph := func(i int) bool { return all[i] == '\n' && all[i+1] == '\n' }
+	sentence := func(i int) bool {
+		// The dot after a number can be that of a list.
+		return all[i] == '\n' || all[i] == ' ' && strings.ContainsRune(".!?", all[i-1]) && !unicode.IsDigit(all[i-2])
 	}
+	word := func(i int) bool { return all[i] == ' ' || all[i] == '\n' }
+	end := cmp.Or(last(paragraph, whole), last(sentence, whole), last(word, whole), last(sentence, anywhere), last(word, anywhere), longest)
 	head := strings.TrimSpace(string(all[:end]))
 	switch {
 	case strings.Count(head, "```")%2 == 1:
-		return head + "\n```\n…"
+		return head + closeCode
 	case strings.HasSuffix(head, "```") || strings.HasSuffix(head, "|"):
 		return head + "\n\n…"
 	}

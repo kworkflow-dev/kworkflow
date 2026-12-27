@@ -187,7 +187,7 @@ func TestARequestWhileARunWaits(t *testing.T) {
 		case strings.Contains(text, `"text":"please change the row","run"`):
 			says = refusal
 		case strings.Contains(text, `"text":"thanks","run"`):
-			says = "OK"
+			says = engine.NothingToSay
 		}
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: says}}
 	}
@@ -225,7 +225,7 @@ spec:
 	require.Equal(t, []string{
 		"text {b:Write the fix} is done:\n/\nquote Done. Here's what I did.\n\n{b:Read the plan first} (comment 12). It asks for one row in {c:docs/operations.md} and drops the earlier " +
 			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
-		"text " + passedOn + "\n/\ntext " + refusal,
+		"text " + passedOn + "\n/\nquote " + refusal,
 		"text " + passedOn,
 	}, p.blocksIn(first.ts))
 	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
@@ -288,7 +288,7 @@ spec:
 	wrote.Store(true)
 	p.untilAcked(p.say(first.ts, "UALICE", "is CI green?"))
 	p.soon("the answer to the question", func() bool { return len(p.in(first.ts, "No, it still runs.")) == 1 })
-	require.Equal(t, []string{"text " + has, "text " + waits + "\n/\ntext No, it still runs."}, p.blocksIn(first.ts))
+	require.Equal(t, []string{"text " + has, "text " + waits + "\n/\nquote No, it still runs."}, p.blocksIn(first.ts))
 	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
 	require.Error(t, run.Get(t.Context(), nil))
 }

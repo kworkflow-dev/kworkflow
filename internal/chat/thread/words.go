@@ -103,9 +103,9 @@ func countOf(n int, what string) string {
 	return fmt.Sprintf("%d %ss", n, what)
 }
 
-// howLong is d to the minute, in days, hours and minutes.
+// howLong is d in days, hours and minutes, rounded up.
 func howLong(d time.Duration) string {
-	left := max(int(d.Round(time.Minute)/time.Minute), 1)
+	left := max(int((d+time.Minute-1)/time.Minute), 1)
 	var out []string
 	for _, unit := range []struct {
 		minutes int

@@ -102,12 +102,13 @@ type Reply struct {
 	// Cause is the trace of the message.
 	Cause string `json:",omitempty"`
 
-	// Quiet says that the post has no words of the agent that answers: it had nothing to say, or the writer
-	// interrupted the step's agent, which has the message instead.
-	Quiet bool `json:",omitempty"`
+	// Pressed is when the run took the writer's press on Interrupt now.
+	Pressed time.Time `json:",omitzero"`
 
-	// words are the agent's answer, once there is one.
+	// words are the agent's answer, once there is one. quiet says that the post goes out without one: the agent
+	// had nothing to say, or the agent that the writer interrupted has the message.
 	words string
+	quiet bool
 }
 
 // wrote notes what the person's message says now.
@@ -266,7 +267,7 @@ func (r Reply) forAgent(run inbox.RunDetail) bool {
 
 // unanswered says that run's agent should have answered r and didn't.
 func (r Reply) unanswered(run inbox.RunDetail) bool {
-	return r.forAgent(run) && r.words == "" && !r.Quiet
+	return r.forAgent(run) && r.words == ""
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.
@@ -329,7 +330,7 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 		a.Said = line{person(r.Person), raw(editedBefore)}
 	case r.words != "":
 		a.Words, a.Agent, a.Said = r.words, true, nil
-	case r.Quiet:
+	case r.quiet:
 		a.Said = nil
 	case r.unanswered(run):
 		a.Said = sentences(words("I couldn't answer that."), a.Said)
@@ -344,7 +345,7 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 }
 
 // post says what became of the message before the agent's words, which can say otherwise
-// (TestWhatBecomesOfAMessageComesFirst). It is a as it reads after what its writer did to the message. It
+// (TestWhatBecomesOfAMessageComesFirst). A quote bar marks those, so that they don't pass for kworkflow's. It is a as it reads after what its writer did to the message. It
 // quotes no words that a person changed or deleted. The agent's answer to a deleted message can repeat it, so
 // that goes too.
 func (a Answer) post(run string) chat.Post {
@@ -363,7 +364,7 @@ func (a Answer) post(run string) chat.Post {
 	case gone:
 	case a.Agent:
 		p.Kind = engine.KindAgent
-		p.Parts = append(p.Parts, chat.Part{Markdown: truncate(a.Words, maxAnswer)})
+		p.Parts = append(p.Parts, chat.Part{Markdown: truncate(a.Words, maxAnswer), Quote: true})
 		if len([]rune(a.Words)) > maxAnswer {
 			p.Parts = append(p.Parts, chat.Part{Line: words(answerCut), Small: true})
 		}

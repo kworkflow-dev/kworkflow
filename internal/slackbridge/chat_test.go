@@ -413,6 +413,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{lineOf("Review is done:"), {Markdown: "All good.\nShip <it>.", Quote: true}}},
 		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), lineOf("I kept your message."), {Markdown: "Because.\n\nReally."}, lineOf("The rest is too long."), small("Ask again.")}},
 		{Key: "heard/2", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I couldn't answer that.")}},
+		{Key: "heard/3", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I'll pass it on."), {Markdown: "No.\n\nIt runs.", Quote: true}}},
 		over, apart,
 		func() chat.Post { p := approve("Deploy it?"); p.Key = "task/2"; return p }(),
 	} {
@@ -431,6 +432,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 		{"person", "alice", "<@UKWORKFLOW> hello", ""},
 		{"notice", kworkflow, "Review is done:", "> All good.\n> Ship <it>."},
 		{"agent", fakeBotUser, "Because.\n\nReally.", ""},
+		{"agent", fakeBotUser, "No.\n\nIt runs.", ""},
 		{"decision", kworkflow, "Merge it?", "bob approved."},
 		{"decision", kworkflow, "Ship it?", "Rejected."},
 		{"decision", kworkflow, "Deploy it?", "No answer yet. The buttons that answer it are on this post."},

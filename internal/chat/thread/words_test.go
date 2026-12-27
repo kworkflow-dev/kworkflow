@@ -379,7 +379,7 @@ func TestTheNewsOfALongRun(t *testing.T) {
 			Since: clock(9, i), Ended: clock(9, i+1), Report: fmt.Sprintf("report %d: %s", i, strings.Repeat("a", 400))})
 	}
 	run.Steps = append(run.Steps, engine.StepState{Name: "last", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 31), Agents: 1})
-	posts := news(run, time.Time{}, map[string]bool{})
+	posts := news(run, time.Time{}, time.Time{}, map[string]bool{})
 	require.Greater(t, len(posts), 1)
 	for _, p := range posts {
 		require.LessOrEqual(t, length(p.Parts), maxNews+500)
@@ -411,11 +411,11 @@ func TestCuts(t *testing.T) {
 func TestHowLongARunWaits(t *testing.T) {
 	for want, d := range map[string]time.Duration{
 		"1 minute":                      time.Second,
-		"30 minutes":                    30*time.Minute - time.Second,
-		"3 hours":                       3*time.Hour + time.Second,
+		"30 minutes":                    30*time.Minute - 59*time.Second,
+		"3 hours":                       3 * time.Hour,
 		"1 hour and 30 minutes":         90 * time.Minute,
 		"1 day":                         24 * time.Hour,
-		"7 days and 1 minute":           7*24*time.Hour + time.Minute,
+		"7 days and 1 minute":           7*24*time.Hour + time.Second,
 		"2 days, 1 hour and 15 minutes": 49*time.Hour + 15*time.Minute,
 	} {
 		require.Equal(t, want, howLong(d))

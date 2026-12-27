@@ -11,6 +11,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // Heard is a message as the thread last heard of it.
@@ -315,7 +316,7 @@ func (t *thread) shorten(room int) {
 	cut = over(t.Changes, room)
 	t.Changes = slices.Concat(slices.DeleteFunc(slices.Clone(t.Changes[:cut]), func(s Sending) bool {
 		// The post keeps the agent's whole answer, and what became of the message is missing under it.
-		return slices.ContainsFunc(s.Post.Parts, func(p chat.Part) bool { return p.Markdown != "" && !p.Quote })
+		return s.Post.Kind == engine.KindAgent
 	}), t.Changes[cut:])
 	for i := range over(t.Changes, room) {
 		if post := &t.Changes[i].Post; len(post.Parts) > 0 {

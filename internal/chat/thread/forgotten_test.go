@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
@@ -86,6 +87,16 @@ func TestACardThatTheThreadForgot(t *testing.T) {
 	w.lives()
 	require.Empty(t, w.Started())
 	require.Equal(t, []string{askOver}, w.told(alice))
+}
+
+// TestWhatALargeThreadStillChanges keeps the change that says how a decision ended, whose report is a quote as well.
+func TestWhatALargeThreadStillChanges(t *testing.T) {
+	report := chat.Part{Markdown: "I'll use a channel.", Quote: true}
+	decided := Sending{Message: "m2", Post: chat.Post{Kind: engine.KindDecision, Parts: []chat.Part{{Line: words("Shall I go ahead?")}, report}, Note: words("alice approved.")}}
+	th := &thread{Changes: []Sending{{Message: "m1", Post: chat.Post{Kind: engine.KindAgent, Parts: []chat.Part{{Line: words(passedOn)}, report}}}, decided}}
+	th.shorten(0)
+	require.Len(t, th.Changes, 1)
+	require.Equal(t, words("alice approved."), th.Changes[0].Post.Note)
 }
 
 // TestAnUnplacedMessageThatTheThreadForgot came before the thread knew its run and while nobody could read it.

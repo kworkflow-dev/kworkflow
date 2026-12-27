@@ -131,7 +131,7 @@ func TestAButtonIsForOneDecision(t *testing.T) {
 				w.show(run)
 			})
 			w.then(func() {
-				require.Equal(t, tt.want+"\nI can't see the plan itself.", w.shown()[0])
+				require.Equal(t, tt.want+"\n> I can't see the plan itself.", w.shown()[0])
 				if w.Run(stubRun).Close == nil {
 					w.close()
 				}

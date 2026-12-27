@@ -116,8 +116,8 @@ func (d *devLane) finish(id string) {
 	}
 }
 
-// finishAndClose ends a run and returns how long its lane may take to free the key. A lane that doesn't see the close
-// in its SettleChecks checks again after LateCloseCheck (TestLaneFindsALateCloseSoonAfterItSettles).
+// finishAndClose ends a run and returns how long its lane may take to free the key. A lane checks five times
+// in 4 seconds for the close, and again after LateCloseCheck (TestLaneConfirmsACloseBeforeItStartsTheNextRun).
 func (d *devLane) finishAndClose(run string) time.Duration {
 	d.t.Helper()
 	finished := time.Now()
@@ -128,7 +128,7 @@ func (d *devLane) finishAndClose(run string) time.Duration {
 		d.t.Fatal(err)
 	}
 	took := desc.WorkflowCloseTime.Sub(finished)
-	if took < (engine.SettleChecks-1)*engine.SettleInterval {
+	if took < 4*time.Second {
 		return 20 * time.Second
 	}
 	d.t.Logf("%s took %s to close", run, took)
@@ -397,7 +397,7 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 type lostReplies struct {
 	client.Client
 	lose string
-	// describes says that StartLaneRun's question whether its start landed gets no answer either.
+	// describes loses the replies to StartLaneRun's DescribeWorkflow too.
 	describes bool
 }
 

@@ -393,7 +393,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	})
 
 	// On a slow machine a click can take ackWithin to reach the server, but hardly each of ten.
-	p.run("a click that the server has is acknowledged at once", func(t *testing.T) {
+	p.run("one of ten clicks is acknowledged in under 2.5 seconds", func(t *testing.T) {
 		for range 10 {
 			m := p.ask()
 			p.untilAcked(m)

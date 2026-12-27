@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-const SettleChecks, SettleInterval = settleChecks, settleInterval
-
 const JoinFor = joinFor
 
 const MaxValueBytes = maxValueBytes

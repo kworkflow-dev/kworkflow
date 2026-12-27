@@ -160,7 +160,7 @@ type slowRenders struct {
 }
 
 func (*slowRenders) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
-	return &slowRenders{ActivityInboundInterceptorBase: interceptor.ActivityInboundInterceptorBase{Next: next}}
+	return &slowRenders{Next: next}
 }
 
 func (s *slowRenders) ExecuteActivity(ctx context.Context, in *interceptor.ExecuteActivityInput) (any, error) {

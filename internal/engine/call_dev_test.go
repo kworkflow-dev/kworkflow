@@ -61,9 +61,14 @@ type callLab struct {
 	spans  *tracetest.SpanRecorder
 }
 
+func labBounds() engine.Bounds {
+	b := engine.ProductBounds()
+	b.Load, b.Cancel, b.Backstop = labLoad, labCancel, labStuck
+	return b
+}
+
 func newCallLab(t *testing.T, plan func(n int) []fakea2a.Stage, defs ...ir.Definition) *callLab {
 	t.Helper()
-	engine.ShareCallBounds(t, labLoad, labCancel, labStuck)
 	spans := tracetest.NewSpanRecorder()
 	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
 	if err != nil {
@@ -128,7 +133,7 @@ func (l *callLab) worker(edit ...func(*worker.Options)) (stop func()) {
 		if l.stuck != "" && in.Definition.Name == l.stuck {
 			panic("can't replay this run")
 		}
-		return engine.WorkflowRun(ctx, in, false, l.chat)
+		return engine.WorkflowRun(ctx, in, false, l.chat, labBounds())
 	}, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	if l.opener != nil {
 		w.RegisterWorkflowWithOptions(l.opener, workflow.RegisterOptions{Name: engine.OpenerWorkflowName})
@@ -518,7 +523,7 @@ func TestATerminatedRunsCallsAreCancelled(t *testing.T) {
 	}
 }
 
-// A cancelled run leaves a called run that can't run after cancelBound. Temporal ends it at
+// A cancelled run leaves a called run that can't run after bounds.Cancel. Temporal ends it at
 // its execution timeout.
 func TestACancelDoesNotWaitForAStuckCall(t *testing.T) {
 	t.Parallel()

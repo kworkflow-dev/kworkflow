@@ -78,7 +78,7 @@ func newEnvTimeout(t *testing.T, fake *fakea2a.Server, timeout time.Duration) *t
 	return envOf(t, newSuite(), fake, timeout)
 }
 
-func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
+func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration, edit ...func(*engine.Activities)) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
@@ -86,6 +86,9 @@ func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Serve
 	if fake != nil {
 		t.Cleanup(fake.Close)
 		a.Kagent = &kagent.Client{BaseURL: fake.URL, HTTP: &http.Client{Timeout: timeout}}
+	}
+	for _, e := range edit {
+		e(a)
 	}
 	engine.Register(env, a, inboxkey.Keys)
 	return env
@@ -409,14 +412,18 @@ func TestRefusedAnswerIsRetried(t *testing.T) {
 }
 
 func TestPersistentRefusalOfAnAnswerRetriesTheStep(t *testing.T) {
-	t.Cleanup(engine.SetDeliveryBudget(0))
+	once := func(a *engine.Activities) {
+		b := engine.ProductBounds()
+		b.Delivery = 0
+		engine.Within(a, b)
+	}
 	for name, fault := range refusals {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(func(i int) []fakea2a.Stage {
 				return []fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, {State: completed, Text: fmt.Sprint("try ", i+1)}}
 			})
 			fake.AnswerFault = []fakea2a.Fault{fault}
-			env := newEnv(t, fake)
+			env := envOf(t, newSuite(), fake, 0, once)
 			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
 			step := agentStep("a", "go")
 			step.MaxAttempts = 2
@@ -431,7 +438,7 @@ func TestPersistentRefusalOfAnAnswerRetriesTheStep(t *testing.T) {
 		t.Run(name+" with no attempts left", func(t *testing.T) {
 			fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}))
 			fake.AnswerFault = []fakea2a.Fault{fault}
-			env := newEnv(t, fake)
+			env := envOf(t, newSuite(), fake, 0, once)
 			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
 			if _, err := run(t, env, definition(agentStep("a", "go")), nil); engine.ErrorType(err) != engine.ErrSessionLocked {
 				t.Errorf("error = %v, want %s", err, engine.ErrSessionLocked)

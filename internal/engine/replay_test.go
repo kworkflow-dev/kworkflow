@@ -62,9 +62,7 @@ func TestReplayRecordedHistories(t *testing.T) {
 // must keep e2 and start e3. TestReplayRecordedHistories can't see that decision, because
 // with the production linger nothing leaves the window.
 func TestReplayRetryBehindTimerAtShortLinger(t *testing.T) {
-	t.Cleanup(engine.SetLaneLinger(30 * time.Second))
-	t.Cleanup(engine.SetRunCheckInterval(5 * time.Second))
-	got := replayLogged(t, filepath.Join("testdata", "run_lane_retry_behind_timer_v1"))
+	got := replayLogged(t, filepath.Join("testdata", "run_lane_retry_behind_timer_v1"), laneBounds(30*time.Second, 5*time.Second))
 	for _, want := range []string{"event duplicate run=/t/e2", "run started run=/t/e3"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("replay logged %q, want %q", got, want)
@@ -74,7 +72,7 @@ func TestReplayRetryBehindTimerAtShortLinger(t *testing.T) {
 
 // replayLogged replays the history at base and returns each line the workflow logged: the
 // message, then run= and by= without the namespace part of their values.
-func replayLogged(t *testing.T, base string) []string {
+func replayLogged(t *testing.T, base string, b engine.Bounds) []string {
 	t.Helper()
 	data, err := os.ReadFile(base + ".json")
 	if err != nil {
@@ -92,7 +90,7 @@ func replayLogged(t *testing.T, base string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine.Register(replayer, &engine.Activities{}, nil)
+	engine.Register(replayer, engine.Within(&engine.Activities{}, b), nil)
 	logger := &lineLogger{}
 	err = replayer.ReplayWorkflowHistoryWithOptions(logger, history, worker.ReplayWorkflowHistoryOptions{
 		OriginalExecution: workflow.Execution{ID: string(id), RunID: "replay"},

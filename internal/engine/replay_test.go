@@ -63,15 +63,27 @@ func TestReplayRecordedHistories(t *testing.T) {
 // with the production linger nothing leaves the window.
 func TestReplayRetryBehindTimerAtShortLinger(t *testing.T) {
 	got := replayLogged(t, filepath.Join("testdata", "run_lane_retry_behind_timer_v1"), laneBounds(30*time.Second, 5*time.Second))
-	for _, want := range []string{"event duplicate run=/t/e2", "run started run=/t/e3"} {
+	for _, want := range []string{"event duplicate run=/t/e2", "run started run=/t/e3", "timer of 5s"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("replay logged %q, want %q", got, want)
 		}
 	}
 }
 
+// TestAWorkersBoundsReachItsRuns checks that Register passes the bounds to a run.
+// TestReplayRetryBehindTimerAtShortLinger checks it for a lane.
+func TestAWorkersBoundsReachItsRuns(t *testing.T) {
+	b := engine.ProductBounds()
+	b.Cancel = 77 * time.Second
+	got := replayLogged(t, filepath.Join("testdata", "workflow_run_calls_cancelled_v1"), b)
+	if want := "timer of 1m17s"; !slices.Contains(got, want) {
+		t.Errorf("replay logged %q, want %q", got, want)
+	}
+}
+
 // replayLogged replays the history at base and returns each line the workflow logged: the
-// message, then run= and by= without the namespace part of their values.
+// message, then run= and by= without the namespace part of their values. A timer that the
+// workflow started is a line too.
 func replayLogged(t *testing.T, base string, b engine.Bounds) []string {
 	t.Helper()
 	data, err := os.ReadFile(base + ".json")
@@ -103,7 +115,11 @@ func replayLogged(t *testing.T, base string, b engine.Bounds) []string {
 
 type lineLogger struct{ lines []string }
 
-func (l *lineLogger) Debug(string, ...any)        {}
+func (l *lineLogger) Debug(msg string, kv ...any) {
+	if i := slices.Index(kv, any("Duration")); msg == "NewTimer" {
+		l.lines = append(l.lines, fmt.Sprint("timer of ", kv[i+1]))
+	}
+}
 func (l *lineLogger) Info(msg string, kv ...any)  { l.add(msg, kv) }
 func (l *lineLogger) Warn(msg string, kv ...any)  { l.add(msg, kv) }
 func (l *lineLogger) Error(msg string, kv ...any) { l.add(msg, kv) }

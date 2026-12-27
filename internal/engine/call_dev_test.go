@@ -38,7 +38,7 @@ import (
 
 // How long the runs of a callLab load, wait for a cancelled call, and let one overrun.
 var (
-	labLoad   = testutil.Scale(15 * time.Second)
+	labLoad   = testutil.Scale(12 * time.Second)
 	labCancel = testutil.Scale(15 * time.Second)
 	labStuck  = testutil.Scale(5 * time.Second)
 )
@@ -1315,12 +1315,17 @@ func TestACalledRunThatWaitedForAWorkerKeepsItsDeadline(t *testing.T) {
 	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrTimedOut {
 		t.Fatalf("the run ended with %v, want StepTimedOut", err)
 	}
-	d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
-	if err != nil {
-		t.Fatal(err)
+	events := l.history(run.GetID()).Events
+	timer := slices.IndexFunc(events, func(e *historypb.HistoryEvent) bool { return e.EventType == enumspb.EVENT_TYPE_TIMER_STARTED })
+	if timer < 0 {
+		t.Fatal("the run has no timer")
 	}
-	if took := d.WorkflowCloseTime.Sub(d.WorkflowStartTime); took > timeout*5/4 {
-		t.Errorf("the run ended %s after its start, want %s", took, timeout)
+	// The run reads the time of its workflow task, so a slow machine doesn't move the deadline.
+	a := events[timer].GetTimerStartedEventAttributes()
+	task := events[a.WorkflowTaskCompletedEventId-1].GetWorkflowTaskCompletedEventAttributes().StartedEventId
+	due := events[task-1].EventTime.AsTime().Add(a.StartToFireTimeout.AsDuration())
+	if got := due.Sub(events[0].EventTime.AsTime()); got != timeout {
+		t.Errorf("the run's deadline is %s after its start, want %s", got, timeout)
 	}
 }
 

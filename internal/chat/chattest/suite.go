@@ -169,7 +169,6 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 				{Action: chat.Stop, Label: "Stop", Value: run},
 				{Action: chat.Start, Label: "Start", Value: "m2"},
 				{Action: chat.Cancel, Label: "Cancel", Value: "m2"},
-				{Action: chat.PassOn, Label: "Send it", Value: "m3"},
 				{Action: chat.Interrupt, Label: "Interrupt now", Value: "3"},
 			} {
 				id := r.post(place, chat.Post{Key: "key/" + b.Label, Run: run, Parts: []chat.Part{line(chat.Piece{Text: "Well?"})}, Buttons: []chat.Button{b}})[0]

@@ -1262,6 +1262,18 @@ to finish instead of [ending it](runtime.md#the-old-task-ends-first).
 The same release sends one more private note in threads that Temporal keeps, which exist only with `slack.serveWorker`
 on. Let each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
 
+The first release after 0.39.0-alpha.5 sends a reply at an approval with `discussWith` straight to the agent
+named there, also when the Workflow sets `conversation.agent`. Open runs replay. The button "Send my message
+to the agent" under an older answer does nothing any more, and the run never got the message above it. Send
+that message again. What the agent says to such a message now adds to its step's result, so a title with
+`output.text` shows the plan and then each reply. Over 3,000 characters, Slack shows no buttons for it. For a
+planner that returns the whole plan as text each time, use
+`${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}` in the title. An empty string in a later reply no longer
+changes a key of `output.data`. `POST /v1/runs/{namespace}/{id}/messages` no longer
+returns `held` and ignores `approval`, so a message that a client sends with it closes whichever approval
+is open. Upgrade the bridge together with the inbox, as the chart does. With `slack.serveWorker` on, let
+each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -68,16 +67,8 @@ type Message struct {
 	// Place is the chat thread that a bridge says a message to a conversation came from. The thread hears
 	// when the message's turn changes. A run ignores it.
 	Place *ChatPlace `json:"place,omitempty"`
-	// KeepApproval makes a run refuse the message when it would end an open approval
-	// (TestAMessageCanKeepTheApprovalOpen).
-	KeepApproval bool `json:"keepApproval,omitempty"`
-	// Approval is the Visit of the approval that the message is to end. The run refuses the message
-	// when that one isn't open (TestAMessageForOneApproval).
-	Approval string `json:"approval,omitempty"`
-	// Number and Held tell a run's conversation what the run did with the message: the Number of its
-	// MessageReceipt, or the Visit of the approval for which it refused the message.
-	Number int    `json:"number,omitempty"`
-	Held   string `json:"heldFor,omitempty"`
+	// Number is the message's MessageReceipt's, for the run's conversation.
+	Number int `json:"number,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.
@@ -99,6 +90,10 @@ type MessageReceipt struct {
 	// Number counts the messages the run has accepted, this one included. RunStatus's Waiting has
 	// it while the message waits for an agent step.
 	Number int `json:"number"`
+	// Discussed says that an approval with DiscussWith was open, so that the message ends it and the agent there
+	// answers. A decision that came first stands (TestAMessageRacesADecision), and the message then waits for the
+	// next agent.
+	Discussed bool `json:"discussed,omitempty"`
 }
 
 // Size is the length of m's JSON, which MaxMessageSize limits. A <, a > and an & count as one byte each,
@@ -111,15 +106,6 @@ func (m QueuedMessage) Size() int {
 	return b.Len() - len("\n")
 }
 
-// OpenApproval is the Visit of the approval for which a run refused a message with KeepApproval, or
-// "" when err says anything else.
-func OpenApproval(err error) (visit string) {
-	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.Type() == ErrApprovalOpen {
-		_ = app.Details(&visit)
-	}
-	return visit
-}
-
 // Fate is what becomes of a message to a run.
 type Fate int
 
@@ -130,33 +116,28 @@ const (
 	FateTurnEnd
 	// FateDiscussed says that it ends the open approval and goes to the agent of its DiscussWith.
 	FateDiscussed
-	// FateNextAgent says that the next agent to start gets it.
+	// FateNextAgent says that the next agent to start gets it, and FateUnanswered that it does so because
+	// the agent of an approval's DiscussWith gave no answer.
 	FateNextAgent
+	FateUnanswered
 	// FateNoAgent says that it waits in a run that starts no more agents.
 	FateNoAgent
-	// FateHeld says that the run refused it for the approval that is still open, and FateHeldPast
-	// for one that is over.
-	FateHeld
-	FateHeldPast
 )
 
-// Fate is what becomes of the message that has number in the run, or that the run refused for the
-// approval held.
-func (v RunView) Fate(number int, held string) Fate {
-	now, ends := v.Current(), v.Close != nil || v.Stopping
+// Fate is what becomes of the message that has number in the run.
+func (v RunView) Fate(number int) Fate {
+	now := v.Current()
 	switch {
-	case held != "" && held == now.Discussed() && !ends:
-		return FateHeld
-	case held != "":
-		return FateHeldPast
 	case !v.Waits(number):
 		return FateTaken
-	case ends:
+	case v.Close != nil || v.Stopping:
 		return FateNoAgent
 	case now.Discussed() != "" && number > v.Discussed:
 		return FateDiscussed
 	case now != nil && now.TakesMessages:
 		return FateTurnEnd
+	case now != nil && now.Kind == ir.KindApproval && number <= v.Discussed:
+		return FateUnanswered
 	}
 	return FateNextAgent
 }
@@ -228,7 +209,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			queued.number = r.messages.accepted
 			r.messages.queued = append(r.messages.queued, queued)
 			r.changed(true)
-			return MessageReceipt{Number: r.messages.accepted}, nil
+			return MessageReceipt{Number: r.messages.accepted, Discussed: r.now.Discussed() != ""}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
 			if err := checkMessage(vctx, m); err != nil {
@@ -236,13 +217,6 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			}
 			if r.stopping() {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
-			}
-			open := r.now.Discussed()
-			if m.KeepApproval && open != "" {
-				return temporal.NewApplicationError("the message would end the approval "+open, ErrApprovalOpen, open)
-			}
-			if m.Approval != "" && m.Approval != open {
-				return rejection(ErrApprovalOver, "the approval %s is not open", m.Approval)
 			}
 			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)

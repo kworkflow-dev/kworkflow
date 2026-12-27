@@ -212,7 +212,7 @@ func TestATryWaitsWhileTheOldTaskCannotBeEnded(t *testing.T) {
 				if now := during.Current(); now == nil || now.Ending != 1 || now.Agents != 0 || now.Retries != nil {
 					t.Errorf("while the second attempt waits the step is %+v, want one that ends its last agent", now)
 				}
-				if fate := (engine.RunView{RunStatus: during}).Fate(1, ""); fate != engine.FateNextAgent {
+				if fate := (engine.RunView{RunStatus: during}).Fate(1); fate != engine.FateNextAgent {
 					t.Errorf("the fate of the message is %d, want %d", fate, engine.FateNextAgent)
 				}
 				if back {

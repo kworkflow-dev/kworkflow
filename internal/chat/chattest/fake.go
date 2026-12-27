@@ -86,9 +86,11 @@ type Fake struct {
 	open     map[string]string
 	sent     map[string][]string
 	texts    map[string]string
-	turns    map[string][]engine.Turn
 	statuses map[chat.Place]string
 	shown    []string
+	// discussed are the messages that came while an approval with discussWith was open.
+	discussed map[string]bool
+	turns     map[string][]engine.Turn
 }
 
 var _ chat.Bridge = (*Fake)(nil)
@@ -96,7 +98,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{},
+		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{},
 		agent: agent{over: map[string]bool{}, tasks: map[string][]inbox.TaskItem{}, barred: map[string]bool{}}}
 }
 

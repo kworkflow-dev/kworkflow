@@ -98,7 +98,7 @@ func (f *Fake) InterruptRun(ctx context.Context, call chat.InterruptCall) chat.R
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	run := f.runs[call.Run]
-	if run.Fate(call.Message, "") != engine.FateTurnEnd {
+	if run.Fate(call.Message) != engine.FateTurnEnd {
 		return chat.Result{Outcome: chat.Refused, Reason: chat.Over}
 	}
 	run.Waiting = nil
@@ -119,26 +119,20 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	out.Result = fault.end()
 	out.Sent.ID = call.Message
 	run := f.runs[call.Run]
-	open := run.Current().Discussed()
 	switch {
 	case slices.Contains(f.sent[call.Run], call.Message):
 		f.calls[Again]++
 	case run.Close != nil || run.Stopping:
 		return chat.RunMessaged{Outcome: chat.Refused, Reason: chat.Over}
-	case call.Approval != "" && call.Approval != open:
-		return chat.RunMessaged{Outcome: chat.Refused, Reason: chat.ApprovalOver}
-	case call.Answer && run.Agent != "" && open != "":
-		out.Sent.Held = open
 	default:
+		f.discussed[call.Message] = run.Current().Discussed() != ""
 		run.Messages++
 		run.Waiting = append(slices.Clone(run.Waiting), run.Messages)
 		f.runs[call.Run] = run
 	}
-	if out.Sent.Held == "" {
-		out.Sent.Number = f.send(call.Run, call.Message)
-		f.texts[call.Message] = cmp.Or(f.texts[call.Message], call.Text)
-	}
-	if call.Answer && run.Agent != "" {
+	out.Sent.Number, out.Sent.Discussed = f.send(call.Run, call.Message), f.discussed[call.Message]
+	f.texts[call.Message] = cmp.Or(f.texts[call.Message], call.Text)
+	if call.Answer && run.Agent != "" && !out.Sent.Discussed {
 		out.Sent.Turn = f.ask(call.Place, call.Run, call.Person, call.Message, call.Text)
 	}
 	return out

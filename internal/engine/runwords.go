@@ -20,11 +20,12 @@ const runPreamble = ` You speak as "I" for one run of a workflow, in its chat th
 
 // deliveries are the values of a message's "delivery".
 var deliveries = map[Fate]string{
-	FateTaken:     "An agent of a step has this message.",
-	FateTurnEnd:   "The agent that works now gets this message when it finishes what it's doing, if there's time. Until then it doesn't see it.",
-	FateDiscussed: "This message closes the open decision. The agent that did the work gets it, and then people are asked for the decision again.",
-	FateNextAgent: "The next agent that starts gets this message. An agent that already works doesn't see it.",
-	FateNoAgent:   "No agent of a step gets this message, because the run starts no more agents.",
+	FateTaken:      "An agent of a step has this message.",
+	FateTurnEnd:    "The agent that works now gets this message when it finishes what it's doing, if there's time. Until then it doesn't see it.",
+	FateDiscussed:  "This message closes the open decision. The agent that did the work gets it, and then people are asked for the decision again.",
+	FateNextAgent:  "The next agent that starts gets this message. An agent that already works doesn't see it.",
+	FateUnanswered: "The agent that should answer this message couldn't. The next agent that starts gets it.",
+	FateNoAgent:    "No agent of a step gets this message, because the run starts no more agents.",
 }
 
 const (

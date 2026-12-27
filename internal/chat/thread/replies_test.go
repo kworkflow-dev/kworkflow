@@ -300,7 +300,7 @@ func TestAReplyGoesToTheAgentOfTheDecision(t *testing.T) {
 			w.after(5*time.Minute, w.close)
 			w.lives()
 			require.Zero(t, w.Calls("ReadTurns"), "the run's agent has nothing to answer")
-			require.Equal(t, []string{hasIt, hasIt, "I'm done."}, w.shown())
+			require.Equal(t, []string{"The agent has your message.", "The agent has your message.", "I'm done."}, w.shown())
 			require.Empty(t, w.told(alice))
 		})
 	}
@@ -332,6 +332,50 @@ func TestAReplyThatLosesToADecision(t *testing.T) {
 			})
 			w.then(func() {
 				require.Equal(t, tt.want, w.shown()[0])
+				if w.Run(stubRun).Close == nil {
+					w.close()
+				}
+			})
+			w.env.RegisterDelayedCallback(func() {}, w.now)
+			w.lives()
+		})
+	}
+}
+
+// TestTheLineOfAReplyStaysTrue follows one line while the planner works, fails or answers, and while a later reply
+// sends the run back again. A look at the run from before the reply changes nothing, unless the run is over.
+func TestTheLineOfAReplyStaysTrue(t *testing.T) {
+	const has = "The agent has your message."
+	reopened := func(waiting ...int) inbox.RunDetail {
+		run := runs(ends(planning(1), "plan", engine.StatusSucceeded), "approve_plan", clock(8, 2))
+		run.Waiting, run.Discussed = waiting, 1
+		return run
+	}
+	stopped, failed := planning(1), ends(planning(1), "plan", engine.StatusFailed)
+	unread := deciding("lead")
+	unread.Steps, unread.Close = nil, clock(8, 5)
+	stopped.Stopping, failed.Status, failed.Close = true, statusFailed, clock(8, 5)
+	before := with(runs(issueToPR(), "plan", clock(8, 0)), "plan", func(s *engine.StepState) { s.TakesMessages = true })
+	for name, tt := range map[string]struct {
+		looks []inbox.RunDetail
+		want  []string
+	}{
+		"an old look":                 {[]inbox.RunDetail{before, planning(1)}, []string{discussing, hasIt}},
+		"nobody can read the run":     {[]inbox.RunDetail{unread}, []string{"I may have ended before an agent read your message."}},
+		"the planner answers":         {[]inbox.RunDetail{planning(1), reopened(), planning(2)}, []string{hasIt, has, has}},
+		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{hasIt, "The agent couldn't answer your message. The next agent that starts gets it too."}},
+		"somebody stops the planner":  {[]inbox.RunDetail{planning(1), stopped}, []string{hasIt, has}},
+		"the run ends in the planner": {[]inbox.RunDetail{planning(1), failed}, []string{hasIt, has}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, deciding("lead"))
+			w.begins()
+			w.then(func() { w.say(alice, "is it safe?") })
+			for i, look := range tt.looks {
+				w.then(func() { w.show(look) })
+				w.then(func() { require.Equal(t, tt.want[i], w.shown()[0]) })
+			}
+			w.then(func() {
 				if w.Run(stubRun).Close == nil {
 					w.close()
 				}
@@ -388,9 +432,9 @@ func TestAChangeAfterTheAgentGotTheReply(t *testing.T) {
 				w.then(func() { w.show(planning(2)) })
 				w.then(w.close)
 				w.lives()
-				want := hasIt + "\n<@UALICE>" + editedLate
+				want := "The agent has your message.\n<@UALICE>" + editedLate
 				if gone {
-					want = hasIt + "\n<@UALICE>" + deletedLate
+					want = "The agent has your message.\n<@UALICE>" + deletedLate
 				}
 				require.Equal(t, want, w.shown()[0])
 				require.NotContains(t, strings.Join(w.shown(), "\n"), secret)

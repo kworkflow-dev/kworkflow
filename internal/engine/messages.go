@@ -116,8 +116,10 @@ const (
 	FateTurnEnd
 	// FateDiscussed says that it ends the open approval and goes to the agent of its DiscussWith.
 	FateDiscussed
-	// FateNextAgent says that the next agent to start gets it.
+	// FateNextAgent says that the next agent to start gets it, and FateUnanswered that it does so because
+	// the agent of an approval's DiscussWith gave no answer.
 	FateNextAgent
+	FateUnanswered
 	// FateNoAgent says that it waits in a run that starts no more agents.
 	FateNoAgent
 )
@@ -134,6 +136,8 @@ func (v RunView) Fate(number int) Fate {
 		return FateDiscussed
 	case now != nil && now.TakesMessages:
 		return FateTurnEnd
+	case now != nil && now.Kind == ir.KindApproval && number <= v.Discussed:
+		return FateUnanswered
 	}
 	return FateNextAgent
 }

@@ -1444,7 +1444,9 @@ that. So "use the helper instead" reaches the coder that is writing the code, an
 reviewer after it. A person who can't wait for the turn's end [interrupts the agent](#interrupt-an-agent). Test: `TestAMessageReachesTheAgentThatWorks`.
 
 The first turn's reply is the step's result. A turn for messages can add to it or change it. It
-can't erase it, fail the step or start the task over.
+can't erase it, fail the step or start the task over. The same holds when a message
+[sends an approval back to its agent](stages.md#discuss-an-approval-with-an-agent): that visit adds to the
+result of the visit before.
 
 The agent gets fixed text with the messages in its `data`. The text says that people sent them
 while it worked, that it should do what they ask if it fits the task, and that its work and its last

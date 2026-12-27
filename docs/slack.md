@@ -175,7 +175,8 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | What became of the reply | When |
 |---|---|
 | "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
-| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. It says so too when the message [closed an approval and got no answer](stages.md#discuss-an-approval-with-an-agent). The run can end before another agent starts |
+| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. The run can end before another agent starts |
+| "The agent couldn't answer your message. The next agent that starts gets it too." | The message [closed an approval](stages.md#discuss-an-approval-with-an-agent), and the agent failed or said nothing. The approval is open again as it was |
 | "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
 | "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message closes it. The line has no first part |
 | "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
@@ -362,13 +363,15 @@ without `conversation.agent` does the same.
 | A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll pass your message to the next agent that starts.", or to "The agent has your message." once an agent has it |
 | You change the reply right after you sent it | If the run hasn't taken it yet, the run gets the new text. Otherwise, the line adds "you changed your message after I took it, so the change doesn't count. Send the new text as a new message." |
 | You delete the reply right after you sent it | If the run hasn't taken it yet, the run doesn't get it. Otherwise, the line adds "you deleted your message after I took it, so it still counts." |
+| The agent there fails or says nothing | The run asks for the decision again, with the work as it was. The line changes to "The agent couldn't answer your message. The next agent that starts gets it too." |
 | A reply after messages have closed [ten approvals](stages.md#discuss-an-approval-with-an-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
 | A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
 
 Without `slack.serveWorker`, a bridge that restarts no longer changes the lines it posted before.
 
 Tests: `TestAReplyGoesToTheAgentOfTheDecision`, `TestAReplyThatLosesToADecision`,
-`TestAChangeAfterTheAgentGotTheReply` and `TestAReplyAfterTheLastDiscussion`.
+`TestAChangeAfterTheAgentGotTheReply`, `TestTheLineOfAReplyStaysTrue` and
+`TestAReplyAfterTheLastDiscussion`.
 
 The word `status`, and the words that stop a run, work without the agent. The agent can't stop,
 approve or change a run. Give it no tools, as

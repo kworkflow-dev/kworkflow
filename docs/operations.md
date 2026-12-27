@@ -1175,8 +1175,10 @@ on. Let each open `ChatThread_v1` workflow end, or terminate it, before the upgr
 The first release after 0.39.0-alpha.5 sends a reply at an approval with `discussWith` straight to the agent
 named there, also when the Workflow sets `conversation.agent`. Open runs replay. The button "Send my message
 to the agent" under an older answer does nothing any more, and the run never got the message above it. Send
-that message again. `POST /v1/runs/{namespace}/{id}/messages` no longer returns `held` and no longer reads
-`approval`. Upgrade the bridge together with the inbox, as the chart does. With `slack.serveWorker` on, let
+that message again. What the agent says to such a message now adds to its step's result, so a title with
+`output.text` shows the plan and then each reply. `POST /v1/runs/{namespace}/{id}/messages` no longer
+returns `held` and ignores `approval`, so a message that a client sends with it closes whichever approval
+is open. Upgrade the bridge together with the inbox, as the chart does. With `slack.serveWorker` on, let
 each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,

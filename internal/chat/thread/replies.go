@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -206,11 +205,10 @@ func became(run inbox.RunDetail, replies []Reply) line {
 		}
 		return fmt.Sprintf("your %d messages", n)
 	}
-	step := cmp.Or(run.Current(), &engine.StepState{})
 	var had, next, over line
 	if read > 0 {
 		said := "The agent has " + yours(read) + "."
-		if step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping {
+		if asksAgain(run) {
 			said += askAgain
 		}
 		had = words(said)
@@ -221,16 +219,25 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateNoAgent:
 		next = words("I start no more agents, so none will read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
-		next = line{raw("The agent for "), strong(named(run.Descriptions, step.DiscussWith)), raw(" gets " + yours(waiting) + "." + askAgain)}
+		next = line{raw("The agent for "), strong(named(run.Descriptions, run.Current().DiscussWith)), raw(" gets " + yours(waiting) + "." + askAgain)}
 	case waits == engine.FateTurnEnd:
 		next = words("The agent gets " + yours(waiting) + " when it finishes what it's doing, if there's time.")
 	case waits == engine.FateNextAgent:
 		next = words("I'll pass " + yours(waiting) + " to the next agent that starts.")
+	case waits == engine.FateUnanswered:
+		next = words("The agent couldn't answer " + yours(waiting) + ". The next agent that starts gets it too.")
 	}
 	if late {
 		over = words(noMore)
 	}
 	return sentences(append([]line{had, next, over}, refusals...)...)
+}
+
+// asksAgain says that run is on the step that a message sent it back to, and asks for the decision again
+// after it. That step can still fail to answer.
+func asksAgain(run inbox.RunDetail) bool {
+	step := run.Current()
+	return step != nil && step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping && run.Close == nil
 }
 
 // forAgent says whether run got r and its agent has to answer it.

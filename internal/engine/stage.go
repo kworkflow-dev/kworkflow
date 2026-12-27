@@ -46,12 +46,14 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 			}
 		}
 		err := r.runSteps(ctx, top, []ir.Step{st.Step})
+		r.discussing = false
 		if err != nil {
 			return err
 		}
 		if top.steps[name].Status == StatusReplied {
 			name = st.Approval.DiscussWith
 			r.replies++
+			r.discussing = true
 			r.visited = map[string]bool{}
 			if r.free == nil {
 				r.free = map[string]int{}

@@ -1315,11 +1315,15 @@ spec:
   answers, and the approval opens again as a new task. Name an agent stage with a path to
   the approval, on a stage's own `approval`. For a plan, name the planner. Four things make
   it work:
-  - Put the agent's answer in the approval's `title`, such as
-    `title: ${{ steps.plan.output.text }}`, because that is all the approver sees. Ask for
-    under 3,000 characters, or Slack shows no buttons. When the title shows a `data` key, also show
-    the later entries of `output.replies`, and give them to the agent that does the approved
-    work. An answer only in prose, or in broken JSON, leaves the key as it was.
+  - Show the work and the agent's answer in the approval's `title`, because that is all the approver
+    sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
+    `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
+    [docs/stages.md](../../docs/stages.md#discuss-an-approval-with-an-agent) does. A reply to a
+    message changes only the `data` keys it sends, so the plan stays. `output.text` has the plan and
+    then every reply, so a title with it grows with each message, and a changed plan comes below the old one.
+    Keep the title under 3,000 characters, or Slack shows no buttons. An answer only in prose, or in
+    broken JSON, leaves the keys as they were, so give the later entries of `output.replies` to the
+    agent that does the approved work.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
   - Don't raise `maxVisits` for questions. After a message closes an approval, the first
@@ -1329,7 +1333,7 @@ spec:
     to every stage toward the 8,000 history events. Each new approval has the policy's whole
     `deadline`.
 
-  A message closes at most one approval. When the agent stage was skipped or gave no answer, the
+  A message closes at most one approval. When the agent stage was skipped, failed or gave no answer, the
   message waits for the next agent step, and the next approval stays open for a decision or a new message.
 
   A closed approval has status `replied`, with `output.approved` false and the sender in

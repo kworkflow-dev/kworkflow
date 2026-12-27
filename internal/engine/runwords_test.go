@@ -296,7 +296,7 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, engine.FateNextAgent, "An agent that already works doesn't see it."},
 		"no step runs":                        {engine.RunView{Messages: 3, Waiting: []int{3}}, 3, engine.FateNextAgent, "The next agent that starts"},
 		"it closes the approval":              {approval, 3, engine.FateDiscussed, "closes the open decision"},
-		"it closed an earlier approval":       {discussed, 3, engine.FateNextAgent, "The next agent that starts"},
+		"it closed an earlier approval":       {discussed, 3, engine.FateUnanswered, "should answer this message couldn't"},
 		"the run stops":                       {stopping, 3, engine.FateNoAgent, "starts no more agents"},
 		"the run is over":                     {closed, 3, engine.FateNoAgent, "starts no more agents"},
 	} {

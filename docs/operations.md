@@ -2705,7 +2705,7 @@ An event takes room in the history when it arrives, and twice more in each agent
 `data` copies it. A loop that returns a full share of 768 KiB each time and hands it to an agent whole has
 room for about 20 rounds, and then fails with `RunTooLarge` (`TestTheHistoryHoldsTwentyFullShares`). Pass on the
 fields that the agent needs. Only the start of a step checks the history, so in a run near its limit, more than
-5 MiB of events that arrive while one step runs can still make Temporal terminate the run.
+5 MiB of events, or 5,000 events, that arrive while one step runs can still make Temporal terminate the run.
 
 Expressions read
 `steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the

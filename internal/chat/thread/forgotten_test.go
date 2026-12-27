@@ -16,7 +16,7 @@ import (
 func (w *world) forgets() {
 	w.t.Helper()
 	w.after(time.Second, func() { w.env.SetCurrentHistoryLength(continueAfter) })
-	th := &thread{State: *w.continues(), bounded: true}
+	th := &thread{State: *w.continues()}
 	th.shorten(0)
 	w.again(th.State, time.Second)
 }
@@ -79,7 +79,7 @@ func TestACardThatTheThreadForgot(t *testing.T) {
 	w.after(0, func() { w.deliver(e) })
 	next := w.lives()
 	require.Len(t, next.Cards, 1)
-	th := &thread{State: next, bounded: true}
+	th := &thread{State: next}
 	th.shorten(0)
 	w.again(th.State, time.Second)
 	w.after(0, func() { w.click(w.posts()[0], alice, "Start") })
@@ -94,7 +94,7 @@ func TestAnUnplacedMessageThatTheThreadForgot(t *testing.T) {
 	w.after(0, func() { w.Always("ReadThread", chattest.Unreadable); w.say(alice, "use a channel") })
 	next := w.lives()
 	require.Len(t, next.Unplaced, 1)
-	th := &thread{State: next, bounded: true}
+	th := &thread{State: next}
 	th.shorten(0)
 	require.Empty(t, th.Unplaced)
 	w.again(th.State, time.Second)

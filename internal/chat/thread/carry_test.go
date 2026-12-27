@@ -21,7 +21,7 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 	const long = 10_000
 	wide := func(i, n int) string { return fmt.Sprint(i, strings.Repeat("<", n)) }
 	at := func(i int) time.Time { return clock(8, 0).Add(time.Duration(i) * time.Second) }
-	th := &thread{bounded: true}
+	th := &thread{}
 	th.fill()
 	th.Run = stubRun
 	for i := range 3 * maxHeard {

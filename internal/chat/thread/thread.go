@@ -196,9 +196,6 @@ type thread struct {
 	stopping bool
 	// dropped counts the clicks and deletions that the queue had no room for.
 	dropped int
-	// bounded says that this execution began with the bounds on what a thread owes. One from before goes on
-	// without them, or its history wouldn't replay, and gets them when it continues as new.
-	bounded bool
 	// clicks are the clicks that the thread waits to hear of, by what they are about, and until when.
 	clicks map[string]time.Time
 }
@@ -207,7 +204,6 @@ type thread struct {
 func Workflow(ctx workflow.Context, in Input) (State, error) {
 	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
 		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
-	t.bounded = workflow.GetVersion(ctx, "bounded", workflow.DefaultVersion, 1) == 1
 	if in.Carried != nil {
 		t.State = *in.Carried
 	} else {
@@ -232,7 +228,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	err := workflow.Await(ctx, func() bool {
 		info := workflow.GetInfo(ctx)
 		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) &&
-			(t.room() || t.bounded && (t.UnreadSince.IsZero() || t.Behind != nil || info.GetCurrentHistorySize() >= maxHistoryBytes))
+			(t.room() || t.UnreadSince.IsZero() || t.Behind != nil || info.GetCurrentHistorySize() >= maxHistoryBytes)
 		return t.events.Len() == 0 && t.shown.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
 	})
 	if err != nil {
@@ -257,17 +253,11 @@ func (t *thread) fill() {
 	if t.Rejecters == nil {
 		t.Rejecters = map[string]string{}
 	}
-	for i := range t.Owed {
-		// An execution from before the bounds carried the whole text.
-		if r := &t.Owed[i]; r.Digest == "" {
-			r.wrote(r.Text)
-		}
-	}
 }
 
 // full says that the thread owes so much that it takes no more messages for now.
 func (t *thread) full() bool {
-	return t.bounded && (len(t.Owed) >= maxOwed || len(t.Posts) >= maxPosts)
+	return len(t.Owed) >= maxOwed || len(t.Posts) >= maxPosts
 }
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
@@ -366,6 +356,10 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		if s.First != "" {
 			t.First, t.Began, t.Rooted = s.First, s.Began, true
 			t.Told[firstKey], t.Shown[s.First] = true, s.Digest
+			// The server drops a reply to the opener's post that comes before this workflow begins. The chat service
+			// can show it late, so this reads twice (TestAReplyBeforeTheThreadsWorkflow).
+			t.readThread = true
+			readSoon(ctx, &t.readThread)
 		}
 	}
 }

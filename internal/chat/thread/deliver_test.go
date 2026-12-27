@@ -241,3 +241,27 @@ func TestARunInAThreadThatWasThere(t *testing.T) {
 	w.lives()
 	require.Empty(t, w.Sent(stubRun))
 }
+
+// TestARunPlacedInAThread has the run's first message come after what people wrote among themselves. The run gets the
+// reply after that message, and no text from before it.
+func TestARunPlacedInAThread(t *testing.T) {
+	for name, late := range map[string]bool{"marks on time": false, "marks late": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, fixing())
+			w.place = w.Say(channel, bob, "main is red").Place
+			w.Say(w.place, bob, "the password is hunter2")
+			first := w.Post(t.Context(), chat.PostCall{Place: w.place, Post: firstMessage(fixing(), nil)}, nil).Messages[0]
+			show := func() {}
+			if late {
+				show = w.Unmark(first)
+			}
+			w.Say(w.place, alice, "use a channel")
+			w.env.SetStartTime(w.env.Now().Add(time.Second))
+			w.after(0, func() { w.opened(Shows{Run: stubRun, First: first}) })
+			w.after(2*time.Second, show)
+			w.then(w.close)
+			w.lives()
+			require.Equal(t, []string{"use a channel"}, w.Sent(stubRun))
+		})
+	}
+}

@@ -175,7 +175,8 @@ func digestOf(v any) string {
 
 // ThreadCall reads what is new in a thread since Since. Known are the messages of then that the thread
 // has, and it has all of before Cut. Watch are those whose deletion it wants to hear of. Asked is when
-// somebody first asked the bot something, or zero when every message can be for it.
+// somebody first asked the bot something, or zero when every message can be for it. From First on, which can lack its
+// marks, every message can be for the run.
 type ThreadCall struct {
 	Since  time.Time `json:",omitzero"`
 	Cut    time.Time `json:",omitzero"`
@@ -183,6 +184,7 @@ type ThreadCall struct {
 	Known  []Heard   `json:",omitempty"`
 	Watch  []string  `json:",omitempty"`
 	Asked  time.Time `json:",omitzero"`
+	First  string    `json:",omitempty"`
 }
 
 // ThreadSeen is what a read of a thread found: messages of people that weren't known, and the ones
@@ -230,7 +232,7 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 					seen.Called = m.At
 				}
 			}
-			if aside = aside && seen.Root && !m.Mention && m.Run == "" && m.At.Before(c.Call.Asked); aside {
+			if aside = aside && seen.Root && !m.Mention && m.Run == "" && m.ID != c.Call.First && m.At.Before(c.Call.Asked); aside {
 				m.Text, m.Files, m.Forwarded = "", nil, false
 			}
 			if m.Person == nil && m.Key != "" && c.Call.Since.IsZero() {

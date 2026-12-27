@@ -1454,7 +1454,7 @@ counted or logged appears twice.
 |---|---|
 | `unauthenticated` | A bad signature or token |
 | `forbidden` | The caller may not send to this source |
-| `unknown_source` | No `EventSource` has this name, or the one that does has another kind of route, or the event names a namespace the server doesn't watch |
+| `unknown_source` | No `EventSource` has this name, the server doesn't watch its namespace, or it has another kind of route |
 | `unknown_key` | The Kubernetes token's key ID isn't loaded |
 | `canceled` | The sender hung up before the gateway had an answer |
 | `limited` | The budget for reviews of new Kubernetes tokens is spent |

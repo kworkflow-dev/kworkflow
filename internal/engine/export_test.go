@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const SettleChecks = settleChecks
+const SettleChecks, SettleInterval = settleChecks, settleInterval
 
 const JoinFor = joinFor
 

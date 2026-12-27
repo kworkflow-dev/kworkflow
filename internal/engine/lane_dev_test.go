@@ -116,6 +116,25 @@ func (d *devLane) finish(id string) {
 	}
 }
 
+// finishAndClose ends a run and returns how long its lane may take to free the key. A lane that doesn't see the close
+// in its SettleChecks checks again after LateCloseCheck (TestLaneFindsALateCloseSoonAfterItSettles).
+func (d *devLane) finishAndClose(run string) time.Duration {
+	d.t.Helper()
+	finished := time.Now()
+	d.finish(run)
+	d.awaitStatus(run, enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, time.Minute)
+	desc, err := d.c.DescribeWorkflow(context.Background(), run, "")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	took := desc.WorkflowCloseTime.Sub(finished)
+	if took < (engine.SettleChecks-1)*engine.SettleInterval {
+		return 20 * time.Second
+	}
+	d.t.Logf("%s took %s to close", run, took)
+	return engine.LateCloseCheck + 20*time.Second
+}
+
 func (d *devLane) status(id string) enumspb.WorkflowExecutionStatus {
 	desc, err := d.c.DescribeWorkflow(context.Background(), id, "")
 	if err != nil {
@@ -221,8 +240,7 @@ func TestLaneKeepsTheKeyAcrossAReset(t *testing.T) {
 	if d.exists(e2.WorkflowID) {
 		t.Fatal("e2 started while the reset e1 was still running: two runs of one key overlap")
 	}
-	d.finish(e1.WorkflowID)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
 	if status := d.status(e1.WorkflowID); status != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
 		t.Errorf("e1 is %s, want completed before e2 started", status)
 	}
@@ -242,8 +260,7 @@ func TestLaneFreesTheKeyAfterATermination(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.awaitStart(e2.WorkflowID, 20*time.Second)
-	d.finish(e2.WorkflowID)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, d.finishAndClose(e2.WorkflowID))
 	// The key's next event starts a new lane under the completed one's ID.
 	e3 := d.target("k", "e3", ir.Queue)
 	d.dispatch(e3)
@@ -296,10 +313,8 @@ func TestOneLaneTakesRacingEvents(t *testing.T) {
 	if d.exists(second) {
 		t.Fatalf("%s and %s run at once", first, second)
 	}
-	d.finish(first)
-	d.awaitStart(second, 20*time.Second)
-	d.finish(second)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
+	d.awaitStart(second, d.finishAndClose(first))
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, d.finishAndClose(second))
 }
 
 func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devLane {
@@ -358,8 +373,7 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 				e3 := d.target("k", "e3", ir.Queue)
 				d.dispatch(e3)
 				time.Sleep(2 * time.Second)
-				d.finish(e1.WorkflowID)
-				d.awaitStart(e3.WorkflowID, 20*time.Second)
+				d.awaitStart(e3.WorkflowID, d.finishAndClose(e1.WorkflowID))
 				last = e3
 			}
 			d.finish(last.WorkflowID)
@@ -420,8 +434,7 @@ func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
 	if d.exists(e2.WorkflowID) {
 		t.Fatalf("%s started while %s, whose start lost its reply, was running", e2.WorkflowID, e1.WorkflowID)
 	}
-	d.finish(e1.WorkflowID)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
 	d.finish(e2.WorkflowID)
 }
 
@@ -440,10 +453,8 @@ func TestLaneCancelledFinishesItsRunOnTheDevServer(t *testing.T) {
 	if d.exists(e2.WorkflowID) {
 		t.Fatalf("%s started while %s was running, after the lane was cancelled", e2.WorkflowID, e1.WorkflowID)
 	}
-	d.finish(e1.WorkflowID)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
-	d.finish(e2.WorkflowID)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, d.finishAndClose(e1.WorkflowID))
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED, d.finishAndClose(e2.WorkflowID))
 }
 
 func TestLaneFreesTheKeyOfARunThatHadClosedOnTheDevServer(t *testing.T) {
@@ -453,8 +464,7 @@ func TestLaneFreesTheKeyOfARunThatHadClosedOnTheDevServer(t *testing.T) {
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
-	d.finish(e1.WorkflowID)
-	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, 20*time.Second)
+	d.awaitStatus(d.laneID("k"), enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, d.finishAndClose(e1.WorkflowID))
 	d.dispatch(e1)
 	d.dispatch(e2)
 	if took := d.awaitStart(e2.WorkflowID, 20*time.Second); took > 10*time.Second {
@@ -538,8 +548,8 @@ func TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer(t *testing.T) {
 	if len(signals) != 2 || !timerFiredBefore(events, signals[1]) || !taskStartedAfter(t, events, signals[1]).After(admitted.Add(linger)) {
 		t.Fatal("scenario not reached: e2's retry did not wait behind a fired timer for a task after e2's window")
 	}
-	d.finish(e1.WorkflowID)
-	for start := time.Now(); time.Since(start) < 20*time.Second && !d.exists(e2.WorkflowID) && !d.exists(e3.WorkflowID); {
+	limit := d.finishAndClose(e1.WorkflowID)
+	for start := time.Now(); time.Since(start) < limit && !d.exists(e2.WorkflowID) && !d.exists(e3.WorkflowID); {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if ran2, ran3 := d.exists(e2.WorkflowID), d.exists(e3.WorkflowID); ran2 || !ran3 {
@@ -647,9 +657,9 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	if early := time.Until(refusedUntil); early > 0 {
 		t.Errorf("e1 started %s too early, while refusedStarts still refused it", early)
 	}
-	d.finish(e1.WorkflowID)
+	limit := d.finishAndClose(e1.WorkflowID)
 	d.dispatch(e2)
-	d.awaitStart(e2.WorkflowID, 20*time.Second)
+	d.awaitStart(e2.WorkflowID, limit)
 	d.finish(e2.WorkflowID)
 }
 

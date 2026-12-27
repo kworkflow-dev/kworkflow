@@ -74,10 +74,6 @@ type Message struct {
 	// Approval is the Visit of the approval that the message is to end. The run refuses the message
 	// when that one isn't open (TestAMessageForOneApproval).
 	Approval string `json:"approval,omitempty"`
-	// Number and Held tell a run's conversation what the run did with the message: the Number of its
-	// MessageReceipt, or the Visit of the approval for which it refused the message.
-	Number int    `json:"number,omitempty"`
-	Held   string `json:"heldFor,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.

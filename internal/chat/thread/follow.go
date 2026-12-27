@@ -360,7 +360,7 @@ func (t *thread) heardAll(ctx workflow.Context, replies []Reply) {
 		switch {
 		case r.words != "":
 			count(ctx, answers, "outcome", "answered")
-		case r.quiet:
+		case r.Quiet:
 			count(ctx, answers, "outcome", "quiet")
 		case r.Turn > 0:
 			count(ctx, answers, "outcome", "fixed")
@@ -384,6 +384,9 @@ func (t *thread) answerable(run inbox.RunDetail) []Reply {
 			if !run.Stopping && run.Messages < engine.MaxMessages {
 				continue
 			}
+		case r.Quiet && run.Fate(r.Number, "") == engine.FateTurnEnd:
+			// The interrupt hasn't ended the turn yet.
+			continue
 		case r.Number > run.Messages || r.Turn > 0 && waits || !t.settle(&r, run.Stopping):
 			waits = waits || r.Turn > 0
 			continue
@@ -410,7 +413,7 @@ func (t *thread) settle(r *Reply, stopping bool) bool {
 	switch {
 	case r.Did == edited:
 	case turn.State == engine.TurnDone && engine.SaidNothing(turn.Reply):
-		r.quiet = true
+		r.Quiet = true
 	case turn.State == engine.TurnDone:
 		r.words = strings.TrimSpace(turn.Reply)
 		if long := []rune(r.words); len(long) > maxAnswer {

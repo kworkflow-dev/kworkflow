@@ -102,9 +102,12 @@ type Reply struct {
 	// Cause is the trace of the message.
 	Cause string `json:",omitempty"`
 
-	// words are the agent's answer, once there is one. quiet says that it had nothing to say.
+	// Quiet says that the post has no words of the agent that answers: it had nothing to say, or the writer
+	// interrupted the step's agent, which has the message instead.
+	Quiet bool `json:",omitempty"`
+
+	// words are the agent's answer, once there is one.
 	words string
-	quiet bool
 }
 
 // wrote notes what the person's message says now.
@@ -263,7 +266,7 @@ func (r Reply) forAgent(run inbox.RunDetail) bool {
 
 // unanswered says that run's agent should have answered r and didn't.
 func (r Reply) unanswered(run inbox.RunDetail) bool {
-	return r.forAgent(run) && r.words == "" && !r.quiet
+	return r.forAgent(run) && r.words == "" && !r.Quiet
 }
 
 // missed says how many of replies the agent of a run that stops didn't answer.
@@ -326,7 +329,7 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 		a.Said = line{person(r.Person), raw(editedBefore)}
 	case r.words != "":
 		a.Words, a.Agent, a.Said = r.words, true, nil
-	case r.quiet:
+	case r.Quiet:
 		a.Said = nil
 	case r.unanswered(run):
 		a.Said = sentences(words("I couldn't answer that."), a.Said)

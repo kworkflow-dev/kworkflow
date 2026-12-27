@@ -252,8 +252,8 @@ kworkflow  I skipped it, because its condition was false. I can't see why.
 
 The agent's words come first. The small line under them is kworkflow's, and says what became of the
 reply, in the words of the [table above](#what-a-reply-gets-back). No agent decides that: the reply goes
-to the run whatever the agent says. kworkflow tells the agent the same, so it knows whether the agent
-that works will get the reply. Tests: `TestTheRunsAgentAnswersAReply`,
+to the run whatever the agent says. The agent isn't told, because an answer takes a while to write and the
+reply can reach another agent meanwhile. Tests: `TestTheRunsAgentAnswersAReply`,
 `TestAMessageToAnAgentThatWorks`, `TestWhatBecomesOfAMessage`.
 
 **Several replies.** Each gets its own answer, in the order they were written, so an answer can wait
@@ -613,6 +613,10 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, some posts
   The agent is told not to refuse a request, and to reply with only `OK` when nothing asks it anything. The
   thread leaves out such a reply and a blank one. Tests: `TestWhatBecomesOfAMessageComesFirst`,
   `TestTheRunsAgentLeavesRequestsToTheRun`, `TestARequestWhileARunWaits`.
+- **An answer after Interrupt now.** When the writer [interrupts the agent](#interrupt-an-agent) before the answer
+  is there, the thread waits for no answer and says only "The agent has your message.", because that agent
+  has it now. So a question that you interrupt for gets no answer of its own. Tests:
+  `TestAnInterruptEndsTheWaitForAnAnswer`, `TestAnInterruptWhileAnAgentAnswers`.
 - **A report.** It shows its [Markdown](#markdown-in-a-reply), such as bold text, code and lists. All of it
   has a quote bar, so none of it passes for a line of kworkflow's. For the same reason a table becomes lines of
   text and a rule goes. A mention in it does nothing, and a link shows its address. A row of the checklist

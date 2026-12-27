@@ -73,7 +73,9 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 		out = lostAnswer
 	}
 	said, outcome := words(interrupting), "taken"
-	if out.Outcome != chat.Done {
+	if out.Outcome == chat.Done {
+		t.dropAnswer(number)
+	} else {
 		outcome = "refused"
 		switch {
 		case out.Outcome != chat.Refused:
@@ -94,6 +96,16 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 	return outcome
 }
 
+// dropAnswer has the thread wait for no more words on the message with number. The step's agent has the message,
+// and what another agent began to write before that can contradict it (TestAnInterruptEndsTheWaitForAnAnswer).
+func (t *thread) dropAnswer(number int) {
+	for i := range t.Owed {
+		if r := &t.Owed[i]; r.Number == number {
+			r.Turn, r.Quiet, t.decide, t.readRun = 0, true, true, true
+		}
+	}
+}
+
 // missedTurn says where the message with number is, when there was nothing to interrupt for it.
 func (t *thread) missedTurn(ctx workflow.Context, options workflow.ActivityOptions, number int) line {
 	if !t.see(ctx, options) || t.run == nil {
@@ -101,6 +113,7 @@ func (t *thread) missedTurn(ctx workflow.Context, options workflow.ActivityOptio
 	}
 	now := became(*t.run, []Reply{{Number: number}})
 	if t.run.Fate(number, "") == engine.FateTaken {
+		t.dropAnswer(number)
 		return now
 	}
 	return sentences(words(notInterrupted), now)

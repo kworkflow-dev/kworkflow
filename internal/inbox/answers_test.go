@@ -121,7 +121,7 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	m := r.taken(first)
 	require.Equal(t, []any{1, "", 1}, []any{m.Number, m.Held, m.Turn})
 	sent := r.answer(1)
-	for _, want := range []string{`"text":"status?","delivery":"The agent that works now gets this message when it finishes`, `"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
+	for _, want := range []string{`"text":"status?","run":{"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
 		require.Contains(t, sent, want)
 	}
 
@@ -130,7 +130,7 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	r.at("ok", 1)
 	m = r.taken(r.send("bridge", `{"id": "m2", "text": "is it safe?", "answer": true}`, "alice"))
 	require.Equal(t, []any{0, "ok/1", 2}, []any{m.Number, m.Held, m.Turn}, "the approval stays open")
-	require.Contains(t, r.answer(2), `"delivery":"No agent of a step got this message`)
+	require.Contains(t, r.answer(2), `"text":"is it safe?","run":{"now":{"step":"ok"`)
 	r.at("ok", 1)
 	require.Equal(t, 1, r.events(), "a held message leaves no trace in the run's history")
 

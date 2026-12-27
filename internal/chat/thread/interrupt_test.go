@@ -11,7 +11,10 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
-const interruptNow = "\n[Interrupt now]"
+const (
+	interruptNow = "\n[Interrupt now]"
+	turnsEnd     = "The agent gets your message when it finishes what it's doing, if there's time."
+)
 
 // takesMessages is a run whose agent gets a message when its turn ends.
 func takesMessages() inbox.RunDetail {
@@ -54,6 +57,68 @@ func TestAPersonInterruptsTheAgent(t *testing.T) {
 	})
 	w.lives()
 	require.Equal(t, 2, w.Calls("InterruptRun"))
+}
+
+// TestAnInterruptEndsTheWaitForAnAnswer has the writer press while the agent that answers people is at work. What it
+// says later is about the time before, so it doesn't show. An agent that takes the message by itself loses nothing.
+func TestAnInterruptEndsTheWaitForAnAnswer(t *testing.T) {
+	const has = "The agent has your message."
+	taken := func(w *world) {
+		run := w.Run(stubRun)
+		run.Waiting = nil
+		w.show(run)
+	}
+	for name, tt := range map[string]struct {
+		during func(*world)
+		want   string
+	}{
+		"the writer interrupts":                   {func(w *world) { w.cutIn(alice) }, has},
+		"the agent finishes before the interrupt": {func(w *world) { taken(w); w.cutIn(alice) }, has},
+		"the agent finishes":                      {taken, has + "\nCI is green."},
+		"the interrupt is refused":                {func(w *world) { w.Always("InterruptRun", chattest.Refused); w.cutIn(alice) }, turnsEnd + "\nCI is green."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := takesMessages()
+			run.Agent = "lead"
+			w := newWorld(t, run)
+			w.begins()
+			w.then(func() { w.say(alice, "is CI green?") })
+			w.after(10*time.Second, func() { require.Empty(t, w.shown()); tt.during(w) })
+			w.after(10*time.Second, func() { w.reply(1, "CI is green.") })
+			w.after(10*time.Second, func() { require.Equal(t, []string{tt.want}, w.shown()) })
+			w.then(func() { w.say(alice, "and lint?") })
+			w.after(10*time.Second, func() { w.reply(2, "Lint too.") })
+			w.after(10*time.Second, func() { require.Equal(t, turnsEnd+"\nLint too.", w.shown()[1]) })
+			w.then(w.close)
+			w.lives()
+		})
+	}
+}
+
+// TestAnAnswerWaitsForTheInterruptedTurn has the agent take a while to stop, and an earlier message still wait.
+func TestAnAnswerWaitsForTheInterruptedTurn(t *testing.T) {
+	run := takesMessages()
+	run.Agent = "lead"
+	w := newWorld(t, run)
+	w.begins()
+	w.then(func() { w.say(bob, "why?"); w.say(alice, "use a channel") })
+	w.after(10*time.Second, func() {
+		// The run takes the press, and its agent goes on for now.
+		w.Always("InterruptRun", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
+		w.cutIn(alice)
+	})
+	w.after(10*time.Second, func() {
+		require.Empty(t, w.shown())
+		run := w.Run(stubRun)
+		run.Waiting = nil
+		w.show(run)
+	})
+	w.after(10*time.Second, func() {
+		require.Len(t, w.shown(), 1)
+		require.Contains(t, w.shown()[0], "The agent has your message.")
+	})
+	w.then(w.close)
+	w.lives()
 }
 
 // TestOnlyAMessageForTheTurnsEndGetsTheButton leaves out those that reach an agent another way.

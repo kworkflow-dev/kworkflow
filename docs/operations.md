@@ -2483,15 +2483,17 @@ that the step's span links to.
 
 A step fails with `OpeningRefused` when kagent refused the last attempt of its first
 message. kagent's gateway answered with HTTP 401 or 403, or with a JSON-RPC parse or
-method error, which it sends before it creates a task. The engine retries a refusal like
+method error, which it sends before it creates a task. A proxy in front of kagent can also send
+a 401 or 403 after kagent took the message. The engine retries a refusal like
 any other error for 15 minutes, or until the step's `timeout` when that comes first, so a
 token rotated in that time lets the step start its agent. When the step still fails,
 kagent keeps refusing the credentials the worker presents, such as an expired token. A
 step whose `timeout` ended the retries fails with `StepTimedOut` instead, and the failure
 ends with the refusal. The `Activity error.` line for `SendOpening` names the HTTP status.
 `retry.maxAttempts` retries the step in a new session, so credentials that work again by
-then let a later attempt start. If every attempt fails, fix the credentials, then start the
-run again.
+then let a later attempt start. If every attempt fails, fix the credentials. If a proxy may
+have sent the refusal, check kagent for an open task of this step and cancel it. Then start
+the run again.
 
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
 with `message ID was already used with a different request`. The body changes between

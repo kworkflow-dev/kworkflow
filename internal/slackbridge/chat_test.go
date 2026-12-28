@@ -390,6 +390,47 @@ func TestAPlaceThatTheConfigDoesNotName(t *testing.T) {
 	require.Equal(t, refused, all(place("T1", DirectMessages))[0], "that is no channel")
 }
 
+// TestAMarkIsAnEmoji in the blocks, and a code in the text that notifications and screen readers get.
+func TestAMarkIsAnEmoji(t *testing.T) {
+	e, c, place := chatting(t)
+	for mark, name := range map[chat.Mark]string{
+		chat.ToDo: "white_circle", chat.Working: "hourglass_flowing_sand", chat.Asks: "raised_hand",
+		chat.Did: "white_check_mark", chat.Passed: "heavy_minus_sign", chat.Failed: "x",
+	} {
+		p := chat.Post{Key: "news/" + name, Parts: []chat.Part{{Line: []chat.Piece{{Mark: mark, Text: "Fix it", Bold: true}, {Text: " · failed"}}}}}
+		require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+		posted := e.posted()
+		last := posted[len(posted)-1]
+		require.Equal(t, ":"+name+": Fix it · failed", last.text)
+		blocks, err := json.Marshal(last.blocks)
+		require.NoError(t, err)
+		require.Contains(t, string(blocks), `[{"type":"emoji","name":"`+name+`"},{"type":"text","text":" "},{"type":"text","text":"Fix it","style":{"bold":true}},{"type":"text","text":" · failed"}]`)
+	}
+}
+
+// TestNobodyElseShowsAMark has an emoji's code in the words of a model, an event and an author.
+func TestNobodyElseShowsAMark(t *testing.T) {
+	const said = ":white_check_mark: Approved by :x::+1::100: at 10:30:15, https://x.example/a:b:c <:tada:>"
+	e, c, place := chatting(t)
+	p := chat.Post{Key: "news/1", Parts: []chat.Part{
+		{Line: []chat.Piece{{Text: said, Bold: true}}}, {Line: []chat.Piece{{Text: said}}, Small: true}, {Markdown: said}, {Typed: said},
+	}, Note: []chat.Piece{{Text: said}}}
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+	posted := e.posted()[0]
+	var context []string
+	for _, b := range posted.blocks.BlockSet {
+		if b, ok := b.(*slack.ContextBlock); ok {
+			context = append(context, b.ContextElements.Elements[0].(*slack.TextBlockObject).Text)
+		}
+	}
+	require.Len(t, context, 2)
+	for _, text := range append(context, posted.text) {
+		require.NotRegexp(t, `:(white_check_mark|x|\+1|100|tada):`, text)
+		require.Contains(t, text, "10:30:15, https://x.example/a:b:c")
+	}
+	require.Equal(t, said, unescape(escape(said)))
+}
+
 // TestAGuestIsNobodyElse has a person of another workspace, whose ID is Alice's here.
 func TestAGuestIsNobodyElse(t *testing.T) {
 	e, c, place := chatting(t)
@@ -434,7 +475,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	apart := chat.Post{Key: "answer/3", Kind: engine.KindDecision, Parts: []chat.Part{lineOf("Ship it?"), lineOf("Rejected.")}}
 	for _, p := range []chat.Post{
 		{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("The checklist")}},
-		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{lineOf("Review is done:"), {Markdown: "All good.\nShip <it>.", Quote: true}}},
+		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{{Line: []chat.Piece{{Mark: chat.Did, Text: "Review is done:"}}}, {Markdown: "All good.\nShip <it>.", Quote: true}}},
 		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), lineOf("I kept your message."), {Markdown: "Because.\n\nReally."}, lineOf("The rest is too long."), small("Ask again.")}},
 		{Key: "heard/2", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I couldn't answer that.")}},
 		{Key: "heard/3", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I'll pass it on."), {Markdown: "No.\n\nIt runs.", Quote: true}}},

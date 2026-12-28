@@ -116,7 +116,7 @@ func TestALostAnswerToAPost(t *testing.T) {
 			w.then(func() { w.show(moves(fixing(), "implement", "", "review")) })
 			w.after(10*time.Minute, w.close)
 			w.lives()
-			require.Equal(t, []string{"{b:Write the fix} is done. I'm on to the next step: {b:Review the fix}.", "I'm done."}, w.shown())
+			require.Equal(t, []string{"✓ {b:Write the fix} is done. I'm on to the next step: {b:Review the fix}.", "✓ I'm done."}, w.shown())
 		})
 	}
 }
@@ -144,7 +144,7 @@ func TestALostSignal(t *testing.T) {
 		w.SetRun(leaves(w.Run(stubRun), new(w.env.Now()), statusCompleted, ir.Result{}))
 	})
 	w.lives()
-	require.Equal(t, "I'm done.", w.shown()[1])
+	require.Equal(t, "✓ I'm done.", w.shown()[1])
 }
 
 // TestASignalDuringARead makes another read, because the first may have missed what it was for. Model:
@@ -173,7 +173,7 @@ func TestTheEndWaitsForARefusedPost(t *testing.T) {
 	w.then(func() { w.Always("Post", chattest.Refused); w.close() })
 	w.after(10*time.Hour, func() { require.Empty(t, w.posts()); w.Always("Post", chattest.Fault{}) })
 	w.lives()
-	require.Equal(t, []string{"I'm done."}, w.shown())
+	require.Equal(t, []string{"✓ I'm done."}, w.shown())
 }
 
 // TestAThreadGivesUp a day after the run's end, and at once on a post that no retry helps.
@@ -226,7 +226,7 @@ func TestAReplyComesBeforeTheOpener(t *testing.T) {
 			w.after(3*time.Minute, w.close)
 			w.lives()
 			require.Equal(t, []string{"use a channel"}, w.Sent(stubRun))
-			require.Equal(t, "I'm done. 1 message still waited for an agent.", w.shown()[1])
+			require.Equal(t, "✓ I'm done. 1 message still waited for me.", w.shown()[1])
 		})
 	}
 }
@@ -245,7 +245,7 @@ func TestAMentionInAnOldRunsThread(t *testing.T) {
 	w.then(func() {
 		w.SetRun(leaves(fixing(), new(w.env.Now()), statusCompleted, ir.Result{}))
 	})
-	w.after(slowestRead, func() { require.Contains(t, w.shown()[len(w.shown())-1], "I'm done.") })
+	w.after(slowestRead, func() { require.Contains(t, w.shown()[len(w.shown())-1], "✓ I'm done.") })
 	w.lives()
 }
 

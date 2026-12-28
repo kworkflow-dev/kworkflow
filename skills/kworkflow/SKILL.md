@@ -385,8 +385,8 @@ Each rule prevents a failure that the schema alone does not catch.
    Use it only when the Workflow asks nobody and the run that calls it shows the failure. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
-   input. Under it the thread's first message lists the steps with a mark for each: done, running,
-   waiting or to do. While an agent works, it also says how many tool calls the agent has made and
+   input. Under it the thread's first message lists the steps with an emoji for each: done, running,
+   waiting for a person, or to do. While an agent works, it also says how many tool calls the agent has made and
    when the latest was, never which. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
@@ -566,7 +566,7 @@ Each rule prevents a failure that the schema alone does not catch.
     valid tokens arrive at once. Send the event again after the seconds its `Retry-After`
     header names.
 21. **Describe every step and stage that people will see.** Set `description` to a short
-    instruction, such as `Write the fix` or `Wait for the coder's new commit`. A run's Slack
+    instruction, such as `Write the fix` or `Wait for the new commit`. A run's Slack
     thread shows it in place of the name, as a row of its checklist and in lines such as "Now:
     *Write the fix*." and "@alice said no to *Approve the plan*, so I've stopped." Without one, people
     read the bare name, such as "Waiting for *pushed*." With one, the thread doesn't add "Waiting
@@ -574,6 +574,8 @@ Each rule prevents a failure that the schema alone does not catch.
     agent works, because Slack's status line cuts a longer one. The limit is one line of 80
     characters. Write plain text without Markdown. The compiler refuses a `${{ }}` expression,
     so put what differs between runs in `conversation.title`.
+    Name no agent here, or in a `title`, `body`, `report` or `result`. The thread speaks as one
+    teammate, so write `Review the fix` and not `Ask the reviewer agent`.
 22. **Say what came out, and what a run leaves.** A step's output is private, so the thread shows
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
@@ -1347,7 +1349,7 @@ spec:
   `policy`, with the `step` whose agent is likely to know: the planner for a coder, or `review` for a
   coder in a review loop. A person gets the question when that step hasn't succeeded yet, or when its
   agent gives no answer in time. An attempt asks at most three times. The answer
-  begins with `The agent of the step "..." answered this, not a person:`, so don't tell the agent to match
+  begins with `The step "..." answered this, not a person:`, so don't tell the agent to match
   a choice exactly. Leave `askFirst` off a step whose questions stand for a person's decision, and use an
   `approval` step for those. Tool approvals always go to people. Name an agent whose tools
   only read, because the question can quote untrusted text.

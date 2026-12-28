@@ -114,7 +114,7 @@ func howItEnded(task string, run inbox.RunDetail) string {
 	case d.Outcome == engine.OutcomeTimedOut:
 		return "Nobody answered in time."
 	case d.Outcome == engine.OutcomeReplied:
-		return "A message sent this back to the agent."
+		return "A message sent me back to work on this."
 	}
 	verb := "Rejected"
 	if d.Outcome == engine.OutcomeApproved {

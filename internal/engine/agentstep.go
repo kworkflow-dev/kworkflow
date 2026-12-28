@@ -379,9 +379,12 @@ func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Re
 	}
 	switch req.Type {
 	case kagent.TypeAskUserRequest:
-		task.Kind, task.Title, task.Questions = KindQuestion, fmt.Sprintf("%s asks", in.Agent), req.Questions
+		task.Kind, task.Title, task.Questions = KindQuestion, "I have a question", req.Questions
 	case kagent.TypeToolApprovalRequest:
-		task.Kind, task.Title, task.Tools = KindToolApproval, fmt.Sprintf("%s wants to run a tool", in.Agent), req.Tools
+		task.Kind, task.Title, task.Tools = KindToolApproval, "May I run this tool?", req.Tools
+		if len(req.Tools) > 1 {
+			task.Title = "May I run these tools?"
+		}
 	default:
 		return kagent.Answer{}, finalError(ErrUnanswerable, "unknown human request type %q", req.Type)
 	}

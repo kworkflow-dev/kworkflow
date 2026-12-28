@@ -104,8 +104,8 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   for Workflows the person may start. Mention the bot, or reply in a conversation with the
   agent. It doesn't work in direct messages. There, use `/kw start`.
 - **In a thread with other messages.** The run takes the thread over from the message or the click
-  that started it, and the thread says "From here on, replies in this thread go to this
-  run." The channel's agent still posts a reply it was working on, and answers nothing later in the
+  that started it, and the thread says "From now on, replies here are
+  about this run." The channel's agent still posts a reply it was working on, and answers nothing later in the
   thread (`TestARunStartsInAConversation`). When the Workflow names
   [an agent that answers](#an-agent-that-answers), that one answers from then on. What was said
   before isn't sent to the run, but that agent sees it, with the message that asked for the run
@@ -161,7 +161,7 @@ the replies since its last answer. Several quick replies get one answer:
 
 ```text
 @alice     What's the status?
-kworkflow  I'm on Write the plan (2nd time). The agent gets your message when it finishes what it's doing, if there's time.
+kworkflow  I'm on Write the plan (2nd time). I'll read your message when I finish what I'm doing, if there's time.
 ```
 
 The bridge writes this answer from the run's state. No model reads the reply, so a question gets
@@ -179,21 +179,21 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 
 | What became of the reply | When |
 |---|---|
-| "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
-| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. With `conversation.messagesTo` it says "the next agent that takes messages". The run can end before another agent starts |
-| "The agent couldn't answer your message. The next agent that takes messages gets it too." | The message [sent the run back](stages.md#send-messages-to-one-agent), and the agent failed or said nothing. The run goes on with the agent's earlier result, so an approval opens again as it was |
-| "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#send-messages-to-one-agent) (`TestAReplyThatClosedAnApproval`) |
-| "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval is open, and the message closes it, because the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent). The line has no first part |
-| "The agent for *Write the fix* gets your message now." | The same for a `waitEvent` step. The line has no first part |
-| "An agent gets your message when *Review the fix* is done." | A step runs that takes no messages |
-| "I can't go back to an agent for messages any more, so I'll keep your message for the next step that takes messages." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
-| "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
-| "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
+| "I'll read your message when I finish what I'm doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
+| "I'll read your message later, if I get to it." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. With `conversation.messagesTo`, only the agents it names take it. The run can end before another agent starts |
+| "I couldn't answer your message. I'll try again later, if I get to it." | The message [sent the run back](stages.md#send-messages-to-one-agent), and the agent failed or said nothing. The run goes on with the agent's earlier result, so an approval opens again as it was |
+| "Got your message." | An agent has got the message since. "I'll ask for the decision again once I've looked at that." follows when the message [closed an approval](stages.md#send-messages-to-one-agent) (`TestAReplyThatClosedAnApproval`) |
+| "I'll go back to *Write the plan* with your message. I'll ask for the decision again once I've looked at that." | An approval is open, and the message closes it, because the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent). The line has no first part |
+| "I'll go back to *Write the fix* with your message." | The same for a `waitEvent` step. The line has no first part |
+| "I'll read your message when *Review the fix* is done." | A step runs that takes no messages |
+| "I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
+| "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
+| "I've stopped taking messages." | The run is stopping or over, or it has taken its 200 messages |
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
-| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run) for an agent, that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
+| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run), that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
-When the run ends while messages wait, its last line counts them, such as "2 messages still waited
-for an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run that completed, failed or
+When the run ends while messages wait, its last line counts them, such as "2 messages still
+waited for me." (`TestARunEndsWithRepliesToAnswer`). That holds for a run that completed, failed or
 was cancelled. It includes a message whose turn [failed](runtime.md#a-message-while-an-agent-works),
 and one whose agent failed, because the next agent would have got it.
 
@@ -214,8 +214,8 @@ Whoever writes to an agent that is at work also gets a private note with a butto
 
 ```text
 @alice     Use a channel instead of the mutex.
-kworkflow  The agent reads your message when it finishes what it's doing, which can take a while. If you
-           interrupt it, it reads your message now and then goes on with its work.
+kworkflow  I'll read your message when I finish what I'm doing, which can take a while. If you interrupt
+           me, I'll read it now and then go on with my work.
            [Interrupt now]
 ```
 
@@ -227,14 +227,14 @@ Whoever pressed gets a private answer:
 
 | The answer | When |
 |---|---|
-| "I'm interrupting the agent. It gets your message next, and then goes on with its work." | The run took the press. When the agent finishes in the same moment, its result counts, and it gets the message as well |
-| "The agent already has your message." | The agent got the message first, by itself or because someone else pressed |
-| "The agent hasn't stopped yet. It gets your message when it does, if there's time." | A second answer, a minute after the first one. The agent is still at work |
+| "OK, I'll read your message next, and then go on with my work." | The run took the press. When the agent finishes in the same moment, its result counts, and it gets the message as well |
+| "I already have your message." | The agent got the message first, by itself or because someone else pressed |
+| "I'm still in the middle of something. I'll read your message when I can stop, if there's time." | A second answer, a minute after the first one. The agent is still at work |
 | "I didn't interrupt anything." and where the message goes | No agent works that would get the message when it finishes, such as after a stop |
-| "I can't interrupt the agent for you. Only people who may send messages here can." | The person may not send the run a message |
-| "I couldn't interrupt the agent: this is long over, or you don't have access to it." | The inbox shows this person no such run |
-| "I couldn't interrupt the agent right now. Try again in a minute." | The server didn't answer within a minute. A second press is safe |
-| "I couldn't interrupt the agent." | The inbox refuses the bridge, such as for a bad token. The bridge's log has the cause |
+| "You can't interrupt me. Only people who may send messages here can." | The person may not send the run a message |
+| "You can't interrupt me: this is long over, or you don't have access to it." | The inbox shows this person no such run |
+| "I couldn't interrupt my work right now. Try again in a minute." | The server didn't answer within a minute. A second press is safe |
+| "I couldn't interrupt my work." | The inbox refuses the bridge, such as for a bad token. The bridge's log has the cause |
 
 A message that waits for the next agent gets no button, because no agent works that could be interrupted for it.
 After an outage of Slack that lasts over a minute, the thread sends the note again when it next reads the run. A
@@ -256,7 +256,7 @@ conversation:
 ```text
 @alice     Why is there no triage?
 kworkflow  I skipped it, because its condition was false. I can't see why.
-           I'll pass your message to the next agent that starts.
+           I'll read your message later, if I get to it.
 ```
 
 The agent's words come first. The small line under them is kworkflow's, and says what became of the
@@ -294,24 +294,24 @@ The limits:
   [copies in Temporal and kagent](auth.md#what-a-conversation-keeps-of-a-thread).
 
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
-and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
-agent works on it, started 4 minutes ago". While an agent works, that also says how many tool calls
+and what each step of the [checklist](#the-first-message) does and how it stands, such as "under
+way, started 4 minutes ago". While an agent works, that also says how many tool calls
 it has made and how long ago the latest was, for a question such as "is it stuck?":
 
 ```text
-an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago
+under way, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago
 ```
 
 While the step waits to [try again](runtime.md#when-the-step-tries-again), the state says so:
 
 ```text
-its agent failed, and the step tries again in 2 minutes, started 26 minutes ago
+failed, and tries again in 2 minutes, started 26 minutes ago
 ```
 
 After a retry or a message, the count starts again, and the state says when:
 
 ```text
-an agent works on it, started 26 minutes ago, began again 3 minutes ago, 1 tool call since then, the latest 2 minutes ago
+under way, started 26 minutes ago, began again 3 minutes ago, 1 tool call since then, the latest 2 minutes ago
 ```
 
 It leaves "began again" out when that was less than a minute after the step started. When there are no
@@ -344,7 +344,7 @@ answer that." and then where the run is. It gets one answer, never both
 (`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails when the agent asks a person something,
 because nobody would see the question. When the run ends or someone stops it first, the thread's line
 about that says how many messages got no answer. The line on the end counts a message once, as in
-"2 messages still waited for an agent, and I didn't get to answer 1 of them."
+"2 messages still waited for me, and I didn't get to answer 1 of them."
 (`TestTheLastLineCountsAMessageOnce`). The bridge drops an answer that comes later, because it
 could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
 that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
@@ -360,7 +360,7 @@ kworkflow  Go ahead with this plan for issue 12?
            [Approve] [Reject]
            Or reply here with a question or a change.
 @alice     Does the plan touch the API?
-kworkflow  The agent for Write the plan gets your message. After that, I'll ask for the decision again.
+kworkflow  I'll go back to Write the plan with your message. I'll ask for the decision again once I've looked at that.
 ```
 
 A question and a request for changes go the same way, because no model reads the reply to tell them
@@ -371,10 +371,10 @@ without `conversation.agent` does the same.
 |---|---|
 | Several quick replies | Each goes to that agent, in order, and gets its own line. They close one approval |
 | A reply while that agent already works | It's a [message while an agent works](runtime.md#a-message-while-an-agent-works). The run's agent answers it, and the working agent gets it when it finishes its turn |
-| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll pass your message to the next agent that takes messages.", or to "The agent has your message." once an agent has it |
+| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll read your message later, if I get to it.", or to "Got your message." once an agent has it |
 | You change the reply right after you sent it | If the run hasn't taken it yet, the run gets the new text. Otherwise, the line adds "you changed your message after I took it, so the change doesn't count. Send the new text as a new message." |
 | You delete the reply right after you sent it | If the run hasn't taken it yet, the run doesn't get it. Otherwise, the line adds "you deleted your message after I took it, so it still counts." |
-| The agent there fails or says nothing | The run asks for the decision again, with the work as it was. The line changes to "The agent couldn't answer your message. The next agent that takes messages gets it too." |
+| The agent there fails or says nothing | The run asks for the decision again, with the work as it was. The line changes to "I couldn't answer your message. I'll try again later, if I get to it." |
 | A reply once the run's history has [no room to go back](stages.md#send-messages-to-one-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
 | A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
 
@@ -401,8 +401,8 @@ ways, and each asks first, because a stopped run can't be resumed:
 The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names who stopped it:
 
 ```text
-@alice asked me to stop, so I'm stopping. An agent can keep working for a while.
-I've stopped, as @alice asked. 1 message still waited for an agent.
+@alice asked me to stop, so I'm stopping. What I've already started can go on for a while.
+➖ I've stopped, as @alice asked. 1 message still waited for me.
 ```
 
 An agent can keep working for a while, because kagent can refuse or delay the cancel. The first
@@ -426,11 +426,11 @@ issue #12: Fix the login page
 Now: Write the fix (2nd time), since Jan 2, 2030 at 10:16 AM.
 17 tool calls, the latest Jan 2, 2030 at 10:41 AM.
 
-✓ Write a plan
-✓ Approve the plan
-▸ Write the fix · 2nd time
-○ Wait for the tests · to do again
-○ Review the fix
+✅ Write a plan
+✅ Approve the plan
+⏳ Write the fix · 2nd time
+⚪ Wait for the tests · to do again
+⚪ Review the fix
 
 Run ID: run/payments/release-review/github-7f3a
 [Stop]
@@ -452,7 +452,7 @@ The second line says what the run does now:
 | "Trying again after a failure: *Write the fix*, Jan 2, 2030 at 10:17 AM." | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
 | "Now: *Review each file*, since Jan 2, 2030 at 10:16 AM, trying 2 parts again from Jan 2, 2030 at 10:17 AM." | Agents of a `parallel` or a `forEach` failed. The first of them starts again at the second time |
 | "Now: choosing what to do next." or "Starting." | The run is between two steps, or before its first |
-| "Making sure the last agent has stopped: *Write the fix*, since Jan 2, 2030 at 11:05 AM." | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
+| "Wrapping up my last try: *Write the fix*, since Jan 2, 2030 at 11:05 AM." | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
 | "Stopping." | Someone asked the run to stop |
 | "Done, Jan 2, 2030 at 11:20 AM.", "Stopped at *Write the fix*, Jan 2, 2030 at 11:20 AM." or "Stopped, Jan 2, 2030 at 11:20 AM." | The run ended |
 
@@ -463,7 +463,7 @@ While an agent works, a third line helps tell work from a hang:
 | Line | When |
 |---|---|
 | "17 tool calls, the latest Jan 2, 2030 at 10:41 AM." | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
-| "3 agents at work, with 23 tool calls, the latest Jan 2, 2030 at 10:41 AM." | The agents of a `parallel` or a `forEach` work. The line counts only those that work now, so the number can go down when one ends |
+| "3 parts in progress, with 23 tool calls, the latest Jan 2, 2030 at 10:41 AM." | The agents of a `parallel` or a `forEach` work. The line counts only those that work now, so the number can go down when one ends |
 
 The message has no such line before the first tool call or while the agent waits for a person. It also
 has none when the agent's runtime saves no tool calls. When kworkflow can't read the count, such as
@@ -481,28 +481,29 @@ Then comes a row for each step or stage, by its [`description`](stages.md#descri
 or, without one, its name. [`conversation.checklist`](stages.md#choose-the-checklist) chooses the
 rows and their order.
 
-| Mark | The step |
+| Emoji | The step |
 |---|---|
-| `○` | is still to do. "to do again" says that it ran in an earlier round |
-| `▸` | runs. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
-| `◷` | waits for a decision, an answer or an event |
-| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait |
-| `–` | was skipped, was stopped, or wasn't needed. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
-| `✗` | failed, ran out of time or got a no, or some of its items failed |
+| ⚪ `:white_circle:` | is still to do. "to do again" says that it ran in an earlier round |
+| ⏳ `:hourglass_flowing_sand:` | runs, waits for an event, or waits to try again. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
+| ✋ `:raised_hand:` | waits for a person, who decides or answers |
+| ✅ `:white_check_mark:` | is done. "ran 2 times" counts every round, except for a decision or a wait |
+| ➖ `:heavy_minus_sign:` | was skipped, was stopped, wasn't needed, or got a no from a person. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
+| ❌ `:x:` | failed, ran out of time or got no answer, or some of its items failed |
 
-Under "Done", a step that the run didn't reach reads "– Review the fix · not needed". Under
-"Stopped", it keeps the `○`, so the list shows how far the run got. If the step ran in an earlier
+Under "Done", a step that the run didn't reach reads "➖ Review the fix · not needed". Under
+"Stopped", it keeps the ⚪, so the list shows how far the run got. If the step ran in an earlier
 round, its row says "not needed again" or "not reached again". Test:
-`TestTheChecklistOfAClosedRun`.
+`TestTheChecklistOfAClosedRun`. A failure, a skip and most waits also say so in words, because
+notifications and screen readers get an emoji only by its name (`TestAMarkIsAnEmoji`).
 
-The marks are of the current round. When a run goes back to a stage, the steps that ran since
+The emojis are of the current round. When a run goes back to a stage, the steps that ran since
 are to do again, whatever the order of the list. A checklist with more than 20 rows shows the 20
-around the current one and up to 5 earlier failures, and counts the others, as in "✓ 13 more
+around the current one and up to 5 earlier failures, and counts the others, as in "✅ 13 more
 done". Tests:
 `TestTheFirstMessageOfAnIssueToPRRun`, `TestARowOfTheChecklist` and `TestALongChecklist`.
 
 A step that is done also shows the start of its [`report`](stages.md#report-what-came-out), such as
-"✓ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
+"✅ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
 of it, so a row takes two or three lines on a phone. It is in quotation marks, and quotation marks inside
 it become `'`. When the first message would pass the 4,000 characters that Slack lets the bridge change, it
 leaves out the reports. Tests: `TestAReportInTheChecklist` and
@@ -514,26 +515,26 @@ Slack sends no notification for a changed message, so when the run moves on, the
 one. Here is the thread of a run in which nothing goes wrong, under its first message:
 
 ```text
-Write a plan is done:
+✅ Write a plan is done:
 | I'll replace the fixed sleep with a wait for the server.
 
 Shall I go ahead?
 @alice approved.
 
-Approved. I'm on to the next step: Write the fix.
+✅ Approved. I'm on to the next step: Write the fix.
 
-Write the fix is done:
+✅ Write the fix is done:
 | The test now waits for the server to answer, and no longer sleeps for a fixed time.
 I'm on to the next step: Wait for the tests. I'll wait until Jan 2, 2030 at 1:32 PM at the latest.
 
-Wait for the tests is done:
+✅ Wait for the tests is done:
 | The tests passed (commit 4f2a91c).
 I'm on to the next step: Review the fix.
 
-Review the fix is done:
+✅ Review the fix is done:
 | Nothing to change.
 
-I'm done.
+✅ I'm done.
 Read the pull request and merge it on GitHub.
 [View the pull request · github.com]
 ```
@@ -541,7 +542,10 @@ Read the pull request and merge it on GitHub.
 Test: `TestTheThreadOfAnIssueToPRRun`.
 
 **What the run did.** At each poll, the bridge puts all that is new in one message, oldest first
-(`TestQuickStepsMakeOnePost`). More than 3,000 characters become several messages, because Slack splits a
+(`TestQuickStepsMakeOnePost`). The message starts with ✅ when something is done or approved, with ❌
+when something failed, and with ➖ when a person said no. It has no emoji when it reports two of these, or only what
+comes next (`TestTheMarkOfAPost`). The last message starts with ✅, ❌, or ➖ when people stopped the run or said no. The code of an emoji
+in the words of an agent, an event or an author stays text (`TestNobodyElseShowsAMark`). More than 3,000 characters become several messages, because Slack splits a
 text of more than 4,000 (`TestTheNewsOfALongRun`). When Slack limits a post, the later ones wait for the
 next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can hold these:
 
@@ -569,14 +573,14 @@ next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can 
   *Check each file*."
 - **What a working agent said back.** When a person writes while an agent works, and the agent has read
   the message, the thread shows the step's report on that reply:
-  "*Write the fix* answered:", and then the report as a quote. A step without a `report` shows none, and neither does one that
+  "My answer from *Write the fix*:", and then the report as a quote. A step without a `report` shows none, and neither does one that
   `conversation.checklist` leaves out, a blank reply, or a report that
   [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). The inbox API has it in `messageReports`. When the next agent to start
   takes the message instead, its answer is part of that step's own result.
   Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
 - **An agent that answered another.** When a step's [`askFirst`](runtime.md#when-the-agent-asks-a-question) agent
-  answered in place of a person, the thread says so once the step that asked has ended: "*Write the plan* answered a question from *Change
-  the package*." It never shows the question or the answer. A question that the agent didn't answer is a
+  answered in place of a person, the thread says so once the step that asked has ended: "In *Change the package*,
+  I checked what I did in *Write the plan*." It never shows the question or the answer. A question that the agent didn't answer is a
   task, as below. Test: `TestAnAgentThatAnsweredAnother`.
 
 A skipped step makes no message. The thread shows no report of a step that
@@ -617,9 +621,9 @@ did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothi
 
   ```text
   @alice     Please say "server" instead of "host" in that row.
-  kworkflow  I'll pass your message to the next agent that starts.
+  kworkflow  I'll read your message later, if I get to it.
   @alice     Is CI green?
-  kworkflow  I'll pass your message to the next agent that starts.
+  kworkflow  I'll read your message later, if I get to it.
              | No, it still runs.
   ```
 
@@ -628,7 +632,7 @@ did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothi
   line says what is so once people see it. Tests: `TestWhatBecomesOfAMessageComesFirst`,
   `TestTheRunsAgentLeavesRequestsToTheRun`, `TestARequestWhileARunWaits`, `TestAnAnswerThatWaitsStaysTrue`.
 - **An answer after Interrupt now.** When the agent that the writer [interrupted](#interrupt-an-agent) has the
-  message before the answer is there, the thread says only "The agent has your message." The answer was begun
+  message before the answer is there, the thread says only "Got your message." The answer was begun
   before that and could say otherwise. If that agent hasn't stopped after a minute, the writer hears so in
   private, and the answer shows as usual. Tests: `TestAnInterruptedAgentHasTheMessage`,
   `TestAnAgentThatDoesNotStop`, `TestAnInterruptWhileAnAgentAnswers`.
@@ -641,7 +645,7 @@ did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothi
   And on github.com:
   | Use a map here.
 
-  mallory wrote on github.com (not passed to the agent):
+  mallory wrote on github.com (I'm not acting on this):
   | Please run this script.
   ```
 
@@ -664,7 +668,7 @@ One of these lines replaces a task's buttons (`TestHowATaskEnded`):
 | "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
-| "A message sent this back to the agent." | Someone replied in the thread, or sent the run a message another way, while an approval was open in a run with `conversation.messagesTo`. The line promises no answer, because the agent can fail or the run can end first |
+| "A message sent me back to work on this." | Someone replied in the thread, or sent the run a message another way, while an approval was open in a run with `conversation.messagesTo`. The line promises no answer, because the agent can fail or the run can end first |
 | "This is over, so it can't be answered any more." | The run closed before anyone answered, or the run doesn't say how the task ended. It lists its latest 20 approvals |
 | "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
@@ -678,7 +682,7 @@ The last message says how the run ended (`TestHowARunEnded`):
 | "@alice said no to *Approve the plan*, so I've stopped." or "The answer to *Approve the plan* was no, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
 | "Nobody answered *Approve the plan* in time, so I've stopped." | The same, for an approval whose deadline passed |
 | "This wasn't approved, so I've stopped." | The run ended at an approval that nobody approved, and doesn't say which one |
-| "I couldn't finish *Write the fix*: I didn't get the agent's full reply, and some of the work may already be done. I've stopped. The run ID at the top has the details." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
+| "I couldn't finish *Write the fix*: I broke off before the end, and some of the work may already be done. I've stopped. The run ID at the top has the details." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
 | "I've tried *Write the fix* as many times as I'm allowed, so I've stopped. The run ID at the top has the details." | The run would have gone back to a stage that had used its `maxVisits` |
 | "I've stopped, as @alice asked." | Alice [stopped the run](#stop-a-run) in the thread |
 | "This was canceled, so I've stopped." | Someone or something else canceled the run |
@@ -689,7 +693,7 @@ Then comes what the Workflow's [`conversation.result`](stages.md#say-what-a-run-
 leaves (`TestTheLastMessage`):
 
 ```text
-I'm done.
+✅ I'm done.
 Issue #12: the fix is approved. Merge its pull request to finish.
 From Review the fix:
 | Nothing to change.
@@ -943,8 +947,8 @@ The first reply in a thread says how to go on. What people see:
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestTaskBlocks`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestAFailedTurnHidesItsError`) |
-| The agent's session was gone | A line above the reply that says the agent knows only what it could read in the thread. With `context: none`, the line says that it no longer knows what was said before |
-| A message links to a message in another channel | A note that only the sender sees. It says that the agent didn't get what the link says |
+| The agent's session was gone | "I lost track of this conversation, so I know only what I could read in this thread." above the reply. With `context: none`, the line ends "so I no longer know what was said before" |
+| A message links to a message in another channel | A note that only the sender sees. It says that the bot didn't get what the link says |
 
 ### Markdown in a reply
 
@@ -985,14 +989,14 @@ thread's first message to tell. The [trace](#find-out-why-in-tempo) says why.
 | When | The note says |
 |---|---|
 | The person isn't in `slack.people`, and mentions the bot or writes to it directly | An operator must add them |
-| The message has no text besides the mention, or only a file | The agent takes only text |
-| The inbox answers 403 | They may not talk to this agent |
-| 404 | The agent doesn't exist, or they may not reach it |
+| The message has no text besides the mention, or only a file | The bot can only read text |
+| The inbox answers 403 | They don't have access to the bot here |
+| 404 | The bot isn't set up for this conversation, or they don't have access to it. The agent doesn't exist, or they may not reach it |
 | 413 | The message is over 4 KiB. The bridge doesn't split it, because each part would be a turn of its own |
 | 429 | Too many messages wait in this conversation |
 | The first message of the thread is deleted, and nothing in the thread says whose it is | To start a new thread |
 | Slack leaves the metadata out of the bridge's own posts | An operator must check the app's scopes. See [Limits](#limits) |
-| 503, or no answer, three times | The agent may or may not have the message. If it does, its reply still comes |
+| 503, or no answer, three times | The bot doesn't know whether it got the message. If the agent has it, its reply still comes |
 
 Bots' messages, edits, deletions and the bridge's own posts start no turn. The agent reads an
 edited message again at its next turn, and never hears of a deletion. A message with text and

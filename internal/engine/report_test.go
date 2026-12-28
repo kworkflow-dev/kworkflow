@@ -367,8 +367,8 @@ func TestReviewLoopReportsShowNoJSON(t *testing.T) {
 		"implement": {
 			`{"sha": "0123456789", "answer": "I use the helper now."}`: "I use the helper now.",
 			`{"sha": "0123456789"}`:                      "Commit 0123456",
-			`{"sha": "0123456789", "answer": "a "b" c"}`: "The coder's reply couldn't be read.",
-			`{"note": "x"}`:                              "The coder's reply couldn't be read.",
+			`{"sha": "0123456789", "answer": "a "b" c"}`: "I couldn't read what I wrote about the change.",
+			`{"note": "x"}`:                              "I couldn't read what I wrote about the change.",
 			"I use the helper now [see it](https://a).":  "I use the helper now [see it](https://a).",
 		},
 		"review": {
@@ -377,9 +377,9 @@ func TestReviewLoopReportsShowNoJSON(t *testing.T) {
 			`{"answer": "Yes, it's safe."}`:                                       "Yes, it's safe.",
 			`{"verdict": "changes"}`:                                              "The reviewer asked for changes and didn't say which.",
 			`{"verdict": null, "findings": ["Fix X."]}`:                           "Fix X.",
-			`{"verdict": "changes", "findings": ["Fix X.",]}`:                     "The reviewer's reply couldn't be read.",
-			"X is broken. {\"verdict\": \"changes\"}":                             "The reviewer's reply couldn't be read.",
-			`["Fix X."]`:   "The reviewer's reply couldn't be read.",
+			`{"verdict": "changes", "findings": ["Fix X.",]}`:                     "I couldn't read what I wrote about the review.",
+			"X is broken. {\"verdict\": \"changes\"}":                             "I couldn't read what I wrote about the review.",
+			`["Fix X."]`:   "I couldn't read what I wrote about the review.",
 			"X is broken.": "X is broken.",
 			`{"verdict": "changes", "findings": [{"file": "a.go"}]}`: "",
 			`{"ok": true}`: "",

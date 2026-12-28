@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
@@ -70,7 +72,13 @@ func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string,
 		var res gateway.Result
 		require.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &res))
 		// Events sent close together can overtake each other on the way to the mailbox.
-		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID)), "").Get(p.t.Context(), nil))
+		id := fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID))
+		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), id, "").Get(p.t.Context(), nil))
+		started, err := p.client.GetWorkflowHistory(p.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT).Next()
+		require.NoError(p.t, err)
+		var in engine.DispatchInput
+		require.NoError(p.t, engine.DataConverter().FromPayloads(started.GetWorkflowExecutionStartedEventAttributes().GetInput(), &in))
+		require.False(p.t, in.InitiatorUnmapped, "the gateway knows that the inbox maps GitHub accounts")
 	}
 }
 

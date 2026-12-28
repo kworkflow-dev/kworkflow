@@ -860,13 +860,16 @@ func TestABadBodyIsNotAnOutage(t *testing.T) {
 func TestTheInboxGoesByItsClock(t *testing.T) {
 	now := time.Date(2031, 5, 6, 7, 8, 9, 0, time.UTC)
 	f := &fakeTemporal{}
-	ib := &Inbox{Temporal: f, Tokens: Tokens{"alice-token": {User: "alice"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler), Now: func() time.Time { return now }}
+	ib := &Inbox{Temporal: f, Tokens: Tokens{"alice-token": {User: "alice"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
+		Conversations: &Conversations{Access: talks{"alice": {"get team-a/coder"}}}, Now: func() time.Time { return now }}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
 	require.Equal(t, http.StatusOK, call(mux, http.MethodGet, "/v1/runs", "alice-token", "").Code)
+	require.Equal(t, http.StatusOK, call(mux, http.MethodGet, "/v1/conversations/team-a/coder", "alice-token", "").Code)
 	waitingNow(t, ib)
 	queries := strings.Join(f.queries, "\n")
 	require.Contains(t, queries, "CloseTime > '"+now.Add(-ClosedRunsListed).Format(time.RFC3339Nano)+"'")
+	require.Contains(t, queries, engine.RecentTurnsQuery("team-a", "coder", now.Add(-ConversationsListed)))
 	require.Contains(t, queries, "KwDeadline < '"+now.Format(time.RFC3339Nano)+"'")
 	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true}`).Code)
 	require.Equal(t, now, f.updates[0].Args[0].(engine.Response).At)

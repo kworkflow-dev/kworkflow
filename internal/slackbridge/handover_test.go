@@ -182,7 +182,7 @@ spec:
 	}).Build()
 	mux := http.NewServeMux()
 	server := wiring.NewServer(p.onQueue(), p.queue, p.kube, inboxkey.Key, p.logger())
-	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}}
+	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}, "alice-token": {User: "alice", Accounts: map[string]string{"github": "alice"}}}
 	server.Routes(mux)
 	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()

@@ -225,7 +225,10 @@ that take tens of seconds each on the dev server. `test-engine` runs those tests
 request changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to-end tests.
 `internal/expr` skips its size and cost-limit tests under `-race`, so `test` runs that package
 a second time without it. The nightly run also runs the lane tests against a second dev server
-that suggests continue-as-new after 24 history events.
+that suggests continue-as-new after 24 history events. `test-engine` passes `-parallel 16`, because
+many of its parallel tests wait for the dev server. The size tests in `internal/engine/size_test.go`
+are not parallel, so they run first and alone. Beside the others they took CPU from each other, and a
+1.4 MB render ran past the 2 s that its evaluation gets.
 
 ### Build caches
 

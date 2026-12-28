@@ -27,6 +27,11 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
+// The tests in this file move values of megabytes through one workflow task. They are not parallel, so
+// they run alone and don't compete with the parallel tests for CPU, which makes a workflow task over 5 s
+// and a local activity past its 2 s. TestLongMessagesAndRepliesFitInAWrite also needs its replies to
+// arrive while the messages render.
+
 // Each value too large for history fails its step or run with a named error in the
 // workflow task that made it. Before, the task failed and Temporal retried it forever.
 func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
@@ -149,7 +154,6 @@ func TestExternalStorageTurnsOffTheReplyLimit(t *testing.T) {
 // The replies come to 3 MiB, more than one payload holds. Then each goes into a message, and the
 // messages of the second forEach start together.
 func TestAForEachPassesOnLargeOutputs(t *testing.T) {
-	t.Parallel()
 	const n, size = 30, 100 << 10
 	l := newCallLab(t, func(int) []fakea2a.Stage {
 		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("r", size)}}
@@ -196,7 +200,6 @@ func slowly(o *worker.Options) {
 // Temporal writes what a workflow task sends together with what arrived during it, and a write holds
 // 4 MiB. The replies of the first messages arrive while the next ones render.
 func TestLongMessagesAndRepliesFitInAWrite(t *testing.T) {
-	// Not parallel, because other tests delay the replies past the renders.
 	const n = 30
 	l := newCallLab(t, func(int) []fakea2a.Stage {
 		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("r", 100<<10)}}
@@ -210,7 +213,6 @@ func TestLongMessagesAndRepliesFitInAWrite(t *testing.T) {
 // Each item goes whole into its agent's message, so the list and the messages take 4.2 MiB, and 1.5 MiB of
 // events come while the first ones render.
 func TestAForEachsItemsAndMessagesFitInAWrite(t *testing.T) {
-	t.Parallel()
 	const n = 30
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	l.worker(slowly)
@@ -236,7 +238,6 @@ func (l *callLab) sendEvents(id string) {
 // The render of a 1.45 MiB message fails twice, so it ends in a later workflow task than the one it began
 // in, and 1.6 MiB of events come before that.
 func TestARenderThatEndsInALaterTaskFitsInAWrite(t *testing.T) {
-	t.Parallel()
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	rendering, sent := make(chan struct{}), make(chan struct{})
 	var renders atomic.Int32
@@ -263,7 +264,6 @@ func TestARenderThatEndsInALaterTaskFitsInAWrite(t *testing.T) {
 // The values, 1.4 MB in all, are in the list, in their render's marker and in the subscriptions, and 1.6 MiB
 // of events come during the render.
 func TestTheValuesOfEarlyWaitsFitInAWrite(t *testing.T) {
-	t.Parallel()
 	const n = 200
 	l := newCallLab(t, nil)
 	rendering, sent := make(chan struct{}), make(chan struct{})
@@ -307,7 +307,6 @@ func TestTheValuesOfEarlyWaitsFitInAWrite(t *testing.T) {
 // The message or the call's input is in the render's marker and in the start of the agent or the run, 2.8 MiB,
 // and 1.6 MiB of events come during the render.
 func TestAMessageAndEventsFitInAWrite(t *testing.T) {
-	t.Parallel()
 	for name, tt := range map[string]struct {
 		step ir.Step
 		// render is the number of the step's first render in the run.
@@ -343,12 +342,9 @@ func TestAMessageAndEventsFitInAWrite(t *testing.T) {
 
 // The render's marker has the title, and the task's input and memo have it too, 4.2 MiB in all.
 func TestATitleOverAThirdOfTheLimitFailsTheStep(t *testing.T) {
-	t.Parallel()
 	l := newCallLab(t, nil)
 	l.worker()
-	// An approval that opens waits for an hour.
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(20*time.Second))
-	defer cancel()
+	runs := map[string]client.WorkflowRun{}
 	for name, def := range map[string]ir.Definition{
 		"alone":        definition(approvalStep(false)),
 		"in a forEach": definition(forEachStep(1, false, approvalStep(false))),
@@ -356,15 +352,23 @@ func TestATitleOverAThirdOfTheLimitFailsTheStep(t *testing.T) {
 	} {
 		in := prs(1)
 		in["v"] = strings.Repeat("t", 1400<<10)
-		if err := l.start(def, in).Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
-			t.Errorf("%s: the run ended with %v, want InputTooLarge", name, err)
-		}
+		runs[name] = l.start(def, in)
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			// An approval that opens waits for an hour. Each run has its own time, so a slow one
+			// leaves the others theirs.
+			ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
+			defer cancel()
+			if err := run.Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
+				t.Errorf("the run ended with %v, want InputTooLarge", err)
+			}
+		})
 	}
 }
 
 // The agent's message is in a request twice, 2.9 MiB, and the nine calls' inputs take 1.3 MiB.
 func TestALongMessageAndCallsFitInAWrite(t *testing.T) {
-	t.Parallel()
 	const calls = 9
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} }, callable("child", leaf(), "wave"))
 	l.worker()
@@ -378,7 +382,6 @@ func TestALongMessageAndCallsFitInAWrite(t *testing.T) {
 
 // The long messages take 4 MB and the short ones 0.6 MB, and a request holds 4 MiB.
 func TestAForEachsMessagesFitInARequest(t *testing.T) {
-	t.Parallel()
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	l.worker()
 	in := prs(50)
@@ -428,18 +431,16 @@ func (f *firstFails) attempts() (n int) {
 }
 
 // The worker is down when the items' waits for the next attempt end, so the items start again at
-// once, with 5 MB of messages. A request holds 1.9 MiB and ten messages take 2.5 MB, so ten items
-// are enough. On a slow machine up to ten start again before the worker stops, because the wait is
-// about 9.5 s.
+// once, with 5.4 MB of messages. A request holds 1.9 MiB and three messages take 2.7 MB, so three
+// items are enough. The wait is about 9.5 s, so up to three can start again before the worker stops.
 func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
-	t.Parallel()
-	const n, together = 20, 10
+	const n, together = 6, 3
 	l := newCallLab(t, nil)
 	var tries firstFails
 	l.fake.PlanText = tries.plan
 	stop := l.worker()
 	in := prs(n)
-	in["pad"] = strings.Repeat("p", 250_000)
+	in["pad"] = strings.Repeat("p", 900_000)
 	run := l.start(definition(forEachStep(n, false, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
 	eventually(t, "every first attempt has failed", func() bool {
 		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
@@ -464,7 +465,6 @@ func withBody() ir.Step {
 
 // Each title or body goes into the render's marker, and into the task's input and memo, 7.5 MB in all.
 func TestAForEachsApprovalsFitInARequest(t *testing.T) {
-	t.Parallel()
 	for name, step := range map[string]ir.Step{"titles": approvalStep(false), "bodies": withBody()} {
 		t.Run(name, func(t *testing.T) { approvalsFit(t, step) })
 	}
@@ -472,7 +472,6 @@ func TestAForEachsApprovalsFitInARequest(t *testing.T) {
 
 func approvalsFit(t *testing.T, step ir.Step) {
 	t.Helper()
-	t.Parallel()
 	const n = 50
 	l := newCallLab(t, nil)
 	l.worker()
@@ -493,7 +492,6 @@ func approvalsFit(t *testing.T, step ir.Step) {
 
 // The 100 messages take 60 MB, and a history holds 50 MiB.
 func TestLongMessagesDoNotOverfillTheHistory(t *testing.T) {
-	t.Parallel()
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	l.worker()
 	in := prs(100)
@@ -508,7 +506,6 @@ func TestLongMessagesDoNotOverfillTheHistory(t *testing.T) {
 // Each attempt starts a child with the whole message, and the second ones take the history from 35 MB
 // past its limit.
 func TestRetriesOfLongMessagesDoNotOverfillTheHistory(t *testing.T) {
-	t.Parallel()
 	const n = 50
 	l := newCallLab(t, nil)
 	var tries firstFails

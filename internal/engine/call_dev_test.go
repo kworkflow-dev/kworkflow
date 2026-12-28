@@ -195,14 +195,21 @@ func (l *callLab) terminated(id string) string {
 	return fmt.Sprintf(" by %s: %s %s, after %d events and %d bytes", a.Identity, a.Reason, details, len(events), d.RawResponse.WorkflowExecutionInfo.HistorySizeBytes)
 }
 
-func (l *callLab) replay(id string) {
-	l.t.Helper()
-	// On a loaded machine, a 40 MiB history can take the replayer past the detector's 1s.
+// newReplayer registers the engine with acts. It turns off the detector's 1 s limit, because with other
+// tests on the machine a large history can take the replayer past it.
+func newReplayer(t *testing.T, acts *engine.Activities) worker.WorkflowReplayer {
+	t.Helper()
 	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{DisableDeadlockDetection: true})
 	if err != nil {
-		l.t.Fatal(err)
+		t.Fatal(err)
 	}
-	engine.Register(r, &engine.Activities{}, nil)
+	engine.Register(r, acts, nil)
+	return r
+}
+
+func (l *callLab) replay(id string) {
+	l.t.Helper()
+	r := newReplayer(l.t, &engine.Activities{})
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, l.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
 		l.t.Errorf("%s doesn't replay: %v", id, err)
 	}

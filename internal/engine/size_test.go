@@ -346,19 +346,23 @@ func TestATitleOverAThirdOfTheLimitFailsTheStep(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, nil)
 	l.worker()
+	runs := map[string]client.WorkflowRun{}
 	for name, def := range map[string]ir.Definition{
 		"alone":        definition(approvalStep(false)),
 		"in a forEach": definition(forEachStep(1, false, approvalStep(false))),
 		"in the body":  definition(withBody()),
 	} {
+		in := prs(1)
+		in["v"] = strings.Repeat("t", 1400<<10)
+		runs[name] = l.start(def, in)
+	}
+	for name, run := range runs {
 		t.Run(name, func(t *testing.T) {
 			// An approval that opens waits for an hour. Each run has its own time, so a slow one
 			// leaves the others theirs.
 			ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
 			defer cancel()
-			in := prs(1)
-			in["v"] = strings.Repeat("t", 1400<<10)
-			if err := l.start(def, in).Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
+			if err := run.Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
 				t.Errorf("the run ended with %v, want InputTooLarge", err)
 			}
 		})

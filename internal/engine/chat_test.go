@@ -170,8 +170,7 @@ func TestTurningChatOnOrOffLeavesOpenRunsAlone(t *testing.T) {
 			require.Equal(t, chat, l.eventsOf(run.GetID(), enumspb.EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED) > 0)
 		})
 	}
-	replayer := worker.NewWorkflowReplayer()
-	engine.Register(replayer, &engine.Activities{ChatThreads: true}, nil)
+	replayer := newReplayer(t, &engine.Activities{ChatThreads: true})
 	files, err := filepath.Glob("testdata/*.json")
 	require.NoError(t, err)
 	for _, file := range files {

@@ -31,6 +31,10 @@ const MaxDecisions = 20
 // is down for more turns than this never shows the oldest; let it page them then.
 const maxMessageReports = 20
 
+// maxEarlier is how many of a run's latest Earlier visits it keeps, each with up to two reports. A reader that
+// misses more loses the oldest.
+const maxEarlier = 10
+
 // maxAgentAnswers is how many of a run's latest AgentAnswers it keeps. Like maxMessageReports, it
 // bounds what a bridge that was down can still show.
 const maxAgentAnswers = 20
@@ -57,6 +61,9 @@ type RunStatus struct {
 	Agent string `json:"agent,omitempty"`
 	// Steps are the run's top-level steps or stages, in the order a reader sees them.
 	Steps []StepState `json:"steps,omitempty"`
+	// Earlier are the latest visits of steps that a later round replaced in Steps, in the order they ran. It has
+	// only visits with a report or a Back, and those that didn't end well.
+	Earlier []StepState `json:"earlier,omitempty"`
 	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
 	// Declined says that nobody approved the last approval and that the run did nothing after it.
@@ -135,7 +142,7 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Declined: r.declined,
 			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Shown: r.shownPosts(), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -109,4 +110,32 @@ func TestAWaitThatAskedAndGaveUp(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, rows(queryStatus(t, env))[0])
 	}
+}
+
+// TestEarlierVisitsAreBounded and each of them is there once, also one that a later round went past.
+func TestEarlierVisitsAreBounded(t *testing.T) {
+	fix := agentStep("fix", "Fix.")
+	fix.Report = "${{ 'round ' + string(steps.fix.visits) }}"
+	open := agentStep("open", "Open.")
+	open.Report = "opened"
+	def := graph("fix",
+		stage(fix, 14, when("steps.fix.visits == 1", "open"), to("review")),
+		stage(open, 14, to("review")),
+		stage(agentStep("review", "Review."), 14, when("steps.review.visits < 13", "fix"), to(ir.End)),
+	)
+	earlier := func(rounds int) (out []string) {
+		env := newEnv(t, okAgent())
+		def.Stages[2].Next[0].When = fmt.Sprintf("steps.review.visits < %d", rounds)
+		_, err := run(t, env, def, map[string]any{})
+		require.NoError(t, err)
+		for _, s := range queryStatus(t, env).Earlier {
+			out = append(out, s.Visit()+" "+s.Report)
+		}
+		return out
+	}
+	require.Empty(t, earlier(1))
+	require.Equal(t, []string{"fix/1 round 1", "open/1 opened", "fix/2 round 2", "fix/3 round 3"}, earlier(4))
+	long := earlier(13)
+	require.Len(t, long, 10)
+	require.Equal(t, "fix/12 round 12", long[9])
 }

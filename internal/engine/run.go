@@ -463,7 +463,9 @@ type runner struct {
 	round []string
 	// ahead are the steps of the round before that the current one hasn't reached, in the order they ran, as
 	// they were.
-	ahead          []StepState
+	ahead []StepState
+	// earlier is RunStatus.Earlier.
+	earlier        []StepState
 	messageReports []MessageReport
 	agentAnswers   []AgentAnswers
 	// retries are the waits of the running step's failed agents.

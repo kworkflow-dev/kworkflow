@@ -1321,6 +1321,11 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     Messages up to it don't do that again. `messagesTo` repeats the Workflow's `conversation.messagesTo`, and
     `historyFull` says that the run's history has [no room to go back](stages.md#send-messages-to-one-agent)
     for a message.
+  - `earlier` has the latest 10 visits of steps that a later round replaced in `steps`, in the order they ran
+    and in the same shape. It lists a visit only if it has a `report` or a `back`, or didn't end well. A reader
+    that missed the end of a round finds it there (tests `TestRoundsThatNobodyReadInTime` and
+    `TestEarlierVisitsAreBounded`). An agent that calls `runStatus` doesn't get it (test
+    `TestAStatusWithoutQuotes`).
   - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
     agent's reply to them alone. A turn whose report comes out empty isn't listed (test

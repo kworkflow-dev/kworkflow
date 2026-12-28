@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // feedbackExample is examples/pull-request-feedback.
@@ -203,4 +206,100 @@ next: [{to: feedback}]
 	read := fmt.Sprint(brief(e.talks.last()))
 	require.Contains(t, read, "The budget test fails.")
 	require.NotContains(t, read, "wrote")
+}
+
+// TestRoundsThatNobodyReadInTime runs two rounds while the thread can't read the run. The thread then hears once what
+// came out of each, before why the run went back.
+func TestRoundsThatNobodyReadInTime(t *testing.T) {
+	const failed = "\n/\ntext 1 of 1 failed in {b:Check the fix}, "
+	t.Run("events that wait", func(t *testing.T) {
+		link := "text {b:alice} wrote on <github.example: https://github.example/o/r/pull/7#%d>:\n/\nquote Change %[1]d."
+		require.Equal(t, []string{
+			"quote Round 1." + failed + "and I went on.\n/\nquote Round 2." + failed + "and I went on. Something came in for {b:Wait for feedback or the merge}, so I'm working on {b:Write the fix} again.",
+			fmt.Sprintf(link, 1), fmt.Sprintf(link, 2),
+		}, twoRoundsUnread(t, "feedback"))
+	})
+	t.Run("checks that fail", func(t *testing.T) {
+		require.Equal(t, []string{
+			"quote Round 1." + failed + "so I've gone back to {b:Write the fix}.\n/\nquote Round 2." + failed + "so I've gone back to {b:Write the fix}.",
+		}, twoRoundsUnread(t, "implement"))
+	})
+}
+
+// twoRoundsUnread returns the thread's posts about a run that goes from its checks to the stage after.
+func twoRoundsUnread(t *testing.T, after string) (all []string) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	source, wf := feedbackExample(t)
+	source.Namespace = "team-a"
+	send := p.github(source)
+	wait := wf.Spec.Stages["feedback"]
+	wait.WaitEvent.Correlation.Value, wait.WaitEvent.CollectFor.Duration = "${{ input.repo + '#7' }}", 0
+	wait.WaitEvent.Asks = "Review it"
+	var spec v1alpha1.WorkflowSpec
+	require.NoError(t, yaml.Unmarshal([]byte(`
+start: implement
+stages:
+  implement:
+    description: Write the fix
+    agent: {agentRef: {name: coder}, message: Work.}
+    report: ${{ steps.implement.output.text }}
+    maxVisits: 9
+    next: [{to: checks}]
+  checks:
+    description: Check the fix
+    parallel:
+      onFailure: continue
+      branches:
+        - name: one
+          steps: [{name: lint, agent: {agentRef: {name: coder}, message: Lint., maxAttempts: 1}}]
+    maxVisits: 9
+    next: [{when: "steps.checks.visits < 9", to: feedback}, {to: end}]
+`), &spec))
+	checks := spec.Stages["checks"]
+	checks.Next[0].To = after
+	spec.Stages["checks"] = checks
+	if after == "feedback" {
+		spec.Stages["feedback"] = wait
+	}
+	wf.Spec, wf.Namespace, wf.Name = spec, "team-a", p.working.Name
+	def, err := compiler.Compile(&wf, 0)
+	require.NoError(t, err)
+	p.working = *def
+	var round atomic.Int32
+	p.agent.Plan = func(i int) []fakea2a.Stage {
+		if i%2 == 1 {
+			return []fakea2a.Stage{{State: string(kagent.StateFailed), Text: "no linter"}}
+		}
+		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: func() bool { return int(round.Load()) > i/2 }}, {State: string(kagent.StateCompleted), Text: fmt.Sprintf("Round %d.", i/2+1)}}
+	}
+	run := p.begins("fast", map[string]any{"repo": p.workflow})
+	first := p.threadOf(run.GetID())
+	p.soon("the agent to work", func() bool { return len(p.agent.Opens()) == 1 })
+	p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasPrefix(r.URL.Path, "/v1/runs/") {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}))
+	for n := range 2 {
+		if after == "feedback" {
+			send("issue_comment", githubSaid("created", "comment", n+1, "alice", map[string]any{"body": fmt.Sprintf("Change %d.", n+1)}))
+		}
+		round.Store(int32(n + 1))
+		p.soon("the next round", func() bool { return len(p.agent.Opens()) == 2*n+3 })
+	}
+	p.broken.Store(nil)
+	p.soon("both reports", func() bool { return len(p.in(first.ts, "Round 2.")) > 0 })
+	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.ts, "Change 2.")) > 0 })
+	for _, q := range p.in(first.ts, "") {
+		all = append(all, drawn(q.blocks.BlockSet))
+	}
+	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
+	require.Error(t, run.Get(t.Context(), nil))
+	return all
 }

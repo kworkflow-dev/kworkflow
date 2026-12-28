@@ -56,7 +56,7 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 	}
 	var all []happening
 	add := func(at *time.Time, says string, l line, quote string) {
-		if at != nil && !at.Before(since) && !told[says] {
+		if at != nil && !at.Before(since) && !told[says] && !slices.ContainsFunc(all, func(h happening) bool { return says != "" && h.says == says }) {
 			all = append(all, happening{at: *at, says: says, line: l, quote: quote})
 		}
 	}
@@ -72,7 +72,9 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 	if len(moved) > 0 || on != nil {
 		went = "."
 	}
-	for _, s := range run.Steps {
+	visits := slices.Concat(run.Earlier, run.Steps)
+	for i, s := range visits {
+		earlier := i < len(run.Earlier)
 		name := strong(named(run.Descriptions, s.Name))
 		// A message in the thread sent the run back, so its writer knows.
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
@@ -81,8 +83,8 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 				report(s.Since, cameOut(s.Back.Visit), s.Back.From, s.Back.Of, well, s.Back.Report)
 			}
 			switch {
-			case well && s.Asks != "":
-				// What the step asks says enough (TestAWaitThatAsksAgain).
+			case well && (earlier || s.Asks != ""):
+				// What the step asks says enough (TestAWaitThatAsksAgain), or what came out of it.
 			case well && waited(run, s.Back.From):
 				add(s.Since, isOn(&s), line{raw("Something came in for "), strong(named(run.Descriptions, s.Back.From)), raw(", so I'm working on "), name, raw(" again.")}, "")
 			default:
@@ -92,10 +94,12 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		out := cameOut(s.Visit())
 		mark, note := state(run, s)
 		// The run went on when it is on another step, or ended well. Otherwise its end says why.
-		wentOn := now != nil && now.Name != s.Name || run.Close != nil && run.Status == statusCompleted
+		wentOn := earlier || now != nil && now.Name != s.Name || run.Close != nil && run.Status == statusCompleted
+		// Then the step that the run went back to says why.
+		wentBack := slices.ContainsFunc(visits, func(to engine.StepState) bool { return to.Back != nil && to.Back.Visit == s.Visit() })
 		switch {
 		case s.Status == engine.StatusTimedOut && s.Asks != "" && s.Report == "":
-			if wentOn {
+			if wentOn && !wentBack {
 				add(s.Ended, out, append(nothingCame(name), raw(went)), "")
 			}
 		case mark == chat.Failed && s.Status != engine.StatusRejected:
@@ -104,7 +108,9 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 				if s.Failed > 0 {
 					failed = partly(s.Failed, s.Of, name)
 				}
-				add(s.Ended, "failed/"+s.Visit(), append(marked(chat.Failed, failed), raw(went)), "")
+				if !wentBack {
+					add(s.Ended, "failed/"+s.Visit(), append(marked(chat.Failed, failed), raw(went)), "")
+				}
 				if s.Report != "" {
 					report(s.Ended, out, s.Name, s.Of, false, s.Report)
 				}

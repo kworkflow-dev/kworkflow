@@ -552,7 +552,8 @@ when something failed, and with ➖ when a person said no. It has no emoji when 
 comes next (`TestTheMarkOfAPost`). The last message starts with ✅, ❌, or ➖ when people stopped the run or said no. The code of an emoji
 in the words of an agent, an event or an author stays text (`TestNobodyElseShowsAMark`). More than 3,000 characters become several messages, because Slack splits a
 text of more than 4,000 (`TestTheNewsOfALongRun`). When Slack limits a post, the later ones wait for the
-next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can hold these:
+next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). When the run begins another round
+between two polls, the message also has what came out of the round before (`TestRoundsThatNobodyReadInTime`). It can hold these:
 
 - **What came out of a step**, which is its whole [`report`](stages.md#report-what-came-out) as a
   quote. "*Review the files* is done:" stands above that of a `parallel` or a `forEach`, and "From *Review the

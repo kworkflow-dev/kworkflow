@@ -205,8 +205,10 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 		if r.last != nil && row.Times > 0 && slices.Contains(since, r.last.From) {
 			next.Back = r.last
 		}
+		r.keep(*row)
 		for _, name := range since {
 			later := r.row(name)
+			r.keep(*later)
 			again = append(again, *later)
 			*later = StepState{Name: later.Name, Kind: later.Kind, Status: StatusPending, Times: later.Times, Unlisted: later.Unlisted}
 		}
@@ -230,6 +232,16 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	}
 	*row, r.now = next, row
 	r.changed(false)
+}
+
+// keep adds s, which the new round replaces, to RunStatus.Earlier if there is something to say about it. The new
+// round can begin before anyone has read s.
+func (r *runner) keep(s StepState) {
+	endedWell := s.Failed == 0 && (s.Status == StatusSucceeded || s.Status == StatusSkipped)
+	if endedWell && s.Report == "" && s.Back == nil || slices.ContainsFunc(r.earlier, func(e StepState) bool { return e.Visit() == s.Visit() }) {
+		return
+	}
+	r.earlier = latest(r.earlier, s, maxEarlier)
 }
 
 // passOver has the steps that the new round went past, or never came to, say again how they ended before. They

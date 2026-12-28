@@ -62,6 +62,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `policy` _string_ |  |  | Required: \{\} <br /> |
 | `title` _string_ | Title is shown to the approver. May contain $\{\{ \}\} expressions. |  | Required: \{\} <br /> |
+| `body` _string_ | Body is Markdown shown under the title, such as the summary of a plan. May contain<br />$\{\{ \}\} expressions. A chat thread shows the start of a long one, and the inbox all of it. |  | Optional: \{\} <br /> |
 | `onReject` _[OnReject](#onreject)_ | OnReject decides whether a rejection fails the run or lets it continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 

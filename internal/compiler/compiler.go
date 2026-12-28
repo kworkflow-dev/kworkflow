@@ -893,22 +893,27 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 	return out, errors.Join(errs...)
 }
 
-// lowerApproval rejects a title in a forEach body that reads nothing that varies per item,
+// lowerApproval rejects an approval in a forEach whose title and body read nothing that varies per item,
 // because an approver could not tell the items' tasks apart.
 func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scope expr.Scope, body map[string]bool) (*ir.ApprovalStep, error) {
 	var errs []error
 	reads, err := expr.TemplateReads(a.Title, scope)
-	switch {
-	case err != nil:
+	if err != nil {
 		errs = append(errs, fmt.Errorf("title: %w", err))
-	case body != nil && !reads["item"] && !reads["index"] && !readsStep(reads, body):
-		errs = append(errs, errors.New("title reads nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
+	}
+	more, err := expr.TemplateReads(a.Body, scope)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("body: %w", err))
+	}
+	varies := func(reads map[string]bool) bool { return reads["item"] || reads["index"] || readsStep(reads, body) }
+	if len(errs) == 0 && body != nil && !varies(reads) && !varies(more) {
+		errs = append(errs, errors.New("title and body read nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
 	}
 	pol, ok := policies[a.Policy]
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, Body: a.Body}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

@@ -459,6 +459,11 @@ spec:
                       description: ApprovalStep waits for a human decision with no
                         agent involved.
                       properties:
+                        body:
+                          description: |-
+                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                          type: string
                         onReject:
                           description: OnReject decides whether a rejection fails
                             the run or lets it continue.
@@ -598,6 +603,11 @@ spec:
                                 description: ApprovalStep waits for a human decision
                                   with no agent involved.
                                 properties:
+                                  body:
+                                    description: |-
+                                      Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                      ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                    type: string
                                   onReject:
                                     description: OnReject decides whether a rejection
                                       fails the run or lets it continue.
@@ -930,6 +940,11 @@ spec:
                                       description: ApprovalStep waits for a human
                                         decision with no agent involved.
                                       properties:
+                                        body:
+                                          description: |-
+                                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                          type: string
                                         onReject:
                                           description: OnReject decides whether a
                                             rejection fails the run or lets it continue.
@@ -1407,6 +1422,11 @@ spec:
                       description: ApprovalStep waits for a human decision with no
                         agent involved.
                       properties:
+                        body:
+                          description: |-
+                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                          type: string
                         onReject:
                           description: OnReject decides whether a rejection fails
                             the run or lets it continue.
@@ -1546,6 +1566,11 @@ spec:
                                 description: ApprovalStep waits for a human decision
                                   with no agent involved.
                                 properties:
+                                  body:
+                                    description: |-
+                                      Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                      ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                    type: string
                                   onReject:
                                     description: OnReject decides whether a rejection
                                       fails the run or lets it continue.
@@ -1848,6 +1873,11 @@ spec:
                                       description: ApprovalStep waits for a human
                                         decision with no agent involved.
                                       properties:
+                                        body:
+                                          description: |-
+                                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                          type: string
                                         onReject:
                                           description: OnReject decides whether a
                                             rejection fails the run or lets it continue.

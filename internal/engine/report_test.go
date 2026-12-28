@@ -323,7 +323,7 @@ func TestReviewLoopCountsTheLastVerdict(t *testing.T) {
 	}
 }
 
-// Messages, one after the other, close the merge approval. Its title and the review's report show the
+// Messages, one after the other, close the merge approval. Its body and the review's report show the
 // answer to the last one only. An answer that is no verdict doesn't send the run to a person.
 func TestReviewLoopShowsTheLastAnswer(t *testing.T) {
 	const sha, approve = "abcdef0123456789abcdef0123456789abcdef01", `{"verdict": "approve", "findings": []`
@@ -343,12 +343,13 @@ func TestReviewLoopShowsTheLastAnswer(t *testing.T) {
 	env.RegisterDelayedCallback(env.CancelWorkflow, 3*time.Hour)
 	_, err := run(t, env, *exampleLoop(t), map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"})
 	require.Equal(t, []string{"It adds a test. Nothing to change.", "Nothing to change."}, reports, err)
-	var titles []string
+	var bodies []string
 	for visit := range 5 {
-		titles = append(titles, g.opened[strings.Replace(gateID(visit+1), "/ok/", "/approve/", 1)].Title)
+		opened := g.opened[strings.Replace(gateID(visit+1), "/ok/", "/approve/", 1)]
+		require.Equal(t, "Merge the fix for issue 12 at "+sha+"?", opened.Title)
+		bodies = append(bodies, opened.Body)
 	}
-	merge := "Merge the fix for issue 12 at " + sha + "?"
-	require.Equal(t, []string{merge, merge + " It adds a test.", merge, merge + " You're welcome!", merge + " Any time."}, titles, err)
+	require.Equal(t, []string{"", "It adds a test.", "", "You're welcome!", "Any time."}, bodies, err)
 }
 
 func TestReviewLoopReportsShowNoJSON(t *testing.T) {

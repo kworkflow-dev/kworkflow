@@ -26,7 +26,7 @@ What the bridge does:
   thread can ask a question or request a change. A reply takes the buttons away, even
   one that says "approved", and a line in their place says so. When the run
   comes back to the approval, the thread shows it as a new task with its own buttons. The
-  agent's answer shows there if the Workflow puts it in the approval's `title`. Test:
+  agent's answer shows there if the Workflow puts it in the approval's `body`. Test:
   `TestADiscussionInTheThread`.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
@@ -34,7 +34,11 @@ What the bridge does:
   inbox. Once the task is over, the bridge changes the task's message. The title stays, and
   one line replaces the buttons and says how the task ended. When the inbox fails before it
   confirms a click's answer, the bridge tells the person who clicked that it doesn't know
-  whether the answer went through. A task that one click can't answer, such as a free-text question,
+  whether the answer went through. An approval's `body` shows as Markdown under the title, with a quote bar. The
+  thread shows at most 700 characters of a body over 1,000, up to the end of a paragraph where it can. Above the buttons it then says "This is only
+  the start. Read the rest in the inbox before you decide." Once the task is over, a body over 500 characters is cut to
+  350, and the post still says when people saw only the start. Test:
+  `TestADecisionWithABody`. A task that one click can't answer, such as a free-text question,
   several questions or a question with an empty choice, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
@@ -322,7 +326,7 @@ the reports of the first steps are left out (`TestTheStateOfALongRunIsBounded`).
 
 It also gets [what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text
 of each decision with how it ended, and the posts on a step back or a failure, with the reports they
-quote. So it can answer from a plan whose summary is in the approval's title. The bridge also tells it
+quote. So it can answer from a plan whose summary is in the approval's body. The bridge also tells it
 how a person stops the run.
 
 It gets nothing else that a step produced, not even the report of a step that the checklist leaves
@@ -350,14 +354,17 @@ agent of the listed stage that worked last gets the reply, and the run's agent d
 reply ends the approval or the wait, and the thread says so at once:
 
 ```text
-kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test.
+kworkflow  Go ahead with this plan for issue 12?
+           | The login page keeps the session cookie, so a reload doesn't sign people out.
+           | The whole plan: issue 12 (https://github.com/acme/shop/issues/12)
            [Approve] [Reject]
+           Or reply here with a question or a change.
 @alice     Does the plan touch the API?
 kworkflow  The agent for Write the plan gets your message. After that, I'll ask for the decision again.
 ```
 
 A question and a request for changes go the same way, because no model reads the reply to tell them
-apart. The answer shows in the title of the next approval, if the Workflow puts it there. A Workflow
+apart. The answer shows in the body of the next approval, if the Workflow puts it there. A Workflow
 without `conversation.agent` does the same.
 
 | What happens | What becomes of the reply |
@@ -586,7 +593,7 @@ end, which waits for 10 polls when Slack refuses the news before it
 (`TestTheEndWaitsForARefusedLine`).
 
 The thread shows each report in full once. The bridge doesn't quote it again when the next decision's
-title has it, when the agent answered a person with it, when the run goes back because of it, or at
+title or body has it, when the agent answered a person with it, when the run goes back because of it, or at
 the end. Tests: `TestWhatTheThreadSaysOnce` and `TestAReplyAsTheRunMovesOn`.
 
 The bridge marks its messages with what they say, so it posts nothing twice after a
@@ -1017,8 +1024,8 @@ the message without blocks. When Slack refuses a change to a message, the bridge
 | Message | What people see |
 |---|---|
 | A run's first message | What the run is about, what it does, its checklist and its ID. Times are in UTC. In place of the button, a line says to write `stop` |
-| A task | Its title, and "Answer this in the inbox." It has no buttons, because it doesn't show all that a person would approve |
-| How a task ended | The task's title and how it ended |
+| A task | Its title and body, and "Answer this in the inbox." It has no buttons, because it doesn't show all that a person would approve |
+| How a task ended | The task's title, its body and how it ended |
 | A card for a [request](#ask-for-a-run) | No card. The person who asked gets a private note with the `/kw start` line that starts the same |
 | An agent's reply, what a run did, or how it ended | The same text without formatting |
 
@@ -1390,9 +1397,8 @@ arrive either.
   mapped person's reply that mentions nobody, in a channel in `slack.agents`. When the call
   fails, the bridge drops the reply, and the thread's next reply tries again. After a 429, it
   makes no such call for as long as Slack asks. Clicks and other threads don't wait for it.
-- **Plain text in tasks.** The bridge shows a task's title and questions as Slack's own markup
-  reads them, so `**bold**` keeps its asterisks. Only [replies](#markdown-in-a-reply) are
-  rendered.
+- **Plain text in titles.** The bridge shows a task's title and questions as typed,
+  so `**bold**` keeps its asterisks. An approval's `body` is [rendered](#markdown-in-a-reply).
 - **Slack's agent view.** The app doesn't use the `agent_view` setting, so it has none of Slack's
   own stop button and agent sessions. The [Stop button](#stop-a-run) is the bridge's. The setting needs the `assistant:write` scope, and
   an app can't go back once it has it. The [status line](#the-status-line) doesn't need it. The

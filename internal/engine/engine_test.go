@@ -841,7 +841,21 @@ func TestFencedJSONReplyIsStillData(t *testing.T) {
 		"block, then prose":          {block + "\nDone.", false},
 		"fence inside a line":        {"All checks pass. " + block, false},
 		"inline code, then a fence":  {"The diff has:\n```a``` b\n{\"risk\":\"low\"}\n```", false},
-		"unfenced JSON after prose":  {"All checks pass.\n{\"risk\":\"low\"}", false},
+		"unfenced JSON after prose":  {"All checks pass.\n{\"risk\":\"low\"}", true},
+		"object over several lines":  {"The plan is posted on issue 114 (comment 8133007242). Here is the reply:\r\n\r\n{\r\n  \"risk\": \"low\",\r\n  \"plan\": \"1. a {b}\\n\\n~~~\\nc\\n~~~\"\r\n}\r\n", true},
+		"two objects":                {"The diff has:\n{\"risk\":\"high\"}\nMy answer:\n{\"risk\":\"low\"}", false},
+		"unfenced JSON, then prose":  {"All checks pass.\n{\"risk\":\"low\"}\nDone.", false},
+		"object inside a line":       {"All checks pass: {\"risk\":\"low\"}", false},
+		"brace, then an object":      {"The diff has `{}`.\n{\"risk\":\"low\"}", false},
+		"object after a quote":       {"The diff has:\n> this\n\n{\"risk\":\"low\"}", false},
+		"object in a list item":      {"The diff has:\n- a file:\n{\"risk\":\"low\"}", false},
+		"object in a numbered item":  {"The diff has:\n1. a file:\n{\"risk\":\"low\"}", false},
+		"object in a list of JSON":   {"The diff has:\n[\n{\"risk\":\"low\"}", false},
+		"object in an HTML tag":      {"The diff has:\n<pre class=\"x\">\n{\"risk\":\"low\"}", false},
+		"list, then an answer":       {"I read:\n- a file\n\nMy answer:\n{\"risk\":\"low\"}", true},
+		"quoted object":              {"The diff has:\n> {\"risk\":\"low\"}", false},
+		"tilde block with an object": {"The diff has:\n~~~\n{\"risk\":\"low\"}", false},
+		"object, then a block":       {"My answer:\n{\"risk\":\"high\"}\nThe diff has:\n" + block, false},
 		"block with an array":        {"All checks pass.\n```json\n[{\"risk\":\"low\"}]\n```", false},
 		"block with null":            {"All checks pass.\n```json\nnull\n```", false},
 		"unclosed block":             {"All checks pass.\n```json\n{\"risk\":\"low\"}", false},
@@ -1540,6 +1554,8 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 	withData.Agent.Data = map[string]string{"diff": missing}
 	title := approvalStep(false)
 	title.Approval.Title = missing
+	body := approvalStep(false)
+	body.Approval.Title, body.Approval.Body = "Ship?", missing
 	items := ir.Step{Name: "each", Kind: ir.KindForEach, Timeout: time.Hour, ForEach: &ir.ForEachStep{Items: missing, Concurrency: 1, Steps: []ir.Step{agentStep("a", "go")}}}
 	output := definition(agentStep("a", "go"))
 	output.Output = map[string]string{"risk": missing}
@@ -1551,6 +1567,7 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 		{"if", definition(withIf), "if:"},
 		{"data", definition(withData), "data.diff"},
 		{"title", definition(title), "title:"},
+		{"body", definition(body), "body:"},
 		{"items", definition(items), "items:"},
 		{"correlation value", definition(waitStep(missing, "")), "correlation.value"},
 		{"empty correlation value", definition(waitStep("${{ input.empty }}", "")), "correlation.value is empty"},

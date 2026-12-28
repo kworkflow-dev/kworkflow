@@ -134,6 +134,31 @@ func TestNobodyAnswersWhatTheyCannotSee(t *testing.T) {
 	require.Equal(t, []string{"Approve", "Reject"}, buttonLabels(e.posted()[0]))
 }
 
+// TestADecisionWithItsPlan keeps its buttons, whatever Markdown the plan has, and the plan has a bar on every line.
+func TestADecisionWithItsPlan(t *testing.T) {
+	for name, plan := range map[string]string{
+		"a summary": "The chart lets *every* pod reach the inbox.\n\n1. Add a `NetworkPolicy`.\n2. Test it.\n\n[The whole plan](https://github.com/o/r/issues/1)",
+		"escapes":   strings.Repeat("a < b && c > d\n", 65),
+		"a list":    strings.Repeat("- a\n", 250),
+		"code":      "```\n" + strings.Repeat("a\n", 490) + "```",
+		"a table":   "| a | b |\n|---|---|\n" + strings.Repeat("| c | d |\n", 90),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, c, place := chatting(t)
+			p := approve("Go ahead with this plan?")
+			p.Parts = append(p.Parts, chat.Part{Markdown: plan, Quote: true})
+			require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+			require.Len(t, e.posted(), 1)
+			got := e.posted()[0]
+			require.Equal(t, []string{"Approve", "Reject"}, buttonLabels(got))
+			require.NotContains(t, got.text, notWhole)
+			for _, l := range strings.Split(got.text, "\n")[1:] {
+				require.True(t, l == "" || strings.HasPrefix(l, "&gt;"), l)
+			}
+		})
+	}
+}
+
 // TestTheFirstMessageIsOneMessage posts the longest first message that a run's thread can have.
 func TestTheFirstMessageIsOneMessage(t *testing.T) {
 	e, c, place := chatting(t)

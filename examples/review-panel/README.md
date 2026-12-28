@@ -18,7 +18,7 @@ coder gets what they write:
 A question at the approval needs no second review. Each reviewer says which commit it read, and the first
 `next` of `implement` goes straight back to the approval when the coder's last reply names the same one.
 Otherwise the reviewers look again, also when the coder answers in prose and names no commit. Messages don't
-use up rounds. The approval opens as a new task with the coder's answer in its title.
+use up rounds. The approval opens as a new task with the coder's answer in its body.
 
 After five reviews, every round ends at the approval, and its title says when the reviewers still ask for
 changes. A maintainer who says no sends the coder to work again. The stages stop at 20 visits each, which

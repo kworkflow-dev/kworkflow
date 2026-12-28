@@ -33,6 +33,9 @@ func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
 	reply := strings.Repeat("x", 250<<10)
 	output := definition(agentStep("a", "go"))
 	output.Output = map[string]string{"o": strings.Repeat("${{ steps.a.output.text }}", 9)}
+	long := approvalStep(false)
+	long.Approval.Title = strings.Repeat("${{ steps.a.output.text }}", 4)
+	long.Approval.Body = strings.Repeat("${{ steps.a.output.text }}", 4)
 	items := prs(200)
 	for _, it := range items["prs"].([]any) {
 		it.(map[string]any)["body"] = strings.Repeat("b", 8<<10)
@@ -55,6 +58,12 @@ func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
 		name:  "a message that templates a reply nine times",
 		reply: fakea2a.Stage{State: completed, Text: reply},
 		def:   definition(agentStep("a", "go"), agentStep("b", strings.Repeat("${{ steps.a.output.text }}", 9))),
+		want:  engine.ErrInputTooLarge,
+		opens: 1,
+	}, {
+		name:  "a title and a body that fit only alone",
+		reply: fakea2a.Stage{State: completed, Text: reply},
+		def:   definition(agentStep("a", "go"), long),
 		want:  engine.ErrInputTooLarge,
 		opens: 1,
 	}, {
@@ -343,6 +352,7 @@ func TestATitleOverAThirdOfTheLimitFailsTheStep(t *testing.T) {
 	for name, def := range map[string]ir.Definition{
 		"alone":        definition(approvalStep(false)),
 		"in a forEach": definition(forEachStep(1, false, approvalStep(false))),
+		"in the body":  definition(withBody()),
 	} {
 		in := prs(1)
 		in["v"] = strings.Repeat("t", 1400<<10)
@@ -448,15 +458,30 @@ func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
 	l.replay(run.GetID())
 }
 
-// Each title goes into the render's marker, and into the task's input and memo, 7.5 MB in all.
+// withBody is an approval with the input's v in its body.
+func withBody() ir.Step {
+	step := approvalStep(false)
+	step.Approval.Title, step.Approval.Body = "Ship?", "${{ input.v }}"
+	return step
+}
+
+// Each title or body goes into the render's marker, and into the task's input and memo, 7.5 MB in all.
 func TestAForEachsApprovalsFitInARequest(t *testing.T) {
+	t.Parallel()
+	for name, step := range map[string]ir.Step{"titles": approvalStep(false), "bodies": withBody()} {
+		t.Run(name, func(t *testing.T) { approvalsFit(t, step) })
+	}
+}
+
+func approvalsFit(t *testing.T, step ir.Step) {
+	t.Helper()
 	t.Parallel()
 	const n = 50
 	l := newCallLab(t, nil)
 	l.worker()
 	in := prs(n)
 	in["v"] = strings.Repeat("p", 50_000)
-	run := l.start(definition(forEachStep(n, false, approvalStep(false))), in)
+	run := l.start(definition(forEachStep(n, false, step)), in)
 	eventually(t, "every approval waits", func() bool {
 		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
 		return err == nil && len(d.RawResponse.PendingChildren) == n

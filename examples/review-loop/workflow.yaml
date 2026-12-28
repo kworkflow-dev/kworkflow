@@ -196,11 +196,11 @@ spec:
       description: Approve the merge
       approval:
         policy: maintainers
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
         # The reviewer's answer, when a maintainer's message sent the run back to it.
-        title: >-
-          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
-          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
+        body: >-
+          ${{ cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? last.text :
+          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
         onReject: continue
       next:
         - when: steps.approve.output.approved

@@ -306,7 +306,9 @@ every key value it has, and a waiting run subscribes to its mailbox. Both use
 Signal-With-Start, so the mailbox sees them in one order whichever comes first. The mailbox
 keeps each event for the `retention` its source had when the event arrived, at most 24
 hours, for runs that have not subscribed yet, and forwards it to each run that has. A new subscriber
-gets everything that the mailbox holds, in one signal. A run
+gets everything that the mailbox holds, in one signal. A repeated Subscribe keeps the later of its
+`Until` and the subscriber's, so a Subscribe that lands out of order with a shorter one does not
+drop the subscriber before the last wait times out. A run
 whose correlation value reads only `input` and `run` subscribes when it starts, so an event
 that arrives during earlier steps waits for it. A correlation value that is empty or null fails the run (test
 `TestExpressionErrorsNameTheField`).

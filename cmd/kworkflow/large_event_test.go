@@ -74,7 +74,7 @@ func TestALargeEventStartsItsRunWithExternalStorage(t *testing.T) {
 				&corev1.Secret{Namespace: "ns", Name: "hook", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: "github"}, Data: map[string][]byte{"key": []byte("k")}},
 				&v1alpha1.EventSource{Namespace: "ns", Name: "github", Spec: v1alpha1.EventSourceSpec{Webhook: &v1alpha1.WebhookSource{
 					Profile: v1alpha1.ProfileGitHub, SecretRef: &v1alpha1.SecretRef{Name: "hook", Keys: []string{"key"}}, MaxBodyBytes: 25 << 20}}},
-				&v1alpha1.Workflow{Namespace: "ns", Name: "wf", Spec: v1alpha1.WorkflowSpec{Steps: []v1alpha1.Step{{
+				&v1alpha1.Workflow{Namespace: "ns", Name: "wf", Spec: v1alpha1.WorkflowSpec{Output: map[string]string{"text": "${{ steps.a.output.text }}"}, Steps: []v1alpha1.Step{{
 					Name: "a", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "agent"}, Message: "${{ event.data.ref }} got ${{ size(event.data.commits) }}"}}}}},
 				&v1alpha1.WorkflowTrigger{Namespace: "ns", Name: "on-push", Spec: v1alpha1.WorkflowTriggerSpec{
 					WorkflowRef: v1alpha1.LocalRef{Name: "wf"}, Sources: []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: "github"}}},
@@ -109,7 +109,7 @@ func TestALargeEventStartsItsRunWithExternalStorage(t *testing.T) {
 			if err := run.Get(t.Context(), &res); err != nil {
 				t.Fatal(err)
 			}
-			if res.Steps["a"].Output["text"] != "ok" {
+			if res.Output["text"] != "ok" {
 				t.Errorf("the run's result is %+v", res)
 			}
 			storedHistory(t, temporal, namespace, &common.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()})

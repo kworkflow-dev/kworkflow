@@ -32,8 +32,8 @@ const (
 	// how long. Each leaves a fifth of Temporal's limit for the rest of the run.
 	callHistory   = 40 << 20
 	maxCallEvents = 40_000
-	// fullHistory and fullEvents fail the next step of a run that makes calls. Each leaves a
-	// tenth of Temporal's limit.
+	// fullHistory and fullEvents fail the next step of a run. Each leaves a tenth of Temporal's
+	// limit.
 	fullHistory = 45 << 20
 	fullEvents  = 46_000
 	// callEvents is about how many events a call adds, with its render.
@@ -68,44 +68,62 @@ func countCalls(step ir.Step) int {
 	return n
 }
 
-// callsOf divides what the run has left between n calls, of which together may start in one
-// request to Temporal.
-func (r *runner) callsOf(ctx workflow.Context, together, n int) callScope {
+// callsOf divides what the run has left between n calls.
+func (r *runner) callsOf(ctx workflow.Context, n int) callScope {
 	info := workflow.GetInfo(ctx)
-	return shareCalls(info.GetCurrentHistorySize(), info.GetCurrentHistoryLength(), together, n)
+	return shareCalls(info.GetCurrentHistorySize(), info.GetCurrentHistoryLength(), n)
 }
 
-// shareCalls keeps two of Temporal's limits, and passing either one ends the parent with no
-// cleanup (TestWavesAtEveryLimit).
-//
-// A request may hold 4 MiB. A call's input is in it twice, in the render's marker and in the
-// start, so calls that start together share maxValueBytes.
+// shareCalls keeps Temporal's limit on a history, and passing it ends the parent with no cleanup
+// (TestWavesAtEveryLimit).
 //
 // A history may hold 50 MiB and 51,200 events. The input's two copies and the output each get
 // at most a quarter of what is left of callHistory, so an early wave leaves room for later ones.
-func shareCalls(size, events, together, n int) callScope {
+func shareCalls(size, events, n int) callScope {
 	each := (callHistory - size) / 4 / n
 	if each < minCallBytes || events+n*callEvents > maxCallEvents {
 		return callScope{refused: finalError(ErrRunTooLarge,
 			"the run's history has %d bytes and %d events, too many for %d more calls; start a new run", size, events, n)}
 	}
-	return callScope{maxInput: min(maxValueBytes/together, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
+	return callScope{maxInput: min(maxValueBytes, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
 }
 
-// full fails a step of a run that makes calls once the history is nearly full, because
-// Temporal's own limit ends a run with no error and no record of its calls
-// (TestARunStopsBeforeItsHistoryIsFull).
+// admit waits until the history has room for need more bytes. The agents that run may add less than
+// they were promised, so a step that doesn't fit waits for them (TestAgentsWaitForRoomInTheHistory).
+// It fails when it doesn't fit alone, because Temporal's own limit ends a run with no error and no
+// record of its calls (TestARunStopsBeforeItsHistoryIsFull, TestLongMessagesDoNotOverfillTheHistory).
 //
-// shortcut: steps already running can still add 5 MiB, as 50 replies of over 100 KB would.
-// Continue-as-new removes the limit.
-func (r *runner) full(ctx workflow.Context, step string) error {
-	info := workflow.GetInfo(ctx)
-	size, events := info.GetCurrentHistorySize(), info.GetCurrentHistoryLength()
-	if !r.makesCalls || size <= fullHistory && events <= fullEvents {
+// The history's size lacks what this workflow task has sent, up to maxRequest, and fullHistory
+// leaves 5 MiB.
+//
+// shortcut: only what the run sends asks for room, so 50 events of over 100 KB that
+// arrive while one step runs can still pass Temporal's limit. Continue-as-new removes the limit.
+func (r *runner) admit(ctx workflow.Context, step string, need int) error {
+	if err := workflow.Await(ctx, func() bool { return r.fits(ctx, need) || r.promised == 0 }); err != nil {
+		return err
+	}
+	if r.fits(ctx, need) {
 		return nil
 	}
+	r.full = true
+	info := workflow.GetInfo(ctx)
 	return finalError(ErrRunTooLarge,
-		"step %s: the run's history has %d bytes and %d events, too many for another step; start a new run for the work that is left", step, size, events)
+		"step %s may add %d bytes to the run's history of %d bytes and %d events, which stops at %d bytes and %d events; start a new run for the work that is left",
+		step, need, info.GetCurrentHistorySize(), info.GetCurrentHistoryLength(), fullHistory, fullEvents)
+}
+
+func (r *runner) fits(ctx workflow.Context, need int) bool {
+	info := workflow.GetInfo(ctx)
+	return info.GetCurrentHistorySize()+r.promised+need <= fullHistory && info.GetCurrentHistoryLength() <= fullEvents
+}
+
+// stored is what a payload of size bytes takes in the history. External storage leaves a reference
+// (TestAStoredMessageIsAReferenceInHistory).
+func (r *runner) stored(size int) int {
+	if r.limit == 0 && size > MaxReplyBytes {
+		return 1 << 10
+	}
+	return size
 }
 
 // CallEnd is how a call ended, for RunResult and for the detail of a failed run's failure.
@@ -134,7 +152,7 @@ func (r *runner) parallelCalls(ctx workflow.Context, step ir.Step) callScope {
 	if n == 0 {
 		return callScope{}
 	}
-	return r.callsOf(ctx, len(step.Parallel.Branches), n)
+	return r.callsOf(ctx, n)
 }
 
 func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (callScope, error) {
@@ -145,7 +163,7 @@ func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (ca
 	if refused, err := r.treeFull(ctx, n); refused != nil || err != nil {
 		return callScope{refused: refused}, err
 	}
-	return r.callsOf(ctx, min(step.ForEach.Concurrency, items), n), nil
+	return r.callsOf(ctx, n), nil
 }
 
 // treeFull returns the refusal of n more calls that would take the run's tree past
@@ -220,7 +238,7 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionTimeout: step.Timeout + r.bounds.Backstop,
 	})
-	run := workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, RunInput{
+	in := RunInput{
 		Definition:        ir.Definition{Namespace: def.Namespace, Name: step.Workflow.Workflow, SessionIdleBudget: def.SessionIdleBudget},
 		Input:             input,
 		Initiator:         r.in.Initiator,
@@ -233,7 +251,12 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 			EndsBy:             r.endsBy(sc),
 			MaxOutput:          sc.calls.maxOutput,
 		},
-	})
+	}
+	size := r.stored(encodedSize(in))
+	if err := r.charge(ctx, step.Name, size, size); err != nil {
+		return StepResult{}, err
+	}
+	run := workflow.ExecuteChildWorkflow(cctx, RunWorkflowName, in)
 	if cerr := workflow.Await(ctx, run.IsReady); cerr != nil {
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()
@@ -276,7 +299,7 @@ func callFailed(ctx workflow.Context, step ir.Step, run string, err error) (Step
 		return sr, err
 	}
 	// The run's own type stays in the message, because a caller's forEach stops every item on
-	// some types, such as ResultTooLarge.
+	// some types, such as RunTooLarge.
 	return sr, finalError(ErrCalledRunFailed, "run %s ended: %s", run, kind)
 }
 

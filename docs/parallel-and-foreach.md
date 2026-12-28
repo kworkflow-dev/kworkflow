@@ -242,8 +242,7 @@ The steps in a `parallel`'s branches follow the same table. A branch has no stat
 An item can still end by itself while the fan-out stops, such as when its agent's opening
 fails. It then keeps the result it ended with. An approval that the inbox accepted before the
 timeout counts, even when its audit line was not yet written. The answer to an agent's question
-doesn't reach the agent after the timeout, so that step reads `timed_out`. A result over the
-[size limit](#limits) still fails the run with `ResultTooLarge`.
+doesn't reach the agent after the timeout, so that step reads `timed_out`.
 
 **`timed_out` doesn't mean that nothing happened.** The step polls kagent every 5 seconds, so
 an agent that finished just before the timeout can read `timed_out`, without its reply. Any
@@ -303,12 +302,11 @@ events. 200 is the largest round number that keeps this worst case about 20% und
 warning. The first cap, 256, reached 9,800 to 10,280 events. A
 body with an agent retry or more steps costs more per item.
 
-For agents with long replies, payload size limits the fan-out first. Temporal fails a
-payload over 2 MB. The run's `RunResult` carries every item's outputs, so without
-[external storage](operations.md#large-payloads), 200 replies of 8 KB fail the run with
-`ResultTooLarge` at the item that passes 1.5 MiB, and no further item starts. External
-storage moves large payloads out of history. Without it, keep agent replies short in a
-large `forEach`.
+For agents with long replies, the history's size limits the fan-out first. Without
+[external storage](operations.md#large-payloads), 200 replies of 200 KB fit in one run. A
+run whose history is nearly full starts fewer items at once, and fails with `RunTooLarge` when
+not even one fits in 45 MiB. That stops the `forEach` also under `onFailure: continue`. External
+storage moves large payloads out of history.
 
 Temporal also limits one execution to 2,000 pending activities, child workflows, signals
 and cancellation requests. A run has at most 50 children in flight, and at most 200

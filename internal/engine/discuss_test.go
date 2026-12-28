@@ -732,7 +732,7 @@ func TestADiscussionOnTheDevServer(t *testing.T) {
 	if err := <-c.respond(gate(2), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	var res engine.RunResult
+	var res runResult
 	if err := run.Get(t.Context(), &res); err != nil {
 		t.Fatal(err)
 	}
@@ -793,7 +793,7 @@ func TestAMessageRacesADecision(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		var res engine.RunResult
+		var res runResult
 		ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
 		err = run.Get(ctx, &res)
 		cancel()

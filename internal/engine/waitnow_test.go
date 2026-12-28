@@ -43,7 +43,7 @@ func checkRun(id, name, sha, conclusion string) map[string]any {
 
 func attempt(run string, n int, name, sha, conclusion string) map[string]any {
 	return pullRequestEvent(fmt.Sprint(run, "/", n), "workflow_run.completed", map[string]any{"workflow_run": map[string]any{
-		"id": run, "run_attempt": n, "run_number": 1, "event": "pull_request", "name": name, "head_sha": sha, "conclusion": conclusion,
+		"id": run, "run_attempt": n, "run_number": 1, "event": "pull_request", "workflow_id": name, "name": name, "head_sha": sha, "conclusion": conclusion,
 		"html_url": "https://github.com/" + run,
 	}})
 }
@@ -173,24 +173,27 @@ func TestTheExamplesChecksAreGreen(t *testing.T) {
 		maps.Copy(ev["data"].(map[string]any)["workflow_run"].(map[string]any), map[string]any{"run_number": 2, "event": trigger})
 		return ev
 	}
+	other := later("b", "pull_request", "success")
+	other["data"].(map[string]any)["workflow_run"].(map[string]any)["workflow_id"] = "another workflow named CI"
 	for name, tt := range map[string]struct {
 		events []map[string]any
 		now    string
 	}{
-		"green, then the run again fails":         {[]map[string]any{run("a", 1, "success"), run("a", 2, "failure")}, ci},
-		"green, then the run again is cancelled":  {[]map[string]any{run("a", 1, "success"), run("a", 2, "cancelled")}, ci},
-		"red, then the run again is green":        {[]map[string]any{run("a", 1, "failure"), run("a", 2, "success")}, ""},
-		"the attempts come in the other order":    {[]map[string]any{run("a", 2, "success"), run("a", 1, "failure")}, ""},
-		"two runs, one red and one green":         {[]map[string]any{run("a", 1, "success"), run("b", 1, "failure")}, ci},
-		"a run that a newer green one cancelled":  {[]map[string]any{run("a", 1, "cancelled"), run("b", 1, "success")}, ""},
-		"red, then a new run is green":            {[]map[string]any{run("a", 1, "failure"), later("b", "pull_request", "success")}, ""},
-		"the new run comes first":                 {[]map[string]any{later("b", "pull_request", "success"), run("a", 1, "failure")}, ""},
-		"green, then a new run is red":            {[]map[string]any{run("a", 1, "success"), later("b", "pull_request", "failure")}, ci},
-		"green, then a new run is cancelled":      {[]map[string]any{run("a", 1, "success"), later("b", "pull_request", "cancelled")}, ""},
-		"red, and green for another trigger":      {[]map[string]any{run("a", 1, "failure"), later("b", "push", "success")}, ci},
-		"a conclusion that is neither":            {[]map[string]any{run("a", 1, "success"), run("b", 1, "timed_out")}, ci},
-		"a green run of another commit":           {[]map[string]any{attempt("a", 1, "CI", "s0", "success")}, ci},
-		"the older push comes last, and is green": {[]map[string]any{pushed("p3", "s3", 3), pushed("p1", "s1", 1), run("a", 1, "success")}, greenOpen},
+		"green, then the run again fails":             {[]map[string]any{run("a", 1, "success"), run("a", 2, "failure")}, ci},
+		"green, then the run again is cancelled":      {[]map[string]any{run("a", 1, "success"), run("a", 2, "cancelled")}, ci},
+		"red, then the run again is green":            {[]map[string]any{run("a", 1, "failure"), run("a", 2, "success")}, ""},
+		"the attempts come in the other order":        {[]map[string]any{run("a", 2, "success"), run("a", 1, "failure")}, ""},
+		"two runs, one red and one green":             {[]map[string]any{run("a", 1, "success"), run("b", 1, "failure")}, ci},
+		"a run that a newer green one cancelled":      {[]map[string]any{run("a", 1, "cancelled"), run("b", 1, "success")}, ""},
+		"red, then a new run is green":                {[]map[string]any{run("a", 1, "failure"), later("b", "pull_request", "success")}, ""},
+		"the new run comes first":                     {[]map[string]any{later("b", "pull_request", "success"), run("a", 1, "failure")}, ""},
+		"green, then a new run is red":                {[]map[string]any{run("a", 1, "success"), later("b", "pull_request", "failure")}, ci},
+		"green, then a new run is cancelled":          {[]map[string]any{run("a", 1, "success"), later("b", "pull_request", "cancelled")}, ""},
+		"red, and green for another trigger":          {[]map[string]any{run("a", 1, "failure"), later("b", "push", "success")}, ci},
+		"red, and another workflow named CI is green": {[]map[string]any{run("a", 1, "failure"), other}, ci},
+		"a conclusion that is neither":                {[]map[string]any{run("a", 1, "success"), run("b", 1, "timed_out")}, ci},
+		"a green run of another commit":               {[]map[string]any{attempt("a", 1, "CI", "s0", "success")}, ci},
+		"the older push comes last, and is green":     {[]map[string]any{pushed("p3", "s3", 3), pushed("p1", "s1", 1), run("a", 1, "success")}, greenOpen},
 		"the older push comes last, the newer is green": {[]map[string]any{
 			pushed("p3", "s3", 3), pushed("p1", "s1", 1), attempt("a", 1, "CI", "s3", "success"), attempt("l3", 1, "Lint", "s3", "success"),
 		}, ""},

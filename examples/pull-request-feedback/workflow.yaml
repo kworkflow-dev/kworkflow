@@ -186,7 +186,7 @@ spec:
           e.data.workflow_run.head_sha == newest, e.data.workflow_run),
           cel.bind(counted, runs.filter(result, result.conclusion != 'cancelled' && !runs.exists(later,
           later.id == result.id ? later.run_attempt > result.run_attempt :
-          later.name == result.name && later.event == result.event && later.conclusion != 'cancelled' &&
+          later.workflow_id == result.workflow_id && later.event == result.event && later.conclusion != 'cancelled' &&
           later.run_number > result.run_number)),
           cel.bind(red, counted.filter(result, !(result.conclusion in ['success', 'skipped', 'neutral']))
           .map(result, result.name),

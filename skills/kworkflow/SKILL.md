@@ -943,7 +943,8 @@ spec:
   those that an earlier visit returned. The run evaluates such a text again when events come.
   `now: "${{ arrived.exists(e, e.type == 'workflow_run.completed' && e.data.workflow_run.conclusion == 'success') ? '' : 'Waiting for a green CI' }}"`
   shows "Waiting for a green CI" until CI passes, and then the wait's `asks`. Write a text that stays true when the
-  event never comes. Count only the newest commit, and of each GitHub workflow run only the last `run_attempt`, as
+  event never comes. Count only the newest commit, of each GitHub workflow run only the last `run_attempt`, and no
+  run that a later one of the same workflow and trigger replaced, as
   [`pull-request-feedback`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/pull-request-feedback) does.
   Take only the fields that the text needs, with `arrived.map(e, <test>, <field>)`, because a list of whole events
   costs with their size. While `now` fails to evaluate, the thread shows the description and no `asks`.

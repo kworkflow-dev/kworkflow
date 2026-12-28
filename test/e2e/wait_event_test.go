@@ -245,7 +245,8 @@ func TestWaitEventRace(t *testing.T) {
 		}
 		ci := wf.Spec.Steps[0]
 		ci.WaitEvent.Filter = "event.type == 'check_suite.completed'"
-		ci.WaitEvent.Asks = "Make CI pass on ${{ input.headSha }}"
+		ci.WaitEvent.Asks = "Make CI pass on ${{ input.headSha }}, which failed ${{ arrived.size() }} times"
+		ci.WaitEvent.Now = "${{ arrived.size() == 0 ? 'Waiting for the first result' : '' }}"
 		wf.Spec.Steps, wf.Spec.Start = nil, "ci"
 		wf.Spec.Stages = map[string]v1alpha1.Stage{"ci": {
 			Timeout: ci.Timeout, WaitEvent: ci.WaitEvent,
@@ -275,8 +276,8 @@ func TestWaitEventRace(t *testing.T) {
 		} else if err := v.Get(&got); err != nil {
 			t.Fatal(err)
 		}
-		if want := "Make CI pass on " + c.sha; got.Current() == nil || got.Current().Asks != want {
-			t.Errorf("the run waits as %+v, want it to ask %q", got.Current(), want)
+		if want := "Make CI pass on " + c.sha + ", which failed 2 times"; got.Current() == nil || got.Current().Asks != want || got.Current().Now != "" {
+			t.Errorf("the run waits as %+v, want it to ask %q with the failures that its first visit returned", got.Current(), want)
 		}
 		c.received(run, c.passed(3), 2)
 	})

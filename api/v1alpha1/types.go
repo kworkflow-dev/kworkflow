@@ -209,13 +209,24 @@ type WaitEventStep struct {
 	// Asks says what a person can do while the run waits, such as Review pull request
 	// #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
 	// then says "Your turn: " and this text, and shows it in the checklist instead of the
-	// description. It is a template that reads what correlation.value reads, evaluated each time
-	// the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+	// description. It is a template that reads what correlation.value reads, and arrived, as now
+	// does. It shows on one line, as plain text, up to 120 characters. When it is empty
 	// or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
 	// read the thread or the run sees it. Only a top-level step or a stage can have it.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Asks string `json:"asks,omitempty"`
+	// Now says what the run waits for at the moment, such as Waiting for a green CI. While it has a
+	// text, the run's chat thread shows it instead of the description and of asks. Give it an empty
+	// text once people can act. It is a template like asks. Both can read arrived, a list of every
+	// event that has come for the wait's key value, oldest first, also those that the filter refused
+	// and those that an earlier visit returned. The run evaluates a text that reads arrived when the
+	// wait begins and again when events come. It shows on one line, as plain text, up to 120
+	// characters. While it fails to evaluate, the thread shows the description and not asks, and
+	// the run goes on. Only a top-level step or a stage can have it.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Now string `json:"now,omitempty"`
 	// OnTimeout decides whether a timeout fails the step or lets the run continue.
 	// +optional
 	OnTimeout OnTimeout `json:"onTimeout,omitempty"`

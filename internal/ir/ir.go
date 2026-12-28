@@ -325,7 +325,11 @@ type WaitEventStep struct {
 	CollectFor        time.Duration `json:",omitempty"`
 	// Asks is a template that says what a person can do meanwhile, or "".
 	Asks string `json:",omitempty"`
-	Show *Show  `json:",omitempty"`
+	// Now is a template that says what the run waits for now, or "".
+	Now string `json:",omitempty"`
+	// Live says that Asks or Now reads arrived, so the run evaluates both again when events come.
+	Live bool  `json:",omitempty"`
+	Show *Show `json:",omitempty"`
 }
 
 // Show is what the run's chat thread shows of an event. Filter is a condition over it, and the others are templates.

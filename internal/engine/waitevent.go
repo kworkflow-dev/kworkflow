@@ -74,12 +74,14 @@ func (f *feed) need() time.Time {
 // cursor is one wait's place in its mailbox's feed. This visit has tested the events before
 // next against the step's filter, and some visit those before tested. joined is set when the
 // wait joined another wait's Subscribe, and keep when the subscription outlasts the visit. step and sc are the wait's.
+// told is how many of the feed's events the wait's asks and now have read, or -1 for none of this feed.
 type cursor struct {
 	step   ir.Step
 	sc     *scope
 	feed   *feed
 	next   int
 	tested int
+	told   int
 	joined bool
 	keep   bool
 }
@@ -376,7 +378,7 @@ func (r *runner) subscribe(ctx workflow.Context, sc *scope, step ir.Step, value 
 	var added []map[string]any
 	if c == nil {
 		f.readers++
-		c = &cursor{feed: f, keep: r.returns()}
+		c = &cursor{feed: f, keep: r.returns(), told: -1}
 		r.subs[site] = c
 		added = f.events
 	}
@@ -608,6 +610,9 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			return StepResult{}, err
 		}
 		events = append(events, more...)
+		if step.WaitEvent.Live && sc == r.top && len(c.feed.events) > c.told {
+			r.retell(ctx, sc, step, c.feed.key.Value)
+		}
 		if len(events) > 0 && collected == nil && step.WaitEvent.CollectFor > 0 {
 			collected = workflow.NewTimer(tctx, step.WaitEvent.CollectFor)
 		}
@@ -656,6 +661,20 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		}
 		return StepResult{}, finalError(ErrTimedOut, "no matching event within the %s timeout", step.Timeout)
 	}
+}
+
+// retell evaluates the texts of the wait that runs again, with the events that came since
+// (TestAWaitsTextsFollowWhatArrived).
+func (r *runner) retell(ctx workflow.Context, sc *scope, step ir.Step, value string) {
+	asks, now := r.waitTexts(ctx, sc, step, value)
+	if asks == r.now.Asks && now == r.now.Now {
+		return
+	}
+	if asks != "" && r.now.Asks == "" {
+		r.now.Asked = new(workflow.Now(ctx))
+	}
+	r.now.Asks, r.now.Now = asks, now
+	r.changed(asks != "")
 }
 
 // match moves forwarded events into their mailboxes' feeds and tests the events past the

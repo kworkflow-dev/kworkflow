@@ -7,6 +7,13 @@ release:
 set:
   responseSigning.publicKeys: [k]
 tests:
+  - it: names the quickstart's exposure when the quickstart is on
+    set:
+      quickstart.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: no TLS or auth[^$]*NetworkPolicy[^$]*CNI
+
   - it: names what is off by default
     asserts:
       - matchRegexRaw:

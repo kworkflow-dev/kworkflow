@@ -172,6 +172,8 @@ func standing(run inbox.RunDetail, stopper string) line {
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
 	case step.Asks != "":
 		return dotted(line{raw("It's your turn: "), strong(step.Asks)})
+	case step.Now != "":
+		return dotted(line{raw("Now: "), strong(step.Now)})
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
 	case step.EndsLast():

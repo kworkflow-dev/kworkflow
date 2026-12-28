@@ -127,7 +127,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, sha(1, 2)), strings.Contains(text, sha(4, 2)), strings.Contains(text, sha(21, 1)), strings.Contains(text, "for issue 2."):
 				reply = `{"verdict": "changes", "findings": ["add a test"]}`
 			case strings.Contains(text, "is it safe?"):
-				reply = `{"verdict": "approve", "findings": [], "answer": "It only adds a test."}`
+				reply = "The review is posted on issue 7 (comment 41). Here is the reply:\n\n" + `{"verdict": "approve", "findings": [], "answer": "It *only* adds a test.\n\n1. a.go"}`
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
@@ -496,7 +496,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		run := labelled(t, 7)
 		ci(t, "YOUR-CI-WORKFLOW", sha(7, 1), "completed", "success")
 		title := "Merge the fix for issue 7 at " + sha(7, 1) + "?"
-		var asked string
+		var asked, again string
 		waitFor(t, time.Minute, "the merge approval", func() bool {
 			v, status := alice.Run(run.GetID())
 			if status != http.StatusOK || len(v.Tasks) != 1 || v.Tasks[0].Title != title || v.Tasks[0].DiscussWith != "review" {
@@ -508,16 +508,20 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if status, body := alice.Message(run.GetID(), "is it safe?"); status != http.StatusAccepted {
 			t.Fatalf("send a message: %d %s, want 202", status, body)
 		}
-		answered := title + " It only adds a test."
 		waitFor(t, time.Minute, "the approval with the answer", func() bool {
 			v, status := alice.Run(run.GetID())
-			return status == http.StatusOK && len(v.Tasks) == 1 && v.Tasks[0].Title == answered &&
-				len(v.Decisions) == 1 && v.Decisions[0].Task == asked && v.Decisions[0].Outcome == engine.OutcomeReplied
+			if status != http.StatusOK || len(v.Tasks) != 1 || v.Tasks[0].Title != title || v.Tasks[0].Body != "It *only* adds a test.\n\n1. a.go" {
+				return false
+			}
+			again = v.Tasks[0].ID
+			return len(v.Decisions) == 1 && v.Decisions[0].Task == asked && v.Decisions[0].Outcome == engine.OutcomeReplied
 		})
 		if status, body := alice.Respond(asked, map[string]any{"approved": true}); status != http.StatusConflict {
 			t.Errorf("approve the closed task: %d %s, want 409", status, body)
 		}
-		decide(t, answered, map[string]any{"approved": true})
+		if status, body := alice.Respond(again, map[string]any{"approved": true}); status != http.StatusOK {
+			t.Fatalf("approve: %d %s", status, body)
+		}
 		res := finish(t, run)
 		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 2, "approve": 2}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)

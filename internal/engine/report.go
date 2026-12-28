@@ -54,7 +54,7 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	case err == nil && in.Address:
 		text, err = address(text)
 	case in.Markdown:
-		text = excerpt(cleaned(text))
+		text = Excerpt(cleaned(text), maxReport, maxExcerpt)
 	default:
 		text = oneLine(text, maxReport)
 	}
@@ -75,22 +75,22 @@ func cleaned(text string) string {
 	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
-// excerpt is the start of a Markdown text that is too long for a report, at least half of maxExcerpt. It ends
-// with a paragraph, or else with a sentence, a line or a word, and where it can not inside code or bold text.
-func excerpt(text string) string {
+// Excerpt is text, or when that has over most characters its start, of cut characters at most and half of them
+// at least. The start of a Markdown text ends with a paragraph, or else with a sentence, a line or a word, and where it can not inside code or bold text.
+func Excerpt(text string, most, cut int) string {
 	all := []rune(text)
-	if len(all) <= maxReport {
+	if len(all) <= most {
 		return text
 	}
 	const openCode, closeCode = "\n```\n", "\n```\n…"
-	longest := maxExcerpt - utf8.RuneCountInString(closeCode)
+	longest := cut - utf8.RuneCountInString(closeCode)
 	whole := func(end int) bool {
 		head := string(all[:end])
 		return strings.Count(head, "`")%2 == 0 && strings.Count(head, "**")%2 == 0 && all[end-1] != ':'
 	}
 	anywhere := func(int) bool { return true }
 	last := func(ends, and func(int) bool) int {
-		for i := longest; i > maxExcerpt/2; i-- {
+		for i := longest; i > cut/2; i-- {
 			if ends(i) && and(i) {
 				return i
 			}
@@ -109,11 +109,11 @@ func excerpt(text string) string {
 		// A link that lost its end goes somewhere else, so it shows as code.
 		head := string(all[:end-len(openCode)])
 		at := strings.LastIndexAny(head, " \n") + 1
-		if cut := head[at:]; strings.Contains(cut, "://") || strings.Contains(cut, "www.") {
+		if link := head[at:]; strings.Contains(link, "://") || strings.Contains(link, "www.") {
 			if strings.Count(head, "```")%2 == 0 {
-				cut = openCode + cut
+				link = openCode + link
 			}
-			return strings.TrimSpace(head[:at]+cut) + closeCode
+			return strings.TrimSpace(head[:at]+link) + closeCode
 		}
 	}
 	head := strings.TrimSpace(string(all[:end]))

@@ -201,9 +201,9 @@ func repeats(run inbox.RunDetail, s engine.StepState) bool {
 	})
 }
 
-// titleSays are the keys of the reports that the title of task has.
+// titleSays are the keys of the reports that the title or the body of task has.
 func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
-	title := strings.Join(strings.Fields(task.Title), " ")
+	title := strings.Join(strings.Fields(task.Title+"\n"+engine.Excerpt(task.Body, maxBody, maxStart)), " ")
 	var out []string
 	for _, s := range run.Steps {
 		if len(s.Report) >= minRepeat && strings.Contains(title, strings.Join(strings.Fields(strings.TrimSuffix(s.Report, "…")), " ")) {

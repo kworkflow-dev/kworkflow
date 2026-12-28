@@ -1150,7 +1150,7 @@ as that namespace's invoker, with `data` like this after its message:
 }
 ```
 
-The data never holds the task's questions, tool names or tool arguments, because they can
+The data never holds the approval's `body`, or the task's questions, tool names or tool arguments, because they can
 hold secrets. The person the agent reminds opens the inbox link to see them.
 
 - The agent decides who to message and when to escalate. An org chart MCP server, kagent
@@ -1607,7 +1607,7 @@ is an object with the changed keys.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
   reply that repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
-  new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
+  new plan. Read `output.data` for the current values, and put a `data` key in an approval's `body`.
 - **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
   wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` or an empty string in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after

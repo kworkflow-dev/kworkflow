@@ -113,6 +113,7 @@ type renderedStep struct {
 	Skip    bool
 	Message string
 	Title   string
+	Body    string `json:",omitempty"`
 	Data    map[string]any
 	Value   string
 	Items   []any `json:",omitempty"`
@@ -222,6 +223,12 @@ func renderStep(ctx context.Context, step ir.Step, vars map[string]any) rendered
 			return out
 		}
 		out.Title = expr.Format(title)
+		body, err := b.Value(step.Approval.Body, vars)
+		if err != nil {
+			out.fail("body", err)
+			return out
+		}
+		out.Body = cleaned(expr.Format(body))
 	case ir.KindWaitEvent:
 		out = renderWaitValue(b, step.WaitEvent, vars)
 	case ir.KindWorkflow:
@@ -300,23 +307,32 @@ func renderOutput(ctx context.Context, templates map[string]string, vars map[str
 	return out
 }
 
+// quotes matches prose whose last line begins a quote, a list item or a list of JSON, or ends with an open HTML tag.
+var quotes = regexp.MustCompile(`(^|\n)[ \t]*(>|\[|([-*+]|\d+[.)])[ \t])[^\n]*\s*$|<[a-zA-Z][^<>]*>\s*$`)
+
 // jsonData is the agent's reply as a JSON object, or {} when it isn't one, so a condition
 // can test has(steps.x.output.data.key) (TestConditionCanTestDataWhenTheAgentRepliesWithoutAnObject).
-// Models often wrap JSON in a Markdown code fence, so one is stripped first. Prose may come
-// before the fence only when that prose has no other block and no brace, because the reply can
-// quote untrusted JSON next to its own answer (TestFencedJSONReplyIsStillData).
+// Models often wrap JSON in a Markdown code fence, so one is stripped first. Prose may come before
+// the fence, or before an object that starts a line, only when that prose has no other block and no
+// brace, because the reply can quote untrusted JSON next to its own answer (TestFencedJSONReplyIsStillData).
+// An object without a fence right after a line that matches quotes is a quote too.
 func jsonData(text string) map[string]any {
 	s := strings.TrimSpace(text)
+	plain := func(prose string) bool {
+		return !strings.Contains(prose, "```") && !strings.Contains(prose, "~~~") && !strings.Contains(prose, "{")
+	}
 	if strings.HasPrefix(s, "```") {
 		s = strings.TrimSuffix(s, "```")
 		if _, body, ok := strings.Cut(s, "\n"); ok {
 			s = body
 		}
-	} else if prose, block, ok := strings.Cut(s, "\n```"); ok && !strings.Contains(prose, "```") && !strings.Contains(prose, "~~~") && !strings.Contains(prose, "{") {
+	} else if prose, block, ok := strings.Cut(s, "\n```"); ok && plain(prose) {
 		info, body, _ := strings.Cut(block, "\n")
 		if body, closed := strings.CutSuffix(body, "\n```"); closed && !strings.Contains(info, "`") {
 			s = body
 		}
+	} else if prose, object, ok := strings.Cut(s, "\n{"); ok && plain(prose) && !quotes.MatchString(prose) {
+		s = "{" + object
 	}
 	var data map[string]any
 	if json.Unmarshal([]byte(s), &data) != nil || data == nil {
@@ -690,7 +706,7 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	limit := r.valueLimit()
 	switch step.Kind {
 	case ir.KindApproval:
-		// The start of the human task has the title twice (TestATitleOverAThirdOfTheLimitFailsTheStep).
+		// The start of the human task has the title and the body twice (TestATitleOverAThirdOfTheLimitFailsTheStep).
 		limit /= 3
 	case ir.KindWorkflow:
 		if sc == r.top {
@@ -1281,6 +1297,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		Step:              step.Name,
 		Kind:              KindApproval,
 		Title:             rendered.Title,
+		Body:              rendered.Body,
 		Policy:            policy,
 		Deadline:          minPositive(policy.Deadline, step.Timeout),
 		Initiator:         r.in.Initiator,
@@ -1291,8 +1308,8 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	if sc == r.top {
 		task.DiscussWith = r.messagesTo(step.Name)
 	}
-	// The task's input and its memo have the title.
-	size := 2 * r.stored(len(task.Title))
+	// The task's input and its memo have the title and the body.
+	size := 2 * r.stored(len(task.Title)+len(task.Body))
 	if err := r.charge(ctx, step.Name, size, size); err != nil {
 		return StepResult{}, err
 	}

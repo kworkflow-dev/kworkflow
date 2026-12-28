@@ -1282,6 +1282,14 @@ returns `held` and ignores `approval`, so a message that a client sends with it 
 is open. Upgrade the bridge together with the inbox, as the chart does. Let
 each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
 
+The first release after 0.39.0-alpha.7 also reads a reply as JSON when prose comes before an object that has no
+code fence. `output.data` was empty for such a reply. A Workflow that took such a reply for one without a
+result can go another way now: a `next` or an `if` on `data.verdict` or `data.risk` sees the value, also in an open
+run. Check those that rely on empty `data`, such as a transition to a person. An open agent step whose question [another agent](stages.md#ask-another-agent-first)
+answered in that form can't replay, so it stays `Running` with `[TMPRL1100]`. Let such runs finish or cancel them
+first. The same release adds `body` to an approval. An older worker ignores the field, so set it in a Workflow
+only once every worker runs the new release.
+
 The first release with `conversation.messagesTo` removes `approval.discussWith`. Let every open run whose Workflow
 sets `discussWith` finish, or cancel it, before the upgrade, because it stays `Running` with
 `[TMPRL1100]` or no longer takes messages at its approval. Then replace the field with
@@ -2701,10 +2709,10 @@ that limit:
   its step with `OutputTooLarge`. `retry.maxAttempts` retries it, because the agent may
   reply with less the next time, and `onFailure: continue` in a `forEach` or `parallel`
   lets the run go on.
-- A step whose rendered message, title, `data` or `forEach` items come
+- A step whose rendered message, title and body, `data` or `forEach` items come
   to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
   reply several times is the usual cause. An approval gets a third of that, 512 KiB, because
-  its task holds the title twice, and a wait's correlation value gets 8 KiB.
+  its task holds the title and the body twice, and a wait's correlation value gets 8 KiB.
 - A declared `spec.output` over 1.5 MiB fails the run with `ResultTooLarge`. A run that was
   called or made calls ends without the output instead.
 - A run's history holds every step's output, and a run may fill 45 MiB or 46,000 events of it.

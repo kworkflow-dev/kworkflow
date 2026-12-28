@@ -143,7 +143,7 @@ most common compile error.
 
 - **A condition is bare CEL.** A step's `if` and a trigger's `filter` are conditions.
   Write `if: steps.a.status == 'succeeded'`, never `if: ${{ ... }}`.
-- **A template is text with `${{ }}` holes.** `message`, `title`, `data` values, `input`
+- **A template is text with `${{ }}` holes.** `message`, `title`, `body`, `data` values, `input`
   values and `output` values are templates. A template that is exactly one hole keeps the
   value's type, so `${{ input.count }}` stays a number. Any other template is text. A
   whole number prints without a decimal point, and a map or list prints as JSON.
@@ -165,7 +165,7 @@ Each place may read these variables:
 | Place | Variables |
 |---|---|
 | Trigger `filter` and `input` | `event` only |
-| Step `if`, `message`, `title`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
+| Step `if`, `message`, `title`, `body`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
 | `waitEvent` `correlation.value` | `input`, `run`, and `steps.<name>` of earlier steps only. Not `event`. |
 | `waitEvent` `filter` and `show` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
@@ -318,9 +318,11 @@ Each rule prevents a failure that the schema alone does not catch.
    the whole workflow, steps inside a `parallel` or `forEach` included.
 2. **Ask the agent for a JSON object when later steps need structured values.** The
    engine parses a reply that is only a JSON object, or only one fenced code block
-   holding one, into `output.data`. It also accepts prose before the block when that prose
-   has no other fenced block and no `{`, and the reply ends with the block. Any other prose
-   leaves `data` empty, so ask for the JSON object alone. The block can be untrusted text
+   holding one, into `output.data`. It also accepts prose before the block, or before an object
+   that starts on a line of its own, when that prose has no other fenced block and no `{`, and the
+   reply ends with the block or the object. An object without a fence is no data right after a line
+   that starts with `>`, `[` or a list marker, or ends with an open HTML tag. Any other prose
+   leaves `data` empty, so ask for the JSON object alone. The object can be untrusted text
    the agent quoted, so keep an approval before a step that merges, deploys or deletes. Read `data` fields behind `has()` and fall back to
    `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning.
    An agent with an output schema replies with JSON that matches the schema. `text`
@@ -355,7 +357,7 @@ Each rule prevents a failure that the schema alone does not catch.
    task afterwards. When a part has to happen, check it in a later step, such as a wait for CI.
    Nobody can interrupt an agent in a `parallel` or `forEach`, or one that people talk to in a conversation.
    Read `output.data`, never `json.parse(output.text)`, and put a `data` key in an approval's
-   `title`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
+   `body`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is
    broken" after `{"verdict": "approve"}` leaves the verdict at `approve`. So before a step that can't
    be undone, read the approval from the last reply alone, with
@@ -391,9 +393,9 @@ Each rule prevents a failure that the schema alone does not catch.
    runs never need. To have replies in the thread answered in an agent's words, set
    `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
    step's description, state and `report`, the run's `result`, and what the thread shows, which
-   includes each approval's `title`. While an agent works, the state has the number of its tool calls
+   includes each approval's `title` and `body`. While an agent works, the state has the number of its tool calls
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
-   ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
+   ask about into a `report`, as rule 22 says, or the approval's `body`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
    without tool approvals, because everyone who may send can direct it. With
    `conversation.messagesTo`, it doesn't answer a reply at an approval or a wait: the reply ends that
@@ -1025,8 +1027,8 @@ spec:
   `timed_out` when that is why it failed. A step cancelled from outside the run reads
   `canceled`, and a step that never ran reads `skipped`.
   Put `retry` on the agent steps inside. It is not allowed on a `parallel` or `forEach`.
-- **Name the item in every approval title inside a `forEach`.** The compiler rejects a
-  title that reads none of `item`, `index` or an earlier step of the same item, because
+- **Name the item in every approval inside a `forEach`.** The compiler rejects an
+  approval whose title and body read none of `item`, `index` or an earlier step of the same item, because
   every item's approval would look the same. The inbox shows the item's index on each task
   from a `forEach`.
 - **A `waitEvent` inside a `forEach` waits for its own item.** A `correlation.value` that
@@ -1266,11 +1268,11 @@ spec:
       description: Approve the merge
       approval:
         policy: maintainers
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
         # The reviewer's answer, when a maintainer's message sent the run back to it.
-        title: >-
-          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
-          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
+        body: >-
+          ${{ cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? last.text :
+          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
         onReject: continue
       next:
         - when: steps.approve.output.approved
@@ -1356,15 +1358,18 @@ spec:
   stage finishes first, and the agent gets the message before the next stage starts or the run
   ends. List the agents that can act on feedback, such as the planner and the coder, and not the
   reviewers. It needs `stages`. To make it work:
-  - Show the work and the agent's answer in the approval's `title`, because that is all the approver
-    sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
-    `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
+  - Make the approval's `title` one short question, and show the agent's answer and a summary of the work in its
+    `body`, because the approver sees nothing else. Keep it short by asking for JSON such as
+    `{"summary": ..., "plan": ..., "answer": ...}`, with `summary` in at most two short sentences for
+    people and the whole `plan` for the next agent, both only when they change. Link to the whole plan when it
+    has a page, with an address built from `input` and not from the reply, and before any text that can be long. Show the `answer` of the last of `output.replies` and then the summary, and fall back to the
+    plan, then to a reply in prose, and last to a sentence of your own, never to raw JSON, as
     [docs/stages.md](../../docs/stages.md#send-messages-to-one-agent) does. A reply to a
     message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
-    and then every reply, so a title with it grows with each message, and a changed plan comes below the old
+    and then every reply, so a body with it grows with each message, and a changed plan comes below the old
     one. For a planner that writes the whole plan as text each time, use
     `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`.
-    Keep the title under 3,000 characters, or Slack shows no buttons. An answer only in prose, or in
+    Slack shows at most 700 characters of a body over 1,000, and no buttons for a title over 3,000. An answer only in prose, or in
     broken JSON, leaves the keys as they were, so give the agent that does the approved work
     `output.replies` in its `data` too, and say that a later reply counts over the plan.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
@@ -1637,7 +1642,7 @@ spec:
 An approval inside a `forEach` whose title is the same for every item:
 
 ```yaml invalid
-# error: title reads nothing that changes per item
+# error: title and body read nothing that changes per item
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:

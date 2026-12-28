@@ -56,6 +56,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
+	"github.com/kworkflow-dev/kworkflow/internal/wiring"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -66,6 +67,7 @@ type wholePath struct {
 	fs     *fakeSlack
 	client client.Client
 	queue  string
+	kube   ctrlclient.Client
 	// workflow is the name of the Workflow whose runs people ask for with "ship <issue>".
 	workflow string
 	// working is the Workflow whose agent works before somebody ships, and agent the agent of both the
@@ -166,21 +168,22 @@ spec:
 	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
 	agent.SetNamespace("team-a")
 	agent.SetName(p.workflow)
-	grants := &inbox.Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
-		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
-			review := obj.(*authorizationv1.SubjectAccessReview)
+	p.kube = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, agent).WithStatusSubresource(&v1alpha1.EventSource{}).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, kube ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			review, ok := obj.(*authorizationv1.SubjectAccessReview)
+			if !ok {
+				return kube.Create(ctx, obj, opts...)
+			}
 			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
 		},
-	}).Build()}
-	ib := &inbox.Inbox{Temporal: onQueue{p.client, p.queue}, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}}, Impersonation: grants,
-		Workflows: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(), SigningKey: inboxkey.Key, Logger: p.logger(),
-		Conversations: &inbox.Conversations{Temporal: onQueue{p.client, p.queue}, Agents: fake.NewClientBuilder().WithObjects(agent).Build(), Access: grants}}
+	}).Build()
 	mux := http.NewServeMux()
-	ib.Routes(mux)
-	(&intake.Handler{Callers: ib, Grants: grants, Threads: p.threads(), Logger: p.logger()}).Routes(mux)
+	server := wiring.NewServer(p.onQueue(), p.queue, p.kube, inboxkey.Key, p.logger())
+	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}}
+	server.Routes(mux)
 	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.asked = append(p.asked, r.URL.Path)
@@ -203,8 +206,7 @@ spec:
 		}
 		mux.ServeHTTP(w, r)
 	}), "server")
-	p.token = filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(p.token, []byte("bridge-token"), 0o600))
+	p.token = tokenFile(t)
 	p.address = "127.0.0.1:0"
 	p.fs = newFakeSlack(t)
 	p.fs.Next = int(wholePaths.Add(1)) * 10_000
@@ -223,6 +225,10 @@ func (p *wholePath) run(name string, part func(t *testing.T)) {
 
 func (p *wholePath) logger() *slog.Logger {
 	return slog.New(tracing.LogHandler(slog.NewJSONHandler(&p.logs, nil)))
+}
+
+func (p *wholePath) onQueue() testutil.OnQueue {
+	return testutil.OnQueue{Client: p.client, Queue: p.queue}
 }
 
 func (p *wholePath) threads() chatthread.Threads {
@@ -262,8 +268,8 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
 	p.t.Helper()
 	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
-	engine.Register(w, &engine.Activities{ChatThreads: true, Temporal: onQueue{p.client, p.queue}, Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys)
-	chatthread.Register(w, &chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
+	wiring.Register(w, &engine.Activities{Temporal: p.onQueue(), Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys,
+		&chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
 	require.NoError(p.t, w.Start())
 	return sync.OnceFunc(w.Stop)
 }

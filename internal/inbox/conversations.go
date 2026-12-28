@@ -268,7 +268,7 @@ func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person
 		b.Logger.ErrorContext(ctx, "list conversations", "namespace", ns, "agent", agent, "error", err)
 		return errUnavailable
 	}
-	turns, err := engine.Executions(ctx, b.Temporal, engine.RecentTurnsQuery(ns, agent, time.Now().Add(-ConversationsListed)))
+	turns, err := engine.Executions(ctx, b.Temporal, engine.RecentTurnsQuery(ns, agent, b.now().Add(-ConversationsListed)))
 	if err != nil {
 		return unavailable(err)
 	}

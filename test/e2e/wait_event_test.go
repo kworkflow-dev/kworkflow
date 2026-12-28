@@ -29,19 +29,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
-
-// queueStarter starts the gateway's dispatches on the test's own task queue, away from other
-// workers on the Temporal server. Runs and mailboxes follow the dispatch.
-type queueStarter struct {
-	client.Client
-	queue string
-}
-
-func (s queueStarter) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
-	o.TaskQueue = s.queue
-	return s.Client.ExecuteWorkflow(ctx, o, wf, args...)
-}
 
 // race is a gateway with a correlated GitHub source and a pull request review that waits
 // for CI on its head commit, on real Temporal with the Kubernetes side faked.
@@ -95,7 +84,7 @@ func newRace(t *testing.T, ctx context.Context, retention time.Duration) *race {
 		}},
 	).Build()
 	r := &race{ctx: ctx, tc: tc, kube: kube, mux: http.NewServeMux(), name: name}
-	(&gateway.Gateway{Kube: kube, Temporal: queueStarter{tc, queue}, Logger: slog.New(slog.DiscardHandler)}).Routes(r.mux)
+	(&gateway.Gateway{Kube: kube, Temporal: testutil.OnQueue{Client: tc, Queue: queue}, Logger: slog.New(slog.DiscardHandler)}).Routes(r.mux)
 	// Nothing on this queue may outlive the test: a dispatch, run or mailbox still open
 	// when the worker stops would stay open with no worker to close it.
 	t.Cleanup(func() {

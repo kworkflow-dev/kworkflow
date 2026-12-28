@@ -59,7 +59,7 @@ func byNumber(fake *fakea2a.Server, plan func(n int) []fakea2a.Stage) {
 }
 
 // items reads a forEach's output from a run's result.
-func items(t *testing.T, res *engine.RunResult) []map[string]any {
+func items(t *testing.T, res *runResult) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, it := range res.Steps["each"].Output["items"].([]any) {
@@ -426,7 +426,7 @@ func TestAFanOutTimeoutCancelsEverythingInside(t *testing.T) {
 }
 
 // wantItems checks each item's status, then its steps' in body order, as "item: step step".
-func wantItems(t *testing.T, res *engine.RunResult, steps []string, want ...string) {
+func wantItems(t *testing.T, res *runResult, steps []string, want ...string) {
 	t.Helper()
 	if got := res.Steps["each"].Status; got != engine.StatusTimedOut {
 		t.Errorf("each = %s, want timed_out", got)
@@ -545,41 +545,24 @@ func TestAForEachThatTimesOutClosesItsHumanTasks(t *testing.T) {
 
 // The forEach times out at 30s while item 1, which takes 2 minutes, is still running.
 func TestAFailureAsAForEachTimesOut(t *testing.T) {
-	big := strings.Repeat("x", 800<<10)
-	for _, tt := range []struct {
-		name      string
-		keepGoing bool
-		fails     bool
-		want      string
-		status    string
-	}{
-		{"an item passes the size limit while the step stops", true, false, engine.ErrResultTooLarge, "failed"},
-		{"an item failed before the timeout under onFailure fail", false, true, engine.ErrTimedOut, "timed_out"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			env := newEnv(t, nil)
-			env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
-				dctx, _ := workflow.NewDisconnectedContext(ctx)
-				if *in.Item == 0 {
-					if tt.fails {
-						// Let the other item start. The failure cancels one that hasn't, and the step ends early.
-						if err := workflow.Sleep(ctx, time.Second); err != nil {
-							return nil, err
-						}
-						return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
-					}
-					return &engine.AgentStepResult{Text: big}, nil
-				}
-				return &engine.AgentStepResult{Text: big}, workflow.Sleep(dctx, 2*time.Minute)
-			})
-			ended := growth(t, "kw_steps_total", map[string]string{"step": "each", "status": tt.status})
-			each := forEachStep(2, tt.keepGoing, agentStep("review", "PR ${{ item.number }}"))
-			each.Timeout = 30 * time.Second
-			_, err := run(t, env, definition(each), prs(2))
-			if engine.ErrorType(err) != tt.want || ended() != 1 {
-				t.Errorf("the run ended with %v and %v forEach steps counted as %s, want %s and 1", err, ended(), tt.status, tt.want)
+	env := newEnv(t, nil)
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+		dctx, _ := workflow.NewDisconnectedContext(ctx)
+		if *in.Item == 0 {
+			// Let the other item start. The failure cancels one that hasn't, and the step ends early.
+			if err := workflow.Sleep(ctx, time.Second); err != nil {
+				return nil, err
 			}
-		})
+			return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
+		}
+		return &engine.AgentStepResult{Text: "ok"}, workflow.Sleep(dctx, 2*time.Minute)
+	})
+	ended := growth(t, "kw_steps_total", map[string]string{"step": "each", "status": "timed_out"})
+	each := forEachStep(2, false, agentStep("review", "PR ${{ item.number }}"))
+	each.Timeout = 30 * time.Second
+	_, err := run(t, env, definition(each), prs(2))
+	if engine.ErrorType(err) != engine.ErrTimedOut || ended() != 1 {
+		t.Errorf("the run ended with %v and %v forEach steps counted as timed_out, want StepTimedOut and 1", err, ended())
 	}
 }
 

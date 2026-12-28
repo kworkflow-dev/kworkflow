@@ -94,10 +94,10 @@ const (
 	// ErrOutputTooLarge fails a step whose agent replied, or asked for input, with more
 	// than MaxReplyBytes.
 	ErrOutputTooLarge = "OutputTooLarge"
-	// ErrInputTooLarge fails a step whose rendered message, title and body, data, correlation value
-	// or forEach items exceed maxValueBytes.
+	// ErrInputTooLarge fails a step whose rendered message, title and body, data or forEach items
+	// exceed maxValueBytes, an approval's title a third of it, or a correlation value maxWaitValue.
 	ErrInputTooLarge = "InputTooLarge"
-	// ErrResultTooLarge fails a run whose output or result would exceed maxValueBytes.
+	// ErrResultTooLarge fails a run whose declared output exceeds maxValueBytes.
 	ErrResultTooLarge = "ResultTooLarge"
 	// ErrCallRefused fails a called run that its caller may not start.
 	ErrCallRefused = "CallRefused"
@@ -125,6 +125,16 @@ const MaxReplyBytes = 256 << 10
 // shortcut: Temporal's default 2 MiB blob limit less room for codecs. The SDK reads the
 // namespace's limit but doesn't expose it; read it here once it does.
 const maxValueBytes = 1536 << 10
+
+// maxWaitValue bounds a wait's correlation value, which the subscription repeats.
+const maxWaitValue = 8 << 10
+
+// maxRequest is what a run sends in one workflow task, a render of maxValueBytes and some short ones.
+// shortRender is what a step may render before the run looks for more room.
+const (
+	maxRequest  = 1920 << 10
+	shortRender = 8 << 10
+)
 
 // maxStoredValueBytes is maxValueBytes for a rendered step and the declared output with external
 // storage. The SDK refuses a local activity's result over 2 MiB before the bucket gets it, and
@@ -281,15 +291,21 @@ type StepResult struct {
 	Visits int `json:"visits,omitempty"`
 }
 
+// StepEnd is how a step ended. The history has its output.
+type StepEnd struct {
+	Status StepStatus `json:"status"`
+	Visits int        `json:"visits,omitempty"`
+}
+
 // RunResult is the outcome of a run.
 type RunResult struct {
-	Digest string                `json:"digest"`
-	Steps  map[string]StepResult `json:"steps"`
-	Output map[string]any        `json:"output,omitempty"`
+	Digest string             `json:"digest"`
+	Steps  map[string]StepEnd `json:"steps"`
+	Output map[string]any     `json:"output,omitempty"`
 	// OutputDropped says that the output was too large to keep, for a called run over its
-	// caller's MaxOutput. Only a run that is called or makes calls drops it.
+	// caller's MaxOutput. Only a run that is called or made calls drops it.
 	OutputDropped bool `json:"outputDropped,omitempty"`
-	// Calls lists the calls that ended, when Steps was too large to keep their outputs.
+	// Calls lists the calls that ended, when the result has room for them.
 	Calls []CallEnd `json:"calls,omitempty"`
 }
 

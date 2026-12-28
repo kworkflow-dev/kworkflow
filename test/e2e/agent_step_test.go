@@ -118,7 +118,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 
 	start := func(t *testing.T, name string, maxAttempts int) client.WorkflowRun {
 		t.Helper()
-		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: name, Digest: "sha256:" + name, Steps: []ir.Step{{
+		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: name, Digest: "sha256:" + name, Output: map[string]string{"text": "${{ steps.a.output.text }}"}, Steps: []ir.Step{{
 			Name: "a", Kind: ir.KindAgent, MaxAttempts: maxAttempts, Timeout: 2 * time.Minute,
 			Agent: &ir.AgentStep{Agent: "agent", Message: name, Policy: &ir.Policy{Users: []string{"alice"}}},
 		}}, Starters: &ir.Senders{Users: []string{"alice"}}}
@@ -162,7 +162,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			if err := run.Get(ctx, &res); err != nil {
 				t.Fatal(err)
 			}
-			if text, _ := res.Steps["a"].Output["text"].(string); text != tt.reply {
+			if text, _ := res.Output["text"].(string); text != tt.reply {
 				t.Errorf("%s: the run's output is %q, want %q", tt.workflow, text, tt.reply)
 			}
 			var want map[string]any
@@ -228,7 +228,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		if err := run.Get(ctx, &res); err != nil {
 			t.Fatal(err)
 		}
-		if text, _ := res.Steps["a"].Output["text"].(string); text != "used a channel" {
+		if text, _ := res.Output["text"].(string); text != "used a channel" {
 			t.Errorf("the run's output is %q, want the reply of the turn after the interrupt", text)
 		}
 		if fake.TaskState(fmt.Sprintf("task-%d", opens)) != string(kagent.StateCanceled) || len(fake.Opens()) != opens+2 {
@@ -252,7 +252,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		if err := start(t, "retry", 2).Get(ctx, &res); err != nil {
 			t.Fatal(err)
 		}
-		if text, _ := res.Steps["a"].Output["text"].(string); text != "second try" {
+		if text, _ := res.Output["text"].(string); text != "second try" {
 			t.Errorf("the run's output is %q, want the second task's reply", text)
 		}
 		var messages []any
@@ -285,6 +285,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(`
 metadata: {name: `+tt.name+`, namespace: ns}
 spec:
+  output: {continued: "${{ steps.coder.output.continued }}"}
   start: coder
   stages:
     coder:
@@ -335,8 +336,8 @@ spec:
 				continue
 			}
 			_, second := opened("coder " + tt.name + " 2")
-			if sent := second["contextId"] == session; sent != tt.continued || res.Steps["coder"].Output["continued"] != tt.continued {
-				t.Errorf("%s: the second visit sent on %v with output %v, want continued %v in %s", tt.name, second["contextId"], res.Steps["coder"].Output, tt.continued, session)
+			if sent := second["contextId"] == session; sent != tt.continued || res.Output["continued"] != tt.continued {
+				t.Errorf("%s: the second visit sent on %v with output %v, want continued %v in %s", tt.name, second["contextId"], res.Output, tt.continued, session)
 			}
 		}
 	})

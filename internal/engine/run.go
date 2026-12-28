@@ -88,8 +88,10 @@ type Registry interface {
 
 type failure struct {
 	Err string
-	// ErrType is Err's failure type when it is not ErrExpression.
+	// ErrType is Err's failure type when it is not ErrExpression, and Size the bytes of a value
+	// that is too large.
 	ErrType string `json:",omitempty"`
+	Size    int    `json:",omitempty"`
 	Retry   bool   `json:",omitempty"`
 }
 
@@ -162,7 +164,7 @@ func tooLarge(kind, what string, v any, limit int) (failure, bool) {
 	case err != nil:
 		return failure{Err: fmt.Sprintf("%s has no JSON encoding: %v", what, err)}, true
 	case len(b) > limit:
-		return failure{Err: fmt.Sprintf("%s is %d bytes of JSON, more than the %d a run keeps in history", what, len(b), limit), ErrType: kind}, true
+		return failure{Err: fmt.Sprintf("%s is %d bytes of JSON, more than the %d a run keeps in history", what, len(b), limit), ErrType: kind, Size: len(b)}, true
 	}
 	return failure{}, false
 }
@@ -372,7 +374,7 @@ func NewRun(b *expr.Budget, trig *ir.Trigger, def *ir.Definition, event map[stri
 // RunClosedSignal carries the workflow ID of a run that closed to its lane.
 const RunClosedSignal = "run-closed"
 
-// WorkflowRun interprets a compiled definition. externalStorage turns off its size checks, and chat says
+// WorkflowRun interprets a compiled definition. externalStorage turns off the size check on replies, and chat says
 // that this worker runs chat threads.
 func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool, b bounds) (*RunResult, error) {
 	r := newRunner(ctx, in, externalStorage)
@@ -436,12 +438,16 @@ type runner struct {
 	bounds bounds
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
-	// limit bounds the run's result. It is maxValueBytes, or 0 when external storage holds large
-	// payloads. sizes holds the JSON size of each top-level step's result as the run's result
-	// keeps it, and total their sum.
+	// limit is maxValueBytes, or 0 when external storage holds large payloads.
 	limit int
-	sizes map[string]int
-	total int
+	// promised is what the replies of the running agents may still add to the history.
+	promised int
+	// full says that a step no longer fits in the history.
+	full bool
+	// sent is what the run has sent since its history had sentIn events, when the workflow task started.
+	// rendering is the part of it that a render still has to write, which can be in a later workflow task.
+	sent, sentIn, rendering int
+	pausing                 workflow.Mutex
 	// top is the run's own scope.
 	top *scope
 	// deadline is when the step that called the run times out, or the fan-out around that step, whichever is
@@ -466,11 +472,9 @@ type runner struct {
 	// step that ran is an approval that nobody approved.
 	decisions []TaskDecision
 	declined  bool
-	// makesCalls says that the definition has a workflow step, and ended lists the calls that
-	// ended.
-	makesCalls bool
-	ended      []CallEnd
-	messages   queue
+	// ended lists the calls that ended.
+	ended    []CallEnd
+	messages queue
 	// stopping says that the run was canceled, and not only a fan-out in it.
 	stopping func() bool
 	// receiver is the stage of MessagesTo that started last, and owes the one that messages last sent the run
@@ -534,7 +538,7 @@ func (r *runner) valueLimit() int {
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
 	info := workflow.GetInfo(ctx)
-	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, waits: newWaits(ctx)}
+	r := &runner{id: info.WorkflowExecution.ID, in: in, pausing: workflow.NewMutex(ctx), waits: newWaits(ctx)}
 	if !externalStorage {
 		r.limit = maxValueBytes
 	}
@@ -578,9 +582,6 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	if !graph && len(def.Steps) == 0 {
 		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
 	}
-	for leaf := range ir.Leaves(def.AllSteps()) {
-		r.makesCalls = r.makesCalls || leaf.Kind == ir.KindWorkflow
-	}
 	r.rows = checklist(&def)
 	if graph {
 		r.consumed = map[string]map[string]bool{}
@@ -606,10 +607,11 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		return nil, err
 	}
 
-	result := &RunResult{Digest: def.Digest, Steps: top.steps}
-	// A result too large to keep doesn't fail a run whose calls are done, or a called run
-	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
-	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.valueLimit(), ""
+	result := &RunResult{Digest: def.Digest, Steps: map[string]StepEnd{}}
+	for name, sr := range top.steps {
+		result.Steps[name] = StepEnd{Status: sr.Status, Visits: sr.Visits}
+	}
+	limit := r.valueLimit()
 	if r.in.Call != nil {
 		limit = r.in.Call.MaxOutput
 	}
@@ -618,96 +620,23 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		switch {
 		case err != nil:
 			return nil, expressionFailed("output", err)
-		case drop && out.ErrType == ErrResultTooLarge:
-			result.OutputDropped, dropped = true, out.Err
+		// The calls are done, so an output too large to keep doesn't fail the run
+		// (TestARunWithCallsDropsAnOutputThatIsTooLarge, TestACallsLargeOutputIsDropped).
+		case out.ErrType == ErrResultTooLarge && (len(r.ended) > 0 || r.in.Call != nil):
+			result.OutputDropped = true
+			workflow.GetLogger(ctx).Warn("the run ended without its output, which is too large to keep", "run", r.id, "reason", out.Err)
 		case out.Err != "":
 			return nil, finalError(cmp.Or(out.ErrType, ErrExpression), "%s", out.Err)
 		}
 		result.Output = out.Values
 	}
-	dropAllRepeats(def, top.steps)
-	f, over := tooLarge(ErrResultTooLarge, "the run's result", result, r.limit)
-	switch {
-	case r.in.Call != nil || over && drop:
-		result.Steps = map[string]StepResult{}
-		for name, sr := range top.steps {
-			result.Steps[name] = StepResult{Status: sr.Status, Visits: sr.Visits}
+	if r.in.Call == nil {
+		result.Calls = r.ended
+		if _, over := tooLarge("", "", result, r.limit); over {
+			result.Calls = nil
 		}
-		if r.in.Call == nil {
-			dropped, result.Calls = cmp.Or(dropped, f.Err), r.ended
-			if _, over := tooLarge("", "", result, r.limit); over {
-				result.Calls = nil
-			}
-		}
-	case over:
-		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
-	}
-	if dropped != "" {
-		workflow.GetLogger(ctx).Warn("the run ended without outputs that are too large to keep", "run", r.id, "reason", dropped)
 	}
 	return result, nil
-}
-
-// dropRepeats removes from a step's output what it has twice: an agent's text has its data
-// and replies, and a wait's events has its event.
-func dropRepeats(kind ir.StepKind, output map[string]any) {
-	switch kind {
-	case ir.KindAgent:
-		delete(output, "data")
-		delete(output, "replies")
-	case ir.KindWaitEvent:
-		delete(output, "event")
-	}
-}
-
-// dropAllRepeats removes the repeats of each step from the run's result, forEach items included.
-func dropAllRepeats(def ir.Definition, steps map[string]StepResult) {
-	all := slices.Clone(def.Steps)
-	for _, st := range def.Stages {
-		all = append(all, st.Step)
-	}
-	kinds := map[string]ir.StepKind{}
-	for s := range ir.Leaves(all) {
-		kinds[s.Name] = s.Kind
-	}
-	for name, sr := range steps {
-		dropRepeats(kinds[name], sr.Output)
-		items, _ := sr.Output["items"].([]any)
-		for _, it := range items {
-			entry, _ := it.(map[string]any)
-			inner, _ := entry["steps"].(map[string]any)
-			for n, v := range inner {
-				result, _ := v.(map[string]any)
-				out, _ := result["output"].(map[string]any)
-				dropRepeats(kinds[n], out)
-			}
-		}
-	}
-}
-
-// keptSize is the JSON size of a step's output as the run's result keeps it, without repeats.
-func keptSize(kind ir.StepKind, output map[string]any) int {
-	output = maps.Clone(output)
-	dropRepeats(kind, output)
-	b, _ := json.Marshal(output)
-	return len(b)
-}
-
-// keep records the size of a top-level step's result.
-func (r *runner) keep(name string, size int) {
-	r.total += size - r.sizes[name]
-	r.sizes[name] = size
-}
-
-// fits fails the run once its results, with extra bytes not yet kept, pass the limit, so a
-// run stops as soon as its result can't be kept (TestAResultFailsAsSoonAsItPassesTheLimit).
-// A run that makes calls can drop its outputs when it ends, so only full bounds it
-// (TestARunReviewsWhatItsCallsReturned).
-func (r *runner) fits(extra int) error {
-	if r.limit == 0 || r.makesCalls || r.total+extra <= r.limit {
-		return nil
-	}
-	return finalError(ErrResultTooLarge, "the run's results reach %d bytes of JSON, more than the %d a run keeps in history", r.total+extra, r.limit)
 }
 
 // runSteps runs steps in order and stops at the first that fails, recording how it ended.
@@ -732,9 +661,6 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			}
 			sr.Status = StepStatus(status)
 			sc.steps[step.Name] = sr
-			if sc.item == nil {
-				r.keep(step.Name, 0)
-			}
 			if sc == r.top {
 				r.end(ctx, step.Name, sr.Status)
 			}
@@ -749,13 +675,6 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			if sr.Status != StatusSkipped {
 				r.declined = sr.Status == StatusRejected
 			}
-		}
-		// A forEach keeps its own size as its items end.
-		if sc.item == nil && step.Kind != ir.KindForEach {
-			r.keep(step.Name, keptSize(step.Kind, sr.Output))
-		}
-		if err := r.fits(0); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -780,13 +699,18 @@ func (r *runner) vars(sc *scope) map[string]any {
 }
 
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
-	if err := r.full(ctx, step.Name); err != nil {
+	// The render's size shows only after it, so it has shortRender to start with.
+	if err := r.charge(ctx, step.Name, shortRender, 0); err != nil {
 		return StepResult{}, err
 	}
 	limit := r.valueLimit()
-	if step.Kind == ir.KindWorkflow {
+	switch step.Kind {
+	case ir.KindApproval:
+		// The start of the human task has the title and the body twice (TestATitleOverAThirdOfTheLimitFailsTheStep).
+		limit /= 3
+	case ir.KindWorkflow:
 		if sc == r.top {
-			sc.calls = r.callsOf(ctx, 1, 1)
+			sc.calls = r.callsOf(ctx, 1)
 		}
 		limit = sc.calls.maxInput
 		if sc.calls.refused != nil {
@@ -794,10 +718,27 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 			call.Input, step.Workflow = nil, &call
 		}
 	}
-	rendered, err := evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit})
-	if err != nil {
-		err = expressionFailed("step "+step.Name, err)
-	} else if rendered.Err != "" {
+	var rendered renderedStep
+	render := func(limit, size int) (err error) {
+		defer r.renders(ctx, size)()
+		if rendered, err = evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit}); err != nil {
+			return expressionFailed("step "+step.Name, err)
+		}
+		return nil
+	}
+	err := render(min(limit, shortRender), shortRender)
+	// A failure that an older version recorded has no Size, and a second render would not replay.
+	if err == nil && rendered.Size > 0 {
+		// One over the limit writes only the failure.
+		size := 0
+		if rendered.Size <= limit {
+			size = r.stored(rendered.Size)
+		}
+		if err = r.charge(ctx, step.Name, size, size); err == nil {
+			err = render(limit, size)
+		}
+	}
+	if err == nil && rendered.Err != "" {
 		err = finalError(cmp.Or(rendered.ErrType, ErrExpression), "step %s: %s", step.Name, rendered.Err)
 	}
 	if err != nil {
@@ -812,7 +753,6 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		if step.Parallel != nil {
 			for inner := range ir.Leaves([]ir.Step{step}) {
 				sc.steps[inner.Name] = StepResult{Status: StatusSkipped, Output: emptyOutput(inner)}
-				r.keep(inner.Name, 0)
 				r.leave(ctx, inner.Name)
 			}
 		}
@@ -845,6 +785,74 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return sr, stepError(step.Name, err)
 	}
 	return sr, nil
+}
+
+// charge waits until the history has room for need more bytes, and the request to Temporal for size. Temporal
+// writes a request together with the events that came since the workflow task started, of which it keeps up to
+// 2 MiB, and it terminates a run whose write is over 4 MiB (TestLongMessagesAndRepliesFitInAWrite,
+// TestAMessageAndEventsFitInAWrite).
+func (r *runner) charge(ctx workflow.Context, step string, size, need int) error {
+	for {
+		if err := r.admit(ctx, step, need); err != nil {
+			return err
+		}
+		n := r.meter(ctx)
+		if r.sent == 0 || r.sent+size <= maxRequest {
+			r.sent += size
+			return nil
+		}
+		if err := r.pause(ctx, n); err != nil {
+			return err
+		}
+	}
+}
+
+// meter starts sent again in a new workflow task, and returns the history's length, which grows only
+// between two of them (TestARenderThatEndsInALaterTaskFitsInAWrite).
+func (r *runner) meter(ctx workflow.Context) int {
+	n := workflow.GetInfo(ctx).GetCurrentHistoryLength()
+	if r.sentIn != n {
+		r.sentIn, r.sent = n, r.rendering
+	}
+	return n
+}
+
+// renders counts a render of up to size bytes until the function it returns runs. The render can end in a
+// later workflow task, which then sends it.
+func (r *runner) renders(ctx workflow.Context, size int) (done func()) {
+	r.rendering += size
+	return func() {
+		r.meter(ctx)
+		r.rendering -= size
+	}
+}
+
+// pause ends the request to Temporal with a timer, unless another step has since the history had n events.
+func (r *runner) pause(ctx workflow.Context, n int) error {
+	if err := r.pausing.Lock(ctx); err != nil {
+		return err
+	}
+	defer r.pausing.Unlock()
+	if workflow.GetInfo(ctx).GetCurrentHistoryLength() != n {
+		return nil
+	}
+	err := workflow.Sleep(ctx, time.Millisecond)
+	if err == nil && r.sentIn == n {
+		// The history of the SDK's test environment doesn't grow.
+		r.sent = r.rendering
+	}
+	return err
+}
+
+// startAgent starts in's turn of an agent as the child workflow id, once the history has room for the
+// message and a reply. The caller takes the reply off promised when the turn ends.
+func (r *runner) startAgent(ctx workflow.Context, id string, in AgentStepInput) (workflow.ChildWorkflowFuture, error) {
+	size := r.stored(encodedSize(in))
+	if err := r.charge(ctx, in.Step, size, size+MaxReplyBytes); err != nil {
+		return nil, err
+	}
+	r.promised += MaxReplyBytes
+	return workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), id), AgentStepWorkflowName, in), nil
 }
 
 // record counts how a step ended and traces a failure. It returns the status it counted.
@@ -984,7 +992,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		}
 		output := agentOutput(res)
 		if err == nil && had != nil {
-			output, err = had, r.adds(step.Name, had, res)
+			output, err = had, r.adds(had, res)
 		}
 		if err == nil {
 			if step.Agent.ContinueFrom != "" {
@@ -1078,10 +1086,10 @@ func agentOutput(res AgentStepResult) map[string]any {
 // silent is the reply of an agent that said nothing to a message.
 func silent() map[string]any { return map[string]any{"text": "", "data": map[string]any{}} }
 
-// adds puts what step's agent says later into output, the step's result: a new reply in text and
+// adds puts what an agent says later into output, its step's result: a new reply in text and
 // replies, and the keys that it changes in data (TestAReplyToAMessageAddsToTheResult,
 // TestAnAnswerAtADecisionKeepsThePlan).
-func (r *runner) adds(step string, output map[string]any, res AgentStepResult) error {
+func (r *runner) adds(output map[string]any, res AgentStepResult) error {
 	reply := strings.TrimSpace(res.Text)
 	if reply == "" {
 		return finalError(ErrAgentFailed, "the agent sent a blank reply")
@@ -1089,7 +1097,7 @@ func (r *runner) adds(step string, output map[string]any, res AgentStepResult) e
 	replies, alone := output["replies"].([]map[string]any), agentOutput(res)
 	if reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
 		text := strings.TrimSpace(output["text"].(string) + "\n\n" + res.Text)
-		if err := r.keeps(step, text); err != nil {
+		if err := r.keeps(text); err != nil {
 			return err
 		}
 		output["text"], output["replies"] = text, append(replies, alone["replies"].([]map[string]any)...)
@@ -1122,7 +1130,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		in.Asked += res.Asked
 		taken := in.Data[ir.MessagesKey].([]QueuedMessage)
 		if err == nil {
-			err = r.adds(step.Name, output, res)
+			err = r.adds(output, res)
 		}
 		if err != nil {
 			r.returnMessages(in.Data)
@@ -1163,12 +1171,12 @@ func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output ma
 	return out
 }
 
-// keeps fails a text that a message made too long for the step or the run to keep.
-func (r *runner) keeps(step, text string) error {
+// keeps fails a text that a message made too long for the step to keep.
+func (r *runner) keeps(text string) error {
 	if r.limit > 0 && len(text) > MaxReplyBytes {
 		return finalError(ErrOutputTooLarge, "the agent's replies come to %d bytes, more than the %d a step keeps", len(text), MaxReplyBytes)
 	}
-	return r.fits(keptSize(ir.KindAgent, map[string]any{"text": text}) - r.sizes[step])
+	return nil
 }
 
 // turn runs in's turn of an agent as a child workflow of the attempt id. When an interrupt cuts the turn
@@ -1176,7 +1184,6 @@ func (r *runner) keeps(step, text string) error {
 // wait. The result is that of the last turn, with the questions of all. in says which turn that was and
 // what it had. A turn that failed can have left its task running.
 func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (AgentStepResult, *leftTurn, error) {
-	ctx = childTurn(ctx)
 	next, began, asked := *in, workflow.Now(ctx), 0
 	for {
 		child := id
@@ -1187,11 +1194,16 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			r.now.messagesUntil = time.Time{}
 		}
 		next.Turn, next.Data = in.Turn, in.Data
+		working, err := r.startAgent(ctx, child, next)
+		if err != nil {
+			return AgentStepResult{}, nil, err
+		}
 		r.now.Agents++
-		r.working, r.messages.pressed = workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(ctx, child), AgentStepWorkflowName, next), false
+		r.working, r.messages.pressed = working, false
 		var res AgentStepResult
-		err := r.working.Get(ctx, &res)
+		err = r.working.Get(ctx, &res)
 		r.now.Agents--
+		r.promised -= MaxReplyBytes
 		r.answered(ctx, next, res.Answered)
 		asked += res.Asked
 		res.Asked = asked
@@ -1295,6 +1307,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	}
 	if sc == r.top {
 		task.DiscussWith = r.messagesTo(step.Name)
+	}
+	// The task's input and its memo have the title and the body.
+	size := 2 * r.stored(len(task.Title)+len(task.Body))
+	if err := r.charge(ctx, step.Name, size, size); err != nil {
+		return StepResult{}, err
 	}
 	execute := executeHumanTask
 	if task.DiscussWith != "" {

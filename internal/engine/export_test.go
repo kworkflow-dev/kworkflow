@@ -43,8 +43,8 @@ var SendOpeningOptions = sendOpeningOptions
 
 const MaxTreeRuns, MaxCallOutput = maxTreeRuns, maxCallOutput
 
-func ShareCalls(size, events, together, n int) (maxInput, maxOutput int, refused error) {
-	c := shareCalls(size, events, together, n)
+func ShareCalls(size, events, n int) (maxInput, maxOutput int, refused error) {
+	c := shareCalls(size, events, n)
 	return c.maxInput, c.maxOutput, c.refused
 }
 

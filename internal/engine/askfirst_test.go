@@ -172,7 +172,7 @@ func TestWhoAnswersAnAgentsQuestion(t *testing.T) {
 			def.Name = l.queue
 			counted := growth(t, "kw_agent_questions_total", map[string]string{"namespace": "ns", "workflow": l.queue, "step": "work", "asked": "plan", "outcome": tt.outcome})
 			l.worker()
-			run := l.start(def, nil)
+			run := l.start(showSteps(def), nil)
 			step := run.GetID() + "/s/work/a1"
 			want := tt.answered
 			if want == "" {

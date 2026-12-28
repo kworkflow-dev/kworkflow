@@ -151,7 +151,7 @@ func TestAFilterThatChangesTestsRefusedEventsAgain(t *testing.T) {
 	wantMessages(t, fake, "Code e1", "Code e2")
 }
 
-// 200 comments and the merge arrive while the run is away, with more JSON than its results may
+// 200 comments and the merge arrive while the run is away, with more JSON than a step may
 // hold. Each visit gets a part, nothing is lost or given twice, and the merge comes last.
 func TestABurstOfEventsComesInParts(t *testing.T) {
 	for name, tt := range map[string]struct{ events, size, visits int }{
@@ -275,19 +275,65 @@ func TestAWaitCollectsWhatComesCloseBehind(t *testing.T) {
 	}
 }
 
-// The run's result has an event of a wait once, so one that fits fits.
-func TestALargeEventCountsOnce(t *testing.T) {
+// The event is larger than the wait's share, and comes alone.
+func TestAWaitReturnsAFirstEventOfAnySize(t *testing.T) {
 	env := newEnv(t, nil)
 	mb := newMailbox(env)
-	ev := ciEvent("e1", "success")
-	ev["body"] = strings.Repeat("x", 1<<20)
-	mb.buffer["abc"] = []map[string]any{ev}
-	res, err := run(t, env, definition(waitStep("abc", success)), nil)
-	if err != nil {
+	for i := range 2 {
+		ev := ciEvent(fmt.Sprint("e", i), "success")
+		ev["body"] = strings.Repeat("x", 1<<20)
+		mb.buffer["abc"] = append(mb.buffer["abc"], ev)
+	}
+	def := definition(waitStep("abc", success))
+	def.Output = map[string]string{"ids": "${{ steps.ci.output.events.map(e, e.id) }}"}
+	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: def})
+	var res engine.RunResult
+	if err := env.GetWorkflowResult(&res); err != nil {
 		t.Fatal(err)
 	}
-	if out := res.Steps["ci"].Output; out["event"] != nil || firstEvent(out)["id"] != "e1" {
-		t.Error("the result has no events, or the first one twice")
+	if got := fmt.Sprint(res.Output["ids"]); got != "[e0]" {
+		t.Errorf("the wait returned %s, want e0 alone", got)
+	}
+}
+
+// Only the history bounds what the visits of a wait return in all. An event is in it once, and twice more when an
+// agent gets it. The run has room for 20 full shares, and ends itself when it has none for the next.
+func TestTheHistoryHoldsTwentyFullShares(t *testing.T) {
+	for name, tt := range map[string]struct {
+		data   string
+		rounds int
+		want   string
+	}{
+		"the agent gets their IDs":      {"${{ steps.feedback.output.events.map(e, e.id) }}", 20, ""},
+		"the agent gets them all":       {"${{ steps.feedback.output.events }}", 20, ""},
+		"the agent gets them too often": {"${{ steps.feedback.output.events }}", 25, engine.ErrRunTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := dialWaits(t)
+			queue := testutil.Queue(t)
+			fake := crew()
+			t.Cleanup(fake.Close)
+			t.Cleanup(c.startWorkerFor(queue, fake).Stop)
+			def := feedback("", tt.rounds)
+			wait, code := &def.Stages[0], &def.Stages[1]
+			wait.WaitEvent.Value, wait.WaitEvent.CollectFor = queue, 10*time.Minute
+			wait.Next[0].When = fmt.Sprintf("steps.feedback.visits == %d", tt.rounds)
+			code.Agent.Data = map[string]string{"feedback": tt.data}
+			id := "run/" + queue
+			run := c.startRun(queue, id, def)
+			eventually(t, "the wait", func() bool { return c.visited(id, 1) })
+			// Two events fill a share, so a visit ends when the third comes.
+			for i := range 2*tt.rounds + 1 {
+				ev := comment(fmt.Sprint("e", i))
+				ev["body"] = strings.Repeat("x", engine.MaxValueBytes/4-100)
+				c.deliverEvent(queue, queue, ev)
+			}
+			err := run.Get(t.Context(), nil)
+			if n := len(fake.Opens()); engine.ErrorType(err) != tt.want || (err == nil) != (tt.want == "") || n < 15 {
+				t.Errorf("the run ended with %.300v after %d agent tasks, want %q after 15 or more", err, n, tt.want)
+			}
+			c.replays(id)
+		})
 	}
 }
 
@@ -311,7 +357,7 @@ func TestAFullWaitNamesNoEventAsRefused(t *testing.T) {
 	}
 }
 
-// Every item of a forEach returns a share, so a burst that they all wait for can't fail the run.
+// Every item of a forEach returns a share, so spec.output can hold what they all return.
 func TestABurstForEveryItemKeepsTheRun(t *testing.T) {
 	env := newEnv(t, nil)
 	mb := newMailbox(env)

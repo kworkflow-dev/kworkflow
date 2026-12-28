@@ -73,6 +73,7 @@ func newRace(t *testing.T, ctx context.Context, retention time.Duration) *race {
 			},
 		}},
 		&v1alpha1.Workflow{ObjectMeta: meta, Spec: v1alpha1.WorkflowSpec{
+			Output: map[string]string{"events": "${{ steps.ci.output.events }}"},
 			Steps: []v1alpha1.Step{{
 				Name:    "ci",
 				Timeout: metav1.Duration{Duration: 2 * time.Minute},
@@ -178,7 +179,7 @@ func (c commit) received(run, eventID string, forwards int) {
 		c.t.Errorf("run %s: %v", run, err)
 		return
 	}
-	if events, _ := res.Steps["ci"].Output["events"].([]any); len(events) != 1 || events[0].(map[string]any)["id"] != eventID {
+	if events, _ := res.Output["events"].([]any); len(events) != 1 || events[0].(map[string]any)["id"] != eventID {
 		c.t.Errorf("run %s matched %v, want only %s", run, events, eventID)
 	}
 	if forwards < 0 {
@@ -255,13 +256,14 @@ func TestWaitEventRace(t *testing.T) {
 		}
 		ci := wf.Spec.Steps[0]
 		ci.WaitEvent.Filter = "event.type == 'check_suite.completed'"
-		wf.Spec = v1alpha1.WorkflowSpec{Start: "ci", Stages: map[string]v1alpha1.Stage{"ci": {
+		wf.Spec.Steps, wf.Spec.Start = nil, "ci"
+		wf.Spec.Stages = map[string]v1alpha1.Stage{"ci": {
 			Timeout: ci.Timeout, WaitEvent: ci.WaitEvent,
 			Next: []v1alpha1.Transition{
 				{When: "steps.ci.output.events.exists(e, e.data.check_suite.conclusion == 'success')", To: "end"},
 				{To: "ci"},
 			},
-		}}}
+		}}
 		if err := r.kube.Update(ctx, &wf); err != nil {
 			t.Fatal(err)
 		}
@@ -300,7 +302,7 @@ func TestWaitEventRace(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got []string
-		for _, ev := range res.Steps["ci"].Output["events"].([]any) {
+		for _, ev := range res.Output["events"].([]any) {
 			got = append(got, ev.(map[string]any)["id"].(string))
 		}
 		slices.Sort(want)

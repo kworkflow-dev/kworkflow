@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
@@ -129,22 +129,21 @@ func TestRefactorInWavesThroughTheBinaries(t *testing.T) {
 	merge("acme/orders", 41)
 	approve(alice, "Wave 2 of 2 left 1 repositories open: acme/billing. End the refactor?")
 
-	var res struct {
-		Steps map[string]struct {
-			Status string
-			Output struct {
-				Run    string
-				Result struct{ Open []map[string]string }
-			}
-		}
-	}
+	var res engine.RunResult
 	if err := tc.GetWorkflow(ctx, root, "").Get(ctx, &res); err != nil {
 		t.Fatal(err)
 	}
-	last := res.Steps["wave"]
-	if last.Status != "succeeded" || len(last.Output.Result.Open) != 1 || last.Output.Result.Open[0]["repo"] != "acme/billing" || last.Output.Result.Open[0]["status"] != "failed" {
-		got, _ := json.Marshal(last)
-		t.Errorf("the second wave = %s, want one that leaves acme/billing failed", got)
+	if len(res.Calls) != 2 {
+		t.Fatalf("the refactor lists the calls %+v, want two waves", res.Calls)
+	}
+	var last struct {
+		Output struct{ Open []map[string]string }
+	}
+	if err := tc.GetWorkflow(ctx, res.Calls[1].Run, "").Get(ctx, &last); err != nil {
+		t.Fatal(err)
+	}
+	if open := last.Output.Open; len(open) != 1 || open[0]["repo"] != "acme/billing" || open[0]["status"] != "failed" {
+		t.Errorf("the second wave left %v, want acme/billing failed", open)
 	}
 	for status, want := range map[string]float64{"succeeded": 4, "failed": 1} {
 		if got := metric(t, metrics, "kw_steps_total", map[string]string{"kind": "workflow", "status": status}); got != want {

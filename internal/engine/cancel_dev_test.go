@@ -106,20 +106,20 @@ func TestADecisionStandsWhenItsTaskIsCancelled(t *testing.T) {
 		task   string
 		cancel bool
 		opens  int
-		check  func(t *testing.T, res *engine.RunResult)
+		check  func(t *testing.T, res *runResult)
 	}{
-		{"an approval in a forEach", each(approvalStep(false)), "/s/each/0/s/ok/h", false, 0, func(t *testing.T, res *engine.RunResult) {
+		{"an approval in a forEach", each(approvalStep(false)), "/s/each/0/s/ok/h", false, 0, func(t *testing.T, res *runResult) {
 			wantItems(t, res, []string{"ok"}, "succeeded: succeeded")
 		}},
-		{"an approval before another step in a forEach", each(approvalStep(false), after), "/s/each/0/s/ok/h", false, 0, func(t *testing.T, res *engine.RunResult) {
+		{"an approval before another step in a forEach", each(approvalStep(false), after), "/s/each/0/s/ok/h", false, 0, func(t *testing.T, res *runResult) {
 			wantItems(t, res, []string{"ok", "after"}, "timed_out: succeeded timed_out")
 		}},
-		{"an approval in a parallel", definition(checks), "/s/ok/h", false, 0, func(t *testing.T, res *engine.RunResult) {
+		{"an approval in a parallel", definition(checks), "/s/ok/h", false, 0, func(t *testing.T, res *runResult) {
 			if ok := res.Steps["ok"]; ok.Status != engine.StatusSucceeded || ok.Output["approved"] != true {
 				t.Errorf("ok = %+v, want alice's approval", ok)
 			}
 		}},
-		{"a tool approval", each(agentStep("ask", "go")), "/s/each/0/s/ask/a1/h/", false, 1, func(t *testing.T, res *engine.RunResult) {
+		{"a tool approval", each(agentStep("ask", "go")), "/s/each/0/s/ask/a1/h/", false, 1, func(t *testing.T, res *runResult) {
 			wantItems(t, res, []string{"ask"}, "timed_out: timed_out")
 		}},
 		{"an approval in a cancelled run", definition(approvalStep(false), after), "/s/ok/h", true, 0, nil},
@@ -146,7 +146,7 @@ func TestADecisionStandsWhenItsTaskIsCancelled(t *testing.T) {
 			}
 			t.Cleanup(w.Stop)
 			run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "run/" + queue, TaskQueue: queue}, engine.RunWorkflowName,
-				engine.RunInput{Definition: tt.def, Input: map[string]any{"v": "1", "prs": prs(1)["prs"]}})
+				engine.RunInput{Definition: showSteps(tt.def), Input: map[string]any{"v": "1", "prs": prs(1)["prs"]}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +170,7 @@ func TestADecisionStandsWhenItsTaskIsCancelled(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var res engine.RunResult
+			var res runResult
 			err = run.Get(t.Context(), &res)
 			release()
 			if tt.cancel != temporal.IsCanceledError(err) || !tt.cancel && err != nil {

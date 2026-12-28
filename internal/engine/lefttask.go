@@ -153,7 +153,11 @@ func (r *runner) endLeft(ctx workflow.Context, left *leftTurn) error {
 	r.now.messagesUntil = time.Time{}
 	r.now.Ending++
 	r.changed(false)
-	err := workflow.ExecuteChildWorkflow(workflow.WithWorkflowID(childTurn(ctx), left.child), AgentStepWorkflowName, left.in).Get(ctx, nil)
+	turn, err := r.startAgent(ctx, left.child, left.in)
+	if err == nil {
+		err = turn.Get(ctx, nil)
+		r.promised -= MaxReplyBytes
+	}
 	r.now.Ending--
 	r.changed(false)
 	return err

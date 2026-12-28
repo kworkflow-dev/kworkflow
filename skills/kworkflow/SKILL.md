@@ -499,13 +499,15 @@ Each rule prevents a failure that the schema alone does not catch.
     without `retry` too, and the agent might repeat a side effect. Put a tool that must run only
     once behind a tool approval.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. A
+13. **Keep replies and messages small.** Step outputs stay in Temporal's history. A
     rendered message, title, `data` or item list over 1.5 MiB, or just under 2 MiB with
-    external storage, fails its step with `InputTooLarge`. Without external storage, a
-    reply or request for input over 256 KiB fails it with `OutputTooLarge`. The run's
-    result holds every step's latest output, and the run fails with `ResultTooLarge` as
-    soon as they pass 1.5 MiB. Ask for a summary, not a dump. Put large artifacts, such as
-    diffs or logs, in storage and reply with a link. Don't copy one reply into a message
-    more than once.
+    external storage, fails its step with `InputTooLarge`. An approval's title gets a third
+    of that. Without external storage, a
+    reply or request for input over 256 KiB fails it with `OutputTooLarge`. A
+    `spec.output` over 1.5 MiB fails the run with `ResultTooLarge`, and a step that no
+    longer fits in 45 MiB of history fails it with `RunTooLarge`, also under `onFailure:
+    continue`. Ask for a summary, not a dump. Put large artifacts, such as diffs or logs,
+    in storage and reply with a link. Don't copy one reply into a message more than once.
 14. **Write durations as Go durations,** such as `90m`, `48h` or `144h`. There is no
     `d` unit.
 15. **Edit a Workflow freely while runs are open.** Each run keeps the compiled revision
@@ -1025,8 +1027,8 @@ spec:
   `timed_out` when that is why it failed. A step cancelled from outside the run reads
   `canceled`, and a step that never ran reads `skipped`.
   Put `retry` on the agent steps inside. It is not allowed on a `parallel` or `forEach`.
-- **Name the item in every approval title inside a `forEach`.** The compiler rejects a
-  title that reads none of `item`, `index` or an earlier step of the same item, because
+- **Name the item in every approval inside a `forEach`.** The compiler rejects an
+  approval whose title and body read none of `item`, `index` or an earlier step of the same item, because
   every item's approval would look the same. The inbox shows the item's index on each task
   from a `forEach`.
 - **A `waitEvent` inside a `forEach` waits for its own item.** A `correlation.value` that
@@ -1044,9 +1046,9 @@ spec:
 - **Check before you repeat an item that reads `timed_out`.** Its agent may have finished just
   before the timeout, or done part of the work. A step or run that tries it again first looks
   for what is already there, such as an open pull request on the item's branch.
-- **Keep replies short in a large `forEach`.** The run's result holds every item's
-  outputs, so without external storage, 200 replies of 8 KB fail the run with
-  `ResultTooLarge` at the item that passes 1.5 MiB.
+- **Keep replies short in a large `forEach`.** Every item's outputs stay in the run's
+  history. Without external storage, 200 replies of 200 KB fit, and a step that no
+  longer fits in 45 MiB of history fails the run with `RunTooLarge`.
 
 ## Calling another workflow
 
@@ -1123,7 +1125,7 @@ spec:
   `output`. It is there only when the status is `succeeded` and `output.resultDropped` is
   false, so test `has(steps.<name>.output.result)` when either can happen. `output.run` is the
   called run's ID, or `''` when none started, and `output.failure.type` says why a call failed.
-  `RunTooLarge` means the calling run has no room for more calls, so start a new run for the rest.
+  `RunTooLarge` means the run has no room for more steps or calls, so start a new run for the rest.
   Don't leave out `result`. A called workflow's `pr` is `steps.call.output.result.pr`.
   `steps.call.output.pr` compiles, and fails the run when it is read.
 - **Choose `onFailure` deliberately.** The default, `fail`, fails the step when the called run
@@ -1402,8 +1404,8 @@ spec:
   the rejection. Test the stages in the order the loop runs them, as `feedback` does above.
 - **Ask for a new commit on each visit before a wait.** A wait never takes an event that an
   earlier visit of it took, so a revisited `ci` on the same commit waits until its timeout.
-- **Keep replies short.** The run's result holds each stage's latest output. Without
-  external storage, outputs over 1.5 MiB fail the run with `ResultTooLarge`. Copying a
+- **Keep replies short.** Without external storage, the history holds every visit's outputs,
+  and a step that no longer fits in 45 MiB of it fails the run with `RunTooLarge`. Copying a
   reply into a later message adds a copy to the history on every visit, and a message
   over 1.5 MiB fails with `InputTooLarge`.
 - **A `forEach` stage compiles only alone.** The compiler budgets 8,000 history events. A
@@ -1878,9 +1880,11 @@ inbox can't map. For a GitHub or Kubernetes source, tell the person to give the 
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the
 initiator. `OutputTooLarge` means the agent replied, or asked for input, with more than
-256 KiB. `InputTooLarge` means a step's rendered message, title, `data`, correlation value
-or items came to more than 1.5 MiB, usually because a message copies a long reply.
-`ResultTooLarge` means the run's outputs, or its `spec.output`, came to more than 1.5 MiB.
+256 KiB. `InputTooLarge` means that something a step rendered is too long. A message, `data`
+or a list of items may have 1.5 MiB, an approval's title 512 KiB and a correlation value 8 KiB.
+The usual cause is a message that copies a long reply.
+`ResultTooLarge` means the run's `spec.output` came to more than 1.5 MiB. `RunTooLarge` means
+the run's history is nearly full, so start a new run for the rest.
 Ask the agent for a shorter reply that links to anything large, copy less of it into
 later steps, or tell the person who runs the worker to turn on external storage.
 

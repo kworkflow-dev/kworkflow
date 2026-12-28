@@ -212,7 +212,8 @@ message that starts a run has :eyes: until the run's first message is there. Non
 `status`, on a request to stop, or on a request for work that is already under way.
 
 While Slack doesn't answer, the thread tries the reaction again after 5 seconds, then ever less often, up to a minute
-apart, or as late as Slack asks. Nothing else in the thread waits for that (`TestAStuckMarkHoldsUpNothing`). So the
+apart, or as late as Slack asks. The thread's other reactions wait for that, but its posts
+don't (`TestAStuckMarkHoldsUpNothing`). So the
 reaction is right again about a minute after an outage, however long it was (`TestAMarkAfterAnOutage`). A thread whose run
 is over, or that has none, gives up a day after the first try that failed (`TestAThreadGivesUpAMark`). It doesn't repeat a
 reaction that Slack refuses. Other tests:

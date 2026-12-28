@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -148,6 +149,7 @@ func TestExternalStorageTurnsOffTheReplyLimit(t *testing.T) {
 // The replies come to 3 MiB, more than one payload holds. Then each goes into a message, and the
 // messages of the second forEach start together.
 func TestAForEachPassesOnLargeOutputs(t *testing.T) {
+	t.Parallel()
 	const n, size = 30, 100 << 10
 	l := newCallLab(t, func(int) []fakea2a.Stage {
 		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("r", size)}}
@@ -376,6 +378,7 @@ func TestALongMessageAndCallsFitInAWrite(t *testing.T) {
 
 // The long messages take 4 MB and the short ones 0.6 MB, and a request holds 4 MiB.
 func TestAForEachsMessagesFitInARequest(t *testing.T) {
+	t.Parallel()
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	l.worker()
 	in := prs(50)
@@ -386,28 +389,66 @@ func TestAForEachsMessagesFitInARequest(t *testing.T) {
 	}
 }
 
-// The worker is down when the items' waits for the next attempt end, so all 20 start again at once,
-// with 6 MB of messages.
+// firstFails plans the first attempt at each "PR <number> ..." message to fail and the later ones to
+// succeed. Attempts of different items overlap, so a count of all attempts can't tell the first one
+// of an item from the second one of another.
+type firstFails struct {
+	mu    sync.Mutex
+	tries map[string]int
+}
+
+func (f *firstFails) plan(text string) []fakea2a.Stage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tries == nil {
+		f.tries = map[string]int{}
+	}
+	item := strings.Fields(text)[1]
+	f.tries[item]++
+	if f.tries[item] == 1 {
+		return []fakea2a.Stage{{State: failed, Message: "down"}}
+	}
+	return []fakea2a.Stage{{State: completed, Text: "ok"}}
+}
+
+// started is how many items had a first attempt, and attempts how many attempts started.
+func (f *firstFails) started() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.tries)
+}
+
+func (f *firstFails) attempts() (n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, tries := range f.tries {
+		n += tries
+	}
+	return n
+}
+
+// The worker is down when the items' waits for the next attempt end, so the items start again at
+// once, with 5 MB of messages. A request holds 1.9 MiB and ten messages take 2.5 MB, so ten items
+// are enough. On a slow machine up to ten start again before the worker stops, because the wait is
+// about 9.5 s.
 func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
 	t.Parallel()
-	const n = 20
+	const n, together = 20, 10
 	l := newCallLab(t, nil)
-	var opened atomic.Int32
-	l.fake.PlanText = func(string) []fakea2a.Stage {
-		if opened.Add(1) <= n {
-			return []fakea2a.Stage{{State: failed, Message: "down"}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: "ok"}}
-	}
+	var tries firstFails
+	l.fake.PlanText = tries.plan
 	stop := l.worker()
 	in := prs(n)
-	in["pad"] = strings.Repeat("p", 300_000)
+	in["pad"] = strings.Repeat("p", 250_000)
 	run := l.start(definition(forEachStep(n, false, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
 	eventually(t, "every first attempt has failed", func() bool {
 		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
-		return err == nil && opened.Load() == n && len(d.RawResponse.PendingChildren) == 0
+		return err == nil && tries.started() == n && len(d.RawResponse.PendingChildren) == 0
 	})
 	stop()
+	if left := 2*n - tries.attempts(); left < together {
+		t.Fatalf("%d items had yet to start again when the worker stopped, want at least %d", left, together)
+	}
 	time.Sleep(10 * time.Second)
 	l.worker()
 	l.result(run)
@@ -423,6 +464,7 @@ func withBody() ir.Step {
 
 // Each title or body goes into the render's marker, and into the task's input and memo, 7.5 MB in all.
 func TestAForEachsApprovalsFitInARequest(t *testing.T) {
+	t.Parallel()
 	for name, step := range map[string]ir.Step{"titles": approvalStep(false), "bodies": withBody()} {
 		t.Run(name, func(t *testing.T) { approvalsFit(t, step) })
 	}
@@ -430,6 +472,7 @@ func TestAForEachsApprovalsFitInARequest(t *testing.T) {
 
 func approvalsFit(t *testing.T, step ir.Step) {
 	t.Helper()
+	t.Parallel()
 	const n = 50
 	l := newCallLab(t, nil)
 	l.worker()
@@ -450,6 +493,7 @@ func approvalsFit(t *testing.T, step ir.Step) {
 
 // The 100 messages take 60 MB, and a history holds 50 MiB.
 func TestLongMessagesDoNotOverfillTheHistory(t *testing.T) {
+	t.Parallel()
 	l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
 	l.worker()
 	in := prs(100)
@@ -467,19 +511,14 @@ func TestRetriesOfLongMessagesDoNotOverfillTheHistory(t *testing.T) {
 	t.Parallel()
 	const n = 50
 	l := newCallLab(t, nil)
-	var opened atomic.Int32
-	l.fake.PlanText = func(string) []fakea2a.Stage {
-		if opened.Add(1) <= n {
-			return []fakea2a.Stage{{State: failed, Message: "down"}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: "ok"}}
-	}
+	var tries firstFails
+	l.fake.PlanText = tries.plan
 	l.worker()
 	in := prs(n)
 	in["pad"] = strings.Repeat("p", 350_000)
 	run := l.start(definition(forEachStep(n, true, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
-	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrRunTooLarge || opened.Load() <= n {
-		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge during the second attempts", err, opened.Load())
+	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrRunTooLarge || tries.attempts() <= n {
+		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge during the second attempts", err, tries.attempts())
 	}
 	l.replay(run.GetID())
 }

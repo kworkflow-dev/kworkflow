@@ -131,7 +131,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
-		} else if strings.HasPrefix(text, "Another agent") {
+		} else if strings.HasPrefix(text, "A later step of this") {
 			reply = `{"answer": "a new one"}`
 		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"under way`) {
 			reply = "The coder writes the fix."
@@ -456,7 +456,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if len(got) != 2 || !strings.Contains(got[0], "the old one") || !strings.Contains(got[1], `The step "Review the fix" answered this, not a person: a new one`) {
 			t.Errorf("the coder got %q, want alice's answer and then the reviewer's", got)
 		}
-		asked, reviews := opens("Another agent"), opens("Review commit "+sha(21, 2))
+		asked, reviews := opens("A later step of this"), opens("Review commit "+sha(21, 2))
 		if len(asked) != 1 || len(reviews) != 1 || asked[0]["contextId"] == "" || asked[0]["contextId"] != reviews[0]["contextId"] {
 			t.Errorf("the reviewer got %v, want one question in its session", asked)
 		}

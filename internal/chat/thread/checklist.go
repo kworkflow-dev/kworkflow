@@ -283,7 +283,7 @@ func state(run inbox.RunDetail, step engine.StepState) (mark chat.Mark, note str
 		if unanswered(run, step.Name) {
 			return chat.Failed, "nobody answered"
 		}
-		return chat.Failed, "the answer was no"
+		return chat.Passed, "the answer was no"
 	case engine.StatusFailed:
 		return chat.Failed, "failed"
 	}

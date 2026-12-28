@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	passedOn   = "I'll read your message when I start on the next part."
+	passedOn   = "I'll read your message later, if I get to it."
 	discussing = "I'll go back to {b:Write a plan} with your message. I'll ask for the decision again once I've looked at that."
 	hasIt      = "Got your message. I'll ask for the decision again once I've looked at that."
 )
@@ -52,7 +52,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"an agent takes messages":        {on("implement", func(s *engine.StepState) { s.TakesMessages = true }), "I'm on Write the fix. I'll read your message when I finish what I'm doing, if there's time."},
 		"it works again":                 {on("implement", func(s *engine.StepState) { s.Times = 2 }), "I'm on Write the fix (2nd time). " + passedOn},
 		"an agent waits for someone":     {paused, "I'm on Write the fix, and I'm waiting for an answer. A reply here doesn't give it. " + passedOn},
-		"it ends its last agent":         {on("implement", func(s *engine.StepState) { s.Agents, s.Ending = 0, 1 }), "I'm on Write the fix. I'm making sure the last attempt has stopped before I go on. " + passedOn},
+		"it ends its last agent":         {on("implement", func(s *engine.StepState) { s.Agents, s.Ending = 0, 1 }), "I'm on Write the fix. I'm wrapping up my last try before I go on. " + passedOn},
 		"it tries again":                 {on("implement", func(s *engine.StepState) { s.Agents, s.Retries = 0, &engine.Retries{Count: 1, Next: *clock(9, 30)} }), "I'm on Write the fix. That failed, and I'll try again soon. " + passedOn},
 		"an approval":                    {on("approve_plan", nothing), "I'm waiting for a decision: Approve the plan. A reply here doesn't decide it. " + passedOn},
 		"an approval that takes replies": {on("approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" }), "I'm waiting for a decision: Approve the plan. I'll go back to Write a plan with your message. I'll ask for the decision again once I've looked at that."},
@@ -61,10 +61,10 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"a wait that takes replies":      {coding, "I'm waiting for an event: Wait for the tests. I'll go back to Write the fix with your message."},
 		"the wait that it ended":         {wrote, "I'm on Write the fix. Got your message."},
 		"another agent takes messages":   {later, "I'm on Write the fix. I'll read your message when Write the fix is done."},
-		"no agent took messages yet":     {other, "I'm on Write the fix. I'll keep your message for the next step that takes messages."},
-		"messages send it back no more":  {limit, "I'm waiting for an event: Wait for the tests. I can't go back to an earlier step for messages any more, so I'll keep your message for the next step that takes messages."},
+		"no agent took messages yet":     {other, "I'm on Write the fix. I'll read your message later, if I get to it."},
+		"messages send it back no more":  {limit, "I'm waiting for an event: Wait for the tests. I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it."},
 		"no step runs":                   {on("implement", func(s *engine.StepState) { s.Status = engine.StatusSucceeded }), "I'm between two steps. " + passedOn},
-		"it is stopping":                 {stopping, "I'm stopping. What I've already started can go on for a while. I won't get to your message before this ends."},
+		"it is stopping":                 {stopping, "I'm stopping. What I've already started can go on for a while. I'm stopping, so I won't read your message."},
 	} {
 		th := &thread{Told: map[string]bool{}}
 		got := th.answers(tt.run, nil, []Reply{{ID: "m1", Number: 1}})
@@ -98,7 +98,7 @@ func TestReplies(t *testing.T) {
 		"I'm on {b:Write the fix}. <@UALICE>, I can only read text, so I didn't get your file.",
 		"I'm on {b:Write the fix}. <@UBOB>, I can't take messages from you here.",
 		"I'm on {b:Write the fix}. <@UBOB>, too many messages are waiting, so I didn't take yours. Send it again later.",
-		"✓ I'm done. I didn't get to read 2 messages.",
+		"✓ I'm done. 2 messages still waited for me.",
 	}, shown[len(shown)-4:])
 	require.Equal(t, []string{unmapped}, w.told(chat.Person{ID: "UCAROL"}))
 }
@@ -117,7 +117,7 @@ func TestTheRunsAgentAnswers(t *testing.T) {
 	require.Equal(t, []string{
 		"~ <@UALICE>: \"why a channel?\"\n" + passedOn + "\n> It *blocks*.",
 		"~ <@UBOB>: \"how far are you?…\"\n" + passedOn + "\n> Not far.",
-		"✓ I'm done. I didn't get to read 2 messages.",
+		"✓ I'm done. 2 messages still waited for me.",
 	}, w.shown())
 }
 
@@ -149,7 +149,7 @@ func TestWhatBecomesOfAMessageComesFirst(t *testing.T) {
 		w.after(5*time.Second, func() { w.reply(1, reply) })
 		w.then(w.close)
 		w.lives()
-		require.Equal(t, []string{want, "✓ I'm done. I didn't get to read 1 message."}, w.shown(), "%q", reply)
+		require.Equal(t, []string{want, "✓ I'm done. 1 message still waited for me."}, w.shown(), "%q", reply)
 	}
 }
 
@@ -384,8 +384,8 @@ func TestAReplyThatLosesToADecision(t *testing.T) {
 			*d = runs(ends(deciding("lead"), "approve_plan", engine.StatusSucceeded), "ci", clock(8, 1))
 			d.Messages, d.Waiting = 1, []int{1}
 		}, passedOn},
-		"somebody stops the run":        {func(d *inbox.RunDetail) { d.Stopping = true }, "I won't get to your message before this ends."},
-		"the run ends without an agent": {func(d *inbox.RunDetail) { d.Status, d.Close = statusCompleted, clock(8, 5) }, "I may have stopped before I read your message."},
+		"somebody stops the run":        {func(d *inbox.RunDetail) { d.Stopping = true }, "I'm stopping, so I won't read your message."},
+		"the run ends without an agent": {func(d *inbox.RunDetail) { d.Status, d.Close = statusCompleted, clock(8, 5) }, "I may have finished before I read your message."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, deciding("lead"))
@@ -428,9 +428,9 @@ func TestTheLineOfAReplyStaysTrue(t *testing.T) {
 		want  []string
 	}{
 		"an old look":                 {[]inbox.RunDetail{before, planning(1)}, []string{discussing, hasIt}},
-		"nobody can read the run":     {[]inbox.RunDetail{unread}, []string{"I may have stopped before I read your message."}},
+		"nobody can read the run":     {[]inbox.RunDetail{unread}, []string{"I may have finished before I read your message."}},
 		"the planner answers":         {[]inbox.RunDetail{planning(1), reopened(), planning(2)}, []string{hasIt, has, has}},
-		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{hasIt, "I couldn't answer your message. I'll try again in the next step that takes messages."}},
+		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{hasIt, "I couldn't answer your message. I'll try again later, if I get to it."}},
 		"somebody stops the planner":  {[]inbox.RunDetail{planning(1), stopped}, []string{hasIt, has}},
 		"the run ends in the planner": {[]inbox.RunDetail{planning(1), failed}, []string{hasIt, has}},
 	} {
@@ -471,7 +471,7 @@ func TestTheThreadOfAReplyAtADecision(t *testing.T) {
 		want    []string
 	}{
 		"it answers": {answer, nil, []string{"Got your message.", "✓ {b:Write a plan} is done:\n> " + answer}},
-		"it fails":   {"", []int{1}, []string{"I couldn't answer your message. I'll try again in the next step that takes messages."}},
+		"it fails":   {"", []int{1}, []string{"I couldn't answer your message. I'll try again later, if I get to it."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, asks(deciding("lead"), "t1"))
@@ -603,7 +603,7 @@ func TestAnAnswerAfterAStop(t *testing.T) {
 	w.after(5*time.Second, func() { w.reply(1, "Nearly there, I'll go on.") })
 	w.then(w.close)
 	w.lives()
-	require.Equal(t, "<@UBOB> asked me to stop, so I'm stopping. "+keepsOn+" I won't get to your message before this ends. I didn't get to answer 1 message.", w.shown()[0])
+	require.Equal(t, "<@UBOB> asked me to stop, so I'm stopping. "+keepsOn+" I'm stopping, so I won't read your message. I didn't get to answer 1 message.", w.shown()[0])
 }
 
 // TestTheLastLineCountsAMessageOnce ends a run with messages that no agent read or answered.
@@ -616,11 +616,11 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		replies  []Reply
 	}{
 		"": {},
-		"I didn't get to read or answer 1 message.":                                         {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1}}},
-		"I didn't get to read or answer 1 message. I didn't get to answer 1 other message.": {waiting: []int{2}, messages: 2, replies: []Reply{{Number: 1}, {Number: 2}}},
-		"I didn't get to answer 1 message.":                                                 {messages: 1, replies: []Reply{{Number: 1}}},
-		"I didn't get to read 1 message.":                                                   {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1, words: "Yes."}}},
-		"I didn't get to read 2 messages.":                                                  {waiting: []int{1, 2}, messages: 2, replies: []Reply{{Number: 1, words: "Yes."}, {Number: 2, Discussed: true}}},
+		"1 message still waited for me, and I didn't get to answer it.":                                         {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1}}},
+		"1 message still waited for me, and I didn't get to answer it. I didn't get to answer 1 other message.": {waiting: []int{2}, messages: 2, replies: []Reply{{Number: 1}, {Number: 2}}},
+		"I didn't get to answer 1 message.":                                                                     {messages: 1, replies: []Reply{{Number: 1}}},
+		"1 message still waited for me.":                                                                        {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1, words: "Yes."}}},
+		"2 messages still waited for me.":                                                                       {waiting: []int{1, 2}, messages: 2, replies: []Reply{{Number: 1, words: "Yes."}, {Number: 2, Discussed: true}}},
 	} {
 		run.Waiting, run.Messages = tt.waiting, tt.messages
 		require.Equal(t, want, typed(lost(run, tt.replies)))

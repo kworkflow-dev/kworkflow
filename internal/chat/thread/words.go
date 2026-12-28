@@ -63,8 +63,9 @@ func typed(l line) string {
 // markSize is how many characters a chat service can store for a mark, such as :hourglass_flowing_sand: and a space.
 const markSize = 26
 
-// escaped is text as a chat service can store it.
-var escaped = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+// escaped is as long as text can be in a chat service, where a : can get a character that keeps it from
+// starting an emoji's code.
+var escaped = strings.NewReplacer(":", "::", "&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 // length is how many characters a chat service can store for parts.
 func length(parts []chat.Part) int {

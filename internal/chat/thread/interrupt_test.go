@@ -293,7 +293,7 @@ func TestAPressThatInterruptsNothing(t *testing.T) {
 	}{
 		"the agent finished":    {run: func(d *inbox.RunDetail) { d.Waiting = nil }, want: alreadyHas},
 		"no agent takes it now": {run: func(d *inbox.RunDetail) { d.Current().TakesMessages = false }, want: notInterrupted + " " + passedOn},
-		"the run stops":         {run: func(d *inbox.RunDetail) { d.Stopping = true }, want: notInterrupted + " I won't get to your message before this ends."},
+		"the run stops":         {run: func(d *inbox.RunDetail) { d.Stopping = true }, want: notInterrupted + " I'm stopping, so I won't read your message."},
 		"not allowed":           {fault: refused(chat.Forbidden), want: mayNotCutIn},
 		"no such run":           {fault: refused(chat.Gone), want: nobodyToCutIn},
 		"no login":              {fault: refused(chat.Access), want: wontInterrupt},

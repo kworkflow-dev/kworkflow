@@ -52,11 +52,11 @@ var failureReasons = map[string]string{
 	engine.ErrRequestChanged:      "what I asked for changed before the answer reached me",
 	engine.ErrTaskEnded:           "I had stopped before the answer reached me",
 	engine.ErrOpeningRefused:      "I couldn't start on it properly, and some of the work may already be done",
-	engine.ErrForwardsToken:       "it isn't safe for me to work on it, the way I'm set up",
+	engine.ErrForwardsToken:       "I'm not set up safely for this",
 	engine.ErrTooManyItems:        "there were too many items to go through",
 	engine.ErrInitiatorUnmapped:   "whoever started this may not answer it, and I can't tell who that is",
 	engine.ErrOutputTooLarge:      "what I wrote was too long to keep",
-	engine.ErrInputTooLarge:       "there was more input than I can pass on",
+	engine.ErrInputTooLarge:       "there was more input than I can take in",
 	engine.ErrResultTooLarge:      "the results were too large to keep",
 	engine.ErrCallRefused:         "the workflow that started this isn't allowed to",
 	engine.ErrRunTooLarge:         "this has grown too big for me to go on, and the rest needs a fresh start",
@@ -124,9 +124,11 @@ const closedKey = "closed"
 
 // endMark is Passed for a run that people stopped, by a no or a cancel.
 func endMark(run inbox.RunDetail) chat.Mark {
-	switch {
+	switch last := len(run.Decisions) - 1; {
 	case finished(run):
 		return chat.Did
+	case run.Declined && last >= 0 && run.Decisions[last].Outcome == engine.OutcomeTimedOut:
+		return chat.Failed
 	case run.Declined, run.FailureType == engine.ErrRejected, engine.ExecutionStatus(run.Status) == statusCanceled:
 		return chat.Passed
 	}

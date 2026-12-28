@@ -15,7 +15,7 @@ const (
 	agentNoText    = "I can only read text, and your message has none for me. Write what you want to say in the same message."
 	agentUnread    = "I couldn't read this thread, so I didn't take your message. Send it again in a minute."
 	agentElsewhere = "I can follow only links to messages in this channel. I got your message, but not what your link to another channel says."
-	agentNoReply   = "I may have your message, but you don't have access to my replies, so I can't post them. Ask an operator for `get` on this channel's conversations."
+	agentNoReply   = "I may have your message, but you don't have access to my replies, so I can't post them. Ask an operator for `get` on the conversations of this channel's agent."
 	agentSilent    = "I finished that, but I have no reply to show."
 
 	// noteReset and noteReread go above a reply. The first is for an agent that gets no context.

@@ -142,7 +142,7 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 		now, line string
 	}{
 		"an agent step":               {agent, "Trying again after a failure: x, " + at, "▸ x · trying again"},
-		"it ends its last agent":      {ending, "Making sure the last attempt has stopped: x, since Jan 2 09:00 UTC", "▸ x · making sure the last attempt has stopped"},
+		"it ends its last agent":      {ending, "Wrapping up my last try: x, since Jan 2 09:00 UTC", "▸ x · wrapping up my last try"},
 		"on its second time":          {second, "Trying again after a failure: x (2nd time), " + at, "▸ x · 2nd time, trying again"},
 		"parts end their last agents": {parts, "Now: x, since Jan 2 09:00 UTC, making sure 2 earlier attempts stopped", "▸ x · 2 of 5 done"},
 		"several parts":               {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
@@ -193,7 +193,7 @@ func TestARowOfTheChecklist(t *testing.T) {
 		"– x · stopped":               {Status: engine.StatusCanceled, Times: 1},
 		"– x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
 		"✗ x · ran out of time":       {Status: engine.StatusTimedOut, Kind: ir.KindAgent, Times: 1},
-		"✗ x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
+		"– x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
 		"✗ late · nobody answered":    {Name: "late", Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
 		"✓ x · ran 2 times":           {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 2},
 		"✓ x":                         {Status: engine.StatusSucceeded, Kind: ir.KindApproval, Times: 2},
@@ -401,6 +401,7 @@ func TestTheMarkOfAPost(t *testing.T) {
 		require.Equal(t, want, endMark(run))
 	}
 	require.Equal(t, chat.Passed, endMark(inbox.RunDetail{Status: statusCompleted, Declined: true}))
+	require.Equal(t, chat.Failed, endMark(inbox.RunDetail{Status: statusCompleted, Declined: true, Decisions: []engine.TaskDecision{{Outcome: engine.OutcomeTimedOut}}}))
 	require.Equal(t, chat.Passed, endMark(inbox.RunDetail{Status: statusFailed, FailureType: engine.ErrRejected}))
 }
 
@@ -473,7 +474,7 @@ func TestALongChecklistMattersMore(t *testing.T) {
 	}
 	run = with(run, "s24", func(s *engine.StepState) { s.Status, s.Report = engine.StatusSucceeded, "Ready." })
 	alone := drawn(firstMessage(run, nil))
-	for about, shows := range map[string]bool{strings.Repeat("a", 500): true, strings.Repeat("&", 500): false, strings.Repeat("a\n", 250): false} {
+	for about, shows := range map[string]bool{strings.Repeat("a", 500): true, strings.Repeat("&", 500): false, strings.Repeat(":x", 250): true, strings.Repeat("a\n", 250): false} {
 		run.About = about
 		p := firstMessage(run, nil)
 		require.LessOrEqual(t, length(p.Parts), maxFirst)

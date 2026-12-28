@@ -39,7 +39,7 @@ const (
 	threadGone  = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to me."
 	// askOther answers a request in a run's thread.
 	askOther = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread. I didn't take your message for the work here either. If you meant it for that, say it in other words."
-	joined   = "From here on, I take replies in this thread to be about this run."
+	joined   = "From now on, replies here are about this run."
 )
 
 // Card is a question whether to start Work, which the message ID asked for.

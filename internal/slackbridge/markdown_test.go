@@ -597,7 +597,7 @@ func TestHostileMarkdownIsCheap(t *testing.T) {
 		"extra cells":      "|a|\n|-|\n" + strings.Repeat("|b|c\n", size/5),
 		"quotes and lines": half(">", "a\n"), "lists and lines": half("- ", "a\n"), "emphasis": half("*a ", " a*"), "strikes": half("~~a ", " a~~"), "images": half("![", "](b)"), "brackets": half("[", "]"),
 	}
-	for _, s := range []string{">", "- ", "1. ", "*", "**a", "*a_b ", "a**b_c* ", "[", "[a](", "![", "[a](<b", "[](", "[a]: b 'c\n", "`a", "<", "<!--", "<a x='", "&", "|", "a|b\n", "http://", "a@", "www.a", "```\n", "a\n", "- a\n", "---\n", "<br>", "\u202e", "&lt;"} {
+	for _, s := range []string{">", "- ", "1. ", "*", "**a", "*a_b ", "a**b_c* ", "[", "[a](", "![", "[a](<b", "[](", "[a]: b 'c\n", "`a", "<", "<!--", "<a x='", "&", "|", "a|b\n", "http://", "a@", "www.a", "```\n", "a\n", "- a\n", "---\n", "<br>", "\u202e", "&lt;", ":", ":a", ":a:"} {
 		texts[s] = strings.Repeat(s, size/len(s))
 	}
 	for name, text := range texts {

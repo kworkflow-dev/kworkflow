@@ -62,11 +62,7 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 	for _, a := range run.AgentAnswers {
 		// The count can still grow while the step runs.
 		if now == nil || now.Visit() != a.Visit {
-			had, them := "I had a question in ", ", and answered it from "
-			if a.Count > 1 {
-				had, them = fmt.Sprintf("I had %d questions in ", a.Count), ", and answered them from "
-			}
-			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{raw(had), strong(named(run.Descriptions, a.Step)), raw(them), strong(named(run.Descriptions, a.By)), raw(".")}, "")
+			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{raw("In "), strong(named(run.Descriptions, a.Step)), raw(", I checked what I did in "), strong(named(run.Descriptions, a.By)), raw(".")}, "")
 		}
 	}
 	for _, s := range run.Steps {
@@ -142,7 +138,7 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []h
 		case s.Status == engine.StatusRejected && unanswered(run, s.Name):
 			how = marked(chat.Failed, line{raw("Nobody answered "), name, raw(".")})
 		case s.Status == engine.StatusRejected:
-			how = marked(chat.Failed, line{raw("The answer to "), name, raw(" was no.")})
+			how = marked(chat.Passed, line{raw("The answer to "), name, raw(" was no.")})
 		case s.Status != engine.StatusSucceeded || s.Failed > 0:
 			continue
 		case s.Kind == ir.KindApproval:
@@ -273,7 +269,7 @@ func because(run inbox.RunDetail, back engine.Return) line {
 	case back.Status == engine.StatusRejected && unanswered(run, back.From):
 		how = line{raw("Nobody answered "), name, raw(", so")}
 	case back.Status == engine.StatusRejected:
-		how = line{raw("The answer to "), name, raw(" was no, so")}
+		return marked(chat.Passed, line{raw("The answer to "), name, raw(" was no, so")})
 	default:
 		return line{raw("After "), name, raw(",")}
 	}

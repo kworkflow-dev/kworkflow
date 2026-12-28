@@ -393,8 +393,9 @@ Each rule prevents a failure that the schema alone does not catch.
    read a later step, such as for a link to the pull request. Let an agent summarize the issue in a stage before the long work, as
    `examples/pull-request-feedback` does. It is cut like a `report`. When its text can be raw JSON, return `''`, which leaves the
    post as it is. Under it the thread's first message lists the steps with an emoji for each: done, running,
-   waiting for a person, or to do. While an agent works, its row also says how many tool calls the agent has made and
-   when the latest was, never which. Describe every stage that people will see, as rule 21 says. In a graph with
+   waiting for a person, or to do. A step at work also says since when, and while an agent works, how many tool calls it
+   has made and when the latest was, never which. A step that the checklist leaves out says the same in a line above the
+   list while it runs. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
    runs never need. To have replies in the thread answered in an agent's words, set

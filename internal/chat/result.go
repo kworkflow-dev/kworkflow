@@ -152,6 +152,9 @@ func (c TellCall) attributes() []attribute.KeyValue { return attributesOf(c.Plac
 func (c StatusCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("chat.status", c.Text))
 }
+func (c MarkCall) attributes() []attribute.KeyValue {
+	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message))
+}
 func (c ReadCall) attributes() []attribute.KeyValue     { return attributesOf(c.Place) }
 func (c RequestsCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
 

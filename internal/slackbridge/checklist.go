@@ -47,6 +47,14 @@ const dateFormat = "{date_short} at {time}"
 
 func fallback(at time.Time) string { return at.UTC().Format("Jan 2 15:04 UTC") }
 
+// timeOf is Slack's format of p's time, and what a client shows that can't work it out.
+func timeOf(p chat.Piece) (format, instead string) {
+	if p.Clock {
+		return "{time}", p.At.UTC().Format("15:04 UTC")
+	}
+	return dateFormat, fallback(p.At)
+}
+
 // slackUser is the Slack user ID in a chat.Person's ID.
 func slackUser(id string) string { return id[strings.LastIndexByte(id, '/')+1:] }
 
@@ -77,7 +85,8 @@ func (l bits) mrkdwn() string {
 		out.WriteString(emojiCode(s.Mark))
 		switch {
 		case !s.At.IsZero():
-			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), dateFormat, fallback(s.At))
+			format, instead := timeOf(s)
+			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), format, instead)
 		case s.Person != "":
 			out.WriteString(mentionOf(s.Person))
 		case s.URL != "":
@@ -98,7 +107,8 @@ func (l bits) typed() string {
 		out.WriteString(emojiCode(s.Mark))
 		switch {
 		case !s.At.IsZero():
-			out.WriteString(fallback(s.At))
+			_, instead := timeOf(s)
+			out.WriteString(instead)
 		case s.Person != "":
 			out.WriteString(mentionOf(s.Person))
 		case s.URL != "":
@@ -118,7 +128,8 @@ func (l bits) elements() []slack.RichTextSectionElement {
 		}
 		switch {
 		case !s.At.IsZero():
-			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), dateFormat, nil, new(fallback(s.At))))
+			format, instead := timeOf(s)
+			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), format, nil, new(instead)))
 		case s.Person != "":
 			out = append(out, slack.NewRichTextSectionUserElement(slackUser(s.Person), nil))
 		case s.URL != "":

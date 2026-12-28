@@ -22,6 +22,17 @@ func person(id string) chat.Piece   { return chat.Piece{Person: id} }
 func when(at time.Time) chat.Piece  { return chat.Piece{At: at} }
 func words(text string) line        { return line{raw(text)} }
 
+// clockFor is for how long a time needs no date.
+const clockFor = 12 * time.Hour
+
+// timed is text and then when, as a message shows it at the time at.
+func timed(text string, when, at time.Time) line {
+	if at.Sub(when) < clockFor {
+		return line{raw(text + " at "), {At: when, Clock: true}}
+	}
+	return line{raw(text + " "), {At: when}}
+}
+
 // marked is l with mark before it.
 func marked(mark chat.Mark, l line) line {
 	out := slices.Clone(l)
@@ -50,7 +61,10 @@ func typed(l line) string {
 	for _, p := range l {
 		switch {
 		case !p.At.IsZero():
-			out.WriteString(p.At.UTC().Format("Jan 2 15:04 UTC"))
+			if !p.Clock {
+				out.WriteString(p.At.UTC().Format("Jan 2 "))
+			}
+			out.WriteString(p.At.UTC().Format("15:04 UTC"))
 		case p.Person != "":
 			out.WriteString("<@" + p.Person + ">")
 		default:

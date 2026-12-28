@@ -216,24 +216,25 @@ func TestWhatSlacksAnswersMean(t *testing.T) {
 		answer     func(http.ResponseWriter)
 		post, read chat.Result
 	}{
-		"an error of its own":         {says("internal_error"), uncertain, later},
-		"a pause":                     {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "7"); w.WriteHeader(429) }, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}},
-		"not in the channel":          {says("not_in_channel"), refused(chat.Access), refused(chat.Access)},
-		"a thread that is gone":       {says("thread_not_found"), refused(chat.Gone), refused(chat.Gone)},
-		"an error nobody listed":      {says("hologram"), chat.Result{Outcome: chat.Later, Reason: chat.Other}, chat.Result{Outcome: chat.Later, Reason: chat.Other}},
-		"a pause without its length":  {func(w http.ResponseWriter) { w.WriteHeader(429) }, limited, limited},
-		"a pause of a strange length": {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "soon"); w.WriteHeader(429) }, limited, limited},
-		"a pause in words":            {says("ratelimited"), limited, limited},
-		"too many messages":           {says("message_limit_exceeded"), limited, limited},
-		"a call that came in part":    {says("request_timeout"), later, later},
-		"a workspace that moves":      {says("team_added_to_org"), later, later},
-		"an organization that moves":  {says("org_login_required"), later, later},
-		"an archived channel":         {says("is_archived"), refused(chat.Access), refused(chat.Access)},
-		"a channel for others":        {says("restricted_action_read_only_channel"), refused(chat.Access), refused(chat.Access)},
-		"a post without words":        {says("no_text"), refused(chat.Content), refused(chat.Content)},
-		"a gateway's page":            {func(w http.ResponseWriter) { w.WriteHeader(502); _, _ = w.Write([]byte("<html>")) }, uncertain, later},
-		"a page that says all is OK":  {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>welcome")) }, uncertain, later},
-		"an answer that breaks off":   {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, uncertain, later},
+		"an error of its own":           {says("internal_error"), uncertain, later},
+		"a pause":                       {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "7"); w.WriteHeader(429) }, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}},
+		"not in the channel":            {says("not_in_channel"), refused(chat.Access), refused(chat.Access)},
+		"a thread that is gone":         {says("thread_not_found"), refused(chat.Gone), refused(chat.Gone)},
+		"an error nobody listed":        {says("hologram"), chat.Result{Outcome: chat.Later, Reason: chat.Other}, chat.Result{Outcome: chat.Later, Reason: chat.Other}},
+		"a pause without its length":    {func(w http.ResponseWriter) { w.WriteHeader(429) }, limited, limited},
+		"a pause of a strange length":   {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "soon"); w.WriteHeader(429) }, limited, limited},
+		"a pause in words":              {says("ratelimited"), limited, limited},
+		"too many messages":             {says("message_limit_exceeded"), limited, limited},
+		"a call that came in part":      {says("request_timeout"), later, later},
+		"a workspace that moves":        {says("team_added_to_org"), later, later},
+		"an organization that moves":    {says("org_login_required"), later, later},
+		"an archived channel":           {says("is_archived"), refused(chat.Access), refused(chat.Access)},
+		"a channel for others":          {says("restricted_action_read_only_channel"), refused(chat.Access), refused(chat.Access)},
+		"a message with many reactions": {says("too_many_reactions"), refused(chat.Other), refused(chat.Other)},
+		"a post without words":          {says("no_text"), refused(chat.Content), refused(chat.Content)},
+		"a gateway's page":              {func(w http.ResponseWriter) { w.WriteHeader(502); _, _ = w.Write([]byte("<html>")) }, uncertain, later},
+		"a page that says all is OK":    {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>welcome")) }, uncertain, later},
+		"an answer that breaks off":     {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, uncertain, later},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, c, place := chatting(t)
@@ -243,6 +244,7 @@ func TestWhatSlacksAnswersMean(t *testing.T) {
 			p := chat.Post{Key: "news/1", Parts: []chat.Part{lineOf("a")}}
 			require.Equal(t, chat.Posted{Result: tt.post}, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil))
 			require.Equal(t, tt.post, c.Change(t.Context(), chat.ChangeCall{Place: place, Message: place.Thread, Post: p}))
+			require.Equal(t, tt.post, c.Mark(t.Context(), chat.MarkCall{Place: place, Message: place.Thread, On: true}))
 			require.Equal(t, tt.post, c.Tell(t.Context(), chat.TellCall{Place: place, Person: "UALICE", Post: p}))
 			require.Equal(t, chat.Thread{Result: tt.read}, c.ReadThread(t.Context(), chat.ReadCall{Place: place}))
 		})
@@ -270,7 +272,6 @@ func TestWhatTheInboxsAnswersMean(t *testing.T) {
 			require.Equal(t, tt.act, c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: who, Message: id, Text: "a", Run: stubRun}).Result)
 			require.Equal(t, tt.act, c.InterruptRun(t.Context(), chat.InterruptCall{Place: place, Person: who, Run: stubRun, Message: 1}))
 			require.Equal(t, tt.act, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: who, Message: id, Text: "a"}).Result)
-			require.Empty(t, reactions(e.slack, "reactions.add", id), "nobody is at work")
 			started := c.StartRun(t.Context(), chat.StartCall{Place: place, Person: who, Message: id, Namespace: "team-a", Workflow: "w"})
 			require.Equal(t, tt.act, started.Result)
 			require.Equal(t, tt.act.Outcome == chat.Refused, started.Why == "overridden")
@@ -449,21 +450,33 @@ func TestAGuestIsNobodyElse(t *testing.T) {
 	require.Equal(t, "<@UGUEST>", toldTo(e.slack, "UGUEST")[0].text)
 }
 
-// TestTheMarkOnAMessage shows that an agent is at work until its answer is there.
-func TestTheMarkOnAMessage(t *testing.T) {
-	e, c, place := chatting(t)
-	call := chat.AgentMessageCall{Place: place, Person: "UALICE", Message: place.Thread, Text: "hello"}
-	require.Equal(t, 1, c.MessageAgent(t.Context(), call).Turn)
-	require.Equal(t, 1, c.MessageAgent(t.Context(), call).Turn, "a repeat is the same turn")
-	require.Contains(t, reactions(e.slack, "reactions.add", place.Thread), working)
-	answer := chat.Post{Key: "reply/1", Kind: engine.KindAgent, Answers: []string{place.Thread}, Parts: []chat.Part{{Markdown: "hi"}}}
-	e.refuse("reactions.remove")
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome, "the mark is a courtesy")
-	e.refuse()
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
-	answer.Run = stubRun
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
-	require.Equal(t, []string{working}, reactions(e.slack, "reactions.remove", place.Thread))
+// TestATimeWithoutItsDate has Slack show only the time of day, in blocks and in text.
+func TestATimeWithoutItsDate(t *testing.T) {
+	at := chat.Piece{At: time.Date(2030, 1, 2, 9, 30, 0, 0, time.UTC), Clock: true}
+	require.Equal(t, "<!date^1893576600^{time}|09:30 UTC>", bits{at}.mrkdwn())
+	require.Equal(t, "09:30 UTC", bits{at}.typed())
+	blocks, err := json.Marshal(bits{at}.elements())
+	require.NoError(t, err)
+	require.Contains(t, string(blocks), `"format":"{time}","fallback":"09:30 UTC"`)
+}
+
+// TestARefusedMark has a mark go on and off twice, which does no more than once. When Slack refuses it, the trace and
+// the log say so.
+func TestARefusedMark(t *testing.T) {
+	e := newTraced(t)
+	c, place := e.Chat(), chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "1700000000.000001"}
+	call := chat.MarkCall{Place: place, Message: "1700000000.000002"}
+	for _, call.On = range []bool{true, true, false, false} {
+		require.Equal(t, chat.Result{Outcome: chat.Done}, c.Mark(t.Context(), call))
+	}
+	require.Equal(t, []string{working}, reactions(e.slack, "reactions.add", call.Message))
+	require.Equal(t, []string{working}, reactions(e.slack, "reactions.remove", call.Message))
+	require.NotContains(t, e.logs.String(), `"call":"mark"`)
+
+	e.slack.scopes = slices.DeleteFunc(slices.Clone(e.slack.scopes), func(s string) bool { return s == "reactions:write" })
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Access}, c.Mark(t.Context(), call))
+	require.True(t, slices.ContainsFunc(e.facts(), func(f []string) bool { return slices.Contains(f, "error=missing_scope") }), e.facts())
+	require.Contains(t, e.logs.String(), `"call":"mark"`)
 }
 
 // TestWhatTheAgentReadsOfPosts has an agent get a thread with posts of each kind as context.

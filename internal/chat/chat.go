@@ -93,8 +93,7 @@ type Post struct {
 	// Kind is engine.KindAgent, engine.KindDecision or engine.KindNotice, or "" for a post that no
 	// agent needs to read. In a post of KindAgent only the Markdown is the agent's words.
 	Kind string `json:"kind,omitempty"`
-	// Answers are the IDs of the messages that the post answers. The bridge takes its mark that an
-	// agent is at work off them.
+	// Answers are the IDs of the messages that the post answers.
 	Answers []string `json:"answers,omitempty"`
 	Parts   []Part   `json:"parts"`
 	Buttons []Button `json:"buttons,omitempty"`
@@ -121,14 +120,16 @@ type Part struct {
 // link.
 type Piece struct {
 	// Mark goes before the rest of the piece.
-	Mark   Mark      `json:"mark,omitempty"`
-	Text   string    `json:"text,omitempty"`
-	Bold   bool      `json:"bold,omitempty"`
-	Code   bool      `json:"code,omitempty"`
-	URL    string    `json:"url,omitempty"`
-	Link   *Link     `json:"link,omitempty"`
-	At     time.Time `json:"at,omitzero"`
-	Person string    `json:"person,omitempty"`
+	Mark Mark      `json:"mark,omitempty"`
+	Text string    `json:"text,omitempty"`
+	Bold bool      `json:"bold,omitempty"`
+	Code bool      `json:"code,omitempty"`
+	URL  string    `json:"url,omitempty"`
+	Link *Link     `json:"link,omitempty"`
+	At   time.Time `json:"at,omitzero"`
+	// Clock leaves out the date of At.
+	Clock  bool   `json:"clock,omitempty"`
+	Person string `json:"person,omitempty"`
 }
 
 // Mark says how a step or a run stands. The bridge shows it as an emoji or another sign.
@@ -247,6 +248,14 @@ type TellCall struct {
 type StatusCall struct {
 	Place Place  `json:"place"`
 	Text  string `json:"text,omitempty"`
+}
+
+// MarkCall shows the writer of Message, a person's, that the bot has it, or with On false no longer. A repeat is Done
+// (TestARefusedMark).
+type MarkCall struct {
+	Place   Place  `json:"place"`
+	Message string `json:"message"`
+	On      bool   `json:"on,omitempty"`
 }
 
 // ReadCall reads the messages of a thread, oldest first, or those that begin one in a channel, in any
@@ -405,6 +414,7 @@ type Bridge interface {
 	Change(ctx context.Context, call ChangeCall) Result
 	Tell(ctx context.Context, call TellCall) Result
 	Status(ctx context.Context, call StatusCall) Result
+	Mark(ctx context.Context, call MarkCall) Result
 	ReadThread(ctx context.Context, call ReadCall) Thread
 	ReadRun(ctx context.Context, call RunCall) RunRead
 	Requests(ctx context.Context, call RequestsCall) Requests

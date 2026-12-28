@@ -182,6 +182,7 @@ func (t *thread) postNext(ctx workflow.Context) {
 	}
 	sent := *s
 	t.Posts = slices.Delete(t.Posts, 0, 1)
+	t.endMarks(sent.Post)
 	t.decide = true
 	if done {
 		t.Latest = workflow.Now(ctx)

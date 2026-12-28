@@ -33,6 +33,8 @@ type Room interface {
 	Pings(person string) []string
 	// Mention is what somebody types to mention the bot.
 	Mention() string
+	// Marked says that the message with id has the bot's mark.
+	Marked(id string) bool
 	// Notes are what the chat service showed to the person with the ID person and to nobody else.
 	Notes(person string) []string
 	// Press has person press the button that says label under the message with id, and answer yes when the
@@ -156,6 +158,13 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 				require.Equal(t, chat.Done, r.Status(t.Context(), chat.StatusCall{Place: place, Text: text}).Outcome)
 			}
 			require.Len(t, r.read(place), 1, "a status is no message")
+		},
+		"a message has a mark until the bot takes it off": func(t *testing.T, r *room) {
+			e := r.Say(r.Channel(), alice, "fix issue 78")
+			for _, on := range []bool{true, true, false, false} {
+				require.Equal(t, chat.Done, r.Mark(t.Context(), chat.MarkCall{Place: e.Place, Message: e.Message.ID, On: on}).Outcome, "a repeat does nothing")
+				require.Equal(t, on, r.Marked(e.Message.ID))
+			}
 		},
 		"a try takes a while to show": func(t *testing.T, r *room) {
 			require.Positive(t, r.Settle(), "a second try at a post waits for this long and then looks for the first")

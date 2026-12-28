@@ -22,6 +22,13 @@ func person(id string) chat.Piece   { return chat.Piece{Person: id} }
 func when(at time.Time) chat.Piece  { return chat.Piece{At: at} }
 func words(text string) line        { return line{raw(text)} }
 
+// marked is l with mark before it.
+func marked(mark chat.Mark, l line) line {
+	out := slices.Clone(l)
+	out[0].Mark = mark
+	return out
+}
+
 // sentences joins those of lines that say something, with a space between two.
 func sentences(lines ...line) line {
 	var out line
@@ -37,7 +44,7 @@ func sentences(lines ...line) line {
 	return out
 }
 
-// typed is l without its formats.
+// typed is l without its formats and marks.
 func typed(l line) string {
 	var out strings.Builder
 	for _, p := range l {
@@ -53,9 +60,17 @@ func typed(l line) string {
 	return out.String()
 }
 
+// markSize is how many characters a chat service can store for a mark, such as :hourglass_flowing_sand: and a space.
+const markSize = 26
+
 func length(parts []chat.Part) int {
 	n := 0
 	for _, p := range parts {
+		for _, piece := range p.Line {
+			if piece.Mark != "" {
+				n += markSize
+			}
+		}
 		n += utf8.RuneCountInString(typed(p.Line)+p.Markdown+p.Typed) + 1
 	}
 	return n

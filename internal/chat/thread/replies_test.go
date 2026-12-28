@@ -98,7 +98,7 @@ func TestReplies(t *testing.T) {
 		"I'm on {b:Write the fix}. <@UALICE>, I can only read text, so I didn't get your file.",
 		"I'm on {b:Write the fix}. <@UBOB>, I can't take messages from you here.",
 		"I'm on {b:Write the fix}. <@UBOB>, too many messages are waiting, so I didn't take yours. Send it again later.",
-		"I'm done. I didn't get to read 2 messages.",
+		"✓ I'm done. I didn't get to read 2 messages.",
 	}, shown[len(shown)-4:])
 	require.Equal(t, []string{unmapped}, w.told(chat.Person{ID: "UCAROL"}))
 }
@@ -117,7 +117,7 @@ func TestTheRunsAgentAnswers(t *testing.T) {
 	require.Equal(t, []string{
 		"~ <@UALICE>: \"why a channel?\"\n" + passedOn + "\n> It *blocks*.",
 		"~ <@UBOB>: \"how far are you?…\"\n" + passedOn + "\n> Not far.",
-		"I'm done. I didn't get to read 2 messages.",
+		"✓ I'm done. I didn't get to read 2 messages.",
 	}, w.shown())
 }
 
@@ -149,7 +149,7 @@ func TestWhatBecomesOfAMessageComesFirst(t *testing.T) {
 		w.after(5*time.Second, func() { w.reply(1, reply) })
 		w.then(w.close)
 		w.lives()
-		require.Equal(t, []string{want, "I'm done. I didn't get to read 1 message."}, w.shown(), "%q", reply)
+		require.Equal(t, []string{want, "✓ I'm done. I didn't get to read 1 message."}, w.shown(), "%q", reply)
 	}
 }
 
@@ -290,7 +290,7 @@ func TestHowATaskEnds(t *testing.T) {
 			})
 			w.then(w.close)
 			w.lives()
-			require.Equal(t, []string{"{b:Merge?}\n~ " + tt.want, "I'm done."}, w.shown())
+			require.Equal(t, []string{"{b:Merge?}\n~ " + tt.want, "✓ I'm done."}, w.shown())
 		})
 	}
 }
@@ -308,7 +308,7 @@ func TestATaskNobodySaw(t *testing.T) {
 	})
 	w.after(10*time.Minute, w.close)
 	w.lives()
-	require.Equal(t, []string{"I'm done."}, w.shown())
+	require.Equal(t, []string{"✓ I'm done."}, w.shown())
 }
 
 // TestATaskWhoseMessageCannotChange gets a message of its own that says how it ended.
@@ -367,7 +367,7 @@ func TestAReplyGoesToTheAgentOfTheDecision(t *testing.T) {
 			w.after(5*time.Minute, w.close)
 			w.lives()
 			require.Zero(t, w.Calls("ReadTurns"), "the run's agent has nothing to answer")
-			require.Equal(t, []string{"Got your message.", "Got your message.", "I'm done."}, w.shown())
+			require.Equal(t, []string{"Got your message.", "Got your message.", "✓ I'm done."}, w.shown())
 			require.Empty(t, w.told(alice))
 		})
 	}
@@ -470,7 +470,7 @@ func TestTheThreadOfAReplyAtADecision(t *testing.T) {
 		waiting []int
 		want    []string
 	}{
-		"it answers": {answer, nil, []string{"Got your message.", "{b:Write a plan} is done:\n> " + answer}},
+		"it answers": {answer, nil, []string{"Got your message.", "✓ {b:Write a plan} is done:\n> " + answer}},
 		"it fails":   {"", []int{1}, []string{"I couldn't answer your message. I'll try again in the next step that takes messages."}},
 	} {
 		t.Run(name, func(t *testing.T) {

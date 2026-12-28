@@ -83,6 +83,9 @@ func plain(text string) string { return strings.ReplaceAll(text, "<", "&lt;") }
 func lineOf(pieces []chat.Piece) string {
 	var out strings.Builder
 	for _, p := range pieces {
+		if p.Mark != "" {
+			out.WriteString("(" + string(p.Mark) + ") ")
+		}
 		switch {
 		case !p.At.IsZero():
 			out.WriteString(p.At.UTC().Format(time.DateTime))

@@ -158,6 +158,8 @@ func drawn(blocks []slack.Block) string {
 				letters := []byte(styles)
 				slices.Sort(letters)
 				fmt.Fprintf(&out, "{%s:%s}", letters, e.Text)
+			case *slack.RichTextSectionEmojiElement:
+				out.WriteString(":" + e.Name + ":")
 			case *slack.RichTextSectionLinkElement:
 				out.WriteString("<" + strings.TrimPrefix(e.Text+": "+e.URL, ": ") + ">")
 			case *slack.RichTextSectionDateElement:

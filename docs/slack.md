@@ -402,7 +402,7 @@ The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names w
 
 ```text
 @alice asked me to stop, so I'm stopping. What I've already started can go on for a while.
-I've stopped, as @alice asked. I didn't get to read 1 message.
+➖ I've stopped, as @alice asked. I didn't get to read 1 message.
 ```
 
 An agent can keep working for a while, because kagent can refuse or delay the cancel. The first
@@ -426,11 +426,11 @@ issue #12: Fix the login page
 Now: Write the fix (2nd time), since Jan 2, 2030 at 10:16 AM.
 17 tool calls, the latest Jan 2, 2030 at 10:41 AM.
 
-✓ Write a plan
-✓ Approve the plan
-▸ Write the fix · 2nd time
-○ Wait for the tests · to do again
-○ Review the fix
+✅ Write a plan
+✅ Approve the plan
+⏳ Write the fix · 2nd time
+⚪ Wait for the tests · to do again
+⚪ Review the fix
 
 Run ID: run/payments/release-review/github-7f3a
 [Stop]
@@ -481,28 +481,29 @@ Then comes a row for each step or stage, by its [`description`](stages.md#descri
 or, without one, its name. [`conversation.checklist`](stages.md#choose-the-checklist) chooses the
 rows and their order.
 
-| Mark | The step |
+| Emoji | The step |
 |---|---|
-| `○` | is still to do. "to do again" says that it ran in an earlier round |
-| `▸` | runs. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
-| `◷` | waits for a decision, an answer or an event |
-| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait |
-| `–` | was skipped, was stopped, or wasn't needed. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
-| `✗` | failed, ran out of time or got a no, or some of its items failed |
+| ⚪ `:white_circle:` | is still to do. "to do again" says that it ran in an earlier round |
+| ⏳ `:hourglass_flowing_sand:` | runs, waits for an event, or waits to try again. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
+| ✋ `:raised_hand:` | waits for a person, who decides or answers |
+| ✅ `:white_check_mark:` | is done. "ran 2 times" counts every round, except for a decision or a wait |
+| ➖ `:heavy_minus_sign:` | was skipped, was stopped, or wasn't needed. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
+| ❌ `:x:` | failed, ran out of time or got a no, or some of its items failed |
 
-Under "Done", a step that the run didn't reach reads "– Review the fix · not needed". Under
-"Stopped", it keeps the `○`, so the list shows how far the run got. If the step ran in an earlier
+Under "Done", a step that the run didn't reach reads "➖ Review the fix · not needed". Under
+"Stopped", it keeps the ⚪, so the list shows how far the run got. If the step ran in an earlier
 round, its row says "not needed again" or "not reached again". Test:
-`TestTheChecklistOfAClosedRun`.
+`TestTheChecklistOfAClosedRun`. A failure, a skip and most waits also say so in words, because
+notifications and screen readers get an emoji only by its name (`TestAMarkIsAnEmoji`).
 
-The marks are of the current round. When a run goes back to a stage, the steps that ran since
+The emojis are of the current round. When a run goes back to a stage, the steps that ran since
 are to do again, whatever the order of the list. A checklist with more than 20 rows shows the 20
-around the current one and up to 5 earlier failures, and counts the others, as in "✓ 13 more
+around the current one and up to 5 earlier failures, and counts the others, as in "✅ 13 more
 done". Tests:
 `TestTheFirstMessageOfAnIssueToPRRun`, `TestARowOfTheChecklist` and `TestALongChecklist`.
 
 A step that is done also shows the start of its [`report`](stages.md#report-what-came-out), such as
-"✓ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
+"✅ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
 of it, so a row takes two or three lines on a phone. It is in quotation marks, and quotation marks inside
 it become `'`. When the first message would pass the 4,000 characters that Slack lets the bridge change, it
 leaves out the reports. Tests: `TestAReportInTheChecklist` and
@@ -514,26 +515,26 @@ Slack sends no notification for a changed message, so when the run moves on, the
 one. Here is the thread of a run in which nothing goes wrong, under its first message:
 
 ```text
-Write a plan is done:
+✅ Write a plan is done:
 | I'll replace the fixed sleep with a wait for the server.
 
 Shall I go ahead?
 @alice approved.
 
-Approved. I'm on to the next step: Write the fix.
+✅ Approved. I'm on to the next step: Write the fix.
 
-Write the fix is done:
+✅ Write the fix is done:
 | The test now waits for the server to answer, and no longer sleeps for a fixed time.
 I'm on to the next step: Wait for the tests. I'll wait until Jan 2, 2030 at 1:32 PM at the latest.
 
-Wait for the tests is done:
+✅ Wait for the tests is done:
 | The tests passed (commit 4f2a91c).
 I'm on to the next step: Review the fix.
 
-Review the fix is done:
+✅ Review the fix is done:
 | Nothing to change.
 
-I'm done.
+✅ I'm done.
 Read the pull request and merge it on GitHub.
 [View the pull request · github.com]
 ```
@@ -541,7 +542,9 @@ Read the pull request and merge it on GitHub.
 Test: `TestTheThreadOfAnIssueToPRRun`.
 
 **What the run did.** At each poll, the bridge puts all that is new in one message, oldest first
-(`TestQuickStepsMakeOnePost`). More than 3,000 characters become several messages, because Slack splits a
+(`TestQuickStepsMakeOnePost`). The message starts with ✅ when something is done or approved and with ❌
+when something failed or got a no. It has no emoji when it reports both, or only what comes next
+(`TestTheMarkOfAPost`). The last message starts with ✅, ❌, or ➖ when people stopped the run. More than 3,000 characters become several messages, because Slack splits a
 text of more than 4,000 (`TestTheNewsOfALongRun`). When Slack limits a post, the later ones wait for the
 next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can hold these:
 
@@ -689,7 +692,7 @@ Then comes what the Workflow's [`conversation.result`](stages.md#say-what-a-run-
 leaves (`TestTheLastMessage`):
 
 ```text
-I'm done.
+✅ I'm done.
 Issue #12: the fix is approved. Merge its pull request to finish.
 From Review the fix:
 | Nothing to change.

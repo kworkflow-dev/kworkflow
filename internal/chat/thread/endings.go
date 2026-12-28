@@ -122,10 +122,21 @@ func from(descriptions map[string]string, step string) line {
 
 const closedKey = "closed"
 
+// endMark is Passed for a run that people stopped, by a no or a cancel.
+func endMark(run inbox.RunDetail) chat.Mark {
+	switch {
+	case finished(run):
+		return chat.Did
+	case run.Declined, run.FailureType == engine.ErrRejected, engine.ExecutionStatus(run.Status) == statusCanceled:
+		return chat.Passed
+	}
+	return chat.Failed
+}
+
 // closingPost is how, which says how run ended, then what the Workflow says the run leaves. It quotes
 // no report that told has.
 func closingPost(run inbox.RunDetail, how line, told map[string]bool) post {
-	p := linePost(closedKey, how)
+	p := linePost(closedKey, marked(endMark(run), how))
 	if run.Result == nil {
 		return p
 	}

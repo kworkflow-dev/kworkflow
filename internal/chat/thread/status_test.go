@@ -205,7 +205,7 @@ func TestAStuckStatus(t *testing.T) {
 	s.say(place, "use a channel")
 	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
 	s.close(place)
-	s.eventually(func() bool { return strings.Contains(strings.Join(s.shown(place), "\n"), "I'm done.") })
+	s.eventually(func() bool { return strings.Contains(strings.Join(s.shown(place), "\n"), "✓ I'm done.") })
 	var open []*workflowpb.PendingActivityInfo
 	s.eventually(func() bool {
 		d, err := s.Client.DescribeWorkflow(t.Context(), place.ThreadID(), "")

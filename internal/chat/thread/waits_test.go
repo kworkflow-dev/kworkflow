@@ -53,7 +53,7 @@ func TestANoteWhoseAnswerIsLost(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{"I'm on {b:Write the fix}.", "I'm on {b:Write the fix}."}, w.told(alice))
-	require.Equal(t, []string{"I'm done."}, w.shown())
+	require.Equal(t, []string{"✓ I'm done."}, w.shown())
 }
 
 // TestANoteThatNobodySees counts as given up when it was for a person with an account, and not for a stranger.

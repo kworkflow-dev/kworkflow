@@ -120,6 +120,8 @@ type Part struct {
 // of the person with the ID Person. A Text with a URL, or with a Link to a message of the chat, is a
 // link.
 type Piece struct {
+	// Mark goes before the rest of the piece.
+	Mark   Mark      `json:"mark,omitempty"`
 	Text   string    `json:"text,omitempty"`
 	Bold   bool      `json:"bold,omitempty"`
 	Code   bool      `json:"code,omitempty"`
@@ -128,6 +130,20 @@ type Piece struct {
 	At     time.Time `json:"at,omitzero"`
 	Person string    `json:"person,omitempty"`
 }
+
+// Mark says how a step or a run stands. The bridge shows it as an emoji or another sign.
+type Mark string
+
+const (
+	ToDo    Mark = "to_do"
+	Working Mark = "working"
+	// Asks is for a step that waits for a person.
+	Asks Mark = "asks"
+	Did  Mark = "done"
+	// Passed is for what was skipped, stopped or not needed.
+	Passed Mark = "passed"
+	Failed Mark = "failed"
+)
 
 // Link leads to a message, or to the first one in Place when Message is "".
 type Link struct {

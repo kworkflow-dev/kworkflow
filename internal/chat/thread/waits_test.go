@@ -256,6 +256,20 @@ func TestToolCallsWithoutASignal(t *testing.T) {
 	w.lives()
 }
 
+// TestATimeGetsItsDateOnce has an agent work for longer than clockFor with nothing new. The first message changes once.
+func TestATimeGetsItsDateOnce(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	before := 0
+	w.after(clockFor-time.Hour, func() { before = w.Calls("Change"); require.Contains(t, w.first(), " · started at ") })
+	w.after(3*time.Hour, func() {
+		require.Contains(t, w.first(), " · started Jan 2 ")
+		require.Equal(t, before+1, w.Calls("Change"))
+	})
+	w.then(w.close)
+	w.lives()
+}
+
 // TestAnEditFromBeforeTheCut isn't a message to the run, as the one it changes isn't.
 func TestAnEditFromBeforeTheCut(t *testing.T) {
 	w := newWorld(t, fixing())

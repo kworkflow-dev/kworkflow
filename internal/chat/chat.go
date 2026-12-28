@@ -120,14 +120,16 @@ type Part struct {
 // link.
 type Piece struct {
 	// Mark goes before the rest of the piece.
-	Mark   Mark      `json:"mark,omitempty"`
-	Text   string    `json:"text,omitempty"`
-	Bold   bool      `json:"bold,omitempty"`
-	Code   bool      `json:"code,omitempty"`
-	URL    string    `json:"url,omitempty"`
-	Link   *Link     `json:"link,omitempty"`
-	At     time.Time `json:"at,omitzero"`
-	Person string    `json:"person,omitempty"`
+	Mark Mark      `json:"mark,omitempty"`
+	Text string    `json:"text,omitempty"`
+	Bold bool      `json:"bold,omitempty"`
+	Code bool      `json:"code,omitempty"`
+	URL  string    `json:"url,omitempty"`
+	Link *Link     `json:"link,omitempty"`
+	At   time.Time `json:"at,omitzero"`
+	// Clock leaves out the date of At.
+	Clock  bool   `json:"clock,omitempty"`
+	Person string `json:"person,omitempty"`
 }
 
 // Mark says how a step or a run stands. The bridge shows it as an emoji or another sign.

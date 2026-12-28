@@ -166,8 +166,8 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 	}{
 		"an agent step":               {agent, "▸ x · I'll try again on Jan 2 09:30 UTC"},
 		"it ends its last agent":      {ending, "▸ x · wrapping up my last try"},
-		"parts end their last agents": {parts, "▸ x · 2 of 5 done · waiting for 2 earlier tries to stop · started Jan 2 09:00 UTC"},
-		"several parts":               {fanOut, "▸ x · 2 of 5 done · I'll try 2 parts again from Jan 2 09:30 UTC · started Jan 2 09:00 UTC"},
+		"parts end their last agents": {parts, "▸ x · 2 of 5 done · waiting for 2 earlier tries to stop · started at 09:00 UTC"},
+		"several parts":               {fanOut, "▸ x · 2 of 5 done · I'll try 2 parts again from Jan 2 09:30 UTC · started at 09:00 UTC"},
 	} {
 		require.Equal(t, tt.want, formatted(rowsOf(inbox.RunDetail{Steps: []engine.StepState{tt.step}})[0]), name)
 	}
@@ -175,7 +175,7 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 
 // TestTheToolCallsOfTheAgentsAtWork stand on the row of the step.
 func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
-	const latest = ", the latest Jan 2 09:30 UTC"
+	const latest = ", the latest at 09:30 UTC"
 	calls := func(n int) *engine.ToolCalls { return &engine.ToolCalls{Count: n, Latest: *clock(9, 30)} }
 	agent := engine.StepState{Kind: ir.KindAgent, Agents: 1}
 	fanOut := engine.StepState{Kind: ir.KindForEach, Agents: 3, Of: 5}
@@ -211,7 +211,7 @@ func TestTheLineOverTheChecklist(t *testing.T) {
 		want string
 	}{
 		"a listed step":     {runs(issueToPR(), "implement", clock(8, 0)), ""},
-		"an unlisted step":  {looking, "▸ Now: {b:Write the fix} · started Jan 2 08:00 UTC · 4 tool calls, the latest Jan 2 08:02 UTC."},
+		"an unlisted step":  {looking, "▸ Now: {b:Write the fix} · started at 08:00 UTC · 4 tool calls, the latest at 08:02 UTC."},
 		"an unlisted wait":  {hidden, "Now: {b:Wait for the new commit}."},
 		"a person":          {deciding, "◷ Now: {b:Approve the plan}."},
 		"stopping":          {stopping, "Stopping."},
@@ -222,6 +222,21 @@ func TestTheLineOverTheChecklist(t *testing.T) {
 		_, rest, _ := strings.Cut(first, "\n")
 		got, _, _ := strings.Cut(rest, "\n")
 		require.Equal(t, tt.want, got, name)
+	}
+}
+
+// TestATimeOfTodayHasNoDate leaves out the date for twelve hours, in the row and in the line above the list.
+func TestATimeOfTodayHasNoDate(t *testing.T) {
+	run := with(runs(issueToPR(), "implement", clock(8, 0)), "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: 4, Latest: *clock(9, 0)} })
+	above := with(run, "implement", func(s *engine.StepState) { s.Unlisted = true })
+	for after, want := range map[time.Duration]string{
+		clockFor - time.Second: " · started at 08:00 UTC · 4 tool calls, the latest at 09:00 UTC",
+		clockFor:               " · started Jan 2 08:00 UTC · 4 tool calls, the latest at 09:00 UTC",
+		clockFor + time.Hour:   " · started Jan 2 08:00 UTC · 4 tool calls, the latest Jan 2 09:00 UTC",
+	} {
+		at := clock(8, 0).Add(after)
+		require.Contains(t, drawn(firstMessage(run, nil, at)), "▸ Write the fix"+want+"\n")
+		require.Contains(t, drawn(firstMessage(above, nil, at)), "▸ Now: {b:Write the fix}"+want+".\n")
 	}
 }
 

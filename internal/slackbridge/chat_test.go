@@ -448,6 +448,16 @@ func TestAGuestIsNobodyElse(t *testing.T) {
 	require.Equal(t, "<@UGUEST>", toldTo(e.slack, "UGUEST")[0].text)
 }
 
+// TestATimeWithoutItsDate has Slack show only the time of day, in blocks and in text.
+func TestATimeWithoutItsDate(t *testing.T) {
+	at := chat.Piece{At: time.Date(2030, 1, 2, 9, 30, 0, 0, time.UTC), Clock: true}
+	require.Equal(t, "<!date^1893576600^{time}|09:30 UTC>", bits{at}.mrkdwn())
+	require.Equal(t, "09:30 UTC", bits{at}.typed())
+	blocks, err := json.Marshal(bits{at}.elements())
+	require.NoError(t, err)
+	require.Contains(t, string(blocks), `"format":"{time}","fallback":"09:30 UTC"`)
+}
+
 // TestARefusedMark has a mark go on and off twice, which does no more than once. When Slack refuses it, the trace and
 // the log say so.
 func TestARefusedMark(t *testing.T) {

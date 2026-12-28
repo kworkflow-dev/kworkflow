@@ -440,7 +440,7 @@ issue #12: Fix the login page
 
 ✅ Write a plan
 ✅ Approve the plan
-⏳ Write the fix · started Jan 2, 2030 at 10:24 AM · 17 tool calls, the latest Jan 2, 2030 at 10:41 AM
+⏳ Write the fix · started at 10:24 AM · 17 tool calls, the latest at 10:41 AM
 ⚪ Wait for the tests
 ⚪ Review the fix
 
@@ -462,7 +462,7 @@ A line above the checklist says what the run does when no row does:
 
 | Line | When |
 |---|---|
-| "⏳ Now: *Read the issue* · started Jan 2, 2030 at 10:24 AM · 4 tool calls, the latest Jan 2, 2030 at 10:26 AM." | The run works on a step that the checklist leaves out. The line has the emoji and the words of a row |
+| "⏳ Now: *Read the issue* · started at 10:24 AM · 4 tool calls, the latest at 10:26 AM." | The run works on a step that the checklist leaves out. The line has the emoji and the words of a row |
 | "✋ *Your turn: Review pull request #7*." or "✋ Now: *Approve the plan*." | A step that the checklist leaves out waits for a person |
 | "Now: *Wait for the new commit*." | A step that the checklist leaves out waits for an event. The line has no emoji, because nobody works |
 | "⏳ Choosing what to do next." or "⏳ Starting." | The run is between two steps, or before its first |
@@ -489,10 +489,10 @@ The row of the step that runs says more when there is more to know:
 
 | After the name | When |
 |---|---|
-| "started Jan 2, 2030 at 10:24 AM" | The step is at work, and doesn't wait for a person, an event or its next try (`TestALongWaitSaysSinceWhen`) |
-| "17 tool calls, the latest Jan 2, 2030 at 10:41 AM" | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
+| "started at 10:24 AM" | The step is at work, and doesn't wait for a person, an event or its next try (`TestALongWaitSaysSinceWhen`) |
+| "17 tool calls, the latest at 10:41 AM" | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
 | "3 of 5 done, 1 failed" | A `parallel` or a `forEach` runs |
-| "3 parts in progress, 23 tool calls, the latest Jan 2, 2030 at 10:41 AM" | The agents of a `parallel` or a `forEach` work. The row counts the calls only of those that work now, so the number can go down when one ends |
+| "3 parts in progress, 23 tool calls, the latest at 10:41 AM" | The agents of a `parallel` or a `forEach` work. The row counts the calls only of those that work now, so the number can go down when one ends |
 | "I'll try again on Jan 2, 2030 at 10:17 AM" | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
 | "I'll try 2 parts again from Jan 2, 2030 at 10:17 AM" | Agents of a `parallel` or a `forEach` failed. The first of them starts again at that time |
 | "wrapping up my last try" | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
@@ -508,9 +508,11 @@ while kagent doesn't answer, it stays for up to two minutes. A long time
 since the latest call doesn't prove a hang, because one tool or the model can take that long.
 
 The bridge never posts about tool calls. While an agent works, the thread reads the run once a minute and changes the
-message when the count did (`TestToolCallsWithoutASignal`). The row gives a clock
-time, because Slack doesn't keep an "ago" up to date in a message that stays on the screen. The channel sees the number
-and the time. It never sees a tool's name, its arguments or result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
+message when the count did (`TestToolCallsWithoutASignal`). The row has clock times, because
+Slack doesn't keep an "ago" up to date in a message that stays on the screen. From 12 hours on, a time has its date, as in
+"started Jan 2, 2030 at 10:24 AM" (`TestATimeOfTodayHasNoDate`). The message changes once for each time that gets one
+(`TestATimeGetsItsDateOnce`). The channel sees the number and the time. It never sees a tool's name, its arguments or
+result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
 `TestToolCallsChangeTheFirstMessageOnceAMinute`, `TestTheThreadCountsToolCalls` and
 `TestAwaitTaskTellsOnlyTheCountAndTheTime`.
 

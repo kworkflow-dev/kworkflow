@@ -141,14 +141,14 @@ func progress(step engine.StepState, at time.Time) line {
 	}
 	waits := step.Kind == ir.KindWaitEvent || step.AsksSomeone()
 	if step.Since != nil && !waits && !step.EndsLast() && !step.TriesAgain() {
-		all = append(all, line{raw("started "), when(*step.Since)})
+		all = append(all, timed("started", *step.Since, at))
 	}
 	if calls := step.ToolCalls; step.Agents > 0 && calls != nil && calls.Count > 0 {
 		parts := ""
 		if step.Kind != ir.KindAgent {
 			parts = countOf(step.Agents, "part") + " in progress, "
 		}
-		all = append(all, line{raw(parts + countOf(calls.Count, "tool call") + ", the latest "), when(calls.Latest)})
+		all = append(all, timed(parts+countOf(calls.Count, "tool call")+", the latest", calls.Latest, at))
 	}
 	if waits && step.Since != nil && at.Sub(*step.Since) >= longWait {
 		all = append(all, line{raw("since "), when(*step.Since)})

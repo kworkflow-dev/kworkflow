@@ -37,7 +37,6 @@ func pushed(id, sha string, minute int) map[string]any {
 	}})
 }
 
-// checkRun is the first attempt of the workflow run id.
 func checkRun(id, name, sha, conclusion string) map[string]any {
 	return attempt(id, 1, name, sha, conclusion)
 }
@@ -160,8 +159,8 @@ func TestAWaitsTextThatFailsLosesNoEvent(t *testing.T) {
 }
 
 // TestTheExamplesChecksAreGreen runs examples/pull-request-feedback. Lint is green on the commit s1, and the wait
-// asks for the review only when CI is too: its last attempts on the newest commit, without the cancelled ones,
-// have a green one and none that failed.
+// asks for the review only when CI is too. CI is green when its last attempts on the newest commit, without the
+// cancelled ones, have a green one and none that failed.
 func TestTheExamplesChecksAreGreen(t *testing.T) {
 	const ci = "Waiting for a green CI on the newest commit"
 	run := func(id string, n int, conclusion string) map[string]any {

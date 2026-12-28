@@ -141,7 +141,6 @@ func traceRefused(ctx workflow.Context, step, id string) {
 	workflowSpan(ctx).AddEvent("event refused by the wait's filter", trace.WithAttributes(stepAttr.String(step), eventAttr.String(id)))
 }
 
-// traceLeftOut adds an event to the run's span for the text of field, which failed to evaluate.
 func traceLeftOut(ctx workflow.Context, field string) {
 	workflowSpan(ctx).AddEvent("a text failed to evaluate and is left out", trace.WithAttributes(fieldAttr.String(field)))
 }

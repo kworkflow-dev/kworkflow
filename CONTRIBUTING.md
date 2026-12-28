@@ -226,8 +226,7 @@ request changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to
 `internal/expr` skips its size and cost-limit tests under `-race`, so `test` runs that package
 a second time without it. The nightly run also runs the lane tests against a second dev server
 that suggests continue-as-new after 24 history events. `test-engine` passes `-parallel 16`, because
-most of its parallel tests wait for the dev server. A test that needs the machine quiet, such as
-`TestRetriesOfLongMessagesFitInARequest`, checks its premise and fails when it isn't met.
+many of its parallel tests wait for the dev server.
 
 ### Build caches
 

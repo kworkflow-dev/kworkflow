@@ -73,7 +73,9 @@ quickstart has no way to keep them in those flows, so don't use it with them. He
 `token` on every upgrade, so an edit to `tokens.json` is lost. Install into a namespace that
 doesn't have Secrets with these names, or Helm refuses to take them over. The chart refuses
 `quickstart.enabled` with `temporal.address`, `temporal.proxy`, `temporal.tls` or
-`temporal.apiKey` set, because the dev server takes only plaintext.
+`temporal.apiKey` set, because the dev server takes only plaintext. The chart also refuses
+`quickstart.enabled` with `worker.versioning.enabled`, because the dev server's NetworkPolicy
+keeps the Temporal Worker Controller out and runs would hang.
 
 The quickstart needs Helm 3.8.0 or later. The README installs the chart from an OCI
 registry, which Helm supports without an experimental flag from 3.8.0. The chart also needs

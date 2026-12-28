@@ -265,3 +265,11 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses worker.versioning.enabled
+    set:
+      worker.versioning.enabled: true
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "quickstart.enabled can't be used with worker.versioning.enabled: the dev server's NetworkPolicy keeps the Temporal Worker Controller out"

@@ -3,6 +3,9 @@
 {{- if or $t.proxy.enabled $t.tls.enabled $t.tls.serverName $t.tls.caSecret $t.tls.clientSecret (join "" (values $t.tls.clientSecrets)) $t.tls.certManager.issuerRef.name $t.apiKey.secret (ne $t.address "temporal-frontend.temporal.svc:7233") }}
 {{- fail "quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them" }}
 {{- end }}
+{{- if .Values.worker.versioning.enabled }}
+{{- fail "quickstart.enabled can't be used with worker.versioning.enabled: the dev server's NetworkPolicy keeps the Temporal Worker Controller out" }}
+{{- end }}
 {{- $namespace := .Values.quickstart.namespace }}
 {{- if and .Values.server.namespaces (not (has $namespace .Values.server.namespaces)) }}
 {{- fail (printf "quickstart.namespace %s must be in server.namespaces, or the inbox can't start the demo" $namespace) }}
@@ -77,10 +80,8 @@ spec:
       port: 7233
       targetPort: grpc
 ---
-# The dev server has no TLS or auth, so the policy admits only the chart's component pods
-# to port 7233. The pod templates carry only the selector labels, so the from-selector
-# matches on those two keys. The "admits only the chart's processes to the dev server" test
-# in charts/kworkflow/tests/quickstart_test.yaml checks the policy.
+# The dev server has no TLS or auth, so the policy admits only the chart's component pods to
+# port 7233. The "admits only the chart's processes to the dev server" test checks it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

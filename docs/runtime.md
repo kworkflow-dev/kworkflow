@@ -308,7 +308,8 @@ keeps each event for the `retention` its source had when the event arrived, at m
 hours, for runs that have not subscribed yet, and forwards it to each run that has. A new subscriber
 gets everything that the mailbox holds, in one signal. A run
 whose correlation value reads only `input` and `run` subscribes when it starts, so an event
-that arrives during earlier steps waits for it.
+that arrives during earlier steps waits for it. A correlation value that is empty or null fails the run (test
+`TestExpressionErrorsNameTheField`).
 
 ```mermaid
 flowchart LR

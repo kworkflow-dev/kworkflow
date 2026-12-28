@@ -1571,6 +1571,7 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 		{"items", definition(items), "items:"},
 		{"correlation value", definition(waitStep(missing, "")), "correlation.value"},
 		{"empty correlation value", definition(waitStep("${{ input.empty }}", "")), "correlation.value is empty"},
+		{"null correlation value", definition(waitStep("${{ input.none }}", "")), "correlation.value is empty"},
 		{"output", output, "output.risk"},
 	}
 	for _, tt := range tests {
@@ -1583,7 +1584,7 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 					humanTasks++
 					return &engine.Decision{Responder: "alice", Approved: true}, nil
 				})
-			_, err := run(t, env, tt.def, map[string]any{"empty": ""})
+			_, err := run(t, env, tt.def, map[string]any{"empty": "", "none": nil})
 			if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), tt.field) {
 				t.Fatalf("error = %v, want %s naming %q", err, engine.ErrExpression, tt.field)
 			}

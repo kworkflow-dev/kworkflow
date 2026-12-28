@@ -120,7 +120,7 @@ spec:
         ${{ cel.bind(reply, steps.implement.output.data,
         has(reply.answer) ? string(reply.answer) :
         has(reply.sha) ? 'Commit ' + reply.sha.substring(0, 7) :
-        steps.implement.output.text.matches('[{]|\\[\\s*"') ? "The coder's reply couldn't be read." :
+        steps.implement.output.text.matches('[{]|\\[\\s*"') ? "I couldn't read what I wrote about the change." :
         steps.implement.output.text) }}
       maxVisits: 6
       next:
@@ -172,7 +172,7 @@ spec:
       report: >-
         ${{ cel.bind(review, steps.review.output.data, cel.bind(last, steps.review.output.replies.last().value(),
         last.data == {} && review.?verdict.orValue('') != 'changes' ?
-        (last.text.matches('[{]|\\[\\s*"') ? "The reviewer's reply couldn't be read." : last.text) :
+        (last.text.matches('[{]|\\[\\s*"') ? "I couldn't read what I wrote about the review." : last.text) :
         [last.data.?answer.orValue(''),
         review.?findings.orValue([]).size() > 0 ? review.findings.join(' ') :
         review.?verdict.orValue('') == 'approve' ? 'Nothing to change.' :
@@ -196,11 +196,11 @@ spec:
       description: Approve the merge
       approval:
         policy: maintainers
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
         # The reviewer's answer, when a maintainer's message sent the run back to it.
-        title: >-
-          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
-          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
+        body: >-
+          ${{ cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? last.text :
+          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
         onReject: continue
       next:
         - when: steps.approve.output.approved

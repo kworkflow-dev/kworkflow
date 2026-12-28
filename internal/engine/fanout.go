@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -67,7 +66,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 		scopes[i] = sc.fork(nil, deadline)
 		scopes[i].calls = calls
 	}
-	errs, status, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
+	errs, status, err := r.fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
 		err := r.runSteps(ctx, scopes[i], p.Branches[i])
 		r.bodyEnded(scopes[i], p.Branches[i], err)
 		return err
@@ -79,7 +78,6 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 			if opened, ok := scopes[i].sessions[s.Name]; ok {
 				sc.sessions[s.Name] = opened
 			}
-			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
 			// A cancelled wait, and an early one that its branch never reached, are still subscribed.
 			r.leave(ctx, s.Name)
 		}
@@ -110,14 +108,9 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	if slices.ContainsFunc(f.Steps, func(s ir.Step) bool { return s.Kind == ir.KindWaitEvent && s.WaitEvent.Early }) {
 		subscribe = func(ctx workflow.Context) error { return r.subscribeItems(ctx, step, scopes) }
 	}
-	size := 0
-	errs, status, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
+	errs, status, err := r.fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
 		err := r.runSteps(ctx, scopes[i], f.Steps)
 		r.bodyEnded(scopes[i], f.Steps, err)
-		size += itemSize(f.Steps, items[i], scopes[i])
-		if ferr := r.fits(size - r.sizes[step.Name]); ferr != nil {
-			return ferr
-		}
 		return err
 	})
 	// A cancelled or queued item never ended its wait, so its subscription is still open.
@@ -132,9 +125,6 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	out := make([]any, len(items))
 	for i, isc := range scopes {
 		ended := isc.settle(f.Steps, errs[i])
-		if ended == StatusSkipped {
-			size += itemSize(f.Steps, items[i], isc)
-		}
 		steps := map[string]any{}
 		for _, s := range f.Steps {
 			sr := isc.result(s)
@@ -142,19 +132,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 		}
 		out[i] = map[string]any{"item": items[i], "index": i, "status": string(ended), "steps": steps}
 	}
-	r.keep(step.Name, size)
 	return StepResult{Status: status, Output: map[string]any{"items": out}}, nil
-}
-
-// itemSize is the JSON size of an item's value and its steps' outputs, as the run's result
-// keeps them.
-func itemSize(steps []ir.Step, value any, sc *scope) int {
-	b, _ := json.Marshal(value)
-	size := len(b)
-	for _, s := range steps {
-		size += keptSize(s.Kind, sc.result(s).Output)
-	}
-	return size
 }
 
 // settle returns how a branch or item with this error ended, and turns the step that its
@@ -186,14 +164,14 @@ func (sc *scope) settle(steps []ir.Step, err error) StepStatus {
 // coroutine, at most limit at once, and returns once every one has ended. A failed before
 // fails the fan-out (TestAFailedSubscribeStillDropsTheOthers). errs[i] is body i's error.
 // Without keepGoing, the first failure cancels the bodies that are running and the ones not
-// yet started, and fails the fan-out. A ResultTooLarge or CallConflict failure does so even
-// with keepGoing (TestAResultFailsAsSoonAsItPassesTheLimit, TestAResetParentConflicts). The
-// step's timeout cancels them all, before included
-// (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. The
+// yet started, and fails the fan-out. A full history or a CallConflict failure does so even
+// with keepGoing (TestAFullHistoryStopsAFanOutThatKeepsGoing, TestAResetParentConflicts), and a
+// refused call doesn't (TestARefusedCallFailsOnlyItsItem). The step's timeout cancels them all,
+// before included (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. The
 // timeout fails the fan-out, or with keepGoing makes its status timed_out. Either way the
 // fan-out waits for the cancellations to finish, so no agent task outlives it
 // (TestAFanOutTimeoutCancelsEverythingInside, TestCancellingARunCancelsItsFanOut).
-func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, before func(workflow.Context) error, body func(workflow.Context, int) error) ([]error, StepStatus, error) {
+func (r *runner) fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, before func(workflow.Context) error, body func(workflow.Context, int) error) ([]error, StepStatus, error) {
 	errs := make([]error, n)
 	bctx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
@@ -230,7 +208,7 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, be
 			if temporal.IsCanceledError(errs[i]) && ctx.Err() == nil {
 				errs[i] = finalError(ErrStepFailed, "cancelled from outside the run: %v", errs[i])
 			}
-			stops := !keepGoing || ErrorType(errs[i]) == ErrResultTooLarge || ErrorType(errs[i]) == ErrCallConflict
+			stops := !keepGoing || r.full || ErrorType(errs[i]) == ErrCallConflict
 			if errs[i] != nil && !temporal.IsCanceledError(errs[i]) && failed == nil && stops {
 				failed = errs[i]
 				cancel()

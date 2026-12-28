@@ -50,7 +50,7 @@ func toldRun(t *testing.T, opening string) (m struct {
 
 func TestARunsTurnsShareNoSession(t *testing.T) {
 	env, fake, in := aboutTheRun(t, replies)
-	state(env, engine.RunWords{About: "issue #12", Now: engine.StepWords{Step: "Write the fix", State: "an agent works on it"}}, nil)
+	state(env, engine.RunWords{About: "issue #12", Now: engine.StepWords{Step: "Write the fix", State: "under way"}}, nil)
 	at := time.Second
 	first := inThread("status?", 2, engine.ContextMessage{Author: "bob", Kind: engine.KindPerson, At: second(1), Text: "before"})
 	later := inThread("why?", 4, engine.ContextMessage{Author: "bob", Kind: engine.KindPerson, At: second(1), Text: "before"})
@@ -242,25 +242,25 @@ func TestDescribeARun(t *testing.T) {
 	}
 	for want, s := range map[string]engine.StepState{
 		"not started": {Status: engine.StatusPending},
-		"waits for a person to approve or reject it, with its buttons or in the inbox, started 4 minutes ago":                                 {Kind: ir.KindApproval, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
-		"an agent works on it, started 4 minutes ago":                                                                                         {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
-		"an agent asked a person something and waits for the answer, started 4 minutes ago":                                                   {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
-		"its agent failed, and the step tries again in 2 minutes, started 26 minutes ago":                                                     {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(26 * time.Minute), Retries: &engine.Retries{Count: 1, Next: *ago(-2 * time.Minute)}},
-		"makes sure that its last agent has stopped, before it goes on, started 26 minutes ago":                                               {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(26 * time.Minute), Ending: 1},
-		"under way, makes sure that 1 agent of failed tries stopped, started 1 hour ago, 1 of its 4 parts done and 0 failed":                  {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 1, Since: ago(time.Hour), Ending: 1, Of: 4, Done: 1},
-		"under way, 2 agents failed, and the first tries again in less than a minute, started 1 hour ago, 1 of its 4 parts done and 0 failed": {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 1, Since: ago(time.Hour), Retries: &engine.Retries{Count: 2, Next: *ago(-time.Second)}, Of: 4, Done: 1},
-		"an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago":                                               {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(17, 4*time.Minute)},
-		"an agent works on it, started 4 minutes ago, 1 tool call, the latest less than a minute ago":                                         {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute), ToolCalls: calls(1, time.Second)},
-		"under way, started 1 hour ago, 3 agents at work, with 23 tool calls, the latest 1 minute ago, 1 of its 4 parts done and 0 failed":    {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 3, Since: ago(time.Hour), ToolCalls: calls(23, time.Minute), Of: 4, Done: 1},
+		"waits for a person to approve or reject it, with its buttons or in the inbox, started 4 minutes ago": {Kind: ir.KindApproval, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"under way, started 4 minutes ago":                                                                                                    {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
+		"asked a person something and waits for the answer, started 4 minutes ago":                                                            {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"failed, and tries again in 2 minutes, started 26 minutes ago":                                                                        {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(26 * time.Minute), Retries: &engine.Retries{Count: 1, Next: *ago(-2 * time.Minute)}},
+		"makes sure that the last attempt has stopped, before it goes on, started 26 minutes ago":                                             {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(26 * time.Minute), Ending: 1},
+		"under way, makes sure that 1 failed attempt stopped, started 1 hour ago, 1 of its 4 parts done and 0 failed":                         {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 1, Since: ago(time.Hour), Ending: 1, Of: 4, Done: 1},
+		"under way, 2 parts failed, and the first tries again in less than a minute, started 1 hour ago, 1 of its 4 parts done and 0 failed":  {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 1, Since: ago(time.Hour), Retries: &engine.Retries{Count: 2, Next: *ago(-time.Second)}, Of: 4, Done: 1},
+		"under way, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago":                                                          {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(17, 4*time.Minute)},
+		"under way, started 4 minutes ago, 1 tool call, the latest less than a minute ago":                                                    {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute), ToolCalls: calls(1, time.Second)},
+		"under way, started 1 hour ago, 3 parts in progress, with 23 tool calls, the latest 1 minute ago, 1 of its 4 parts done and 0 failed": {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 3, Since: ago(time.Hour), ToolCalls: calls(23, time.Minute), Of: 4, Done: 1},
 		"approved": {Kind: ir.KindApproval, Status: engine.StatusSucceeded},
 		"it happened, and the result isn't shown here": {Kind: ir.KindWaitEvent, Status: engine.StatusSucceeded},
 		"not approved":              {Kind: ir.KindApproval, Status: engine.StatusRejected},
 		"someone asked for changes": {Kind: ir.KindApproval, Status: engine.StatusReplied},
 		"nothing came in time":      {Kind: ir.KindWaitEvent, Status: engine.StatusTimedOut},
 		"stopped":                   {Kind: ir.KindAgent, Status: engine.StatusCanceled},
-		"an agent works on it, started 4 minutes ago, 3rd time, back here because a later step failed":                              {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Times: 3, Since: ago(4 * time.Minute), Back: &engine.Return{From: "ci", Status: engine.StatusFailed}},
-		"an agent works on it, started 26 minutes ago":                                                                              engine.BeganAgain(engine.StepState{Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: &engine.ToolCalls{}}, now.Add(-25*time.Minute-10*time.Second)),
-		"an agent works on it, started 26 minutes ago, began again 3 minutes ago, 1 tool call since then, the latest 2 minutes ago": engine.BeganAgain(engine.StepState{Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(1, 2*time.Minute)}, now.Add(-3*time.Minute)),
+		"under way, started 4 minutes ago, 3rd time, back here because a later step failed":                              {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Times: 3, Since: ago(4 * time.Minute), Back: &engine.Return{From: "ci", Status: engine.StatusFailed}},
+		"under way, started 26 minutes ago":                                                                              engine.BeganAgain(engine.StepState{Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: &engine.ToolCalls{}}, now.Add(-25*time.Minute-10*time.Second)),
+		"under way, started 26 minutes ago, began again 3 minutes ago, 1 tool call since then, the latest 2 minutes ago": engine.BeganAgain(engine.StepState{Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(1, 2*time.Minute)}, now.Add(-3*time.Minute)),
 	} {
 		if got := one(s); got != want {
 			t.Errorf("%+v in words = %q, want %q", s, got, want)
@@ -409,7 +409,7 @@ func TestTheRunsAgentGetsTheCountOfToolCalls(t *testing.T) {
 	eventually(t, "the tool calls", func() bool {
 		return strings.Contains(reads(c.Client), known)
 	})
-	if got := reads(turnless{c.Client, t}); !strings.HasPrefix(got, "an agent works on it, started ") || strings.Contains(got, "tool call") {
+	if got := reads(turnless{c.Client, t}); !strings.HasPrefix(got, "under way, started ") || strings.Contains(got, "tool call") {
 		t.Errorf("when Temporal can't say, the state is %q, want it without tool calls", got)
 	}
 
@@ -454,7 +454,7 @@ func TestTheRunsAgentGetsNoCountOfAnAgentThatAsks(t *testing.T) {
 			var got string
 			eventually(t, "one agent at work", func() bool {
 				got = runWords(t, c.Client).Now.State
-				return strings.Contains(got, ", 1 agent at work, with 2 tool calls, ")
+				return strings.Contains(got, ", 1 part in progress, with 2 tool calls, ")
 			})
 		})
 	}
@@ -566,7 +566,7 @@ func TestARunsAgentOnTheDevServer(t *testing.T) {
 	if turn := ask("status?", "m1"); turn.Reply != "The fix is under way." {
 		t.Fatalf("turn = %+v, want the agent's answer while the step works", turn)
 	}
-	if got := toldRun(t, messages(fake)[1]).Run.Now; got.Step != "implement" || !strings.HasPrefix(got.State, "an agent works on it, started ") {
+	if got := toldRun(t, messages(fake)[1]).Run.Now; got.Step != "implement" || !strings.HasPrefix(got.State, "under way, started ") {
 		t.Errorf("the agent heard that the run is at %+v", got)
 	}
 	done.Store(true)

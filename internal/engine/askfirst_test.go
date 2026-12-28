@@ -32,9 +32,9 @@ import (
 const (
 	thePlan = `{"plan": "Rename it."}`
 	// sideTurn starts what a colleague is told.
-	sideTurn = "Another agent"
+	sideTurn = "A later step of this"
 	// fromPlan starts an answer from the agent of plan.
-	fromPlan = `The agent of the step "Write the plan" answered this, not a person: `
+	fromPlan = `The step "Write the plan" answered this, not a person: `
 )
 
 func asks(id string, choices ...string) fakea2a.Stage {
@@ -172,7 +172,7 @@ func TestWhoAnswersAnAgentsQuestion(t *testing.T) {
 			def.Name = l.queue
 			counted := growth(t, "kw_agent_questions_total", map[string]string{"namespace": "ns", "workflow": l.queue, "step": "work", "asked": "plan", "outcome": tt.outcome})
 			l.worker()
-			run := l.start(def, nil)
+			run := l.start(showSteps(def), nil)
 			step := run.GetID() + "/s/work/a1"
 			want := tt.answered
 			if want == "" {
@@ -276,7 +276,7 @@ func TestAToolApprovalNeverGoesToAColleague(t *testing.T) {
 	if _, err := run(t, env, definition(planStep(), askingStep("work", "plan")), nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(*got) != 1 || (*got)[0].Kind != engine.KindToolApproval || len(sideTurns(fake)) != 0 {
+	if len(*got) != 1 || (*got)[0].Kind != engine.KindToolApproval || (*got)[0].Title != "May I run this tool?" || len(sideTurns(fake)) != 0 {
 		t.Errorf("a person got %+v and the colleague %d questions, want the approval and none", *got, len(sideTurns(fake)))
 	}
 }

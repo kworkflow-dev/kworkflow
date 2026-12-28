@@ -236,6 +236,76 @@ func TestValueReadsItemAndIndex(t *testing.T) {
 	}
 }
 
+func TestExpressionOverSeveralLines(t *testing.T) {
+	vars := map[string]any{"input": map[string]any{"n": 3.0, "s": "done"}}
+	for _, tt := range []struct {
+		name, tpl string
+		want      any
+	}{
+		{"in text", "${{ input.?missing.orValue(\n    input.s) }} Approve the plan?", "done Approve the plan?"},
+		{"whole keeps its type", "${{\n  input.n\n}}\n", 3.0},
+		{"CRLF", "${{ input.n +\r\n 1.0 }}", 4.0},
+		{"a comment ends at the line break", "${{ input.n // the count\n + 1.0 }}", 4.0},
+		{"two in one text", "${{\ninput.s }}\n${{ input.n\n}}", "done\n3"},
+		{"a literal opening", "Pin ${{ '$' }}{{ github.sha }} for ${{ input.s }}", "Pin ${{ github.sha }} for done"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := CheckTemplate(tt.tpl, StepScope(nil)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := Value(tt.tpl, vars); err != nil || got != tt.want {
+				t.Errorf("got %#v, %v, want %#v", got, err, tt.want)
+			}
+		})
+	}
+	if _, err := Value("a ${{ input\n  .missing }}", vars); err == nil || !strings.HasPrefix(err.Error(), "${{ input .missing }}: ") {
+		t.Errorf("got %v, want an error that quotes the expression on one line", err)
+	}
+	if err := CheckTemplate("${{ steps.nope.output\n.text }}", StepScope(nil)); err == nil || !strings.Contains(err.Error(), "steps.nope is not an earlier step") {
+		t.Errorf("got %v, want the unknown step refused", err)
+	}
+}
+
+func TestCheckTemplateRefusesAnUnclosedExpression(t *testing.T) {
+	for _, tpl := range []string{
+		"${{",
+		"Use ${{ input.a",
+		"Use ${{ input.a }",
+		"${{ input.a }} then ${{ input.b",
+		"Use ${{ in a job.\nFix ${{ input.a }}",
+		"${{ '${{' }}",
+	} {
+		if err := CheckTemplate(tpl, StepScope(nil)); err == nil || !strings.Contains(err.Error(), "has no }} of its own") {
+			t.Errorf("%q: got %v, want the unclosed expression refused", tpl, err)
+		}
+	}
+	for _, tpl := range []string{"$${{ input.a }}{{", "{{ a }}", "$ {{ a", "}}"} {
+		if err := CheckTemplate(tpl, StepScope(nil)); err != nil {
+			t.Errorf("%q: %v", tpl, err)
+		}
+	}
+	// The first }} ends an expression, in a string or a map too.
+	for _, tpl := range []string{"${{ '}}' }}", "${{ {'a': {'b': 1}} }}"} {
+		if err := CheckTemplate(tpl, StepScope(nil)); err == nil {
+			t.Errorf("%q compiled", tpl)
+		}
+	}
+}
+
+func TestATemplateErrorIsShortAndSaysHowToWriteALiteral(t *testing.T) {
+	err := CheckTemplate("${{ steps.nope.status +\n'"+strings.Repeat("x", 10_000)+"' }}", StepScope(nil))
+	if err == nil || len(err.Error()) > 200 || !strings.Contains(err.Error(), "steps.nope is not an earlier step") {
+		t.Errorf("got %.300v, want a short error that names the step", err)
+	}
+	err = CheckTemplate("Replace ${{ in the file.\nReply with {\"a\": {\"b\": 1}}", StepScope(nil))
+	if err == nil || !strings.Contains(err.Error(), "write ${{ '$' }}{{") {
+		t.Errorf("got %v, want the way to write a literal ${{", err)
+	}
+	if err := Check("input.a ==", StepScope(nil)); err == nil || strings.Contains(err.Error(), "'$'") {
+		t.Errorf("got %v, want a condition's error without the template's hint", err)
+	}
+}
+
 func TestCheckTemplateFindsTheBadExpression(t *testing.T) {
 	if err := CheckTemplate("ok ${{ input.a }} bad ${{ input. }}", StepScope(nil)); err == nil {
 		t.Error("expected an error")

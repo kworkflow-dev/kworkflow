@@ -38,8 +38,8 @@ are in the thread of the message. The phrase gives no title, so the Workflow doe
 
 When `coder` pauses with a question, `askFirst` sends it to `reviewer` first, in the conversation in
 which it reviewed the last commit. So `coder` can ask what a finding means without a maintainer. The
-answer changes neither the review nor its verdict, and the run's Slack thread says that *Review the fix*
-answered a question from *Write the fix*. A maintainer gets the question in the first round, before
+answer changes neither the review nor its verdict, and the run's Slack thread says "In *Write the fix*,
+I checked what I did in *Review the fix*." A maintainer gets the question in the first round, before
 any review, and when `reviewer` gives no answer in five minutes. The `maintainers` also decide each tool of
 `coder` that needs an approval. [When the agent asks a
 question](../../docs/runtime.md#when-the-agent-asks-a-question) has the rest.
@@ -89,7 +89,7 @@ what the reviewer asked for. It answers while `coder` works, and it can't change
 At the merge approval, a maintainer can ask the reviewer about the change with a message, such as a
 reply in the Slack thread. `coordinator` doesn't answer that one. `messagesTo` lists `review`, which
 worked last, so the message closes the approval and goes to the reviewer, which continues its conversation. The approval opens again as a
-new task, with what the reviewer said at the end of its title. When the maintainer asks for a
+new task, with what the reviewer said in its body. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
 use up the visits that a rejection needs.
 

@@ -250,7 +250,7 @@ func newCallEnv() *callEnv {
 	return env
 }
 
-func (env *callEnv) run(def ir.Definition, input map[string]any) (res engine.RunResult, err error) {
+func (env *callEnv) run(def ir.Definition, input map[string]any) (res runResult, err error) {
 	env.ExecuteWorkflow("parent", engine.RunInput{Definition: def, Input: input, Initiator: "bob", InitiatorSystem: engine.SystemInbox})
 	if err := env.GetWorkflowError(); err != nil {
 		return res, err
@@ -276,7 +276,7 @@ func TestARunReadsItsHistoryBeforeAStep(t *testing.T) {
 			env := newCallEnv()
 			env.SetCurrentHistorySize(tt.size)
 			env.SetCurrentHistoryLength(tt.events)
-			res, err := env.run(one("child", true), nil)
+			res, err := env.run(showSteps(one("child", true)), nil)
 			if engine.ErrorType(err) != tt.run {
 				t.Fatalf("the run ended with %v, want %q", err, tt.run)
 			}
@@ -290,12 +290,143 @@ func TestARunReadsItsHistoryBeforeAStep(t *testing.T) {
 			}
 		})
 	}
-	// Temporal's limit is the only one on a run without calls, as before there were calls.
+}
+
+func TestARunWithoutCallsStopsBeforeItsHistoryIsFull(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
 	env := newEnv(t, fake)
-	env.SetCurrentHistorySize(46 * mib)
-	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
-		t.Errorf("a run without calls ended with %v", err)
+	env.SetCurrentHistorySize(46 << 20)
+	_, err := run(t, env, definition(agentStep("a", "go")), nil)
+	if engine.ErrorType(err) != engine.ErrRunTooLarge || !strings.Contains(err.Error(), "start a new run for the work that is left") || len(fake.Opens()) != 0 {
+		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after none", err, len(fake.Opens()))
+	}
+}
+
+// agentsAtOnce runs a forEach of 50 agents in env and returns how many ran at once.
+func agentsAtOnce(t *testing.T, env *testsuite.TestWorkflowEnvironment, message string, in map[string]any) int {
+	t.Helper()
+	now, most := 0, 0
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, _ engine.AgentStepInput) (*engine.AgentStepResult, error) {
+		now++
+		most = max(most, now)
+		defer func() { now-- }()
+		return &engine.AgentStepResult{Text: "ok"}, workflow.Sleep(ctx, time.Minute)
+	})
+	res, err := run(t, env, definition(forEachStep(50, false, agentStep("review", message))), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(items(t, res)); n != 50 {
+		t.Errorf("%d items ended, want 50", n)
+	}
+	return most
+}
+
+// 20 of the longest replies fit in 5 MiB, and 1 KiB more has room for a short message.
+func TestAgentsWaitForRoomInTheHistory(t *testing.T) {
+	env := newEnv(t, nil)
+	env.SetCurrentHistorySize(40<<20 - 1<<10)
+	if n := agentsAtOnce(t, env, "PR ${{ item.number }}", prs(50)); n != 20 {
+		t.Errorf("at most %d agents ran at once, want 20", n)
+	}
+}
+
+// The history gets references to the messages, which come to 50 MiB.
+func TestStoredMessagesTakeNoRoomInTheHistory(t *testing.T) {
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{ExternalStorage: true}, inboxkey.Keys)
+	env.SetCurrentHistorySize(32 << 20)
+	in := prs(50)
+	in["pad"] = strings.Repeat("p", 1<<20)
+	if n := agentsAtOnce(t, env, "PR ${{ item.number }} ${{ input.pad }}", in); n != 50 {
+		t.Errorf("at most %d agents ran at once, want 50", n)
+	}
+}
+
+func TestAnAgentNeedsRoomForItsMessage(t *testing.T) {
+	message := agentStep("a", "PR ${{ input.pad }}")
+	for name, tt := range map[string]struct {
+		left int
+		step ir.Step
+	}{
+		"the message and the reply don't fit together": {1 << 20, message},
+		"a long message in a fan-out doesn't fit":      {1 << 19, forEachStep(1, true, message)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+			env := newEnv(t, fake)
+			env.SetCurrentHistorySize(45<<20 - tt.left)
+			in := prs(1)
+			in["pad"] = strings.Repeat("p", 1000<<10)
+			_, err := run(t, env, definition(tt.step), in)
+			if engine.ErrorType(err) != engine.ErrRunTooLarge || len(fake.Opens()) != 0 {
+				t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after none", err, len(fake.Opens()))
+			}
+		})
+	}
+}
+
+// Each first attempt leaves a task, and the child that ends it takes the room of an agent.
+func TestEndingALeftTaskGivesItsRoomBack(t *testing.T) {
+	env := newEnv(t, nil)
+	env.SetCurrentHistorySize(40<<20 - 1<<10)
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+		if in.Attempt == 1 && in.Left == nil {
+			return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil, engine.Left{Opening: engine.SendOpeningInput{MessageID: "m"}})
+		}
+		return &engine.AgentStepResult{Text: "ok"}, nil
+	})
+	if _, err := run(t, env, definition(forEachStep(50, false, tried(2, agentStep("review", "PR ${{ item.number }}")))), prs(50)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFullHistoryStopsAFanOutThatKeepsGoing(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	env.SetCurrentHistorySize(45<<20 - engine.MaxReplyBytes + 1)
+	_, err := run(t, env, definition(forEachStep(50, true, agentStep("review", "PR ${{ item.number }}"))), prs(50))
+	if engine.ErrorType(err) != engine.ErrRunTooLarge || len(fake.Opens()) != 0 {
+		t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after none", err, len(fake.Opens()))
+	}
+}
+
+// The history has no room for more calls, and still has room for steps.
+func TestARefusedCallFailsOnlyItsItem(t *testing.T) {
+	env := newCallEnv()
+	env.SetCurrentHistorySize(41 << 20)
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+		if strings.HasSuffix(in.Message, "PR 2") {
+			if err := workflow.Sleep(ctx, time.Minute); err != nil {
+				return nil, err
+			}
+		}
+		return &engine.AgentStepResult{Text: "ok"}, nil
+	})
+	res, err := env.run(showSteps(definition(forEachStep(2, true, agentStep("review", "PR ${{ item.number }}"), callStep("change", "child", false, nil)))), prs(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items(t, &res) {
+		if got := inner(it, "review")["status"]; it["status"] != "failed" || got != "succeeded" {
+			t.Errorf("an item ended %v after a review that %v, want failed after one that succeeded", it["status"], got)
+		}
+	}
+}
+
+// A message over the limit fails its item alone, because it never gets to the history.
+func TestAMessageOverTheLimitFailsOnlyItsItem(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	env.SetCurrentHistorySize(44 << 20)
+	in := prs(2)
+	in["pad"] = strings.Repeat("p", 2<<20)
+	res, err := run(t, env, definition(forEachStep(2, true, agentStep("review", "PR ${{ item.number }} ${{ index == 0 ? input.pad : '' }}"))), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if its := items(t, res); its[0]["status"] != "failed" || its[1]["status"] != "succeeded" {
+		t.Errorf("the items ended %v and %v, want failed and succeeded", its[0]["status"], its[1]["status"])
 	}
 }
 
@@ -319,7 +450,7 @@ func TestAParallelsCallsShareTheOutput(t *testing.T) {
 	}
 }
 
-func TestDroppedOutputsAreLogged(t *testing.T) {
+func TestADroppedOutputIsLogged(t *testing.T) {
 	const secret = "hunter2"
 	large := strings.Repeat(secret, 1<<20/len(secret))
 	for name, tt := range map[string]struct {
@@ -327,9 +458,9 @@ func TestDroppedOutputsAreLogged(t *testing.T) {
 		pad    string
 		want   string
 	}{
-		"kept":                 {map[string]string{"a": "${{ input.pad }}"}, secret, ""},
-		"outputs too large":    {map[string]string{"a": "${{ input.pad }}", "b": "${{ input.pad }}"}, large, "the run's output is 2097"},
-		"only the steps' ones": {nil, large, "the run's result is 2097"},
+		"kept":             {map[string]string{"a": "${{ input.pad }}"}, secret, ""},
+		"output too large": {map[string]string{"a": "${{ input.pad }}", "b": "${{ input.pad }}"}, large, "the run's output is 2097"},
+		"no output":        {nil, large, ""},
 	} {
 		env := newCallEnv()
 		call := callStep("change", "child", true, map[string]string{"n": "${{ input.pad }}"})
@@ -349,8 +480,8 @@ func TestDroppedOutputsAreLogged(t *testing.T) {
 		if strings.Count(log, "\n") != wantLines || !strings.Contains(log, tt.want) || strings.Contains(log, secret) {
 			t.Errorf("%s: the log is %.400q", name, log)
 		}
-		if dropped := len(res.Steps["change"].Output) == 0; dropped != (tt.want != "") || dropped != (len(res.Calls) == 2) {
-			t.Errorf("%s: the steps' outputs dropped: %v, with %d calls listed", name, dropped, len(res.Calls))
+		if res.OutputDropped != (tt.want != "") || len(res.Calls) != 2 {
+			t.Errorf("%s: the output dropped: %v, with %d calls listed, want 2", name, res.OutputDropped, len(res.Calls))
 		}
 	}
 }
@@ -370,7 +501,7 @@ func TestTheListOfCallsIsBounded(t *testing.T) {
 	def := one("child", true)
 	def.Steps[0].Workflow.Input["n"] = "${{ input.pad }}"
 	def.Output = map[string]string{"a": "${{ input.pad }}"}
-	for room, want := range map[int]int{1000: 1, 200: 0} {
+	for room, want := range map[int]int{1000: 1, 100: 0} {
 		res, err := newCallEnv().run(def, map[string]any{"pad": strings.Repeat("x", engine.MaxValueBytes-room)})
 		if err != nil || res.OutputDropped || len(res.Calls) != want {
 			t.Errorf("with %d bytes left, the result lists %d calls, output dropped %v, %v; want %d calls", room, len(res.Calls), res.OutputDropped, err, want)

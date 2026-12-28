@@ -82,6 +82,7 @@ func newFixture(t *testing.T, ctx context.Context) *fixture {
 			},
 			Output: map[string]string{
 				"choice":     "${{ steps.analyze.output.text }}",
+				"taskId":     "${{ steps.analyze.output.taskId }}",
 				"approvedBy": "${{ steps.approve.output.responder }}",
 				"ciRun":      "${{ steps.ci.output.event.data.check_suite.id }}",
 			},
@@ -284,7 +285,7 @@ func passCI(t *testing.T, f *fixture) {
 // Crashes must not have produced duplicate work on the real kagent task.
 func assertNoDuplicateAgentWork(t *testing.T, f *fixture, result engine.RunResult) {
 	t.Helper()
-	taskID := fmt.Sprint(result.Steps["analyze"].Output["taskId"])
+	taskID := fmt.Sprint(result.Output["taskId"])
 	k := &kagent.Client{BaseURL: kagentURL, UserID: kagentUser}
 	task, err := k.GetTask(f.ctx, testNS, agentName, taskID)
 	if err != nil {

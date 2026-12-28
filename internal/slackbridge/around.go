@@ -369,6 +369,9 @@ func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessa
 	case engine.KindNotice:
 		m.Text, m.Quote, _ = strings.Cut(b.withNames(team, body), "\n")
 		m.Quote = unescape(m.Quote)
+		for mark := range emojis {
+			m.Text = strings.TrimPrefix(m.Text, emojiCode(mark))
+		}
 	case engine.KindDecision:
 		_, key, _ := b.ours(msg)
 		switch {

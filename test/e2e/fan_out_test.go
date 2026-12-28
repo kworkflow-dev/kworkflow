@@ -76,7 +76,7 @@ func (f *fanOut) events(t *testing.T, id string) int64 {
 }
 
 func fanOutDefinition(name string, concurrency int, body ...ir.Step) ir.Definition {
-	return ir.Definition{Version: ir.Version, Namespace: "ns", Name: name, Digest: "sha256:" + name, Steps: []ir.Step{{
+	return ir.Definition{Version: ir.Version, Namespace: "ns", Name: name, Digest: "sha256:" + name, Output: map[string]string{"items": "${{ steps.each.output.items }}"}, Steps: []ir.Step{{
 		Name: "each", Kind: ir.KindForEach, MaxAttempts: 1, Timeout: 10 * time.Minute,
 		ForEach: &ir.ForEachStep{Items: "${{ input.prs }}", Concurrency: concurrency, Steps: body},
 	}}}
@@ -116,7 +116,7 @@ func TestFanOutRespectsLimits(t *testing.T) {
 		if n := f.fake.MaxOpen(); n != 10 {
 			t.Errorf("at most %d sessions were open at once, want 10", n)
 		}
-		items := res.Steps["each"].Output["items"].([]any)
+		items := res.Output["items"].([]any)
 		if len(items) != 50 || len(f.fake.Opens()) != 50 {
 			t.Fatalf("%d items, %d sessions", len(items), len(f.fake.Opens()))
 		}
@@ -174,7 +174,7 @@ func TestFanOutRespectsLimits(t *testing.T) {
 		if err := run.Get(ctx, &res); err != nil {
 			t.Fatal(err)
 		}
-		for i, it := range res.Steps["each"].Output["items"].([]any) {
+		for i, it := range res.Output["items"].([]any) {
 			ev := it.(map[string]any)["steps"].(map[string]any)["ci"].(map[string]any)["output"].(map[string]any)["events"].([]any)
 			if len(ev) != 1 || ev[0].(map[string]any)["id"] != "e3" {
 				t.Errorf("item %d matched %v", i, ev)
@@ -253,7 +253,7 @@ func (f *fanOut) review(t *testing.T, n, concurrency int, late bool) int64 {
 	if err := run.Get(f.ctx, &res); err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
-	for i, it := range res.Steps["each"].Output["items"].([]any) {
+	for i, it := range res.Output["items"].([]any) {
 		if m := it.(map[string]any); m["status"] != "succeeded" {
 			t.Errorf("%s: items[%d] = %v", name, i, m)
 		}

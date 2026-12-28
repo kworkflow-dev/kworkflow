@@ -90,7 +90,7 @@ func TestLargePayloadsStayOutOfHistory(t *testing.T) {
 
 	start := func(message string) client.WorkflowRun {
 		t.Helper()
-		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:storage", Steps: []ir.Step{{
+		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:storage", Output: map[string]string{"text": "${{ steps.a.output.text }}"}, Steps: []ir.Step{{
 			Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
 			Agent: &ir.AgentStep{Agent: "agent", Message: message, Policy: &ir.Policy{Users: []string{"alice"}}},
 		}}}
@@ -107,7 +107,7 @@ func TestLargePayloadsStayOutOfHistory(t *testing.T) {
 		if err := run.Get(ctx, &res); err != nil {
 			t.Fatal(err)
 		}
-		if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
+		if text, _ := res.Output["text"].(string); text != reply {
 			t.Fatalf("output is %d bytes, want the %d byte reply", len(text), len(reply))
 		}
 

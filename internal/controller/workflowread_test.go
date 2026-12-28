@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,16 +71,63 @@ func readTimeout(*http.Request) (*http.Response, error) {
 	return nil, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
 }
 
-// startAPIServer starts a kube-apiserver holding the Workflow ns/wf and a trigger that
-// runs it every ten minutes.
+// apiServer is the kube-apiserver that the tests share, because each start takes seconds.
+// TestMain stops it.
+var (
+	apiServerOnce sync.Once
+	apiServer     *envtest.Environment
+	apiServerErr  error
+)
+
+// startAPIServer gives a kube-apiserver holding the Workflow ns/wf and a trigger that
+// runs it every ten minutes, and nothing else the earlier tests made.
 func startAPIServer(t *testing.T) (*rest.Config, ctrlclient.Client) {
 	t.Helper()
-	cfg := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}).Config
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
+	}
+	apiServerOnce.Do(func() {
+		apiServer, apiServerErr = testutil.StartEnvtest(envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
+	})
+	if apiServerErr != nil {
+		t.Fatal(apiServerErr)
+	}
+	cfg := apiServer.Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range []ctrlclient.Object{&corev1.Namespace{Name: "ns"}, workflow("p"), scheduledTrigger("*/10 * * * *")} {
+	for _, list := range []ctrlclient.ObjectList{&v1alpha1.WorkflowTriggerList{}, &v1alpha1.WorkflowList{}, &v1alpha1.EventSourceList{}} {
+		if err := kube.List(t.Context(), list); err != nil {
+			t.Fatal(err)
+		}
+		items, err := meta.ExtractList(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			o := item.(ctrlclient.Object)
+			// No controller runs now to remove a finalizer.
+			base := o.DeepCopyObject().(ctrlclient.Object)
+			o.SetFinalizers(nil)
+			if err := ctrlclient.IgnoreNotFound(kube.Patch(t.Context(), o, ctrlclient.MergeFrom(base))); err != nil {
+				t.Fatal(err)
+			}
+			if err := ctrlclient.IgnoreNotFound(kube.Delete(t.Context(), o)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, o := range []ctrlclient.Object{&rbacv1.ClusterRoleBinding{Name: "controller"}, &rbacv1.ClusterRole{Name: "controller"}} {
+		if err := ctrlclient.IgnoreNotFound(kube.Delete(t.Context(), o)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A namespace can't be deleted without its controller, so the first test's stays.
+	if err := ctrlclient.IgnoreAlreadyExists(kube.Create(t.Context(), &corev1.Namespace{Name: "ns"})); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []ctrlclient.Object{workflow("p"), scheduledTrigger("*/10 * * * *")} {
 		if err := kube.Create(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
@@ -549,5 +597,41 @@ func TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan(t *testing.T) {
 	// Without the hold, the two loop hundreds of times a second.
 	if updates > 10 || faults.failed.Load() > 50 {
 		t.Errorf("in 3s the controllers looped: %d reconciles by the one that reads, %d failed reads by the other", updates, faults.failed.Load())
+	}
+}
+
+func TestTheAPIServerTakesALongCompileError(t *testing.T) {
+	_, kube := startAPIServer(t)
+	long := "a + b + c + d + e + f + g + h + '" + strings.Repeat("é", 7_000) + "'"
+	var wf v1alpha1.Workflow
+	if err := kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "ns", Name: "wf"}, &wf); err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Steps[0].If = long
+	if err := kube.Update(t.Context(), &wf); err != nil {
+		t.Fatal(err)
+	}
+	trig := trigger(long)
+	trig.Name, trig.Generation = "long", 0
+	if err := kube.Create(t.Context(), trig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&WorkflowReconciler{Client: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(&wf)}); err != nil {
+		t.Errorf("Workflow: %.300v", err)
+	}
+	if _, err := (&WorkflowTriggerReconciler{Client: kube, APIReader: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(trig)}); err != nil {
+		t.Errorf("WorkflowTrigger: %.300v", err)
+	}
+	for _, o := range []struct {
+		object     ctrlclient.Object
+		conditions *[]metav1.Condition
+	}{{&wf, &wf.Status.Conditions}, {trig, &trig.Status.Conditions}} {
+		if err := kube.Get(t.Context(), ctrlclient.ObjectKeyFromObject(o.object), o.object); err != nil {
+			t.Fatal(err)
+		}
+		cond := meta.FindStatusCondition(*o.conditions, "Compiled")
+		if cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "undeclared reference to 'a'") || strings.ContainsRune(cond.Message, '\uFFFD') {
+			t.Errorf("%s: got %.300v, want Compiled False with the start of the error", o.object.GetName(), cond)
+		}
 	}
 }

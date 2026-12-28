@@ -43,6 +43,7 @@ func TestInterruptRun(t *testing.T) {
 allowedStarters: {users: [alice]}
 conversation: {allowedSenders: {starter: true, users: [eve]}}
 steps: [{name: work, agent: {agentRef: {name: coder}, message: Fix the bug.}}]
+output: {text: "${{ steps.work.output.text }}"}
 `))
 	var log bytes.Buffer
 	r.ib.Logger = slog.New(slog.NewJSONHandler(&log, nil))
@@ -71,7 +72,7 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Fix the bug.}}]
 	require.Equal(t, http.StatusConflict, post("/interrupt", "alice-token", `{"message": 1}`), "the agent has the message")
 	var res engine.RunResult
 	require.NoError(t, r.result(run, &res))
-	require.Equal(t, "with the helper", res.Steps["work"].Output["text"])
+	require.Equal(t, "with the helper", res.Output["text"])
 	require.Len(t, agent.Cancels(), 1)
 
 	var said []string

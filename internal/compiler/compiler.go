@@ -212,7 +212,7 @@ func checkStarters(s *v1alpha1.Starters) error {
 			switch {
 			case slices.Contains(p.Names(), name):
 				errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].input: text sets %q too", i, name))
-			case strings.Contains(r.Input[name], "${{"):
+			case expr.HasHole(r.Input[name]):
 				errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].input: %q is a fixed text and can't hold an expression", i, name))
 			}
 		}
@@ -625,7 +625,7 @@ func lowerResult(r *v1alpha1.ConversationResult, top []ir.Step, scope expr.Scope
 	out := &ir.Result{Text: r.Text, Quote: r.Quote}
 	errs := []error{checkTemplate("conversation.result.text", r.Text, scope)}
 	for i, link := range r.Links {
-		if strings.Contains(link.Text, "${{") {
+		if expr.HasHole(link.Text) {
 			errs = append(errs, fmt.Errorf("conversation.result.links[%d].text: it is plain text, so it can't hold a ${{ }} expression; say what the link opens in every run", i))
 		}
 		errs = append(errs, checkTemplate(fmt.Sprintf("conversation.result.links[%d].url", i), link.URL, scope))
@@ -670,7 +670,7 @@ func (l *lowerer) common(s v1alpha1.LeafStep, scope expr.Scope) (ir.Step, []erro
 		errs = append(errs, errors.New("the name is used by another step; step names are unique across the workflow"))
 	}
 	l.names[s.Name] = true
-	if strings.Contains(s.Description, "${{") {
+	if expr.HasHole(s.Description) {
 		errs = append(errs, errors.New("description: it is plain text, so it can't hold a ${{ }} expression; describe what the step does in every run"))
 	}
 	if s.If != "" {
@@ -893,22 +893,27 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 	return out, errors.Join(errs...)
 }
 
-// lowerApproval rejects a title in a forEach body that reads nothing that varies per item,
+// lowerApproval rejects an approval in a forEach whose title and body read nothing that varies per item,
 // because an approver could not tell the items' tasks apart.
 func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scope expr.Scope, body map[string]bool) (*ir.ApprovalStep, error) {
 	var errs []error
 	reads, err := expr.TemplateReads(a.Title, scope)
-	switch {
-	case err != nil:
+	if err != nil {
 		errs = append(errs, fmt.Errorf("title: %w", err))
-	case body != nil && !reads["item"] && !reads["index"] && !readsStep(reads, body):
-		errs = append(errs, errors.New("title reads nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
+	}
+	more, err := expr.TemplateReads(a.Body, scope)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("body: %w", err))
+	}
+	varies := func(reads map[string]bool) bool { return reads["item"] || reads["index"] || readsStep(reads, body) }
+	if len(errs) == 0 && body != nil && !varies(reads) && !varies(more) {
+		errs = append(errs, errors.New("title and body read nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
 	}
 	pol, ok := policies[a.Policy]
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, Body: a.Body}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

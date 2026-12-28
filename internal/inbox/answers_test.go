@@ -121,7 +121,7 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	m := r.taken(first)
 	require.Equal(t, []any{1, false, 1}, []any{m.Number, m.Discussed, m.Turn})
 	sent := r.answer(1)
-	for _, want := range []string{`"text":"status?","run":{"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
+	for _, want := range []string{`"text":"status?","run":{"now":{"step":"implement","state":"under way, started `, `"text":"hunter2"`} {
 		require.Contains(t, sent, want)
 	}
 

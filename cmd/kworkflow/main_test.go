@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/common/v1"
 	"go.temporal.io/api/history/v1"
 	"go.temporal.io/api/workflowservice/v1"
@@ -52,7 +53,7 @@ func TestLargeOutputStaysOutOfHistory(t *testing.T) {
 	if err := run.Get(t.Context(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
+	if text, _ := res.Output["text"].(string); text != reply {
 		t.Fatalf("output is %d bytes, want the %d byte reply", len(text), len(reply))
 	}
 
@@ -75,22 +76,19 @@ func TestLargeOutputStaysOutOfHistory(t *testing.T) {
 	}
 }
 
-// With external storage, a reply and a result too large for history complete: the engine
-// checks no size, and the bucket holds them.
+// With external storage, the bucket holds a reply too large for history, and the run goes on.
 func TestAnOversizedReplyGoesToTheBucket(t *testing.T) {
-	reply := fmt.Sprintf(`{"n": %q}`, strings.Repeat("x", 3<<20))
-	c, tc, run, _ := startRun(t, fakea2a.Stage{State: string(kagent.StateCompleted), Text: reply})
+	c, tc, run, _ := startRun(t, fakea2a.Stage{State: string(kagent.StateCompleted), Text: strings.Repeat("x", 3<<20)}, func(def *ir.Definition) {
+		def.Output = map[string]string{"bytes": "${{ size(steps.a.output.text) }}"}
+	})
 	var res engine.RunResult
 	if err := run.Get(t.Context(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
-		t.Fatalf("output is %d bytes, want the %d byte reply", len(text), len(reply))
+	if n := res.Output["bytes"]; n != float64(3<<20) {
+		t.Errorf("the reply has %v bytes, want 3 MiB", n)
 	}
-	h := storedHistory(t, tc, c.namespace, &common.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()})
-	if n := proto.Size(h.Events[len(h.Events)-1].GetWorkflowExecutionCompletedEventAttributes().GetResult()); n > 1<<10 {
-		t.Errorf("the run's result is %d bytes in history, want a reference", n)
-	}
+	storedHistory(t, tc, c.namespace, &common.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()})
 }
 
 // The SDK sends no local activity's result over 2 MiB, even one that the bucket would hold, so
@@ -114,6 +112,50 @@ func TestAValueOverTheLimitFailsTheRunWithExternalStorage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The engine counts a stored message as 1 KiB when it bounds a request and the history.
+func TestAStoredMessageIsAReferenceInHistory(t *testing.T) {
+	c, tc, run, _ := startRun(t, fakea2a.Stage{State: string(kagent.StateCompleted), Text: "ok"}, func(def *ir.Definition) {
+		def.Steps[0].Agent.Message = strings.Repeat("x", engine.MaxReplyBytes)
+	})
+	if err := run.Get(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	h := storedHistory(t, tc, c.namespace, &common.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()})
+	n := 0
+	for _, e := range h.Events {
+		if e.GetMarkerRecordedEventAttributes() == nil && e.GetStartChildWorkflowExecutionInitiatedEventAttributes() == nil {
+			continue
+		}
+		n++
+		if size := proto.Size(e); size > 1<<10 {
+			t.Errorf("%s has %d bytes, want a reference", e.EventType, size)
+		}
+	}
+	if n < 2 {
+		t.Errorf("the history has %d renders and starts, want both", n)
+	}
+}
+
+// The bucket holds no title of 100 KB, so 50 approvals send 15 MB.
+func TestApprovalsBelowTheThresholdFitInARequest(t *testing.T) {
+	const n = 50
+	_, tc, run, _ := startRun(t, fakea2a.Stage{}, func(def *ir.Definition) {
+		def.Output = nil
+		def.Steps = []ir.Step{{Name: "each", Kind: ir.KindForEach, MaxAttempts: 1, Timeout: time.Hour, ForEach: &ir.ForEachStep{
+			Items: "${{ [" + strings.Repeat("0,", n-1) + "0] }}", Concurrency: n,
+			Steps: []ir.Step{{
+				Name: "ok", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
+				Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: strings.Repeat("x", 100<<10)},
+			}},
+		}}}
+	})
+	t.Cleanup(func() { terminateTree(tc, run.GetID()) })
+	require.Eventually(t, func() bool {
+		d, err := tc.DescribeWorkflow(t.Context(), run.GetID(), "")
+		return err == nil && len(d.RawResponse.PendingChildren) == n
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "every approval waits")
 }
 
 // A threshold over the reply cap would keep a payload in history that the engine, with
@@ -181,7 +223,7 @@ func TestPayloadsAreEncrypted(t *testing.T) {
 	if err := run.Get(t.Context(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
+	if text, _ := res.Output["text"].(string); text != reply {
 		t.Fatalf("output is %d bytes, want the %d byte reply", len(text), len(reply))
 	}
 
@@ -258,7 +300,7 @@ func startRun(t *testing.T, stage fakea2a.Stage, edits ...func(*ir.Definition)) 
 	}
 	t.Cleanup(w.Stop)
 
-	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{{
+	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:test", Output: map[string]string{"text": "${{ steps.a.output.text }}"}, Steps: []ir.Step{{
 		Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
 		Agent: &ir.AgentStep{Agent: "agent", Message: prompt, Policy: &ir.Policy{Users: []string{"alice"}}},
 	}}}

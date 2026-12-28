@@ -287,6 +287,30 @@ func TestMailboxCompletesWhenIdle(t *testing.T) {
 	})
 }
 
+// Two waits on one feed send Subscribes, and the first's retry lands after the second.
+func TestMailboxKeepsTheLaterUntilOfTwoSubscribes(t *testing.T) {
+	env, f := mailboxEnv(t)
+	start := env.Now()
+	first := engine.Subscriber{Run: "run/a", Step: "ci", Until: start.Add(3 * time.Hour)}
+	retry := engine.Subscriber{Run: "run/a", Step: "ci", Until: start.Add(2 * time.Hour)}
+	at(env, 0, engine.SubscribeSignal, first)
+	at(env, time.Minute, engine.SubscribeSignal, retry)
+	// An event past the retry's Until and before the first's, with a retention that ends
+	// before the first's Until, so a mailbox that dropped the subscriber ends sooner.
+	short := engine.MailboxEvent{Event: map[string]any{"id": "e1"}, Retention: 30 * time.Minute, Accepted: acceptedAt}
+	at(env, 150*time.Minute, engine.EventSignal, short)
+	runMailbox(t, env)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.to("run/a"); !slices.Equal(got, []string{"ci/e1"}) {
+		t.Errorf("forwards = %v, want the event forwarded to the run", got)
+	}
+	if took := env.Now().Sub(start); took < 3*time.Hour {
+		t.Errorf("completed after %s, before the later Until", took)
+	}
+}
+
 func TestMailboxBufferIsBounded(t *testing.T) {
 	t.Run("by count", func(t *testing.T) {
 		env, f := mailboxEnv(t)

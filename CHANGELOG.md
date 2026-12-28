@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.39.0-alpha.10](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.9...v0.39.0-alpha.10) (2026-12-28)
+
+
+### Features
+
+* **engine:** say in a wait's row what the run waits for now ([4bd91a5](https://github.com/kworkflow-dev/kworkflow/commit/4bd91a54775f1a58dc24fc3435247f128bb29d31))
+
+
+### Bug Fixes
+
+* **engine:** show no "Your turn" while a wait's now fails ([911bf35](https://github.com/kworkflow-dev/kworkflow/commit/911bf3561e09ca9fbff7b46cd2705ca6e9b7a578))
+* **examples:** count a new run of a check in place of the one it replaces ([2667fcd](https://github.com/kworkflow-dev/kworkflow/commit/2667fcd91712e84beee3779d3977ce8502a36c77))
+* **examples:** tell two GitHub workflows of the same name apart ([a8a6bf1](https://github.com/kworkflow-dev/kworkflow/commit/a8a6bf118416719221fecfbf1f4e74084c77644e))
+
 ## [0.39.0-alpha.9](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.8...v0.39.0-alpha.9) (2026-12-28)
 
 

@@ -460,7 +460,10 @@ type runner struct {
 	now  *StepState
 	last *Return
 	// round has the steps that started or were skipped in the current round, in that order.
-	round          []string
+	round []string
+	// ahead are the steps of the round before that the current one hasn't reached, in the order they ran, as
+	// they were.
+	ahead          []StepState
 	messageReports []MessageReport
 	agentAnswers   []AgentAnswers
 	// retries are the waits of the running step's failed agents.
@@ -604,6 +607,9 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	// Nothing waits between the last look at the messages and this line.
 	r.ending = true
 	r.endShows(ctx)
+	if err == nil {
+		r.passOver(r.ahead)
+	}
 	r.conclude(ctx)
 	if err != nil {
 		return nil, err
@@ -762,7 +768,13 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil
 	}
 	if sc == r.top {
+		asks := ""
+		if step.WaitEvent != nil && step.WaitEvent.Asks != "" {
+			// Before the step begins, so that nobody reads of the wait without it.
+			asks = r.public(ctx, "step "+step.Name+": waitEvent.asks", publicInput{Template: step.WaitEvent.Asks, Limit: maxTurn, Vars: r.vars(sc)})
+		}
 		r.begin(ctx, step)
+		r.now.Asks = asks
 	}
 	var sr StepResult
 	switch step.Kind {
@@ -1202,6 +1214,7 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			return AgentStepResult{}, nil, err
 		}
 		r.now.Agents++
+		r.workOnEvents()
 		r.working, r.messages.pressed = working, false
 		var res AgentStepResult
 		err = r.working.Get(ctx, &res)

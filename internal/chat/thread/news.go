@@ -25,17 +25,25 @@ const minRepeat = 12
 
 // happening is one thing that a run did, for people to read. says is its key in State.Told, or ""
 // when it goes only with another. quote is a report under line.
+// also is another key that the post has then. own has the line stand alone under its mark, and alone has the
+// quote go without its line.
 type happening struct {
 	at    time.Time
 	says  string
 	line  line
 	quote string
+	also  string
+	own   bool
+	alone bool
 }
 
 // cameOut is the key of how a visit of a step ended, and isOn of the run getting to it. Whichever
 // post says one of them has it in post.says.
 func cameOut(visit string) string        { return "out/" + visit }
 func isOn(step *engine.StepState) string { return "on/" + step.Visit() }
+
+// waitsFor is the key of a wait for the event of a step, or for what the step asks a person, in any round.
+func waitsFor(step engine.StepState) string { return "wait/" + step.Name + "/" + step.Asks }
 
 // news are posts with all that run did from since to at and the thread hasn't told, oldest first. They are one
 // post up to maxNews characters (TestTheNewsOfALongRun).
@@ -49,30 +57,29 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 	var all []happening
 	add := func(at *time.Time, says string, l line, quote string) {
 		if at != nil && !at.Before(since) && !told[says] {
-			all = append(all, happening{*at, says, l, quote})
+			all = append(all, happening{at: *at, says: says, line: l, quote: quote})
 		}
 	}
-	moved, went := movedOn(run, since, at, told), ", and I went on."
-	if len(moved) > 0 {
+	report := func(at *time.Time, says string, from string, of int, well bool, text string) {
+		add(at, says, reported(run, from, well), text)
+		if last := len(all) - 1; last >= 0 && all[last].says == says {
+			// The post before says which step the run was on. Several parts of a step can speak in one report.
+			all[last].alone = well && of == 0
+		}
+	}
+	moved, on := movedOn(run, since, at, told)
+	went := ", and I went on."
+	if len(moved) > 0 || on != nil {
 		went = "."
-	}
-	for _, m := range run.MessageReports {
-		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{raw("My answer from "), strong(named(run.Descriptions, m.Step)), raw(":")}, m.Report)
-	}
-	for _, a := range run.AgentAnswers {
-		// The count can still grow while the step runs.
-		if now == nil || now.Visit() != a.Visit {
-			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{raw("In "), strong(named(run.Descriptions, a.Step)), raw(", I checked what I did in "), strong(named(run.Descriptions, a.By)), raw(".")}, "")
-		}
 	}
 	for _, s := range run.Steps {
 		name := strong(named(run.Descriptions, s.Name))
 		// A message in the thread sent the run back, so its writer knows.
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
 			if s.Back.Report != "" {
-				add(s.Since, cameOut(s.Back.Visit), reported(run, s.Back.From, s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0), s.Back.Report)
+				report(s.Since, cameOut(s.Back.Visit), s.Back.From, s.Back.Of, s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0, s.Back.Report)
 			}
-			add(s.Since, isOn(&s), append(because(run, *s.Back), raw(" I've gone back to "), name, raw(again(s)+".")), "")
+			add(s.Since, isOn(&s), append(because(run, *s.Back), raw(" I've gone back to "), name, raw(".")), "")
 		}
 		out := cameOut(s.Visit())
 		mark, note := state(run, s)
@@ -86,14 +93,27 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 				}
 				add(s.Ended, "failed/"+s.Visit(), append(marked(chat.Failed, failed), raw(went)), "")
 				if s.Report != "" {
-					add(s.Ended, out, reported(run, s.Name, false), s.Report)
+					report(s.Ended, out, s.Name, s.Of, false, s.Report)
 				}
 			}
 		case s.Report != "" && !s.Unlisted && !repeats(run, s):
-			add(s.Ended, out, reported(run, s.Name, s.Status == engine.StatusSucceeded), s.Report)
+			report(s.Ended, out, s.Name, s.Of, s.Status == engine.StatusSucceeded, s.Report)
 		}
 	}
 	all = append(all, moved...)
+	// A step that only begins is no news (TestAStepThatNobodyNeeds).
+	if on != nil && (on.own || len(all) > 0) {
+		all = append(all, *on)
+	}
+	for _, m := range run.MessageReports {
+		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{raw("My answer from "), strong(named(run.Descriptions, m.Step)), raw(":")}, m.Report)
+	}
+	for _, a := range run.AgentAnswers {
+		// The count can still grow while the step runs.
+		if now == nil || now.Visit() != a.Visit {
+			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{raw("In "), strong(named(run.Descriptions, a.Step)), raw(", I checked what I did in "), strong(named(run.Descriptions, a.By)), raw(".")}, "")
+		}
+	}
 	slices.SortStableFunc(all, func(a, b happening) int { return a.at.Compare(b.at) })
 	var posts []post
 	from, size := 0, 0
@@ -106,13 +126,12 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 	return slices.DeleteFunc(append(posts, newsPost(all[from:])), func(p post) bool { return p.Key == "" })
 }
 
-// movedOn says what run is on, after what brought it there that no report says. It is nothing for a
-// step back or a decision, whose own posts say it, and for the first step, which the first message
-// has. A step that the checklist leaves out counts only after one that people follow, or when it waits long.
-func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []happening {
+// movedOn has the decisions that brought run where it is, and in on what it does now. Both are empty at a
+// step back or a decision, whose own posts say it, and at the first step, which the first message has. A step that the checklist leaves out counts only after one that people follow, or when it asks for something.
+func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (moved []happening, on *happening) {
 	now := run.Current()
 	if now == nil || now.Since == nil || now.Since.Before(since) || now.Back != nil || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
-		return nil
+		return nil, nil
 	}
 	// What ended before the last step that the thread said the run was on isn't news.
 	for _, s := range run.Steps {
@@ -120,8 +139,8 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []h
 			since = *s.Since
 		}
 	}
-	var moved []happening
-	first, follow := now.Times < 2, !now.Unlisted || hiddenWait(run) && untilTold(*now, at) <= 0 && !toldEarlier(*now, told)
+	wait, known := now.Kind == ir.KindWaitEvent, told[waitsFor(*now)]
+	first, follow := now.Times < 2, !known && (!now.Unlisted || now.Asks != "")
 	for _, s := range run.Steps {
 		if s.Name == now.Name || s.Times == 0 {
 			continue
@@ -143,50 +162,36 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []h
 			continue
 		case s.Kind == ir.KindApproval:
 			how = marked(chat.Did, words("Approved."))
-		case s.Report != "" && !repeats(run, s):
-			continue
 		default:
-			how = marked(chat.Did, line{name, raw(" is done.")})
+			continue
 		}
 		moved = append(moved, happening{at: *s.Ended, says: out, line: how})
 	}
 	if first || !follow {
-		return nil
+		return nil, nil
+	}
+	if known {
+		return moved, nil
 	}
 	lead := "I'm on to the next step: "
 	switch {
-	case now.Kind == ir.KindWaitEvent && run.Descriptions[now.Name] == "":
+	case wait && run.Descriptions[now.Name] == "":
 		lead = "I'm waiting for "
 	case now.Times > 1:
 		lead = "I'm on to "
 	}
-	next := line{raw(lead), strong(named(run.Descriptions, now.Name)), raw(again(*now) + ".")}
-	if now.Kind == ir.KindWaitEvent && now.Until != nil {
+	next := line{raw(lead), strong(named(run.Descriptions, now.Name)), raw(".")}
+	if now.Asks != "" {
+		next = line{{Mark: chat.Asks, Text: yourTurn}, strong(strings.TrimRight(now.Asks, ".")), raw(".")}
+	}
+	if wait && now.Until != nil {
 		next = append(next, raw(" I'll wait at most "+howLong(min(now.Until.Sub(at), now.Until.Sub(*now.Since)))+"."))
 	}
-	return append(moved, happening{at: *now.Since, says: isOn(now), line: next})
-}
-
-// hiddenWait says that run waits for an event in a step that its checklist leaves out.
-func hiddenWait(run inbox.RunDetail) bool {
-	now := run.Current()
-	return now != nil && now.Unlisted && now.Kind == ir.KindWaitEvent
-}
-
-// untilTold is how long after at the thread says what a hiddenWait in step waits for. Most of them are over
-// before that.
-func untilTold(step engine.StepState, at time.Time) time.Duration {
-	return step.Since.Add(time.Minute).Sub(at)
-}
-
-// toldEarlier says that the thread was on step in an earlier round.
-func toldEarlier(step engine.StepState, told map[string]bool) bool {
-	for step.Times--; step.Times > 0; step.Times-- {
-		if told[isOn(&step)] {
-			return true
-		}
+	on = &happening{at: *now.Since, says: isOn(now), line: next, own: now.Asks != ""}
+	if wait {
+		on.also = waitsFor(*now)
 	}
-	return false
+	return moved, on
 }
 
 // repeats says whether the report of s is what its agent answered to a message, which has a line of
@@ -212,13 +217,24 @@ func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
 // newsPost is all in one post, which has the mark of its first line unless a later one has another
 // (TestTheMarkOfAPost). It has no key when nothing in all goes without another.
 func newsPost(all []happening) post {
-	var mark chat.Mark
 	var says []string
-	var parts []chat.Part
+	for _, h := range all {
+		for _, key := range []string{h.says, h.also} {
+			if key != "" && !slices.Contains(says, key) {
+				says = append(says, key)
+			}
+		}
+	}
+	if len(says) == 0 {
+		return post{}
+	}
+	var mark chat.Mark
+	var parts, own []chat.Part
 	var section line
 	for i, h := range all {
-		if h.says != "" && !slices.Contains(says, h.says) {
-			says = append(says, h.says)
+		if h.own {
+			own = append(own, chat.Part{Line: h.line})
+			continue
 		}
 		switch now := h.line[0].Mark; {
 		case i == 0:
@@ -226,19 +242,28 @@ func newsPost(all []happening) post {
 		case now != "" && now != mark:
 			mark = ""
 		}
+		if h.alone {
+			parts, section = append(append(parts, flushed(section)...), chat.Part{Markdown: h.quote, Quote: true}), nil
+			continue
+		}
 		h.line = marked("", h.line)
 		if section = sentences(section, h.line); h.quote != "" {
 			parts, section = append(parts, quoted(section, h.quote)...), nil
 		}
 	}
-	if len(says) == 0 {
-		return post{}
+	parts = append(parts, flushed(section)...)
+	if len(parts) > 0 && len(parts[0].Line) > 0 {
+		parts[0].Line = marked(mark, parts[0].Line)
 	}
-	if len(section) > 0 {
-		parts = append(parts, chat.Part{Line: section})
+	return post{Key: newsKey + says[0], Kind: engine.KindNotice, Parts: append(parts, own...), says: says}
+}
+
+// flushed is l as a part, or none without words.
+func flushed(l line) []chat.Part {
+	if len(l) == 0 {
+		return nil
 	}
-	parts[0].Line = marked(mark, parts[0].Line)
-	return post{Key: newsKey + says[0], Kind: engine.KindNotice, Parts: parts, says: says}
+	return []chat.Part{{Line: l}}
 }
 
 // reported is the line over the report of a step.

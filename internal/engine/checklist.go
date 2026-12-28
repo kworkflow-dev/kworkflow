@@ -55,6 +55,8 @@ type StepState struct {
 	// Report is what the step's Workflow says came out of its latest visit in this round, on one
 	// line. Return has the report of the step the run came back from.
 	Report string `json:"report,omitempty"`
+	// Asks is what a person can do while a waitEvent waits, from its Workflow, on one line.
+	Asks string `json:"asks,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
 	Unlisted bool `json:"unlisted,omitempty"`
 }
@@ -74,9 +76,10 @@ func (s *StepState) EndsOnMessage() bool {
 	return s != nil && s.MessagesTo != "" && (s.Kind == ir.KindApproval || s.Kind == ir.KindWaitEvent)
 }
 
-// AsksSomeone says whether s waits for a person: an approval, or an agent whose question is open.
+// AsksSomeone says whether s waits for a person: an approval, a waitEvent with asks, or an agent whose
+// question is open.
 func (s *StepState) AsksSomeone() bool {
-	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Ending == 0 && s.Retries == nil
+	return s.Asks != "" || s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Ending == 0 && s.Retries == nil
 }
 
 // EndsLast says whether s makes sure that its last agent has stopped.
@@ -191,16 +194,23 @@ func (r *runner) row(step string) *StepState {
 func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	row, now := r.row(step.Name), workflow.Now(ctx)
 	next := StepState{Name: row.Name, Kind: row.Kind, Status: StatusRunning, Times: row.Times + 1, Since: &now, Unlisted: row.Unlisted}
+	r.takeEvents(step, next.Visit())
+	if i := slices.IndexFunc(r.ahead, func(s StepState) bool { return s.Name == step.Name }); i >= 0 {
+		r.passOver(r.ahead[:i])
+		r.ahead = r.ahead[i+1:]
+	}
 	if i := slices.Index(r.round, step.Name); i >= 0 {
 		since := r.round[i+1:]
+		var again []StepState
 		if r.last != nil && row.Times > 0 && slices.Contains(since, r.last.From) {
 			next.Back = r.last
 		}
 		for _, name := range since {
 			later := r.row(name)
+			again = append(again, *later)
 			*later = StepState{Name: later.Name, Kind: later.Kind, Status: StatusPending, Times: later.Times, Unlisted: later.Unlisted}
 		}
-		r.round = r.round[:i]
+		r.round, r.ahead = r.round[:i], append(again, r.ahead...)
 	}
 	r.round = append(r.round, step.Name)
 	switch step.Kind {
@@ -220,6 +230,16 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	}
 	*row, r.now = next, row
 	r.changed(false)
+}
+
+// passOver has the steps that the new round went past say again how they ended before. The run took a
+// shorter way this time, so they aren't still to do (TestARoundThatTakesAShorterWay).
+func (r *runner) passOver(steps []StepState) {
+	for _, s := range steps {
+		if row := r.row(s.Name); row.Status == StatusPending {
+			*row = s
+		}
+	}
 }
 
 // end marks a top-level step with how it ended.

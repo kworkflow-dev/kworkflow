@@ -30,7 +30,7 @@ const (
 	late      = ", I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	lateClick = ", I can't do that right now. I'll keep trying, so you don't need to press it again."
 	// askAgain follows what became of a reply that closed an approval.
-	askAgain = " I'll ask for the decision again once I've looked at that."
+	askAgain = " I'll look at that and ask for the decision again."
 	// editedAfter and editedBefore follow a person's name.
 	editedAfter  = ", this is about your message from before you changed it."
 	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
@@ -162,13 +162,15 @@ func standing(run inbox.RunDetail, stopper string) line {
 	case step == nil:
 		return words("I'm between two steps.")
 	}
-	on := line{strong(named(run.Descriptions, step.Name)), raw(again(*step))}
+	on := line{strong(named(run.Descriptions, step.Name))}
 	about := func(before, after string) line { return append(append(words(before), on...), raw(after)) }
 	switch {
 	case step.Kind == ir.KindApproval && step.MessagesTo != "":
 		return about("I'm waiting for a decision: ", ".")
 	case step.Kind == ir.KindApproval:
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
+	case step.Asks != "":
+		return line{raw("It's your turn: "), strong(step.Asks), raw(".")}
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
 	case step.EndsLast():
@@ -232,11 +234,10 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateNoAgent:
 		next = words("I'm stopping, so I won't read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
-		said := " with " + yours(waiting) + "."
-		if step.Kind == ir.KindApproval {
-			said += askAgain
+		next = words("Got " + yours(waiting) + "." + askAgain)
+		if step.Kind != ir.KindApproval {
+			next = line{raw("Got " + yours(waiting) + ". I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(" with " + it + ".")}
 		}
-		next = line{raw("I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(said)}
 	case waits == engine.FateStepEnd:
 		next = line{raw("I'll read " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
 	case waits == engine.FateUsedUp:

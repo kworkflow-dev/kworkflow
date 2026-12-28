@@ -30,7 +30,13 @@ flowchart LR
   `coder` reports no number and no commit. Anyone can fork a public repository and open a pull request from a branch
   named `kw/issue-3`. Without the test of `head.repo` in the filter of `opened`, the run would take that pull request
   for its own, and its author could end the run by closing it.
-- **What people see in Slack.** `show` puts each review and comment in the run's thread, also while `coder` works. A
+- **What people see in Slack.** Each message says what happened and not which step the run is on. `coder` replies with a
+  `summary` of two sentences for people and the `details` for its next round, and the thread shows the summary, a reply
+  in prose, or a plain sentence when neither is there (`TestWhatTheThreadSaysOfTheFix`). `opened` links to the pull
+  request, which the first message then does too. While the run waits, `asks` says "Your turn: Review pull request #7 and
+  merge it, or comment there if you want changes."
+- **What people write on GitHub.** `show` puts each review and comment in the run's thread, also while `coder` works, and
+  each failed CI run, so that people read why `coder` starts again. The thread says "I'm looking into it." once it did. A
   review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
   on the list shows as "(I'm not acting on this)". It needs the [Slack bridge](../../docs/slack.md).
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until

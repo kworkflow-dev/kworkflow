@@ -47,6 +47,10 @@ func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string,
 	return func(event string, body map[string]any) {
 		p.t.Helper()
 		body["repository"], body["pull_request"] = map[string]any{"full_name": p.workflow}, map[string]any{"number": 7}
+		if event == "workflow_run" {
+			delete(body, "pull_request")
+			body["workflow"] = map[string]any{"id": 1}
+		}
 		if event == "issue_comment" {
 			delete(body, "pull_request")
 			body["issue"] = map[string]any{"number": 7}
@@ -92,10 +96,12 @@ func TestAReviewShowsInTheRunsThread(t *testing.T) {
 	send := p.github(source)
 	wait := wf.Spec.Stages["feedback"]
 	wait.WaitEvent.Correlation.Value, wait.WaitEvent.CollectFor.Duration = "${{ input.repo + '#7' }}", time.Second
+	wait.WaitEvent.Asks = "Review it"
 	work := v1alpha1.Stage{}
 	require.NoError(t, yaml.Unmarshal([]byte(`
 description: Write the fix
 agent: {agentRef: {name: coder}, message: Work., data: {feedback: "${{ steps.feedback.output.events.map(e, e.data.sender.login) }}"}}
+report: ${{ steps.implement.output.text }}
 maxVisits: 5
 next: [{to: feedback}]
 `), &work))
@@ -116,7 +122,7 @@ next: [{to: feedback}]
 
 	send("issue_comment", githubSaid("created", "comment", 1, "alice", map[string]any{"body": "Please rebase."}))
 	p.soon("the agent to work", func() bool { return len(p.agent.Opens()) == 1 })
-	p.soon("the comment", func() bool { return len(posts("alice")) == 1 })
+	p.soon("the comment", func() bool { return len(posts("I'm looking into it.")) == 1 })
 	line := func(id int, text string) {
 		send("pull_request_review_comment", githubSaid("created", "comment", id, "alice", map[string]any{"pull_request_review_id": 2, "body": text}))
 	}
@@ -130,7 +136,7 @@ next: [{to: feedback}]
 	p.soon("the review and the stranger's comment", func() bool { return len(posts("And ")) == 1 && len(posts("mallory")) == 1 })
 	const link = "<github.example: https://github.example/o/r/pull/7#"
 	require.Equal(t, []string{
-		"text {b:alice} wrote on " + link + "1>:\n/\nquote Please rebase.",
+		"text {b:alice} wrote on " + link + "1>:\n/\nquote Please rebase.\n/\ntext I'm looking into it.",
 		"text {b:alice} wrote on " + link + "2>:\n/\nquote Asked for changes.\n/\n" +
 			"text And on " + link + "3>:\n/\nquote Use a *map* here.\n/\ntext And on " + link + "4>:\n/\nquote And <here>.",
 	}, posts("alice wrote on github"))
@@ -141,6 +147,11 @@ next: [{to: feedback}]
 	send("issue_comment", githubSaid("edited", "comment", 1, "alice", map[string]any{"body": "Please don't rebase."}))
 	p.soon("the change", func() bool { return len(posts("Please don't")) == 1 })
 	require.Equal(t, []string{"text {b:alice} wrote on " + link + "1> (changed, and I have the text from before):\n/\nquote Please don't rebase."}, posts("#1"))
+
+	send("workflow_run", map[string]any{"action": "completed", "sender": map[string]any{"login": "coder"}, "workflow_run": map[string]any{
+		"conclusion": "failure", "run_attempt": 2, "html_url": "https://github.example/o/r/actions/runs/8", "pull_requests": []any{map[string]any{"number": 7}}}})
+	p.soon("the failed CI run", func() bool { return len(posts("CI failed")) == 1 })
+	require.Equal(t, []string{"text From <github.example: https://github.example/o/r/actions/runs/8/attempts/2>:\n/\nquote CI failed on pull request #7."}, posts("CI failed"))
 
 	// A long post is one message, which can change.
 	for id := range 10 {
@@ -159,6 +170,7 @@ next: [{to: feedback}]
 	require.True(t, strings.HasSuffix(long, "text And 7 more."), long)
 
 	p.ready.Store(true)
+	p.soon("the report", func() bool { return len(posts("The budget test fails.")) > 0 })
 	p.soon("the next round", func() bool { return len(p.agent.Opens()) == 2 })
 	told := fmt.Sprint(p.agent.Opens()[1])
 	require.Equal(t, 3, strings.Count(told, `"alice"`), told)
@@ -183,12 +195,12 @@ next: [{to: feedback}]
 	// An agent that reads the thread gets none of the posts, whatever strangers wrote.
 	e, c, place := chatting(t)
 	for _, q := range p.in(first.ts, "") {
-		q.channel, q.thread = place.Channel, place.Thread
+		q.channel, q.thread, q.ts = place.Channel, place.Thread, ""
 		e.slack.add(q)
 	}
 	last := e.slack.add(post{channel: place.Channel, thread: place.Thread, user: "UALICE", text: "so?", bot: human})
 	require.Equal(t, chat.Done, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: last, Text: "so?"}).Outcome)
 	read := fmt.Sprint(brief(e.talks.last()))
-	require.Contains(t, read, "Wait for feedback or the merge")
+	require.Contains(t, read, "The budget test fails.")
 	require.NotContains(t, read, "wrote")
 }

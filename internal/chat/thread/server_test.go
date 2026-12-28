@@ -395,7 +395,7 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 	place := s.begin(fixing())
 	hold := make(chan struct{})
 	s.Fail("Change", chattest.Fault{Hold: hold})
-	s.show(place, moves(fixing(), "implement", "", "review"))
+	s.show(place, moves(fixing(), "implement", fixed, "review"))
 	s.eventually(func() bool { return s.Calls("Change") == 1 })
 	s.close(place)
 	s.eventually(func() bool {
@@ -461,7 +461,7 @@ func TestAReplyThatNobodyCanPlace(t *testing.T) {
 	run.ID = s.id
 	s.SetRun(run)
 	place := s.channel
-	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil)}, nil).Messages[0]
+	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil, time.Time{})}, nil).Messages[0]
 	t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), place.ThreadID(), "", "the test is over") })
 	s.Always("ReadThread", chattest.Refused)
 	e := s.say(place, "yes, go on, the token is hunter2")

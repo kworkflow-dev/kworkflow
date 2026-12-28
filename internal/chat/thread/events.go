@@ -35,20 +35,29 @@ const maxHost = 40
 // that reads the thread would get them next to what people wrote there (TestAReviewShowsInTheRunsThread, in the bridge).
 func eventPost(p engine.ShownPost) chat.Post {
 	post := chat.Post{Key: eventKey + strconv.Itoa(p.Number)}
-	author, size, more := "", 0, p.More
+	author, size, more, taken := "", 0, p.More, false
 	for i, e := range p.Events {
 		size += len(e.Link) + utf8.RuneCountInString(html.EscapeString(e.Author+e.Text)) + 150
 		if i > 0 && size > maxEvents {
 			more += len(p.Events) - i
 			break
 		}
-		lead := line{raw("And")}
-		if e.Author != author {
+		taken = taken || e.Fate == engine.ShownTaken
+		var lead line
+		host, on := hostOf(e.Link), " on "
+		switch {
+		case i > 0 && e.Author == author:
+			lead = words("And")
+		case e.Author != "":
 			lead = line{strong(e.Author), raw(" wrote")}
+		case host != "":
+			on = "From "
+		default:
+			lead = words("From an event")
 		}
 		author = e.Author
-		if host := hostOf(e.Link); host != "" {
-			lead = append(lead, raw(" on "), chat.Piece{Text: host, URL: e.Link})
+		if host != "" {
+			lead = append(lead, raw(on), chat.Piece{Text: host, URL: e.Link})
 		}
 		switch e.Fate {
 		case engine.ShownRefused:
@@ -64,7 +73,21 @@ func eventPost(p engine.ShownPost) chat.Post {
 	case more > 0:
 		post.Parts = append(post.Parts, chat.Part{Line: words(fmt.Sprintf("And %d more.", more))})
 	}
+	if taken {
+		post.Parts = append(post.Parts, chat.Part{Line: words("I'm looking into it.")})
+	}
 	return post
+}
+
+// tookEvents notes that the posts about events say why the run is on a step, so that no other post does.
+func (t *thread) tookEvents(run inbox.RunDetail) {
+	for _, p := range run.Shown {
+		for _, e := range p.Events {
+			if e.Took != "" {
+				t.Told["on/"+e.Took] = true
+			}
+		}
+	}
 }
 
 // hostOf is the host of link. A long one loses its start, because its end says whose it is.

@@ -35,7 +35,8 @@ const (
 	maxEndShows = 30 * time.Second
 )
 
-// ShownFate says whether a shown event reached the run's steps. It is "" for one that did or still can.
+// ShownFate says whether a shown event reached the run's steps. It is "" for one that did or still can, and that no
+// agent works on because of it.
 type ShownFate string
 
 const (
@@ -43,6 +44,8 @@ const (
 	ShownRefused ShownFate = "refused"
 	// ShownChanged is a refused event that replaced one which a wait had returned.
 	ShownChanged ShownFate = "changed"
+	// ShownTaken is an event that a wait returned right before an agent's step, whose agent has started.
+	ShownTaken ShownFate = "taken"
 )
 
 // ShownPost is what a run's thread shows in one post: the events of one group. More counts those that it has no
@@ -61,6 +64,9 @@ type ShownEvent struct {
 	// Link is an address for which address found nothing wrong, or "".
 	Link string    `json:"link,omitempty"`
 	Fate ShownFate `json:"fate,omitempty"`
+	// Took is the StepState.Visit of the agent's step that began because of the event, or "". It is "" too for an
+	// event that replaced another, because nobody hears of a post that changes (TestAChangeIsNoNews).
+	Took string `json:"took,omitempty"`
 	// Traceparent is MailboxEvent's.
 	Traceparent string `json:"traceparent,omitempty"`
 	id          string
@@ -77,6 +83,7 @@ const (
 	refused
 	accepted
 	returned
+	taken
 )
 
 // shows is what a run shows of its events in its thread. It is nil for a run without a thread, and for one whose
@@ -90,6 +97,11 @@ type shows struct {
 	// shown has the IDs of the events that posts show or count, and links their links.
 	shown, links map[string]bool
 	verdicts     map[string]verdict
+	// got are the events that the top-level wait's visit gotIn returned, and took has the visit that began because
+	// of an event.
+	got   []string
+	gotIn string
+	took  map[string]string
 	// began is when the current hour did, and over the number of the post that counts what came over its limit.
 	began           time.Time
 	passed, refused int
@@ -111,7 +123,7 @@ func (r *runner) startShows(ctx workflow.Context) {
 	if r.news.opener == nil || !slices.ContainsFunc(slices.Collect(ir.Leaves(r.in.Definition.AllSteps())), func(s ir.Step) bool { return s.WaitEvent != nil && s.WaitEvent.Show != nil }) {
 		return
 	}
-	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}}
+	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}, took: map[string]string{}}
 	// A cancelled run still shows what came before.
 	dctx, stop := workflow.NewDisconnectedContext(ctx)
 	r.shows.stop = stop
@@ -297,7 +309,7 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 	if s.verdicts[id] == untested {
 		s.verdicts[id] = one.Verdict
 	}
-	e := ShownEvent{Author: one.Author, Text: one.Text, Link: one.Link, Traceparent: ev.Traceparent, id: id, accepted: ev.Accepted}
+	e := ShownEvent{Took: s.took[id], Author: one.Author, Text: one.Text, Link: one.Link, Traceparent: ev.Traceparent, id: id, accepted: ev.Accepted}
 	if e.Link != "" && s.links[e.Link] {
 		for i, p := range s.posts {
 			if j := slices.IndexFunc(p.Events, func(x ShownEvent) bool { return x.Link == e.Link }); j >= 0 {
@@ -305,6 +317,7 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 				if e.accepted.Before(old.accepted) {
 					old, e, outcome = e, old, outcomeOld
 				}
+				e.Took = ""
 				e.was = slices.Concat(e.was, old.was, []string{old.id})
 				e.Fate = s.fate(e)
 				s.posts[i].Events[j] = e
@@ -367,9 +380,11 @@ func (s *shows) size() int {
 
 func (s *shows) fate(e ShownEvent) ShownFate {
 	switch {
+	case s.verdicts[e.id] == taken:
+		return ShownTaken
 	case s.verdicts[e.id] != refused:
 		return ""
-	case slices.ContainsFunc(e.was, func(id string) bool { return s.verdicts[id] == returned }):
+	case slices.ContainsFunc(e.was, func(id string) bool { return s.verdicts[id] >= returned }):
 		return ShownChanged
 	}
 	return ShownRefused
@@ -378,7 +393,7 @@ func (s *shows) fate(e ShownEvent) ShownFate {
 // judge notes what a wait made of the event with id. What one wait returned stays that for the others.
 func (r *runner) judge(id string, v verdict) {
 	s := r.shows
-	if s == nil || s.verdicts[id] == returned || s.verdicts[id] == v {
+	if s == nil || s.verdicts[id] >= returned && v < returned || s.verdicts[id] == v {
 		return
 	}
 	s.verdicts[id] = v
@@ -388,6 +403,47 @@ func (r *runner) judge(id string, v verdict) {
 				p.Events[j].Fate = fate
 				r.changed(false)
 			}
+		}
+	}
+}
+
+// returnedEvents notes which events a visit of a top-level wait ended with.
+func (r *runner) returnedEvents(events []map[string]any) {
+	if r.shows == nil {
+		return
+	}
+	r.shows.got, r.shows.gotIn = nil, r.now.Visit()
+	for _, ev := range events {
+		r.shows.got = append(r.shows.got, eventID(ev))
+	}
+}
+
+// takeEvents notes that visit of an agent's step begins right after the wait that returned them.
+func (r *runner) takeEvents(step ir.Step, visit string) {
+	s := r.shows
+	if s == nil || r.now == nil || step.Kind != ir.KindAgent || r.now.Status != StatusSucceeded || r.now.Visit() != s.gotIn {
+		return
+	}
+	for _, id := range s.got {
+		s.took[id] = visit
+	}
+	for _, p := range s.posts {
+		for i, e := range p.Events {
+			if len(e.was) == 0 {
+				p.Events[i].Took = s.took[e.id]
+			}
+		}
+	}
+}
+
+// workOnEvents says of the events that the running step began because of that its agent has started.
+func (r *runner) workOnEvents() {
+	if r.shows == nil {
+		return
+	}
+	for _, id := range r.shows.got {
+		if r.shows.took[id] == r.now.Visit() {
+			r.judge(id, taken)
 		}
 	}
 }

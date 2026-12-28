@@ -158,7 +158,7 @@ func (t *thread) say(ctx workflow.Context) {
 			t.tell(ctx, run)
 		}
 		if t.First != "" && t.digest != "" {
-			t.want(ctx, t.First, firstMessage(run, t.askedAt(run)), t.cause)
+			t.want(ctx, t.First, firstMessage(run, t.askedAt(run), workflow.Now(ctx)), t.cause)
 		}
 	}
 }
@@ -254,7 +254,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	over := t.over()
 	if t.digest != "" {
 		// Somebody asked for the run in a thread that was there before it.
-		t.queue(ctx, post{Post: firstMessage(run, nil)}, "")
+		t.queue(ctx, post{Post: firstMessage(run, nil, workflow.Now(ctx))}, "")
 		if t.Shared {
 			t.queue(ctx, linePost(joinedKey, words(joined)), "")
 		}
@@ -269,10 +269,8 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	var posts []post
 	if !over {
 		t.tellEvents(ctx, run)
+		t.tookEvents(run)
 		posts = askedElsewhere(run)
-	}
-	if hiddenWait(run) {
-		t.lookAgain(ctx, isOn(run.Current()), untilTold(*run.Current(), workflow.Now(ctx)))
 	}
 	size := 0
 	for _, item := range run.Tasks {
@@ -317,25 +315,13 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 		t.queue(ctx, p, cmp.Or(causeAmong(replies, p.Answers), t.cause))
 	}
 	for _, r := range own {
-		// A post that goes out before this one comes between.
-		a := answerFor(run, r, len(t.Posts) == 0 && !t.Latest.After(r.At))
+		// An agent's words can seem to answer a post that goes out before them.
+		under := !t.Wrote.After(r.At) && (r.words == "" || len(t.Posts) == 0 && !t.Latest.After(r.At))
+		a := answerFor(run, r, under)
 		t.Answers = append(t.Answers, a)
 		t.queue(ctx, post{Post: a.post(t.Run), writers: []string{r.Person}}, r.Cause)
 	}
 	t.heardAll(ctx, replies)
-}
-
-// lookAgain has the thread decide again after d, once for what (TestAHiddenWaitInALoop).
-func (t *thread) lookAgain(ctx workflow.Context, what string, d time.Duration) {
-	if d <= 0 || t.looks == what {
-		return
-	}
-	t.looks = what
-	workflow.Go(ctx, func(ctx workflow.Context) {
-		if workflow.Sleep(ctx, d) == nil {
-			t.decide = true
-		}
-	})
 }
 
 func causeAmong(replies []Reply, answered []string) string {

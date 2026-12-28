@@ -48,7 +48,7 @@ type RunStatus struct {
 	Workflow string `json:"workflow,omitempty"`
 	// Title says what the run is about, from its Workflow's conversation.title.
 	Title string `json:"title,omitempty"`
-	// About is Markdown that says more of it, from conversation.about, or "" until the steps it reads succeeded.
+	// About is Markdown that says more of it, from conversation.about, or "" until a step it reads succeeded.
 	About string `json:"about,omitempty"`
 	// Place says when the run gets a thread, from its Workflow's conversation.place. A called run
 	// lacks it, and Steps, until it has loaded its Workflow.

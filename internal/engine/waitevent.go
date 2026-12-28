@@ -616,6 +616,9 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			if r.consumed != nil && r.consumed[site] == nil {
 				r.consumed[site] = map[string]bool{}
 			}
+			if sc == r.top {
+				r.returnedEvents(events)
+			}
 			for _, ev := range events {
 				id := eventID(ev)
 				traceEvent(ctx, step.Name, c.feed.forwards[id].Traceparent)

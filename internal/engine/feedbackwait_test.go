@@ -641,7 +641,7 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 			var asked engine.TaskInput
 			var report string
 			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-				asked, report = in, queryStatus(t, env).Steps[1].Report
+				asked, report = in, queryStatus(t, env).Steps[0].Report
 				return &engine.Decision{}, nil
 			})
 			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
@@ -681,6 +681,34 @@ func TestWhatTheThreadSaysOfTheIssue(t *testing.T) {
 				t.Errorf("the thread says %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// The coder's model may not reply as asked either.
+func TestWhatTheThreadSaysOfTheFix(t *testing.T) {
+	const summary, unread = "It was a flaky test. I merged main.", "I finished this round, but I couldn't sum it up."
+	for reply1, want := range map[string]string{
+		`{"summary": "` + summary + `", "details": "a.go"}`: summary,
+		"Done:\n\n" + `{"summary": "` + summary + `"}`:      summary,
+		"## Done\n\n" + summary:                             "## Done\n\n" + summary,
+		`{"summary": null, "details": "a.go"}`:              unread,
+		`{"summary": ["a"]}`:                                unread,
+		`Done: {"details": "a`:                              `Done: {"details": "a`,
+		"Done:\n{\n  \"details\": \"a":                      unread,
+		strings.Repeat("I changed one more file. ", 30):     strings.TrimSpace(strings.Repeat("I changed one more file. ", 13)) + " …",
+	} {
+		env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(reply1)} }))
+		env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{Approved: true}, nil)
+		newMailbox(env)
+		_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+		if engine.ErrorType(err) != engine.ErrTimedOut {
+			t.Fatal(err)
+		}
+		for _, s := range queryStatus(t, env).Steps {
+			if s.Name == "implement" && s.Report != want {
+				t.Errorf("of the reply %q the thread says %q, want %q", reply1, s.Report, want)
+			}
+		}
 	}
 }
 
@@ -738,9 +766,21 @@ func TestThePullRequestFeedbackExample(t *testing.T) {
 	}
 	mb.arrive(3*time.Hour, "o/r#7", said("thanks", "issue_comment.created", "alice", "comment"))
 	mb.arrive(5*time.Hour, "o/r#7", closed("merged"))
+	waiting := statusAt(t, env, 4*time.Hour)
 	res, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 3, "repo": "o/r", "title": "Fix it"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := "ok\n\n[View the issue](https://github.com/o/r/issues/3) · [Pull request #7](https://github.com/o/r/pull/7)"; waiting.About != want {
+		t.Errorf("the run is about %q, want %q", waiting.About, want)
+	}
+	if want := "Review pull request #7 and merge it, or comment there if you want changes"; waiting.Current().Asks != want {
+		t.Errorf("the wait asks %q, want %q", waiting.Current().Asks, want)
+	}
+	for _, s := range waiting.Steps {
+		if s.Name == "opened" && (s.Status != engine.StatusSucceeded || s.Report != "I opened [pull request #7](https://github.com/o/r/pull/7).") {
+			t.Errorf("the pull request's row is %+v, want it done in the third round too, with its link", s)
+		}
 	}
 	opens := fake.Opens()
 	if len(opens) != 5 || res.Output["merged"] != true {

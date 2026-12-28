@@ -323,7 +323,9 @@ type WaitEventStep struct {
 	ContinueOnTimeout bool
 	Early             bool
 	CollectFor        time.Duration `json:",omitempty"`
-	Show              *Show         `json:",omitempty"`
+	// Asks is a template that says what a person can do meanwhile, or "".
+	Asks string `json:",omitempty"`
+	Show *Show  `json:",omitempty"`
 }
 
 // Show is what the run's chat thread shows of an event. Filter is a condition over it, and the others are templates.

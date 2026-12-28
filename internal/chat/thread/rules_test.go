@@ -113,10 +113,10 @@ func TestALostAnswerToAPost(t *testing.T) {
 			w.Lag(15 * time.Second)
 			fault(w)
 			w.begins()
-			w.then(func() { w.show(moves(fixing(), "implement", "", "review")) })
+			w.then(func() { w.show(moves(fixing(), "implement", fixed, "review")) })
 			w.after(10*time.Minute, w.close)
 			w.lives()
-			require.Equal(t, []string{"✓ {b:Write the fix} is done. I'm on to the next step: {b:Review the fix}.", "✓ I'm done."}, w.shown())
+			require.Equal(t, []string{"> " + fixed + "\nI'm on to the next step: {b:Review the fix}.", "✓ I'm done."}, w.shown())
 		})
 	}
 }
@@ -127,7 +127,7 @@ func TestTheNewestTextWins(t *testing.T) {
 	w.begins()
 	w.then(func() {
 		w.Fail("Change", chattest.Fault{Late: sendFor + 10*time.Second})
-		w.show(moves(fixing(), "implement", "", "review"))
+		w.show(moves(fixing(), "implement", fixed, "review"))
 	})
 	w.after(5*time.Second, w.close)
 	w.lives()
@@ -138,7 +138,7 @@ func TestTheNewestTextWins(t *testing.T) {
 func TestALostSignal(t *testing.T) {
 	w := newWorld(t, fixing())
 	w.begins()
-	w.then(func() { w.SetRun(moves(fixing(), "implement", "", "review")) })
+	w.then(func() { w.SetRun(moves(fixing(), "implement", fixed, "review")) })
 	w.after(5*time.Minute, func() { require.Len(t, w.shown(), 1) })
 	w.then(func() {
 		w.SetRun(leaves(w.Run(stubRun), new(w.env.Now()), statusCompleted, ir.Result{}))
@@ -155,7 +155,7 @@ func TestASignalDuringARead(t *testing.T) {
 	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(func(ctx context.Context, c Call[RunCall]) (RunSeen, error) {
 		out, err := w.activities.ReadRun(ctx, c)
 		if calls++; calls == 2 {
-			w.show(moves(fixing(), "implement", "", "review"))
+			w.show(moves(fixing(), "implement", fixed, "review"))
 		}
 		return out, err
 	})
@@ -184,7 +184,7 @@ func TestAThreadGivesUp(t *testing.T) {
 	w.begins()
 	w.then(func() {
 		w.Fail("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Content}})
-		w.show(moves(fixing(), "implement", "", "review"))
+		w.show(moves(fixing(), "implement", fixed, "review"))
 	})
 	w.then(func() { w.Always("Post", chattest.Refused); w.close() })
 	began := w.env.Now()
@@ -352,8 +352,8 @@ func TestAnOlderReadComesLast(t *testing.T) {
 	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(RunSeen{Outcome: chat.Done, Run: &run, Digest: digestOf(run)}, nil).After(20 * time.Second).Once()
 	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(w.activities.ReadRun)
 	w.begins()
-	w.after(5*time.Second, func() { w.SetRun(moves(fixing(), "implement", "", "review")); w.say(bob, "status") })
-	newest := func() { require.Equal(t, drawn(firstMessage(w.Run(stubRun), nil)), w.first()) }
+	w.after(5*time.Second, func() { w.SetRun(moves(fixing(), "implement", fixed, "review")); w.say(bob, "status") })
+	newest := func() { require.Equal(t, drawn(firstMessage(w.Run(stubRun), nil, time.Time{})), w.first()) }
 	w.after(5*time.Second, newest)
 	w.after(20*time.Second, newest)
 	w.then(w.close)

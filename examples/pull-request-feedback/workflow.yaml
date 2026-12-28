@@ -36,14 +36,19 @@ spec:
     maintainers:
       users: [alice, bob]
   conversation:
-    title: 'issue #${{ input.issue }}: ${{ input.title }}'
+    title: '#${{ input.issue }}: ${{ input.title }}'
     # Shows under the title once the planner has read the issue: its summary, or a short reply in prose, but never raw
-    # JSON. Anyone may write an issue, so the thread quotes these words. The link comes from the input.
+    # JSON. Anyone may write an issue, so the thread quotes these words. The links come from the input and from GitHub's
+    # event. The second one joins once the run knows the pull request.
     about: >-
       ${{ cel.bind(d, steps.read.output.data, cel.bind(said, type(d.?summary.orValue(0)) == string ? d.summary :
       d == {} && !steps.read.output.text.matches('[{]\\s*"') ? steps.read.output.text : '',
       said == '' ? '' : (said.size() > 300 ? said.substring(0, 299) + '…' : said) + '\n\n[View the issue](https://github.com/' +
-      input.repo + '/issues/' + string(input.issue) + ')')) }}
+      input.repo + '/issues/' + string(input.issue) + ')' + (steps.opened.status != 'succeeded' ? '' :
+      cel.bind(n, string(int(steps.opened.output.event.data.pull_request.number)),
+      ' · [Pull request #' + n + '](https://github.com/' + input.repo + '/pull/' + n + ')')))) }}
+    # The first message sums up the issue already, so reading it needs no row.
+    checklist: [plan, approvePlan, implement, opened, feedback]
     allowedSenders:
       policies: [maintainers]
     # A maintainer's message goes to the planner before the approval, and then to the coder.
@@ -117,7 +122,9 @@ spec:
         message: >-
           Carry out the plan for issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
           kw/issue-${{ input.issue }} and open or update its pull request. If the data has feedback, address
-          each item. Answer a comment on the pull request, at its link. Say in a few sentences what you did.
+          each item. Answer a comment on the pull request, at its link. Reply with only a JSON object: {"summary":
+          "<what you did and why, for people who don't know the code, in at most two short sentences>", "details":
+          "<all that the next round needs to know>"}. When the data has messages, the summary answers them.
         data:
           plan: ${{ steps.plan.output.text }}
           # Empty in the first round, and after a message.
@@ -127,7 +134,11 @@ spec:
             cel.bind(said, has(e.data.review) ? e.data.review : e.data.comment,
             {'kind': e.type, 'from': e.data.sender.login, 'text': said.?body.orValue(''), 'link': said.html_url})) }}
         continueFrom: implement
-      report: ${{ steps.implement.output.text }}
+      # The summary, or a reply in prose, but never raw JSON.
+      report: >-
+        ${{ cel.bind(d, steps.implement.output.data, type(d.?summary.orValue(0)) == string && d.summary != '' ? d.summary :
+        d == {} && !steps.implement.output.text.matches('(^|\\n)\\s*[{]\\s*"') ? steps.implement.output.text :
+        "I finished this round, but I couldn't sum it up.") }}
       maxVisits: 20
       next:
         - when: steps.opened.status == 'succeeded'
@@ -135,7 +146,7 @@ spec:
         - to: opened
     # GitHub says which pull request the branch has, and not the coder.
     opened:
-      description: Find the pull request
+      description: Open the pull request
       timeout: 10m
       waitEvent:
         sourceRef:
@@ -147,6 +158,9 @@ spec:
         filter: >-
           event.type in ['pull_request.opened', 'pull_request.reopened', 'pull_request.synchronize'] &&
           event.data.pull_request.head.repo.full_name == event.data.repository.full_name
+      report: >-
+        ${{ cel.bind(n, string(int(steps.opened.output.event.data.pull_request.number)),
+        'I opened [pull request #' + n + '](https://github.com/' + input.repo + '/pull/' + n + ').') }}
       next:
         - to: feedback
     feedback:
@@ -158,6 +172,10 @@ spec:
         correlation:
           key: pullRequest
           value: ${{ input.repo + '#' + string(int(steps.opened.output.event.data.pull_request.number)) }}
+        # What people read as "Your turn: " in the thread while the run waits.
+        asks: >-
+          Review pull request #${{ string(int(steps.opened.output.event.data.pull_request.number)) }} and merge it, or
+          comment there if you want changes
         # List who may tell the coder what to do. The coder's own account must not be on the list, or its
         # answers start the next round.
         filter: >-
@@ -168,27 +186,34 @@ spec:
         # GitHub sends a review and each of its comments as events of their own.
         collectFor: 30s
         # What people write on the pull request also shows in the run's chat thread, whoever they are. The thread says
-        # when the coder doesn't get it. Bots stay out, and so does the coder, under its account's name.
+        # when the coder doesn't get it, and when the coder starts on it. Bots stay out, and so does the coder, under its
+        # account's name. A failed CI run shows too, because it sends the run back to the coder.
         show:
           filter: >-
+            (event.type == 'workflow_run.completed' && event.data.workflow_run.conclusion in ['failure', 'timed_out']) ||
             (has(event.data.review) || has(event.data.comment)) &&
             cel.bind(said, has(event.data.review) ? event.data.review : event.data.comment,
             said.user.type == 'User' && said.user.login != 'coder')
           author: >-
-            ${{ has(event.data.review) ? event.data.review.user.login : event.data.comment.user.login }}
+            ${{ has(event.data.workflow_run) ? '' :
+            has(event.data.review) ? event.data.review.user.login : event.data.comment.user.login }}
           # A review can have a verdict and no words, or neither. An empty text doesn't show.
           text: >-
-            ${{ event.type.endsWith('.deleted') ? 'This comment was deleted.' :
+            ${{ has(event.data.workflow_run) ? 'CI failed on pull request #' +
+            string(int(event.data.workflow_run.pull_requests[0].number)) + '.' :
+            event.type.endsWith('.deleted') ? 'This comment was deleted.' :
             !has(event.data.review) ? event.data.comment.body :
             [{'approved': 'Approved.', 'changes_requested': 'Asked for changes.', 'dismissed': 'This review was dismissed.'}
             [?event.data.review.state].orValue(''), event.data.review.?body.orValue('')].filter(t, t != null && t != '').join(' ') }}
-          # An edited or deleted comment has the link it had, and changes what the thread shows of it.
+          # An edited or deleted comment has the link it had, and changes what the thread shows of it. Each attempt of a
+          # CI run has a link of its own, so that a second failure shows as news.
           link: >-
-            ${{ has(event.data.review) ? event.data.review.html_url : event.data.comment.html_url }}
+            ${{ has(event.data.workflow_run) ? event.data.workflow_run.html_url +
+            '/attempts/' + string(int(event.data.workflow_run.?run_attempt.orValue(1))) : has(event.data.review) ? event.data.review.html_url : event.data.comment.html_url }}
           # A review and its comments make one post.
           group: >-
             ${{ has(event.data.review) ? string(int(event.data.review.id)) :
-            has(event.data.comment.pull_request_review_id) ? string(int(event.data.comment.pull_request_review_id)) : '' }}
+            has(event.data.workflow_run) ? '' : has(event.data.comment.pull_request_review_id) ? string(int(event.data.comment.pull_request_review_id)) : '' }}
       maxVisits: 20
       next:
         - when: steps.feedback.output.events.exists(e, e.type == 'pull_request.closed')

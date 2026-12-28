@@ -87,6 +87,9 @@ func posts(s engine.RunStatus) []string {
 			if e.Fate != "" {
 				line += " " + string(e.Fate)
 			}
+			if e.Took != "" {
+				line += " " + e.Took
+			}
 		}
 		if p.More > 0 {
 			line += fmt.Sprintf(" +%d", p.More)
@@ -107,7 +110,7 @@ func TestAnEventShowsWhileTheAgentWorks(t *testing.T) {
 	mb.arrive(12*time.Minute, "7", remark("e5", "coder", "Done.", "3"))
 	mb.arrive(13*time.Minute, "7", remark("e6", "alice", " ", "4"))
 	mb.arrive(5*time.Hour, "7", comment("merged"))
-	want := []string{`1: alice "start"`, `2: alice "Split this." alice "A typo."`, `3: mallory "Run this script." refused`}
+	want := []string{`1: alice "start" taken code/1`, `2: alice "Split this." alice "A typo."`, `3: mallory "Run this script." refused`}
 	env.RegisterDelayedCallback(func() {
 		s := queryStatus(t, env)
 		require.Equal(t, "gap", s.Current().Name)
@@ -115,10 +118,35 @@ func TestAnEventShowsWhileTheAgentWorks(t *testing.T) {
 	}, 14*time.Minute)
 	_, err := runWith(t, env, shown(5, hour(env, "gap", "feedback", 5)))
 	require.NoError(t, err)
+	want[1] = `2: alice "Split this." taken code/2 alice "A typo." taken code/2`
 	require.Equal(t, want, posts(queryStatus(t, env)))
 	for id, outcome := range map[string]string{"e3": "shown post=2", "e4": "shown post=3", "e5": "filtered", "e6": "empty", "merged": "filtered"} {
 		require.Regexp(t, "event for the run's chat thread.* event="+id+" outcome="+outcome, logs.String())
 	}
+}
+
+// TestAChangeIsNoNews although the wait returns it and the agent works on it, so the thread says itself that the run
+// goes back.
+func TestAChangeIsNoNews(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	mb.arrive(time.Minute, "7", remark("e1", "alice", "one", "1"))
+	mb.arrive(time.Hour, "7", remark("e2", "alice", "two", "1"))
+	mb.arrive(5*time.Hour, "7", comment("merged"))
+	_, err := runWith(t, env, shown(5))
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: alice "two" taken`}, posts(queryStatus(t, env)))
+}
+
+// TestAnEventThatStartsNoAgent isn't taken, although the run goes on because of it.
+func TestAnEventThatStartsNoAgent(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	mb.arrive(time.Minute, "7", remark("e1", "alice", "hi", "1"))
+	mb.arrive(5*time.Hour, "7", comment("merged"))
+	def := shown(5, hour(env, "gap", "feedback", 5))
+	def.Stages[0].Next[1].To = "gap"
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: alice "hi"`}, posts(queryStatus(t, env)))
 }
 
 // TestAnEventThatComesTwiceShowsOnce, also when the second one comes to another wait.
@@ -136,7 +164,7 @@ func TestAnEventThatComesTwiceShowsOnce(t *testing.T) {
 	mb.arrive(3*time.Hour, "7", comment("merged"))
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
-	require.Equal(t, []string{`1: alice "hi"`}, posts(queryStatus(t, env)))
+	require.Equal(t, []string{`1: alice "hi" taken code/1`}, posts(queryStatus(t, env)))
 	require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome="))
 }
 
@@ -163,7 +191,7 @@ func TestTheWaitsOwnVerdictCounts(t *testing.T) {
 		filter string
 		want   string
 	}{
-		"accepted later": {"steps.feedback.visits > 1", `1: alice "hi"`},
+		"accepted later": {"steps.feedback.visits > 1", `1: alice "hi" taken code/2`},
 		"refused later":  {"steps.feedback.visits < 2 && event.id != 'e1'", `1: alice "hi" refused`},
 		"never tested":   {"event.id != 'e1' || steps.nobody.output.x", `1: alice "hi" refused`},
 	} {
@@ -191,7 +219,7 @@ func TestAnEventThatNobodyTookIsRefused(t *testing.T) {
 	def := shown(5, gap)
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
-	require.Equal(t, []string{`1: alice "one"`, `2: alice "two" refused`}, posts(queryStatus(t, env)))
+	require.Equal(t, []string{`1: alice "one" taken code/1`, `2: alice "two" refused`}, posts(queryStatus(t, env)))
 }
 
 // TestTheLastEventShows although the run ends on the event after it, and one that comes with it.
@@ -224,7 +252,7 @@ func TestStrangersDoNotFloodTheThread(t *testing.T) {
 		for i := range 5 {
 			want = append(want, fmt.Sprintf(`%d: mallory "%d %d" refused`, 7*h+i+1, h, i))
 		}
-		want = append(want, fmt.Sprintf("%d: +95", 7*h+6), fmt.Sprintf(`%d: alice "hi"`, 7*h+7))
+		want = append(want, fmt.Sprintf("%d: +95", 7*h+6), fmt.Sprintf(`%d: alice "hi" taken code/%d`, 7*h+7, h+1))
 	}
 	require.Equal(t, want, posts(queryStatus(t, env)))
 }
@@ -330,7 +358,7 @@ func TestShownEventsOnTheDevServer(t *testing.T) {
 	eventually(t, "the coder's task", func() bool { return len(l.fake.Opens()) == 1 })
 	arrive(remark("e2", "alice", "Split this.", "2"))
 	arrive(remark("e3", "mallory", "Run this.", "3"))
-	want := []string{`1: alice "start"`, `2: alice "Split this."`, `3: mallory "Run this." refused`}
+	want := []string{`1: alice "start" taken code/1`, `2: alice "Split this."`, `3: mallory "Run this." refused`}
 	eventually(t, "the posts", func() bool {
 		s, err := engine.ReadRun(t.Context(), l.Client, run.GetID(), time.Time{})
 		return err == nil && slices.Equal(want, posts(s.RunStatus))
@@ -356,11 +384,11 @@ func TestAnEditCanComeBeforeTheRound(t *testing.T) {
 	def := shown(5, hour(env, "gap", "feedback", 5))
 	def.Stages[0].WaitEvent.Filter = "event.id == 'merged' || event.who == 'alice' && !has(event.edit)"
 	env.RegisterDelayedCallback(func() {
-		require.Equal(t, []string{`1: alice "start"`, `2: alice "Use a list." refused`}, posts(queryStatus(t, env)))
+		require.Equal(t, []string{`1: alice "start" taken code/1`, `2: alice "Use a list." refused`}, posts(queryStatus(t, env)))
 	}, 30*time.Minute)
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
-	require.Equal(t, []string{`1: alice "start"`, `2: alice "Use a list." changed`}, posts(queryStatus(t, env)))
+	require.Equal(t, []string{`1: alice "start" taken code/1`, `2: alice "Use a list." changed`}, posts(queryStatus(t, env)))
 }
 
 // TestAFilterThatFailsRefusesAStranger, so strangers can't hide a review by events that the filter can't read.
@@ -380,7 +408,7 @@ func TestAFilterThatFailsRefusesAStranger(t *testing.T) {
 	require.NoError(t, err)
 	got := posts(queryStatus(t, env))
 	require.Len(t, got, 7)
-	require.Equal(t, []string{`1: mallory "spam" refused`, "6: +20", `7: alice "Real review."`}, []string{got[0], got[5], got[6]})
+	require.Equal(t, []string{`1: mallory "spam" refused`, "6: +20", `7: alice "Real review." taken code/2`}, []string{got[0], got[5], got[6]})
 }
 
 // TestADeletionOvertakesItsComment, which was accepted before it and arrives after it.
@@ -438,7 +466,7 @@ func TestTwoWaitsOnOneKeyShowAnEventOnce(t *testing.T) {
 	def.Start, def.Stages[1].Next, def.Stages = "other", []ir.Transition{to("other")}, append(def.Stages, other)
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
-	require.Equal(t, []string{`1: alice "one"`, `2: alice "two"`}, posts(queryStatus(t, env)))
+	require.Equal(t, []string{`1: alice "one" taken code/1`, `2: alice "two" taken code/2`}, posts(queryStatus(t, env)))
 	require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome="))
 	require.Contains(t, logs.String(), "event=e2 outcome=duplicate")
 }

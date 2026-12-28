@@ -275,7 +275,7 @@ func TestAPostWithoutAMessage(t *testing.T) {
 	w := newWorld(t, fixing())
 	w.begins()
 	w.Fail("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
-	w.then(func() { w.show(moves(fixing(), "implement", "", "review")) })
+	w.then(func() { w.show(moves(fixing(), "implement", fixed, "review")) })
 	w.after(20*time.Minute, w.close)
 	w.lives()
 	require.Len(t, w.shown(), 2)

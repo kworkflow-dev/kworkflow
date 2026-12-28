@@ -23,6 +23,8 @@ const (
 	// cut to maxExcerpt, which is about half the screen of a phone.
 	maxReport  = 500
 	maxExcerpt = 350
+	// maxTurn is how many characters a waitEvent's asks may have, about three lines on a phone.
+	maxTurn = 120
 	// maxAddress is the longest address of a result's link.
 	maxAddress = 1000
 )
@@ -33,7 +35,9 @@ type publicInput struct {
 	Address  bool
 	// Markdown keeps the lines of the text.
 	Markdown bool
-	Vars     map[string]any
+	// Limit is how many characters one line may have, or 0 for maxReport.
+	Limit int
+	Vars  map[string]any
 }
 
 // publicText is what a template gave, or why it gave nothing. The reason can quote step data, and
@@ -56,7 +60,7 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	case in.Markdown:
 		text = Excerpt(cleaned(text), maxReport, maxExcerpt)
 	default:
-		text = oneLine(text, maxReport)
+		text = oneLine(text, cmp.Or(in.Limit, maxReport))
 	}
 	if err != nil {
 		return publicText{Failed: err.Error()}, nil
@@ -179,26 +183,36 @@ func (r *runner) report(ctx workflow.Context, step ir.Step) string {
 	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
 }
 
-// setAbout evaluates what the run is about when ended is a step that the text reads, and all that it
-// reads have succeeded. ended is nil at the run's start, for a text that reads none. An empty text leaves
-// the one before (TestWhatARunIsAboutFollowsTheRounds).
+// setAbout evaluates what the run is about when ended is a step that the text reads, or has one inside, that
+// succeeded. ended is nil at the run's start, for a text that reads none. An empty text or one that fails
+// leaves the one before (TestWhatARunIsAboutFollowsTheRounds).
 func (r *runner) setAbout(ctx workflow.Context, ended *ir.Step) {
 	about := r.in.Definition.About
 	if about == nil || (ended == nil) != (len(about.Reads) == 0) {
 		return
 	}
-	read := func(name string) bool { return slices.Contains(about.Reads, name) }
-	if ended != nil && !read(ended.Name) && !slices.ContainsFunc(slices.Collect(ir.Leaves([]ir.Step{*ended})), func(s ir.Step) bool { return read(s.Name) }) {
+	succeeded := func(s ir.Step) bool {
+		return slices.Contains(about.Reads, s.Name) && r.top.steps[s.Name].Status == StatusSucceeded
+	}
+	if ended != nil && !succeeded(*ended) && !slices.ContainsFunc(slices.Collect(ir.Leaves([]ir.Step{*ended})), succeeded) {
 		return
 	}
-	for _, name := range about.Reads {
-		if r.top.steps[name].Status != StatusSucceeded {
-			return
-		}
-	}
-	if text := r.public(ctx, "conversation.about", publicInput{Template: about.Text, Markdown: true, Vars: r.vars(r.top)}); text != "" {
+	if text := r.public(ctx, "conversation.about", publicInput{Template: about.Text, Markdown: true, Vars: r.varsOfAll()}); text != "" {
 		r.about = text
 	}
+}
+
+// varsOfAll are the run's variables with every step, those that haven't run too.
+func (r *runner) varsOfAll() map[string]any {
+	vars := r.vars(r.top)
+	steps := vars["steps"].(map[string]any)
+	list := r.in.Definition.Steps
+	for _, s := range slices.AppendSeq(slices.Clone(list), ir.Leaves(list)) {
+		if _, ok := steps[s.Name]; !ok {
+			steps[s.Name] = map[string]any{"status": string(StatusPending), "output": emptyOutput(s)}
+		}
+	}
+	return vars
 }
 
 // conclude evaluates the definition's Result, also for a run that failed or was cancelled
@@ -208,14 +222,7 @@ func (r *runner) conclude(ctx workflow.Context) {
 	if want == nil {
 		return
 	}
-	vars := r.vars(r.top)
-	steps := vars["steps"].(map[string]any)
-	list := r.in.Definition.Steps
-	for _, s := range slices.AppendSeq(slices.Clone(list), ir.Leaves(list)) {
-		if _, ok := steps[s.Name]; !ok {
-			steps[s.Name] = map[string]any{"status": string(StatusPending), "output": emptyOutput(s)}
-		}
-	}
+	vars := r.varsOfAll()
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	result := &ir.Result{Text: r.public(dctx, "conversation.result.text", publicInput{Template: want.Text, Vars: vars}), Quote: want.Quote}
@@ -237,7 +244,7 @@ func (s RunStatus) WithoutQuotes() RunStatus {
 }
 
 func (s StepState) withoutReports() StepState {
-	s.Report = ""
+	s.Report, s.Asks = "", ""
 	if s.Back != nil {
 		back := *s.Back
 		back.Report = ""

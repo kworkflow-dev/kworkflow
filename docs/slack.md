@@ -158,7 +158,8 @@ trigger.
 ### What a reply gets back
 
 Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone,
-a [request to stop](#stop-a-run) and a [request for another run](#ask-for-a-run). At its next poll, the bridge says in one post where the run is and what became of
+a [request to stop](#stop-a-run), a [request for another run](#ask-for-a-run) and a
+[message to someone else](#talk-to-each-other-in-a-runs-thread). At its next poll, the bridge says in one post where the run is and what became of
 the replies since its last answer. Several quick replies get one answer:
 
 ```text
@@ -226,6 +227,32 @@ it sees. The run doesn't get the word. When Slack refuses the note, the bridge a
 thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
 a mention of the bot, a period or a question mark. "What's the status?" goes to the run
 (`TestOnlyALoneWordIsForTheBridge`).
+
+### Talk to each other in a run's thread
+
+A message that mentions someone else and not the bot isn't for the run:
+
+```text
+@alice     @bob what do you think?
+@bob       @alice looks good to me.
+```
+
+The run doesn't get it, and the bot neither reacts nor answers. An open question or approval stays
+open, also when the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent).
+Test: `TestPeopleTalkInARunsThread`.
+
+| The message mentions | Who it is for |
+|---|---|
+| A person, and not the bot | The people in the thread |
+| A user group, another bot, `@here`, `@channel` or `@everyone`, and not the bot | The people in the thread |
+| The bot, alone or with someone else | The run |
+| Nobody | The run, also when it answers a person |
+
+- To send the run a message that names a person, mention the bot too.
+- After the thread has acted on a message, an edit doesn't change who it is for. If the run didn't get a message
+  that it should have, write a new one.
+- [An agent that answers](#an-agent-that-answers) reads these messages with the rest of the thread before its next
+  answer.
 
 ### Interrupt an agent
 
@@ -1055,7 +1082,8 @@ next one.
 
 **Runs and conversations.** A thread belongs to a run or to a conversation. A conversation's
 thread becomes a run's when someone [asks for a run](#ask-for-a-run) in it. In a run's thread
-replies go to the run, even one that mentions the bot. When someone mentions the bot in
+replies go to the run, even one that mentions the bot, but not
+[one to someone else](#talk-to-each-other-in-a-runs-thread). When someone mentions the bot in
 the thread of a run that the bridge no longer follows, the bridge says so, and nobody gets the
 message. It knows such a thread by its own first message, or by its other posts when someone
 deleted that one. The bridge can't yet link a run that the agent starts to the conversation it

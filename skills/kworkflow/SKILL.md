@@ -376,7 +376,8 @@ Each rule prevents a failure that the schema alone does not catch.
    messages, and refuses one while 50 messages or 32 KiB wait for an agent step. A step can't
    set the data key `messages`.
    When an operator runs the Slack bridge, a reply in a run's thread is a message from the
-   person the bridge maps the Slack user to, so that person must be allowed to send. Whoever may
+   person the bridge maps the Slack user to, so that person must be allowed to send. A reply that
+   mentions someone else and not the bot isn't for the run, and closes no approval. Whoever may
    send may also stop the run for good, from the thread or the inbox. A gate
    shows Approve and Reject buttons, or a button per choice of a one-answer question, only
    when the channel's reader is assigned the task, so assign gates to a group the reader is

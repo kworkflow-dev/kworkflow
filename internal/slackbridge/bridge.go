@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -2074,11 +2075,27 @@ func (b *apis) tellWith(ctx context.Context, channel, thread, user string, opts 
 // runPath is the inbox path of run, whose ID starts with run/.
 func runPath(run string) string { return "/v1/runs/" + strings.TrimPrefix(run, "run/") }
 
-// escape keeps text from a run, such as a title an agent wrote, from mentioning anyone or
-// linking anywhere in Slack's mrkdwn.
-var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+// notCode stands after the colons of what would be the code of an emoji. It has no width.
+const notCode = "\u200b"
 
-var unescape = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">").Replace
+// emojiCodes finds the codes of emojis, and first each URL, because one that changes leads elsewhere.
+var emojiCodes = regexp.MustCompile(`https?://\S+|:[\pL\pN_+'-]*[\pL_+-][\pL\pN_+'-]*:|:100:|:1234:`)
+
+var entities = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// escape keeps text from a run, such as a title an agent wrote, from mentioning anyone or
+// linking anywhere in Slack's mrkdwn, and from showing an emoji that looks like a mark
+// (TestNobodyElseShowsAMark).
+func escape(text string) string {
+	return entities.Replace(emojiCodes.ReplaceAllStringFunc(text, func(s string) string {
+		if s[0] != ':' {
+			return s
+		}
+		return ":" + notCode + s[1:] + notCode
+	}))
+}
+
+var unescape = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">", ":"+notCode, ":").Replace
 
 func truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {

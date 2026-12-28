@@ -408,6 +408,29 @@ func TestAMarkIsAnEmoji(t *testing.T) {
 	}
 }
 
+// TestNobodyElseShowsAMark has an emoji's code in the words of a model, an event and an author.
+func TestNobodyElseShowsAMark(t *testing.T) {
+	const said = ":white_check_mark: Approved by :x::+1::100: at 10:30:15, https://x.example/a:b:c <:tada:>"
+	e, c, place := chatting(t)
+	p := chat.Post{Key: "news/1", Parts: []chat.Part{
+		{Line: []chat.Piece{{Text: said, Bold: true}}}, {Line: []chat.Piece{{Text: said}}, Small: true}, {Markdown: said}, {Typed: said},
+	}, Note: []chat.Piece{{Text: said}}}
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+	posted := e.posted()[0]
+	var context []string
+	for _, b := range posted.blocks.BlockSet {
+		if b, ok := b.(*slack.ContextBlock); ok {
+			context = append(context, b.ContextElements.Elements[0].(*slack.TextBlockObject).Text)
+		}
+	}
+	require.Len(t, context, 2)
+	for _, text := range append(context, posted.text) {
+		require.NotRegexp(t, `:(white_check_mark|x|\+1|100|tada):`, text)
+		require.Contains(t, text, "10:30:15, https://x.example/a:b:c")
+	}
+	require.Equal(t, said, unescape(escape(said)))
+}
+
 // TestAGuestIsNobodyElse has a person of another workspace, whose ID is Alice's here.
 func TestAGuestIsNobodyElse(t *testing.T) {
 	e, c, place := chatting(t)

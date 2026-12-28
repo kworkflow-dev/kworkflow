@@ -222,6 +222,9 @@ func TestRandomThreads(t *testing.T) {
 			t.Logf("%d messages, %d of them big, %d executions, %d of them behind", len(r.all), r.big, executions+1, behind)
 			require.True(t, r.env.IsWorkflowCompleted())
 			require.NoError(t, r.env.GetWorkflowError())
+			var last State
+			require.NoError(t, r.env.GetWorkflowResult(&last))
+			require.Empty(t, last.Marks)
 			if wrong := r.wrong(); len(wrong) > 0 {
 				t.Errorf("%s\nwhat happened with seed %d:\n%s", strings.Join(wrong, "\n"), seed, strings.Join(r.log, "\n"))
 			}

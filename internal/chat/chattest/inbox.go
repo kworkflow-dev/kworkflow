@@ -60,7 +60,6 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 		run.Title = fmt.Sprint(call.Input)
 		f.runs[id] = run
 	}
-	f.marked[call.Message] = true
 	return chat.Started{Result: fault.end(), Run: inbox.Started{ID: id}}
 }
 
@@ -131,7 +130,6 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 		run.Waiting = append(slices.Clone(run.Waiting), run.Messages)
 		f.runs[call.Run] = run
 	}
-	f.marked[call.Message] = true
 	out.Sent.Number, out.Sent.Discussed = f.send(call.Run, call.Message), f.discussed[call.Message]
 	f.texts[call.Message] = cmp.Or(f.texts[call.Message], call.Text)
 	if call.Answer && run.Agent != "" && !out.Sent.Discussed {

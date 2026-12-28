@@ -48,6 +48,8 @@ type fakeSlack struct {
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
+	// reacted are the messages with the bot's reaction, by channel and ts.
+	reacted map[string]bool
 	// statuses holds the status Slack shows in each thread, by talkKey, and statusCalls how
 	// many calls Slack took. stuckStatus, when set, runs before the answer to such a call.
 	statuses    map[string]string
@@ -131,7 +133,7 @@ const (
 )
 
 func newFakeSlack(t *testing.T) *fakeSlack {
-	f := &fakeSlack{t: t, acks: map[string]bool{}, statuses: map[string]string{}, calls: map[string]int{}, methods: map[string]int{}, patience: time.Minute, pageCap: 1000, scopes: manifestScopes(t)}
+	f := &fakeSlack{t: t, acks: map[string]bool{}, statuses: map[string]string{}, reacted: map[string]bool{}, calls: map[string]int{}, methods: map[string]int{}, patience: time.Minute, pageCap: 1000, scopes: manifestScopes(t)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
@@ -303,6 +305,15 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "missing_scope"})
 		return
+	}
+	if on := p.method == "reactions.add"; on || p.method == "reactions.remove" {
+		key := p.channel + "/" + p.ts
+		if f.reacted[key] == on {
+			f.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": map[bool]string{true: "already_reacted", false: "no_reaction"}[on]})
+			return
+		}
+		f.reacted[key] = on
 	}
 	switch thread := talkKey(p.channel, p.thread); p.method {
 	case setStatus:

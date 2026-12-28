@@ -399,12 +399,18 @@ func (f *Fake) Post(ctx context.Context, call chat.PostCall, have []string) (out
 		delete(f.statuses, call.Place)
 		f.mu.Unlock()
 	}
+	return out
+}
+
+func (f *Fake) Mark(ctx context.Context, call chat.MarkCall) chat.Result {
+	fault, r, stop := f.begin(ctx, "Mark")
+	if stop {
+		return r
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, id := range call.Unmark {
-		delete(f.marked, id)
-	}
-	return out
+	f.marked[call.Message] = call.On
+	return fault.end()
 }
 
 func (f *Fake) Marked(id string) bool {

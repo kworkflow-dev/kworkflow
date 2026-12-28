@@ -77,6 +77,7 @@ func (t *thread) converse(ctx workflow.Context, q Queued, asked Asked) string {
 		ask.Text = m.Text
 	}
 	t.Asked = append(t.Asked, ask)
+	t.Marks = append(t.Marks, Mark{ID: m.ID, Turn: out.Turn, Cause: q.Cause})
 	if out.Elsewhere {
 		t.tellOne(ctx, m.Person.ID, words(agentElsewhere), q.Cause)
 	}

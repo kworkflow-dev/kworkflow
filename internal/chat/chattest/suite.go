@@ -159,23 +159,11 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 			}
 			require.Len(t, r.read(place), 1, "a status is no message")
 		},
-		"a message has a mark until a post takes it off": func(t *testing.T, r *room) {
-			first := r.Say(r.Channel(), alice, "fix issue 78")
-			run := r.start(first.Place, first.Message.ID)
-			second := r.Say(first.Place, alice, "use a channel")
-			require.False(t, r.Marked(second.Message.ID))
-			require.Equal(t, chat.Done, r.MessageRun(t.Context(), chat.RunMessageCall{Place: first.Place, Person: alice.ID, Message: second.Message.ID, Text: "use a channel", Run: run}).Outcome)
-			r.AgentAnswers()
-			third := r.Say(r.Channel(), alice, "why?")
-			require.Equal(t, chat.Done, r.MessageAgent(t.Context(), chat.AgentMessageCall{Place: third.Place, Person: alice.ID, Message: third.Message.ID, Text: "why?"}).Outcome)
-			for _, e := range []chat.Event{first, second, third} {
-				id := e.Message.ID
-				post := chat.PostCall{SendBy: time.Now().Add(time.Minute), Place: e.Place, Post: chat.Post{Key: "to/" + id, Answers: []string{id}, Parts: []chat.Part{line(chat.Piece{Text: "Got it."})}}}
-				require.Equal(t, chat.Done, r.Post(t.Context(), post, nil).Outcome)
-				require.True(t, r.Marked(id), "a post can answer a message that still waits")
-				post.Unmark = []string{id}
-				require.Equal(t, chat.Done, r.Post(t.Context(), post, nil).Outcome)
-				require.False(t, r.Marked(id))
+		"a message has a mark until the bot takes it off": func(t *testing.T, r *room) {
+			e := r.Say(r.Channel(), alice, "fix issue 78")
+			for _, on := range []bool{true, true, false, false} {
+				require.Equal(t, chat.Done, r.Mark(t.Context(), chat.MarkCall{Place: e.Place, Message: e.Message.ID, On: on}).Outcome, "a repeat does nothing")
+				require.Equal(t, on, r.Marked(e.Message.ID))
 			}
 		},
 		"a try takes a while to show": func(t *testing.T, r *room) {

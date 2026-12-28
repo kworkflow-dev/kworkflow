@@ -20,7 +20,6 @@ func strong(text string) chat.Piece { return chat.Piece{Text: text, Bold: true} 
 func code(text string) chat.Piece   { return chat.Piece{Text: text, Code: true} }
 func person(id string) chat.Piece   { return chat.Piece{Person: id} }
 func when(at time.Time) chat.Piece  { return chat.Piece{At: at} }
-func ago(at time.Time) chat.Piece   { return chat.Piece{At: at, Ago: true} }
 func words(text string) line        { return line{raw(text)} }
 
 // marked is l with mark before it.

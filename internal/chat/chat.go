@@ -128,8 +128,6 @@ type Piece struct {
 	Link   *Link     `json:"link,omitempty"`
 	At     time.Time `json:"at,omitzero"`
 	Person string    `json:"person,omitempty"`
-	// Ago has At show as a time of day and how long ago that was, for something that goes on.
-	Ago bool `json:"ago,omitempty"`
 }
 
 // Mark says how a step or a run stands. The bridge shows it as an emoji or another sign.
@@ -216,9 +214,6 @@ type PostCall struct {
 	Attempt
 	Place Place `json:"place"`
 	Post  Post  `json:"post"`
-	// Unmark are the IDs of messages that a StartCall, a RunMessageCall or an AgentMessageCall was for. Once Post is
-	// there, the bridge takes the mark off them that it put there when the call worked.
-	Unmark []string `json:"unmark,omitempty"`
 }
 
 // Posted has the IDs of the messages that show a post, which are several for a long text. A post that
@@ -251,6 +246,13 @@ type TellCall struct {
 type StatusCall struct {
 	Place Place  `json:"place"`
 	Text  string `json:"text,omitempty"`
+}
+
+// MarkCall shows the writer of Message, a person's, that the bot has it, or with On false no longer. A repeat is Done.
+type MarkCall struct {
+	Place   Place  `json:"place"`
+	Message string `json:"message"`
+	On      bool   `json:"on,omitempty"`
 }
 
 // ReadCall reads the messages of a thread, oldest first, or those that begin one in a channel, in any
@@ -409,6 +411,7 @@ type Bridge interface {
 	Change(ctx context.Context, call ChangeCall) Result
 	Tell(ctx context.Context, call TellCall) Result
 	Status(ctx context.Context, call StatusCall) Result
+	Mark(ctx context.Context, call MarkCall) Result
 	ReadThread(ctx context.Context, call ReadCall) Thread
 	ReadRun(ctx context.Context, call RunCall) RunRead
 	Requests(ctx context.Context, call RequestsCall) Requests

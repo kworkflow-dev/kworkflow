@@ -154,8 +154,8 @@ type State struct {
 	Answers []Answer `json:",omitempty"`
 	// Offers are the messages whose writers may still get the button that interrupts the agent.
 	Offers []Offer `json:",omitempty"`
-	// Marked are the messages that the chat service shows as at work.
-	Marked []Marked `json:",omitempty"`
+	// Marks are on the messages that the bot has and hasn't answered.
+	Marks []Mark `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
@@ -245,7 +245,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.tick, t.noteDirect} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.keepMarks, t.tick, t.noteDirect} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -291,7 +291,7 @@ func (t *thread) full() bool {
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.busy == 0 && !t.status && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && !t.status && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && t.nextMark() < 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 
@@ -403,7 +403,6 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		t.place()
 		if t.Starting != nil {
 			t.About, t.Since = t.Starting.About, t.Starting.At
-			t.Marked = append(t.Marked, Marked{ID: t.Starting.Message})
 		}
 		if s.First != "" {
 			t.First, t.Began, t.Rooted = s.First, s.Began, true

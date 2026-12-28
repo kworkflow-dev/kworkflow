@@ -45,16 +45,6 @@ func strong(text string) chat.Piece { return chat.Piece{Text: text, Bold: true} 
 // dateFormat has no "Today", because Slack writes it with a capital and a date can stand within a sentence.
 const dateFormat = "{date_short} at {time}"
 
-// agoFormat has the time of day too, because Slack doesn't say whether {ago} keeps up in a message that stays open.
-const agoFormat = "at {time} ({ago})"
-
-func formatOf(p chat.Piece) string {
-	if p.Ago {
-		return agoFormat
-	}
-	return dateFormat
-}
-
 func fallback(at time.Time) string { return at.UTC().Format("Jan 2 15:04 UTC") }
 
 // slackUser is the Slack user ID in a chat.Person's ID.
@@ -87,7 +77,7 @@ func (l bits) mrkdwn() string {
 		out.WriteString(emojiCode(s.Mark))
 		switch {
 		case !s.At.IsZero():
-			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), formatOf(s), fallback(s.At))
+			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), dateFormat, fallback(s.At))
 		case s.Person != "":
 			out.WriteString(mentionOf(s.Person))
 		case s.URL != "":
@@ -128,7 +118,7 @@ func (l bits) elements() []slack.RichTextSectionElement {
 		}
 		switch {
 		case !s.At.IsZero():
-			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), formatOf(s), nil, new(fallback(s.At))))
+			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), dateFormat, nil, new(fallback(s.At))))
 		case s.Person != "":
 			out = append(out, slack.NewRichTextSectionUserElement(slackUser(s.Person), nil))
 		case s.URL != "":

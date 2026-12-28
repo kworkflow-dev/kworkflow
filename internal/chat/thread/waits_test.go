@@ -12,6 +12,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
@@ -280,4 +281,30 @@ func TestAPostWithoutAMessage(t *testing.T) {
 	w.lives()
 	require.Len(t, w.shown(), 2)
 	require.Equal(t, 4, w.Calls("Post"), "the first message, two tries and the end")
+}
+
+// TestALimitedChangeWaits has the chat service ask for five minutes while an agent goes on. The first message then goes
+// straight to the newest count.
+func TestALimitedChangeWaits(t *testing.T) {
+	counted := func(n int) inbox.RunDetail {
+		return with(atWork(), "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: n, Latest: *clock(8, n)} })
+	}
+	w := newWorld(t, counted(1))
+	w.begins()
+	before := 0
+	w.then(func() {
+		before = w.Calls("Change")
+		w.Fail("Change", chattest.Limited(5*time.Minute))
+		w.show(counted(2))
+	})
+	for n := 3; n < 6; n++ {
+		w.then(func() { w.show(counted(n)) })
+	}
+	w.then(func() { require.Equal(t, before+1, w.Calls("Change")) })
+	w.after(2*time.Minute, func() {
+		require.Equal(t, before+2, w.Calls("Change"))
+		require.Contains(t, w.first(), "5 tool calls")
+	})
+	w.then(w.close)
+	w.lives()
 }

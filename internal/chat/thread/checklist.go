@@ -119,7 +119,7 @@ func does(run inbox.RunDetail, step engine.StepState) string {
 const yourTurn = "Your turn: "
 
 // progress says after a running step's name what a person can't tell from the name and the mark. It gives
-// times, and the chat service works out how long ago they were, because "a minute ago" would be wrong a minute later.
+// times, because "a minute ago" would be wrong a minute later.
 func progress(step engine.StepState, at time.Time) line {
 	var all []line
 	if step.Of > 0 {
@@ -141,14 +141,14 @@ func progress(step engine.StepState, at time.Time) line {
 	}
 	waits := step.Kind == ir.KindWaitEvent || step.AsksSomeone()
 	if step.Since != nil && !waits && !step.EndsLast() && !step.TriesAgain() {
-		all = append(all, line{raw("started "), ago(*step.Since)})
+		all = append(all, line{raw("started "), when(*step.Since)})
 	}
 	if calls := step.ToolCalls; step.Agents > 0 && calls != nil && calls.Count > 0 {
 		parts := ""
 		if step.Kind != ir.KindAgent {
 			parts = countOf(step.Agents, "part") + " in progress, "
 		}
-		all = append(all, line{raw(parts + countOf(calls.Count, "tool call") + ", the latest "), ago(calls.Latest)})
+		all = append(all, line{raw(parts + countOf(calls.Count, "tool call") + ", the latest "), when(calls.Latest)})
 	}
 	if waits && step.Since != nil && at.Sub(*step.Since) >= longWait {
 		all = append(all, line{raw("since "), when(*step.Since)})

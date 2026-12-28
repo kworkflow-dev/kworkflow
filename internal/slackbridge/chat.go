@@ -28,8 +28,6 @@ const (
 	slackSettles = time.Minute
 	// pageRoom is what a page takes besides its messages.
 	pageRoom = 4 << 10
-	// markFor is how long a call waits for Slack to put marks on messages or take them off.
-	markFor = 5 * time.Second
 )
 
 // Chat is Slack for the workflow of a thread, and what people do there for it. It remembers no thread.
@@ -208,30 +206,24 @@ func (c *Chat) Post(ctx context.Context, call chat.PostCall, have []string) (out
 		}
 		out.Messages = append(out.Messages, id)
 	}
-	c.unmark(ctx, at, call.Unmark)
 	out.Result = chat.Result{Outcome: chat.Done}
 	return out
 }
 
-// mark shows the writer of message that the bot has it. A failure is in the log and in the span of the call to Slack
-// (TestTheMarkOnAMessageToARun).
-func (c *Chat) mark(ctx context.Context, at spot, message string) {
-	ctx, cancel := context.WithTimeout(ctx, markFor)
-	defer cancel()
-	if err := c.slack.AddReactionContext(ctx, working, slack.NewRefToMessage(at.channel, message)); err != nil {
-		c.logger.WarnContext(ctx, "react to a message", "run", at.run, "channel", at.channel, "message", message, "error", causeOf(err))
+func (c *Chat) Mark(ctx context.Context, call chat.MarkCall) chat.Result {
+	at := spotOf(call.Place, "")
+	if r, ok := c.serves(ctx, "mark", at, call.Place); !ok {
+		return r
 	}
-}
-
-// unmark takes back what mark did.
-func (c *Chat) unmark(ctx context.Context, at spot, messages []string) {
-	ctx, cancel := context.WithTimeout(ctx, markFor)
-	defer cancel()
-	for _, id := range messages {
-		if err := c.slack.RemoveReactionContext(ctx, working, slack.NewRefToMessage(at.channel, id)); err != nil {
-			c.logger.WarnContext(ctx, "take back a reaction", "run", at.run, "channel", at.channel, "message", id, "error", causeOf(err))
-		}
+	react, there := c.slack.RemoveReactionContext, "no_reaction"
+	if call.On {
+		react, there = c.slack.AddReactionContext, "already_reacted"
 	}
+	err := react(ctx, working, slack.NewRefToMessage(at.channel, call.Message))
+	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok && e.Err == there {
+		err = nil
+	}
+	return c.ended(ctx, "mark", at, err, true)
 }
 
 func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
@@ -441,9 +433,6 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	if e, ok := errors.AsType[*inboxError](err); ok && out.Outcome == chat.Refused {
 		out.Why = e.message
 	}
-	if err == nil && !out.Run.AlreadyOpen {
-		c.mark(ctx, at, call.Message)
-	}
 	return out
 }
 
@@ -475,9 +464,6 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	}
 	err := c.inbox.call(ctx, http.MethodPost, runPath(call.Run)+"/messages", person, body, &out.Sent)
 	out.Result = c.ended(ctx, "message_run", at, err, true)
-	if err == nil {
-		c.mark(ctx, at, call.Message)
-	}
 	return out
 }
 
@@ -514,9 +500,6 @@ func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (ou
 	var sent struct{ Turn int }
 	err := c.inbox.call(ctx, http.MethodPost, agent.talk(at)+"/messages", person, body, &sent)
 	out.Turn, out.Result = sent.Turn, c.ended(ctx, "message_agent", at, err, true)
-	if err == nil {
-		c.mark(ctx, at, call.Message)
-	}
 	return out
 }
 

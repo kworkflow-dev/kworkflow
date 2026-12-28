@@ -501,7 +501,7 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		r.wrote(r.Text)
 		t.Owed = append(t.Owed, r)
 		t.Offers = append(t.Offers, Offer{Number: r.Number, Person: r.Person, Cause: r.Cause})
-		t.Marked = append(t.Marked, Marked{ID: r.ID, Number: r.Number})
+		t.Marks = append(t.Marks, Mark{ID: r.ID, Number: r.Number, Cause: r.Cause})
 		t.expect(ctx, r)
 		return "taken"
 	case sent.Reason == chat.Unmapped:

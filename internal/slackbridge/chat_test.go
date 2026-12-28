@@ -270,7 +270,6 @@ func TestWhatTheInboxsAnswersMean(t *testing.T) {
 			require.Equal(t, tt.act, c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: who, Message: id, Text: "a", Run: stubRun}).Result)
 			require.Equal(t, tt.act, c.InterruptRun(t.Context(), chat.InterruptCall{Place: place, Person: who, Run: stubRun, Message: 1}))
 			require.Equal(t, tt.act, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: who, Message: id, Text: "a"}).Result)
-			require.Empty(t, reactions(e.slack, "reactions.add", id), "nobody is at work")
 			started := c.StartRun(t.Context(), chat.StartCall{Place: place, Person: who, Message: id, Namespace: "team-a", Workflow: "w"})
 			require.Equal(t, tt.act, started.Result)
 			require.Equal(t, tt.act.Outcome == chat.Refused, started.Why == "overridden")
@@ -449,53 +448,23 @@ func TestAGuestIsNobodyElse(t *testing.T) {
 	require.Equal(t, "<@UGUEST>", toldTo(e.slack, "UGUEST")[0].text)
 }
 
-// TestTheMarkOnAMessage shows that an agent is at work until its answer is there.
-func TestTheMarkOnAMessage(t *testing.T) {
-	e, c, place := chatting(t)
-	call := chat.AgentMessageCall{Place: place, Person: "UALICE", Message: place.Thread, Text: "hello"}
-	require.Equal(t, 1, c.MessageAgent(t.Context(), call).Turn)
-	require.Equal(t, 1, c.MessageAgent(t.Context(), call).Turn, "a repeat is the same turn")
-	require.Contains(t, reactions(e.slack, "reactions.add", place.Thread), working)
-	answer := chat.Post{Key: "reply/1", Kind: engine.KindAgent, Answers: []string{place.Thread}, Parts: []chat.Part{{Markdown: "hi"}}}
-	e.refuse("reactions.remove")
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer, Unmark: answer.Answers}, nil).Outcome, "the mark is a courtesy")
-	e.refuse()
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
-	require.Empty(t, reactions(e.slack, "reactions.remove", place.Thread))
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer, Unmark: answer.Answers}, nil).Outcome)
-	require.Equal(t, []string{working}, reactions(e.slack, "reactions.remove", place.Thread))
-}
-
-// TestATimeThatGoesOn has Slack work out how long ago it was, in blocks and in text, beside the time of day.
-func TestATimeThatGoesOn(t *testing.T) {
-	e, c, place := chatting(t)
-	at := time.Date(2030, 1, 2, 9, 30, 0, 0, time.UTC)
-	post := chat.Post{Key: "open", Parts: []chat.Part{{Line: []chat.Piece{{Text: "started "}, {At: at, Ago: true}}}}}
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: post}, nil).Outcome)
-	posted := e.posted()[0]
-	require.Equal(t, "started Jan 2 09:30 UTC", posted.text)
-	blocks, err := json.Marshal(posted.blocks)
-	require.NoError(t, err)
-	require.Contains(t, string(blocks), `"format":"at {time} ({ago})","fallback":"Jan 2 09:30 UTC"`)
-	require.Equal(t, "<!date^1893576600^at {time} ({ago})|Jan 2 09:30 UTC>", bits{{At: at, Ago: true}}.mrkdwn())
-}
-
-// TestTheMarkOnAMessageToARun is on what a run took or began with, and a run that was there before gets none. When
-// Slack refuses the mark, the call still counts, and the trace and the log say so.
-func TestTheMarkOnAMessageToARun(t *testing.T) {
+// TestARefusedMark has a mark go on and off twice, which does no more than once. When Slack refuses it, the trace and
+// the log say so.
+func TestARefusedMark(t *testing.T) {
 	e := newTraced(t)
-	e.runs.open(running("review"))
 	c, place := e.Chat(), chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "1700000000.000001"}
-	send := chat.RunMessageCall{Place: place, Person: "UALICE", Message: "1700000000.000002", Text: "hunter", Run: stubRun}
-	require.Equal(t, chat.Done, c.MessageRun(t.Context(), send).Outcome)
-	require.Equal(t, []string{working}, reactions(e.slack, "reactions.add", send.Message))
+	call := chat.MarkCall{Place: place, Message: "1700000000.000002"}
+	for _, call.On = range []bool{true, true, false, false} {
+		require.Equal(t, chat.Result{Outcome: chat.Done}, c.Mark(t.Context(), call))
+	}
+	require.Equal(t, []string{working}, reactions(e.slack, "reactions.add", call.Message))
+	require.Equal(t, []string{working}, reactions(e.slack, "reactions.remove", call.Message))
+	require.NotContains(t, e.logs.String(), `"call":"mark"`)
 
 	e.slack.scopes = slices.DeleteFunc(slices.Clone(e.slack.scopes), func(s string) bool { return s == "reactions:write" })
-	send.Message = "1700000000.000003"
-	require.Equal(t, chat.Done, c.MessageRun(t.Context(), send).Outcome)
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Access}, c.Mark(t.Context(), call))
 	require.True(t, slices.ContainsFunc(e.facts(), func(f []string) bool { return slices.Contains(f, "error=missing_scope") }), e.facts())
-	require.Contains(t, e.logs.String(), "react to a message")
-	require.NotContains(t, e.logs.String(), "hunter")
+	require.Contains(t, e.logs.String(), `"call":"mark"`)
 }
 
 // TestWhatTheAgentReadsOfPosts has an agent get a thread with posts of each kind as context.

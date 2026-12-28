@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -20,57 +20,55 @@ const (
 	maxFailures = 5
 )
 
-// The marks of a step in the checklist.
-const (
-	toDo      = "○"
-	underWay  = "▸"
-	waiting   = "◷"
-	done      = "✓"
-	passedBy  = "–"
-	wentWrong = "✗"
-)
-
-// firstKey is the key of a thread's first message, and maxFirst how many characters it has when some
-// step reported something. A chat service can refuse to change a longer message.
+// firstKey is the key of a thread's first message, and maxFirst how many characters it has when it
+// quotes what the run is about. A chat service can refuse to change a longer message.
 const (
 	firstKey = "open"
 	maxFirst = 4000
 )
 
 const (
-	keepsOn = "An agent can keep working for a while."
+	keepsOn = "What I've already started can go on for a while."
 	askStop = "Stop this run? It can't be resumed. " + keepsOn
 )
 
-// firstMessage is the first message of a run's thread: what the run is about, what it does now, its
-// checklist and its ID, with a button that stops it while it is open. asked leads to the post where a
-// person can answer what run waits for, or is nil.
-func firstMessage(run inbox.RunDetail, asked *chat.Link) chat.Post {
+// longWait is how long a run waits for a person or an event before its row says since when.
+const longWait = 24 * time.Hour
+
+// firstMessage is the first message of a run's thread at the time at: what the run is about, its checklist and its
+// ID, with a button that stops it while it is open. A line above the checklist says what the run does when no row
+// does. asked leads to the post where a person can answer what run waits for, or is nil.
+func firstMessage(run inbox.RunDetail, asked *chat.Link, at time.Time) chat.Post {
 	// A run whose Workflow isn't loaded yet has only its ID, which has the name of its trigger
 	// or its Workflow.
 	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
-	does := append(now(run), raw("."))
-	if asked != nil {
-		does = append(does, raw(" "), chat.Piece{Text: "Answer here", Link: asked})
+	rows, active := checklist(run, at)
+	answer := line{raw(" "), {Text: "Answer here", Link: asked}}
+	lines := []line{{strong(about)}}
+	switch {
+	case active < 0 || run.Stopping || run.Close != nil:
+		does := dotted(now(run, at))
+		if asked != nil {
+			does = append(does, answer...)
+		}
+		lines = append(lines, does)
+	case asked != nil:
+		rows[active] = append(rows[active], answer...)
 	}
-	lines := []line{{strong(about)}, does}
-	if calls := toolCalls(run); calls != nil {
-		lines = append(lines, calls)
-	}
-	if rows := checklist(run); len(rows) > 0 {
+	if len(rows) > 0 {
 		lines = append(append(lines, words("")), rows...)
 	}
-	lines = append(lines, words(""), line{raw("Run ID: "), code(run.ID)})
 	p := chat.Post{Key: firstKey, Run: run.ID}
-	for _, l := range lines {
+	for i, l := range lines {
 		p.Parts = append(p.Parts, chat.Part{Line: l})
-	}
-	if length(p.Parts) > maxFirst && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Report != "" }) {
-		run.Steps = slices.Clone(run.Steps)
-		for i := range run.Steps {
-			run.Steps[i].Report = ""
+		if i == 0 && run.About != "" {
+			p.Parts = append(p.Parts, chat.Part{Markdown: run.About, Quote: true})
 		}
-		return firstMessage(run, asked)
+	}
+	p.Parts = append(p.Parts, chat.Part{Line: line{raw("Run ID: "), code(run.ID)}, Small: true})
+	if length(p.Parts) > maxFirst && run.About != "" {
+		run.About = ""
+		return firstMessage(run, asked, at)
 	}
 	if run.Close == nil {
 		stop := stopButton(run.ID)
@@ -85,64 +83,80 @@ func stopButton(run string) chat.Button {
 }
 
 // now is what run does, or how it ended.
-func now(run inbox.RunDetail) line {
+func now(run inbox.RunDetail, at time.Time) line {
 	if run.Close != nil {
 		return howClosed(run)
 	}
 	step := run.Current()
 	switch {
 	case run.Stopping:
-		return line{raw("Stopping")}
+		return words("Stopping")
 	case step == nil && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Status != engine.StatusPending }):
-		return line{raw("Now: "), raw("choosing what to do next")}
+		return words("Choosing what to do next")
 	case step == nil:
-		return line{raw("Starting")}
+		return words("Starting")
 	}
-	out := line{raw(doing(run, *step)), strong(named(run.Descriptions, step.Name)), raw(again(*step))}
+	what := append(line{strong(does(run, *step))}, progress(*step, at)...)
+	if step.Asks != "" {
+		return what
+	}
+	return append(words("Now: "), what...)
+}
+
+// does is what people read for a running step: what they can do, or its name. A run that stops asks for nothing.
+func does(run inbox.RunDetail, step engine.StepState) string {
+	if step.Asks != "" && !run.Stopping {
+		return yourTurn + step.Asks
+	}
+	return named(run.Descriptions, step.Name)
+}
+
+const yourTurn = "Your turn: "
+
+// progress says after a running step's name what a person can't tell from the name and the mark. It gives the time of
+// the latest tool call, because "a minute ago" would be wrong a minute later.
+func progress(step engine.StepState, at time.Time) line {
+	var all []line
+	if step.Of > 0 {
+		all = append(all, words(counts(step)))
+	}
+	switch {
+	case step.EndsLast():
+		all = append(all, words(chat.EndingLast))
+	case step.Ending == 1:
+		all = append(all, words("waiting for my last try to stop"))
+	case step.Ending > 1:
+		all = append(all, words(fmt.Sprintf("waiting for %d earlier tries to stop", step.Ending)))
+	}
 	switch {
 	case step.TriesAgain():
-		out = append(out, raw(", "), when(step.Retries.Next))
-	case step.Since != nil:
-		out = append(out, raw(", since "), when(*step.Since))
+		all = append(all, line{raw("I'll try again on "), when(step.Retries.Next)})
+	case step.Retries != nil:
+		all = append(all, line{raw("I'll try " + countOf(step.Retries.Count, "part") + " again from "), when(step.Retries.Next)})
 	}
-	if step.Kind != ir.KindAgent && step.Ending > 0 {
-		out = append(out, raw(", making sure "+countOf(step.Ending, "agent")+" stopped"))
+	if calls := step.ToolCalls; step.Agents > 0 && calls != nil && calls.Count > 0 {
+		parts := ""
+		if step.Kind != ir.KindAgent {
+			parts = countOf(step.Agents, "part") + " in progress, "
+		}
+		all = append(all, line{raw(parts + countOf(calls.Count, "tool call") + ", the latest "), when(calls.Latest)})
 	}
-	if step.Kind != ir.KindAgent && step.Retries != nil {
-		out = append(out, chat.PartsTryAgain(*step.Retries)...)
+	if (step.Kind == ir.KindWaitEvent || step.AsksSomeone()) && step.Since != nil && at.Sub(*step.Since) >= longWait {
+		all = append(all, line{raw("since "), when(*step.Since)})
+	}
+	var out line
+	for _, l := range all {
+		out = append(append(out, raw(" · ")), l...)
 	}
 	return out
 }
 
-// toolCalls says how much the agents at work have done, or nil. It gives the time of the latest tool
-// call, because "a minute ago" would be wrong a minute later.
-func toolCalls(run inbox.RunDetail) line {
-	step := run.Current()
-	if run.Stopping || step == nil || step.Agents == 0 || step.ToolCalls == nil || step.ToolCalls.Count == 0 {
-		return nil
+func counts(step engine.StepState) string {
+	out := fmt.Sprintf("%d of %d done", step.Done, step.Of)
+	if step.Failed > 0 {
+		out += fmt.Sprintf(", %d failed", step.Failed)
 	}
-	count := countOf(step.ToolCalls.Count, "tool call")
-	if step.Kind != ir.KindAgent {
-		count = countOf(step.Agents, "agent") + " at work, with " + count
-	}
-	return line{raw(count + ", the latest "), when(step.ToolCalls.Latest), raw(".")}
-}
-
-// doing says before a running step's name what the run does with it.
-func doing(run inbox.RunDetail, step engine.StepState) string {
-	switch {
-	case step.Kind == ir.KindApproval:
-		return "Waiting for a decision: "
-	case step.AsksSomeone():
-		return "Waiting for an answer: "
-	case step.EndsLast():
-		return chat.EndsLast
-	case step.TriesAgain():
-		return chat.TriesAgain
-	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
-		return "Waiting for "
-	}
-	return "Now: "
+	return out
 }
 
 // finished says whether run reached its end, which a run that a no ended didn't.
@@ -160,8 +174,8 @@ func howClosed(run inbox.RunDetail) line {
 }
 
 // checklist is a line for each listed step. A long run shows the steps around the one it is on,
-// and the latest that failed before them, and counts the others.
-func checklist(run inbox.RunDetail) []line {
+// and the latest that failed before them, and counts the others. active is the row of that step, or -1.
+func checklist(run inbox.RunDetail, now time.Time) (out []line, active int) {
 	steps := slices.DeleteFunc(slices.Clone(run.Steps), func(s engine.StepState) bool { return s.Unlisted })
 	show := make([]bool, len(steps))
 	at := 0
@@ -179,116 +193,95 @@ func checklist(run inbox.RunDetail) []line {
 	}
 	failures := 0
 	for i := from - 1; i >= 0 && failures < maxFailures; i-- {
-		if mark, _ := state(run, steps[i]); mark == wentWrong {
+		if mark, _ := state(run, steps[i]); mark == chat.Failed {
 			show[i] = true
 			failures++
 		}
 	}
-	var out []line
+	active = -1
 	for i := 0; i < len(steps); i++ {
 		if show[i] {
 			mark, note := state(run, steps[i])
-			row := line{raw(mark + " " + named(run.Descriptions, steps[i].Name))}
-			if note != "" {
+			row := line{{Mark: mark, Text: named(run.Descriptions, steps[i].Name)}}
+			switch {
+			case steps[i].Status == engine.StatusRunning:
+				row[0].Text, active = does(run, steps[i]), len(out)
+				row = append(row, progress(steps[i], now)...)
+			case note != "":
 				row = append(row, raw(" · "+note))
 			}
 			out = append(out, row)
 			continue
 		}
-		counts := map[string]int{}
+		counts := map[chat.Mark]int{}
 		for ; i < len(steps) && !show[i]; i++ {
 			mark, _ := state(run, steps[i])
 			counts[mark]++
 		}
 		i--
 		_, unreached := left(run)
-		var parts []string
-		for _, m := range []struct{ mark, what string }{{done, "done"}, {passedBy, "passed by"}, {wentWrong, "went wrong"}, {toDo, unreached}} {
+		var row line
+		for _, m := range []struct {
+			mark chat.Mark
+			what string
+		}{{chat.Did, "done"}, {chat.Passed, "passed by"}, {chat.Failed, "went wrong"}, {chat.ToDo, unreached}} {
 			if n := counts[m.mark]; n > 0 {
-				parts = append(parts, fmt.Sprintf("%s %d more %s", m.mark, n, m.what))
+				if len(row) > 0 {
+					row = append(row, raw(", "))
+				}
+				row = append(row, chat.Piece{Mark: m.mark, Text: fmt.Sprintf("%d more %s", n, m.what)})
 			}
 		}
-		out = append(out, line{raw(strings.Join(parts, ", "))})
+		out = append(out, row)
 	}
-	return out
+	return out, active
 }
 
 // left is the mark of the steps that run hasn't reached in this round, and what they are.
-func left(run inbox.RunDetail) (mark, what string) {
+func left(run inbox.RunDetail) (mark chat.Mark, what string) {
 	switch {
 	case finished(run):
-		return passedBy, "not needed"
+		return chat.Passed, "not needed"
 	case run.Close != nil:
-		return toDo, "not reached"
+		return chat.ToDo, "not reached"
 	}
-	return toDo, "to do"
+	return chat.ToDo, "to do"
 }
 
-// state is the mark of a step's row, and what the row says after the name.
-func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
-	counts := ""
-	if step.Of > 0 {
-		counts = fmt.Sprintf("%d of %d done", step.Done, step.Of)
-		if step.Failed > 0 {
-			counts += fmt.Sprintf(", %d failed", step.Failed)
-		}
-	}
+// state is the mark of a step's row, and a word on it when that helps a person. progress has those of a running step.
+func state(run inbox.RunDetail, step engine.StepState) (mark chat.Mark, note string) {
 	switch step.Status {
 	case engine.StatusRunning:
-		if step.Times > 1 {
-			note = engine.Ordinal(step.Times) + " time"
+		if step.AsksSomeone() && !run.Stopping {
+			return chat.Asks, ""
 		}
-		if counts != "" {
-			note = strings.TrimPrefix(note+", "+counts, ", ")
-		}
-		if step.EndsLast() {
-			note = strings.TrimPrefix(note+", "+chat.EndingLast, ", ")
-		}
-		if step.TriesAgain() {
-			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
-		}
-		if step.AsksSomeone() || step.EndsLast() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
-			return waiting, note
-		}
-		return underWay, note
+		return chat.Working, ""
 	case engine.StatusSucceeded:
 		if step.Failed > 0 {
-			return wentWrong, counts
+			return chat.Failed, counts(step)
 		}
-		if step.Times > 1 && step.Kind != ir.KindApproval && step.Kind != ir.KindWaitEvent {
-			note = fmt.Sprintf("ran %d times", step.Times)
-		}
-		if step.Report != "" {
-			note = strings.TrimPrefix(note+" · "+gist(step.Report), " · ")
-		}
-		return done, note
+		return chat.Did, ""
 	case engine.StatusSkipped:
-		return passedBy, "skipped"
+		return chat.Passed, "skipped"
 	case engine.StatusCanceled:
-		return passedBy, "stopped"
+		return chat.Passed, "stopped"
 	case engine.StatusTimedOut:
 		switch {
 		case step.Kind != ir.KindWaitEvent:
-			return wentWrong, "ran out of time"
+			return chat.Failed, "ran out of time"
 		case run.FailedStep == step.Name:
-			return wentWrong, "nothing came"
-		case step.Report != "":
-			return passedBy, gist(step.Report)
+			return chat.Failed, "nothing came"
 		}
-		return passedBy, "nothing came"
+		return chat.Passed, "nothing came"
 	case engine.StatusRejected:
 		if unanswered(run, step.Name) {
-			return wentWrong, "nobody answered"
+			return chat.Failed, "nobody answered"
 		}
-		return wentWrong, "the answer was no"
+		return chat.Passed, "the answer was no"
 	case engine.StatusFailed:
-		return wentWrong, "failed"
+		return chat.Failed, "failed"
 	}
-	mark, note = left(run)
-	switch {
-	case step.Times > 0:
-		note += " again"
-	case mark == toDo:
+	if mark, note = left(run); mark == chat.ToDo {
 		note = ""
 	}
 	return mark, note
@@ -315,33 +308,11 @@ func askedElsewhere(run inbox.RunDetail) []post {
 	if step.Kind == ir.KindApproval {
 		what = "a decision"
 	}
-	p := linePost("elsewhere/"+step.Visit(), line{raw("I'm waiting for " + what + ": "), strong(named(run.Descriptions, step.Name)), raw(again(*step) + ". Nobody can give it in this channel, so give it in the inbox.")})
+	p := linePost("elsewhere/"+step.Visit(), line{raw("I'm waiting for " + what + ": "), strong(named(run.Descriptions, step.Name)), raw(". Nobody can give it in this channel, so give it in the inbox.")})
 	if step.Kind == ir.KindApproval && step.MessagesTo != "" {
-		p.Parts = append(p.Parts, chat.Part{Line: discussHint(run, step.MessagesTo)})
+		p.Parts = append(p.Parts, chat.Part{Line: words(discussHint)})
 	}
 	return []post{p}
 }
 
-func discussHint(run inbox.RunDetail, with string) line {
-	return line{raw("Not ready to decide? Reply here with a question or a change, and I'll go back to "), strong(named(run.Descriptions, with)), raw(".")}
-}
-
-// maxGist is how much of a report a row of the checklist shows. With a short description, the row
-// takes two lines on a phone.
-const maxGist = 60
-
-// gist is the start of a report in quotation marks, cut between two words where it can be. The
-// report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist). A row
-// shows its text as typed, so the usual marks of Markdown go.
-func gist(report string) string {
-	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'", "**", "", "`", "").Replace(strings.TrimLeft(report, "# "))
-	out = strings.Join(strings.Fields(out), " ")
-	if r := []rune(out); len(r) > maxGist {
-		out = string(r[:maxGist-1])
-		if i := strings.LastIndexByte(out, ' '); i > maxGist/2 {
-			out = out[:i]
-		}
-		out = strings.TrimRight(out, " .,;:") + "…"
-	}
-	return "“" + out + "”"
-}
+const discussHint = "Or reply here with a question or a change."

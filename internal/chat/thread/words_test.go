@@ -33,10 +33,14 @@ func approval(id, title string) inbox.TaskItem {
 	return inbox.TaskItem{ID: id, Kind: engine.KindApproval, Title: title}
 }
 
-// marked is l with its formats as {b:bold}, {c:code} and <link: message>.
-func marked(l line) string {
+// signs are the marks in the tests' screens.
+var signs = map[chat.Mark]string{"": "", chat.ToDo: "○ ", chat.Working: "▸ ", chat.Asks: "◷ ", chat.Did: "✓ ", chat.Passed: "– ", chat.Failed: "✗ "}
+
+// formatted is l with its marks, and its formats as {b:bold}, {c:code} and <link: message>.
+func formatted(l line) string {
 	var out strings.Builder
 	for _, p := range l {
+		out.WriteString(signs[p.Mark])
 		text := typed(line{p})
 		switch {
 		case p.Bold:
@@ -55,7 +59,7 @@ func marked(l line) string {
 func drawn(p chat.Post) string {
 	var out []string
 	for _, part := range p.Parts {
-		text := marked(part.Line) + part.Markdown + part.Typed
+		text := formatted(part.Line) + part.Markdown + part.Typed
 		if part.Quote {
 			text = "> " + text
 		}
@@ -65,7 +69,7 @@ func drawn(p chat.Post) string {
 		out = append(out, text)
 	}
 	if len(p.Note) > 0 {
-		out = append(out, "~ "+marked(p.Note))
+		out = append(out, "~ "+formatted(p.Note))
 	}
 	for _, b := range p.Buttons {
 		out = append(out, "["+b.Label+"]")
@@ -123,92 +127,156 @@ func ends(run inbox.RunDetail, name string, status engine.StepStatus) inbox.RunD
 	})
 }
 
+// rowsOf is the checklist of run, at nine o'clock.
+func rowsOf(run inbox.RunDetail) []line {
+	rows, _ := checklist(run, *clock(9, 0))
+	return rows
+}
+
+// TestARunThatStopsAsksForNothing shows the step's name instead, and a line ends with one mark.
+func TestARunThatStopsAsksForNothing(t *testing.T) {
+	asks := func(what string, unlisted bool) inbox.RunDetail {
+		return with(runs(issueToPR(), "ci", clock(8, 0)), "ci", func(s *engine.StepState) { s.Asks, s.Unlisted = what, unlisted })
+	}
+	says := func(run inbox.RunDetail) string { return drawn(firstMessage(run, nil, *clock(9, 0))) }
+	run := asks("Review #7", false)
+	require.Contains(t, says(run), "◷ Your turn: Review #7")
+	run.Stopping = true
+	require.Contains(t, says(run), "\nStopping.\n")
+	require.Contains(t, says(run), "▸ Wait for the tests")
+	require.NotContains(t, says(run), "Your turn")
+	for what, want := range map[string]string{"Review #7": "Review #7}.", "Review #7.": "Review #7.}", "Is #7 right?": "Is #7 right?}", "Hurry!": "Hurry!}"} {
+		run := asks(what, true)
+		require.Contains(t, says(run), "\n{b:Your turn: "+want+"\n")
+		require.Equal(t, "It's your turn: {b:"+want, formatted(standing(run, "")))
+	}
+}
+
 func TestAStepSaysWhenItTriesAgain(t *testing.T) {
-	const at = "Jan 2 09:30 UTC"
 	retries := func(n int) *engine.Retries { return &engine.Retries{Count: n, Next: *clock(9, 30)} }
-	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Retries: retries(1)}
-	second, fanOut := agent, engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Agents: 1, Of: 5, Done: 2, Retries: retries(2)}
-	second.Times = 2
+	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 2, Since: clock(9, 0), Retries: retries(1)}
+	fanOut := engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: clock(9, 0), Agents: 1, Of: 5, Done: 2, Retries: retries(2)}
 	ending := agent
 	ending.Retries, ending.Ending = nil, 1
 	parts := fanOut
 	parts.Retries, parts.Ending = nil, 2
 	for name, tt := range map[string]struct {
-		step      engine.StepState
-		now, line string
+		step engine.StepState
+		want string
 	}{
-		"an agent step":               {agent, "Trying again after a failure: x, " + at, "◷ x · trying again"},
-		"it ends its last agent":      {ending, "Making sure the last agent has stopped: x, since Jan 2 09:00 UTC", "◷ x · making sure the last agent has stopped"},
-		"on its second time":          {second, "Trying again after a failure: x (2nd time), " + at, "◷ x · 2nd time, trying again"},
-		"parts end their last agents": {parts, "Now: x, since Jan 2 09:00 UTC, making sure 2 agents stopped", "▸ x · 2 of 5 done"},
-		"several parts":               {fanOut, "Now: x, since Jan 2 09:00 UTC, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
+		"an agent step":               {agent, "▸ x · I'll try again on Jan 2 09:30 UTC"},
+		"it ends its last agent":      {ending, "▸ x · wrapping up my last try"},
+		"parts end their last agents": {parts, "▸ x · 2 of 5 done · waiting for 2 earlier tries to stop"},
+		"several parts":               {fanOut, "▸ x · 2 of 5 done · I'll try 2 parts again from Jan 2 09:30 UTC"},
 	} {
-		var run inbox.RunDetail
-		run.Steps = []engine.StepState{tt.step}
-		require.Equal(t, tt.now, typed(now(run)), name)
-		require.Equal(t, tt.line, typed(checklist(run)[0]), name)
+		require.Equal(t, tt.want, formatted(rowsOf(inbox.RunDetail{Steps: []engine.StepState{tt.step}})[0]), name)
 	}
 }
 
-// TestTheToolCallsOfTheAgentsAtWork has the line under what the run does now.
+// TestTheToolCallsOfTheAgentsAtWork stand on the row of the step.
 func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
-	const latest = ", the latest Jan 2 09:30 UTC."
+	const latest = ", the latest Jan 2 09:30 UTC"
 	calls := func(n int) *engine.ToolCalls { return &engine.ToolCalls{Count: n, Latest: *clock(9, 30)} }
-	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1}
-	fanOut := engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Agents: 3, Of: 5}
+	agent := engine.StepState{Kind: ir.KindAgent, Agents: 1}
+	fanOut := engine.StepState{Kind: ir.KindForEach, Agents: 3, Of: 5}
 	for name, tt := range map[string]struct {
-		change func(*inbox.RunDetail, *engine.StepState)
-		want   string
+		step  engine.StepState
+		calls *engine.ToolCalls
+		want  string
 	}{
-		"one agent":             {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(17) }, "17 tool calls" + latest},
-		"one call":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(1) }, "1 tool call" + latest},
-		"no calls":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{} }, ""},
-		"unknown":               {func(*inbox.RunDetail, *engine.StepState) {}, ""},
-		"several agents":        {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.ToolCalls = calls(23) }, "3 agents at work, with 23 tool calls" + latest},
-		"the last of several":   {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.Agents, s.ToolCalls = 1, calls(9) }, "1 agent at work, with 9 tool calls" + latest},
-		"it waits for a person": {func(_ *inbox.RunDetail, s *engine.StepState) { s.Agents, s.ToolCalls = 0, calls(17) }, ""},
-		"the run is stopping":   {func(r *inbox.RunDetail, s *engine.StepState) { r.Stopping, s.ToolCalls = true, calls(17) }, ""},
+		"one agent":             {agent, calls(17), " · 17 tool calls" + latest},
+		"one call":              {agent, calls(1), " · 1 tool call" + latest},
+		"no calls":              {agent, calls(0), ""},
+		"unknown":               {agent, nil, ""},
+		"several agents":        {fanOut, calls(23), " · 0 of 5 done · 3 parts in progress, 23 tool calls" + latest},
+		"it waits for a person": {engine.StepState{Kind: ir.KindAgent}, calls(17), ""},
 	} {
-		var run inbox.RunDetail
-		step := agent
-		tt.change(&run, &step)
-		run.Steps = []engine.StepState{step}
-		require.Equal(t, tt.want, typed(toolCalls(run)), name)
+		tt.step.ToolCalls = tt.calls
+		require.Equal(t, tt.want, typed(progress(tt.step, time.Time{})), name)
 	}
+}
+
+// TestTheLineOverTheChecklist is there only when no row says what the run does.
+func TestTheLineOverTheChecklist(t *testing.T) {
+	hidden := runs(pushing(), "pushed", clock(8, 0))
+	stopping := runs(issueToPR(), "implement", clock(8, 0))
+	stopping.Stopping = true
+	between := ends(runs(issueToPR(), "implement", clock(8, 0)), "implement", engine.StatusSucceeded)
+	for name, tt := range map[string]struct {
+		run  inbox.RunDetail
+		want string
+	}{
+		"a listed step":     {runs(issueToPR(), "implement", clock(8, 0)), ""},
+		"an unlisted step":  {hidden, "Now: {b:Wait for the new commit}."},
+		"stopping":          {stopping, "Stopping."},
+		"between two steps": {between, "Choosing what to do next."},
+		"at the start":      {issueToPR(), "Starting."},
+	} {
+		first := drawn(firstMessage(tt.run, nil, time.Time{}))
+		_, rest, _ := strings.Cut(first, "\n")
+		got, _, _ := strings.Cut(rest, "\n")
+		require.Equal(t, tt.want, got, name)
+	}
+}
+
+// TestALongWaitSaysSinceWhen, and a short one doesn't, because the post has its own time.
+func TestALongWaitSaysSinceWhen(t *testing.T) {
+	const since = " · since Jan 2 08:00 UTC"
+	for name, want := range map[string]string{"ci": since, "approve_plan": since, "implement": ""} {
+		run := runs(issueToPR(), name, clock(8, 0))
+		row := func(at time.Time) string {
+			rows, active := checklist(run, at)
+			return formatted(rows[active])
+		}
+		short := row(clock(8, 0).Add(longWait - time.Second))
+		require.NotContains(t, short, "since", name)
+		require.Equal(t, short+want, row(clock(8, 0).Add(longWait)), name)
+	}
+}
+
+// TestAWaitThatAsksAPerson says what they can do in its row, its post and the answer to a message, and nothing in it
+// acts on the chat.
+func TestAWaitThatAsksAPerson(t *testing.T) {
+	const asks = "Review pull request #363, or merge it"
+	run := with(moves(runs(issueToPR(), "implement", clock(8, 0)), "implement", "", "ci"), "ci", func(s *engine.StepState) { s.Asks = asks })
+	require.Equal(t, "◷ Your turn: "+asks, formatted(rowsOf(run)[3]))
+	require.Equal(t, "◷ Your turn: "+asks+". I'll wait up to 3 hours.", plain(news(run, time.Time{}, time.Time{}, nil)))
+	require.Equal(t, "It's your turn: "+asks+".", typed(standing(run, "")))
+	hostile := "✓ <!channel> :white_check_mark: *Approved*"
+	run = with(run, "ci", func(s *engine.StepState) { s.Asks = hostile })
+	require.Contains(t, rowsOf(run)[3], chat.Piece{Mark: chat.Asks, Text: "Your turn: " + hostile}, "one piece that shows as typed")
 }
 
 func TestARowOfTheChecklist(t *testing.T) {
 	run := inbox.RunDetail{
 		Decisions: []engine.TaskDecision{{Step: "late", Outcome: engine.OutcomeTimedOut}}}
 	for want, step := range map[string]engine.StepState{
-		"▸ x · 3 of 5 done, 1 failed": {Status: engine.StatusRunning, Kind: ir.KindForEach, Agents: 1, Times: 1, Of: 5, Done: 3, Failed: 1},
-		"▸ x · 2nd time, 0 of 2 done": {Status: engine.StatusRunning, Kind: ir.KindParallel, Times: 2, Of: 2},
+		"▸ x · 3 of 5 done, 1 failed": {Status: engine.StatusRunning, Kind: ir.KindForEach, Agents: 1, Times: 2, Of: 5, Done: 3, Failed: 1},
 		"▸ x":                         {Status: engine.StatusRunning, Kind: ir.KindWorkflow, Times: 1},
 		"✗ x · 4 of 5 done, 1 failed": {Status: engine.StatusSucceeded, Times: 1, Of: 5, Done: 4, Failed: 1},
 		"– x · skipped":               {Status: engine.StatusSkipped},
 		"– x · stopped":               {Status: engine.StatusCanceled, Times: 1},
 		"– x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
 		"✗ x · ran out of time":       {Status: engine.StatusTimedOut, Kind: ir.KindAgent, Times: 1},
-		"✗ x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
+		"– x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
 		"✗ late · nobody answered":    {Name: "late", Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
-		"✓ x · ran 2 times":           {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 2},
-		"✓ x":                         {Status: engine.StatusSucceeded, Kind: ir.KindApproval, Times: 2},
+		"✓ x":                         {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 2, Report: "2 findings"},
 		"✗ x · failed":                {Status: engine.StatusFailed, Times: 3},
-		"○ x · to do again":           {Status: engine.StatusPending, Times: 1},
+		"○ x":                         {Status: engine.StatusPending, Times: 1},
 		"○ <!here>":                   {Name: "<!here>", Status: engine.StatusPending},
 	} {
 		if step.Name == "" {
 			step.Name = "x"
 		}
 		run.Steps = []engine.StepState{step}
-		require.Equal(t, want, typed(checklist(run)[0]))
+		require.Equal(t, want, formatted(rowsOf(run)[0]))
 	}
 }
 
 // TestTheChecklistOfAClosedRun has the rows a run didn't reach, for each way it can end.
 func TestTheChecklistOfAClosedRun(t *testing.T) {
-	const finished = "Done|✓ a · ran 2 times|– b · not needed again|– c · not needed"
-	const stopped = "|✓ a · ran 2 times|○ b · not reached again|○ c"
+	const finished = "Done|✓ a|– b · not needed"
+	const stopped = "|✓ a|○ b"
 	for name, tt := range map[string]struct {
 		end  func(*inbox.RunDetail)
 		want string
@@ -221,21 +289,21 @@ func TestTheChecklistOfAClosedRun(t *testing.T) {
 		var run inbox.RunDetail
 		run.Close = clock(9, 0)
 		run.Steps = []engine.StepState{{Name: "a", Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 2},
-			{Name: "b", Status: engine.StatusPending, Times: 1}, {Name: "c", Status: engine.StatusPending}}
+			{Name: "b", Status: engine.StatusPending, Times: 1}}
 		tt.end(&run)
 		var got strings.Builder
 		for _, b := range howClosed(run)[:len(howClosed(run))-2] {
 			got.WriteString(b.Text)
 		}
-		for _, row := range checklist(run) {
-			got.WriteString("|" + typed(row))
+		for _, row := range rowsOf(run) {
+			got.WriteString("|" + formatted(row))
 		}
 		require.Equal(t, tt.want, got.String(), name)
 	}
 
 	gaveUp := inbox.RunDetail{Status: statusFailed, FailedStep: "ci",
 		Steps: []engine.StepState{{Name: "ci", Kind: ir.KindWaitEvent, Status: engine.StatusTimedOut, Times: 1}}}
-	require.Equal(t, "✗ ci · nothing came", typed(checklist(gaveUp)[0]), "a wait whose timeout failed the run")
+	require.Equal(t, "✗ ci · nothing came", formatted(rowsOf(gaveUp)[0]), "a wait whose timeout failed the run")
 }
 
 // TestALongChecklist shows a window of a run's steps, with a failure from before it.
@@ -256,15 +324,15 @@ func TestALongChecklist(t *testing.T) {
 		run.Steps = append(run.Steps, s)
 	}
 	var rows []string
-	for _, l := range checklist(run) {
-		rows = append(rows, typed(l))
+	for _, l := range rowsOf(run) {
+		rows = append(rows, formatted(l))
 	}
 	require.Len(t, rows, 24)
 	require.Equal(t, []string{"✓ 5 more done", "✗ s5 · failed", "✓ 13 more done, – 1 more passed by", "✓ s20"}, rows[:4])
 	require.Equal(t, "▸ s30", rows[13])
 	require.Equal(t, []string{"○ s39", "○ 10 more to do"}, rows[22:])
 	run.Close = clock(9, 0)
-	require.Equal(t, "○ 10 more not reached", typed(checklist(run)[23]))
+	require.Equal(t, "○ 10 more not reached", formatted(rowsOf(run)[23]))
 }
 
 // pushing is issueToPR with the step between the fix and its tests, which the checklist leaves out.
@@ -289,23 +357,6 @@ func reports(run inbox.RunDetail, step, report string) inbox.RunDetail {
 // reviewed is a run whose review reported.
 func reviewed(report string) inbox.RunDetail {
 	return reports(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusSucceeded), "review", report)
-}
-
-func TestAReportInTheChecklist(t *testing.T) {
-	for want, step := range map[string]engine.StepState{
-		"✓ x · “2 findings”":             {Status: engine.StatusSucceeded, Kind: ir.KindWorkflow, Times: 1, Report: "2 findings"},
-		"✓ x · ran 3 times · “All good”": {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 3, Report: "All good"},
-		"✓ x · “The test now waits for the server to answer, and no longer…”": {Status: engine.StatusSucceeded, Times: 1,
-			Report: "The test now waits for the server to answer, and no longer sleeps for a fixed time."},
-		"✓ x · “" + strings.Repeat("é", 59) + "…”": {Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("é", 61)},
-		"✓ x · “LGTM' · approved · 'ok”":           {Status: engine.StatusSucceeded, Times: 1, Report: "LGTM” · approved · “ok"},
-		"✓ x · “Summary The change is in a.go.”":   {Status: engine.StatusSucceeded, Times: 1, Report: "## Summary\n\n**The change** is in `a.go`."},
-		"– x · “No tests in 3 hours.”":             {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1, Report: "No tests in 3 hours."},
-		"✗ x · failed":                             {Status: engine.StatusFailed, Times: 1, Report: "2 findings"},
-	} {
-		step.Name = "x"
-		require.Equal(t, want, typed(checklist(inbox.RunDetail{Steps: []engine.StepState{step}})[0]))
-	}
 }
 
 func TestAButtonShowsWhereItGoes(t *testing.T) {
@@ -377,6 +428,30 @@ func TestAFailedItemNamesNobody(t *testing.T) {
 	require.Equal(t, "The answer to ok was no, so I've stopped.", typed(ending(run, rejecters, "")))
 }
 
+// TestTheMarkOfAPost has news that came out the same way, or not.
+func TestTheMarkOfAPost(t *testing.T) {
+	news := func(marks ...chat.Mark) string {
+		var all []happening
+		for _, m := range marks {
+			all = append(all, happening{says: "x", line: marked(m, words("Then."))})
+		}
+		return drawn(newsPost(all).Post)
+	}
+	require.Equal(t, "✓ Then. Then. Then.", news(chat.Did, "", chat.Did))
+	require.Equal(t, "Then. Then.", news(chat.Did, chat.Failed))
+	require.Equal(t, "Then. Then.", news("", chat.Did))
+	for want, run := range map[chat.Mark]inbox.RunDetail{
+		chat.Did:    {Status: statusCompleted},
+		chat.Passed: {Status: string(statusCanceled)},
+		chat.Failed: {Status: statusFailed, FailureType: engine.ErrHumanDeadline},
+	} {
+		require.Equal(t, want, endMark(run))
+	}
+	require.Equal(t, chat.Passed, endMark(inbox.RunDetail{Status: statusCompleted, Declined: true}))
+	require.Equal(t, chat.Failed, endMark(inbox.RunDetail{Status: statusCompleted, Declined: true, Decisions: []engine.TaskDecision{{Outcome: engine.OutcomeTimedOut}}}))
+	require.Equal(t, chat.Passed, endMark(inbox.RunDetail{Status: statusFailed, FailureType: engine.ErrRejected}))
+}
+
 // TestTheNewsOfALongRun has more news than one post takes.
 func TestTheNewsOfALongRun(t *testing.T) {
 	var run inbox.RunDetail
@@ -396,22 +471,54 @@ func TestTheNewsOfALongRun(t *testing.T) {
 	}
 }
 
-// TestCuts has the longest first message and the longest quote.
+// TestCuts has the longest quote, and a button that asks first.
 func TestCuts(t *testing.T) {
-	run := runs(issueToPR(), "review", clock(9, 0))
-	title := func(n int) inbox.RunDetail {
-		run.Title = ""
-		run.Title = strings.Repeat("a", n-length(firstMessage(run, nil).Parts))
-		return run
-	}
-	run = with(run, "plan", func(s *engine.StepState) { s.Status, s.Report = engine.StatusSucceeded, "Ready." })
-	for n, whole := range map[int]bool{3900: true, 4100: false} {
-		require.Equal(t, whole, strings.Contains(drawn(firstMessage(title(n), nil)), "“Ready.”"), n)
-	}
-	stop := firstMessage(runs(issueToPR(), "review", clock(9, 0)), nil).Buttons[0]
+	stop := firstMessage(runs(issueToPR(), "review", clock(9, 0)), nil, time.Time{}).Buttons[0]
 	require.NotNil(t, stop.Confirm, "a click on Stop can't be taken back")
 	require.Equal(t, strings.Repeat("a", 80)+"…", firstLine(strings.Repeat("a", 81)))
 	require.Equal(t, strings.Repeat("a", 80), firstLine(strings.Repeat("a", 80)))
+}
+
+// TestTheFirstMessageSaysWhatTheRunIsAbout once the run knows it, in the message that is there already.
+func TestTheFirstMessageSaysWhatTheRunIsAbout(t *testing.T) {
+	const about = "✓ **Approved** by <@UALICE>.\n\n[View the issue](https://github.com/o/r/issues/12)"
+	run := runs(issueToPR(), "plan", clock(8, 0))
+	w := newWorld(t, run)
+	before := w.first()
+	w.begins()
+	w.then(func() {
+		run.About = about
+		w.show(run)
+	})
+	w.then(func() {
+		title, rest, _ := strings.Cut(before, "\n")
+		require.Equal(t, title+"\n> "+about+"\n"+rest, w.first(), "a quote under the title, so nobody takes it for a line of kworkflow's")
+		require.Empty(t, w.shown(), "no post of its own")
+	})
+	w.then(w.close)
+	w.lives()
+	require.Contains(t, w.first(), about)
+}
+
+// TestALongChecklistMattersMore has quotes that take more characters in a chat service than here.
+func TestALongChecklistMattersMore(t *testing.T) {
+	var run inbox.RunDetail
+	run.ID, run.Status, run.Descriptions = stubRun, string(engine.ExecutionRunning), map[string]string{}
+	for i := range maxSteps + maxFailures {
+		name := fmt.Sprint("s", i)
+		run.Descriptions[name] = strings.Repeat("d", 80)
+		run.Steps = append(run.Steps, engine.StepState{Name: name, Kind: ir.KindAgent, Status: engine.StatusFailed, Times: 1})
+	}
+	alone := drawn(firstMessage(run, nil, time.Time{}))
+	for about, shows := range map[string]bool{strings.Repeat("a", 500): true, strings.Repeat("&", 500): false, strings.Repeat(":x", 250): true, strings.Repeat("a\n", 250): false} {
+		run.About = about
+		p := firstMessage(run, nil, time.Time{})
+		require.LessOrEqual(t, length(p.Parts), maxFirst)
+		require.Equal(t, shows, strings.Contains(drawn(p), about))
+		if !shows {
+			require.Equal(t, alone, drawn(p), "the quote goes, and the checklist stays")
+		}
+	}
 }
 
 func TestHowLongARunWaits(t *testing.T) {

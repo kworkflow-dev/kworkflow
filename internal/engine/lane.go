@@ -98,7 +98,7 @@ func LaneKeyOf(b *expr.Budget, tpl string, vars map[string]any) (string, error) 
 		return "", err
 	}
 	key := expr.Format(v)
-	if v == nil || key == "" {
+	if key == "" {
 		return "", errors.New("the key is empty")
 	}
 	if len(key) > maxKeyBytes {

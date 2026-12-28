@@ -1,17 +1,27 @@
 # Pull request feedback
 
-A GitHub issue labelled `kworkflow` starts a run. The `planner` agent plans the fix, a maintainer approves
+A GitHub issue labelled `kworkflow` starts a run. The `planner` agent reads the issue and says in the run's Slack
+thread what it is about. Then it plans the fix, a maintainer approves
 the plan, and the `coder` agent opens a pull request. Then the run waits for whatever happens to the pull
 request: a review, a comment, a failed CI run, the merge.
 
 ```mermaid
 flowchart LR
-  plan --> approvePlan --> implement --> opened --> feedback
+  read --> plan --> approvePlan --> implement --> opened --> feedback
   feedback -- a review, a comment or failed CI --> implement
   implement --> feedback
   feedback -- merged or closed --> done([end])
 ```
 
+- **What the issue is about.** Not everyone in the channel knows the issue, so the thread's first message shows its
+  title, a summary and a link, through `conversation.about`. `read` is a stage of its own because a step has its
+  result only when it ends, and `plan` ends with the whole plan. It costs one more turn of `planner`. `plan` goes on
+  in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails or takes over 10
+  minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
+- **A short question.** The approval's `title` asks, and its `body` shows two sentences that `planner` wrote for
+  people, with a link to the issue, where `planner` posts the whole plan. The Workflow builds that link itself. A
+  weak model can leave out the summary, and then the body shows the plan, or what `planner` said in prose, or
+  that it had no plan. A `planner` that posts no comment leaves the plan only in the run. `coder` gets the whole reply. `TestWhatTheApproverOfAPlanReads` has the replies.
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
   `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait
@@ -20,9 +30,15 @@ flowchart LR
   `coder` reports no number and no commit. Anyone can fork a public repository and open a pull request from a branch
   named `kw/issue-3`. Without the test of `head.repo` in the filter of `opened`, the run would take that pull request
   for its own, and its author could end the run by closing it.
-- **What people see in Slack.** `show` puts each review and comment in the run's thread, also while `coder` works. A
+- **What people see in Slack.** Each message says what happened and not which step the run is on. `coder` replies with a
+  `summary` of two sentences for people and the `details` for its next round, and the thread shows the summary, a reply
+  in prose, or a plain sentence when neither is there (`TestWhatTheThreadSaysOfTheFix`). `opened` links to the pull
+  request, which the first message then does too. While the run waits, `asks` says "Your turn: Review pull request #7 and
+  merge it, or comment there if you want changes."
+- **What people write on GitHub.** `show` puts each review and comment in the run's thread, also while `coder` works, and
+  each failed CI run, so that people read why `coder` starts again. The thread then says "I'm looking into it." A
   review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
-  on the list shows as "(not passed to the agent)". It needs the [Slack bridge](../../docs/slack.md).
+  on the list shows as "(I'm not acting on this)". It needs the [Slack bridge](../../docs/slack.md).
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until
   then it can wait two weeks for the next event, and then it fails with `StepTimedOut`.
 - **Messages.** A maintainer's [message](../../docs/runtime.md#messages-to-a-run) goes to `planner` before the
@@ -37,7 +53,8 @@ a person sees the change. [Wait for feedback](../../docs/stages.md#wait-for-feed
 ## Fill in
 
 - The `coder` and `planner` agents. `coder` pushes to `kw/issue-<number>` and opens the pull request, and
-  [GitHub access](../../docs/github-access.md) covers its credentials. `planner` needs only to read.
+  [GitHub access](../../docs/github-access.md) covers its credentials. `planner` reads the
+  repository and comments on the issue.
 - In the filter of `feedback`, the GitHub logins whose words `coder` follows, in place of `alice` and `bob`.
   Leave out the account that `coder` writes as. Put that account's login in `show.filter`, in place of `coder`.
 - For a public repository, the same logins in the `pullRequest` key, so that comments of strangers reach no run and don't show in its thread. Each

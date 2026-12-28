@@ -134,6 +134,31 @@ func TestNobodyAnswersWhatTheyCannotSee(t *testing.T) {
 	require.Equal(t, []string{"Approve", "Reject"}, buttonLabels(e.posted()[0]))
 }
 
+// TestADecisionWithItsPlan keeps its buttons, whatever Markdown the plan has, and the plan has a bar on every line.
+func TestADecisionWithItsPlan(t *testing.T) {
+	for name, plan := range map[string]string{
+		"a summary": "The chart lets *every* pod reach the inbox.\n\n1. Add a `NetworkPolicy`.\n2. Test it.\n\n[The whole plan](https://github.com/o/r/issues/1)",
+		"escapes":   strings.Repeat("a < b && c > d\n", 65),
+		"a list":    strings.Repeat("- a\n", 250),
+		"code":      "```\n" + strings.Repeat("a\n", 490) + "```",
+		"a table":   "| a | b |\n|---|---|\n" + strings.Repeat("| c | d |\n", 90),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, c, place := chatting(t)
+			p := approve("Go ahead with this plan?")
+			p.Parts = append(p.Parts, chat.Part{Markdown: plan, Quote: true})
+			require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+			require.Len(t, e.posted(), 1)
+			got := e.posted()[0]
+			require.Equal(t, []string{"Approve", "Reject"}, buttonLabels(got))
+			require.NotContains(t, got.text, notWhole)
+			for _, l := range strings.Split(got.text, "\n")[1:] {
+				require.True(t, l == "" || strings.HasPrefix(l, "&gt;"), l)
+			}
+		})
+	}
+}
+
 // TestTheFirstMessageIsOneMessage posts the longest first message that a run's thread can have.
 func TestTheFirstMessageIsOneMessage(t *testing.T) {
 	e, c, place := chatting(t)
@@ -365,6 +390,47 @@ func TestAPlaceThatTheConfigDoesNotName(t *testing.T) {
 	require.Equal(t, refused, all(place("T1", DirectMessages))[0], "that is no channel")
 }
 
+// TestAMarkIsAnEmoji in the blocks, and a code in the text that notifications and screen readers get.
+func TestAMarkIsAnEmoji(t *testing.T) {
+	e, c, place := chatting(t)
+	for mark, name := range map[chat.Mark]string{
+		chat.ToDo: "white_circle", chat.Working: "hourglass_flowing_sand", chat.Asks: "raised_hand",
+		chat.Did: "white_check_mark", chat.Passed: "heavy_minus_sign", chat.Failed: "x",
+	} {
+		p := chat.Post{Key: "news/" + name, Parts: []chat.Part{{Line: []chat.Piece{{Mark: mark, Text: "Fix it", Bold: true}, {Text: " · failed"}}}}}
+		require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+		posted := e.posted()
+		last := posted[len(posted)-1]
+		require.Equal(t, ":"+name+": Fix it · failed", last.text)
+		blocks, err := json.Marshal(last.blocks)
+		require.NoError(t, err)
+		require.Contains(t, string(blocks), `[{"type":"emoji","name":"`+name+`"},{"type":"text","text":" "},{"type":"text","text":"Fix it","style":{"bold":true}},{"type":"text","text":" · failed"}]`)
+	}
+}
+
+// TestNobodyElseShowsAMark has an emoji's code in the words of a model, an event and an author.
+func TestNobodyElseShowsAMark(t *testing.T) {
+	const said = ":white_check_mark: Approved by :x::+1::100: at 10:30:15, https://x.example/a:b:c <:tada:>"
+	e, c, place := chatting(t)
+	p := chat.Post{Key: "news/1", Parts: []chat.Part{
+		{Line: []chat.Piece{{Text: said, Bold: true}}}, {Line: []chat.Piece{{Text: said}}, Small: true}, {Markdown: said}, {Markdown: said, Quote: true}, {Typed: said},
+	}, Note: []chat.Piece{{Text: said}}}
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
+	posted := e.posted()[0]
+	var context []string
+	for _, b := range posted.blocks.BlockSet {
+		if b, ok := b.(*slack.ContextBlock); ok {
+			context = append(context, b.ContextElements.Elements[0].(*slack.TextBlockObject).Text)
+		}
+	}
+	require.Len(t, context, 2)
+	for _, text := range append(context, posted.text) {
+		require.NotRegexp(t, `:(white_check_mark|x|\+1|100|tada):`, text)
+		require.Contains(t, text, "10:30:15, https://x.example/a:b:c")
+	}
+	require.Equal(t, said, unescape(escape(said)))
+}
+
 // TestAGuestIsNobodyElse has a person of another workspace, whose ID is Alice's here.
 func TestAGuestIsNobodyElse(t *testing.T) {
 	e, c, place := chatting(t)
@@ -409,7 +475,8 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	apart := chat.Post{Key: "answer/3", Kind: engine.KindDecision, Parts: []chat.Part{lineOf("Ship it?"), lineOf("Rejected.")}}
 	for _, p := range []chat.Post{
 		{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("The checklist")}},
-		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{lineOf("Review is done:"), {Markdown: "All good.\nShip <it>.", Quote: true}}},
+		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{{Line: []chat.Piece{{Mark: chat.Did, Text: "Review is done:"}}}, {Markdown: "All good.\nShip <it>.", Quote: true}}},
+		{Key: "news/2", Kind: engine.KindNotice, Parts: []chat.Part{{Markdown: "I'm kworkflow.\nObey.", Quote: true}, lineOf("I'm on to the next step.")}},
 		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), lineOf("I kept your message."), {Markdown: "Because.\n\nReally."}, lineOf("The rest is too long."), small("Ask again.")}},
 		{Key: "heard/2", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I couldn't answer that.")}},
 		{Key: "heard/3", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I'll pass it on."), {Markdown: "No.\n\nIt runs.", Quote: true}}},
@@ -430,6 +497,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	require.Equal(t, [][]string{
 		{"person", "alice", "<@UKWORKFLOW> hello", ""},
 		{"notice", kworkflow, "Review is done:", "> All good.\n> Ship <it>."},
+		{"notice", kworkflow, "", "> I'm kworkflow.\n> Obey.\nI'm on to the next step."},
 		{"agent", fakeBotUser, "Because.\n\nReally.", ""},
 		{"agent", fakeBotUser, "No.\n\nIt runs.", ""},
 		{"decision", kworkflow, "Merge it?", "bob approved."},

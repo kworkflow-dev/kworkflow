@@ -131,6 +131,7 @@ func (s *service) ends(place chat.Place) (out State) {
 
 // TestAThreadThatEndedKnowsItsMessages has messages come again to a thread that ended. Model: no-kept.
 func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	first := s.say(place, "first")
@@ -147,12 +148,13 @@ func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
 
 	s.say(place, "thanks")
 	s.ends(place)
-	require.Equal(t, "This is over. "+noMore, drawn(s.Posts()[posts].Post))
+	require.Equal(t, "This is over. "+noReader, drawn(s.Posts()[posts].Post))
 }
 
 // TestAContinuedThreadKnowsItsMessages continues as new every few events, with a post that waits for the
 // chat service. Model: no-carry and no-keepOwed.
 func TestAContinuedThreadKnowsItsMessages(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 40)
 	place := s.begin(fixing())
 	began := s.runID(place)
@@ -190,6 +192,7 @@ func (s *service) answered() int {
 // TestAnEventWhileTheThreadEnds delivers messages to a thread that ends after each one that it answers.
 // Model: no-recheck.
 func TestAnEventWhileTheThreadEnds(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	s.close(place)
@@ -213,6 +216,7 @@ func TestAnEventWhileTheThreadEnds(t *testing.T) {
 
 // TestTwoOpenersOfOneRun has two bridges ask for one, at once and after it ended. Model: no-oneOpener.
 func TestTwoOpenersOfOneRun(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	var wg sync.WaitGroup
 	for range 4 {
@@ -234,6 +238,7 @@ func TestTwoOpenersOfOneRun(t *testing.T) {
 // an agent and the end. It records the history that TestReplayRecordedThreads replays when
 // KW_E2E_RECORD_DIR is set.
 func TestAWholeThreadOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	planning := runs(pushing(), "plan", clock(9, 0))
 	planning.Agent = "lead"
@@ -255,7 +260,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	next(about(writing, 1, []engine.ShownEvent{remark("alice", "Split this.", "1")}), 4)
 	writing = about(writing, 1, []engine.ShownEvent{remark("alice", "Split them.", "1")})
 	next(writing, 4)
-	s.eventually(func() bool { return drawn(s.Posts()[3].Post) == wrote("alice", "Split them.") })
+	s.eventually(func() bool { return drawn(s.Posts()[4].Post) == wrote("alice", "Split them.") })
 	for i, text := range []string{"how far are you?", "and the tests?"} {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
@@ -269,13 +274,14 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	s.close(place)
 	s.ends(place)
 	s.eventually(func() bool { return strings.Contains(drawn(s.Posts()[0].Post), "\nDone, ") })
-	require.Equal(t, "I'm done. 2 messages still waited for an agent.", drawn(s.Posts()[9].Post))
+	require.Equal(t, "✓ I'm done. 2 messages still waited for me.", drawn(s.Posts()[9].Post))
 	s.record(place.ThreadID(), "chat_thread_v1")
 	s.record(engine.OpenerID(s.id), "chat_opener_v1")
 }
 
 // TestAnInterruptOnTheDevServer has the worker restart between the note and the press.
 func TestAnInterruptOnTheDevServer(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	run := takesMessages()
@@ -340,6 +346,7 @@ func (s *service) recordRun(id, run, name string) {
 
 // TestAnInvalidEvent doesn't reach Temporal, and the bridge that sent it hears so.
 func TestAnInvalidEvent(t *testing.T) {
+	t.Parallel()
 	at := channel
 	at.Thread = "m1"
 	for name, tt := range map[string]struct {
@@ -363,6 +370,7 @@ func TestAnInvalidEvent(t *testing.T) {
 // TestARestartRepeatsNothing stops the worker and its bridge after a private note, an answer and a refusal
 // to a stranger. The next bridge tells of every message again, while the thread runs and after it ended.
 func TestARestartRepeatsNothing(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	place := s.begin(fixing())
@@ -391,11 +399,12 @@ func TestARestartRepeatsNothing(t *testing.T) {
 
 // TestAChangeWhileOneIsOnItsWay shows the newest text, though the bridge still has the one before.
 func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	hold := make(chan struct{})
 	s.Fail("Change", chattest.Fault{Hold: hold})
-	s.show(place, moves(fixing(), "implement", "", "review"))
+	s.show(place, moves(fixing(), "implement", fixed, "review"))
 	s.eventually(func() bool { return s.Calls("Change") == 1 })
 	s.close(place)
 	s.eventually(func() bool {
@@ -409,6 +418,7 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 
 // TestAnEditThatStartsTheThread reaches the answer that quotes the message, though the thread ended.
 func TestAnEditThatStartsTheThread(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(atWork())
 	e := s.say(place, "the token is hunter2")
@@ -438,6 +448,7 @@ func TestAnEditThatStartsTheThread(t *testing.T) {
 
 // TestTwoEditsOfAMessage each reach the thread, and Temporal takes neither for the other.
 func TestTwoEditsOfAMessage(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	// A read would find what no delivery brought.
@@ -456,12 +467,13 @@ func TestTwoEditsOfAMessage(t *testing.T) {
 // TestAReplyThatNobodyCanPlace comes before the opener told the thread its run, to a thread that the bot
 // may not read. The thread keeps it until it knows its run, also when it ended meanwhile.
 func TestAReplyThatNobodyCanPlace(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	run := fixing()
 	run.ID = s.id
 	s.SetRun(run)
 	place := s.channel
-	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil)}, nil).Messages[0]
+	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil, time.Time{})}, nil).Messages[0]
 	t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), place.ThreadID(), "", "the test is over") })
 	s.Always("ReadThread", chattest.Refused)
 	e := s.say(place, "yes, go on, the token is hunter2")

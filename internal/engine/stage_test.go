@@ -103,7 +103,7 @@ func (m *mailbox) arrive(d time.Duration, value string, ev map[string]any) {
 		m.buffer[value] = append(m.buffer[value], ev)
 		for path, of := range m.known {
 			if of == value {
-				m.env.SignalWorkflow(engine.WaitEventSignal, forwarded(path, ev))
+				m.env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: path, Events: []engine.ForwardedEvent{{Event: ev, Accepted: m.env.Now()}}})
 			}
 		}
 	}, d)

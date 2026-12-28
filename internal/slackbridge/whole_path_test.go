@@ -433,13 +433,13 @@ spec:
 	first := p.threadOf(run.GetID())
 	p.soon("the wait", func() bool { return len(p.in(first.ts, "Wait for the tests")) > 0 })
 	p.untilAcked(p.say(first.ts, "UALICE", "please change the row"))
+	const passedOn = "I'll read your message later, if I get to it."
 	p.soon("the first answer", func() bool { return len(p.in(first.ts, refusal)) > 0 })
 	p.untilAcked(p.say(first.ts, "UALICE", "thanks"))
-	p.soon("the second answer", func() bool { return len(p.in(first.ts, "I'll pass your message")) > 1 })
-	const passedOn = "I'll pass your message to the next agent that starts."
+	p.soon("the second answer", func() bool { return len(p.in(first.ts, passedOn)) > 1 })
 	require.Equal(t, []string{
-		"text {b:Write the fix} is done:\n/\nquote Done. Here's what I did.\n\n{b:Read the plan first} (comment 12). It asks for one row in {c:docs/operations.md} and drops the earlier " +
-			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
+		"quote Done. Here's what I did.\n\n{b:Read the plan first} (comment 12). It asks for one row in {c:docs/operations.md} and drops the earlier " +
+			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait up to 3 hours.",
 		"text " + passedOn + "\n/\nquote " + refusal,
 		"text " + passedOn,
 	}, p.blocksIn(first.ts))
@@ -492,14 +492,14 @@ spec:
 	private := func(says string) []post {
 		return p.fs.sent(func(q post) bool { return q.user == "UALICE" && q.thread == first.ts && strings.Contains(q.text, says) })
 	}
-	p.soon("the button", func() bool { return len(private("If you interrupt it")) == 1 })
+	p.soon("the button", func() bool { return len(private("If you interrupt me")) == 1 })
 	p.soon("the answer to begin", func() bool { return len(p.agent.Opens()) == 2 })
-	raw, err := json.Marshal(pressed(t, private("If you interrupt it")[0], "UALICE", "Interrupt now"))
+	raw, err := json.Marshal(pressed(t, private("If you interrupt me")[0], "UALICE", "Interrupt now"))
 	require.NoError(t, err)
 	p.fs.send("interactive", json.RawMessage(raw))
-	const has, waits = "The agent has your message.", "The agent gets your message when it finishes what it's doing, if there's time."
+	const has, waits = "Got your message.", "I'll read your message when I finish what I'm doing, if there's time."
 	p.soon("what became of the message", func() bool { return len(p.in(first.ts, has)) == 1 })
-	require.Len(t, private("I'm interrupting the agent."), 1)
+	require.Len(t, private("OK, I'll read your message next"), 1)
 	wrote.Store(true)
 	p.untilAcked(p.say(first.ts, "UALICE", "is CI green?"))
 	p.soon("the answer to the question", func() bool { return len(p.in(first.ts, "No, it still runs.")) == 1 })

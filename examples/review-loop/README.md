@@ -38,8 +38,8 @@ are in the thread of the message. The phrase gives no title, so the Workflow doe
 
 When `coder` pauses with a question, `askFirst` sends it to `reviewer` first, in the conversation in
 which it reviewed the last commit. So `coder` can ask what a finding means without a maintainer. The
-answer changes neither the review nor its verdict, and the run's Slack thread says that *Review the fix*
-answered a question from *Write the fix*. A maintainer gets the question in the first round, before
+answer changes neither the review nor its verdict, and the run's Slack thread says "In *Write the fix*,
+I checked what I did in *Review the fix*." A maintainer gets the question in the first round, before
 any review, and when `reviewer` gives no answer in five minutes. The `maintainers` also decide each tool of
 `coder` that needs an approval. [When the agent asks a
 question](../../docs/runtime.md#when-the-agent-asks-a-question) has the rest.
@@ -49,9 +49,9 @@ its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagen
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
 without `run/kagent/`. `conversation.title` names the issue in that answer and in the first
 line of the run's Slack thread. `conversation.checklist` is the list of stages under it, and each
-stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
-`implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
-the address of a failed CI run. The thread gets it in full in a message when the stage ends. `approve` has none, because a reason
+stage's `description` is its row there and in lines such as "I'm on to the next step: *Write the fix*." The `report` of
+`implement`, `ci` and `review` is a message in the thread when the stage ends, such as the reviewer's findings or
+the address of a failed CI run. `approve` has none, because a reason
 typed in the inbox is private. A maintainer who writes in the thread while `coder` or `reviewer` works
 sees there what the agent said back, because the thread shows the `report` on that reply.
 The reports never show JSON, also when a reply is broken JSON (`TestReviewLoopReportsShowNoJSON`).
@@ -89,7 +89,7 @@ what the reviewer asked for. It answers while `coder` works, and it can't change
 At the merge approval, a maintainer can ask the reviewer about the change with a message, such as a
 reply in the Slack thread. `coordinator` doesn't answer that one. `messagesTo` lists `review`, which
 worked last, so the message closes the approval and goes to the reviewer, which continues its conversation. The approval opens again as a
-new task, with what the reviewer said at the end of its title. When the maintainer asks for a
+new task, with what the reviewer said in its body. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
 use up the visits that a rejection needs.
 

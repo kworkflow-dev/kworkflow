@@ -308,7 +308,8 @@ keeps each event for the `retention` its source had when the event arrived, at m
 hours, for runs that have not subscribed yet, and forwards it to each run that has. A new subscriber
 gets everything that the mailbox holds, in one signal. A run
 whose correlation value reads only `input` and `run` subscribes when it starts, so an event
-that arrives during earlier steps waits for it.
+that arrives during earlier steps waits for it. A correlation value that is empty or null fails the run (test
+`TestExpressionErrorsNameTheField`).
 
 ```mermaid
 flowchart LR
@@ -357,14 +358,19 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 - Events with the same `group` make one post. A post shows at most 8, and fewer when they are long, and says how many
   more there are.
 - A later event with the same `link` replaces the text of the one before it. So an edited comment changes its post.
-- A post says "(not passed to the agent)" for an event that the wait refused or that no visit returned before the run ended.
-  It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it
+- A post says "I'm looking into it." once its event has sent the run to an agent's step. The run then
+  doesn't say a second time that it went back. An event that came before the run got to the wait has no such
+  line, and the thread says that something came in for the wait.
+- A post says "(I'm not acting on this)" for an event that the wait refused or that no visit returned before the run ended.
+  It says "(changed, and I have the text from before)" when the wait refused a change to an event that it
   returned, before or after the change came.
 - Events show in the order in which they reach the run. Those that a source sends at the same moment, such as a
   review and its comments, can come in any order. When an edit or a deletion comes before its original, the thread
   keeps its text and not the original's, because the gateway accepted it later.
 - A run that ends waits up to 30 seconds until it knows its last posts.
-- `author` shows up to 40 characters, and `text` up to 250 on one line, as plain text. An empty `text` doesn't show.
+- `author` shows up to 40 characters. Have it come out empty for an event that no person wrote, such as a failed CI run, and
+  the post names only the site of the `link`. The API server refuses a plain `""`, so write `${{ '' }}`.
+- `text` shows up to 250 characters. Both are one line of plain text. An empty `text` doesn't show.
 - In an hour, a run makes at most 20 posts, and 5 that begin with a refused event. One more post counts the others.
   Strangers can't use up the room of the people whom the wait listens to.
 - A thread shows events within seconds. After many signals it can take [up to 6
@@ -373,7 +379,7 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 
 `show` needs a run with a [Slack thread](slack.md). Without one, the run evaluates none of it. Everyone who can
 read the channel or the run sees what `show` gives. A run subscribes when it first reaches a stage's wait, so events from before that show then, if the
-mailbox still has them. Tests: `TestAnEventShowsWhileTheAgentWorks`, `TestStrangersDoNotFloodTheThread`,
+mailbox still has them. Tests: `TestAnEventThatWaitsForTheAgent`, `TestStrangersDoNotFloodTheThread`,
 `TestAChangedEventTakesItsPlace`, `TestAnEditCanComeBeforeTheRound`,
 `TestADeletionOvertakesItsComment`, `TestARunEndsAlthoughItsShowsHang`, `TestAReviewShowsInTheRunsThread`.
 
@@ -805,7 +811,7 @@ the planner still has the context in which it wrote the plan. The turn doesn't c
 report of `plan`, or its row in the run's checklist. The planner's session keeps the question, so a later
 step that continues the session sees it.
 
-The coder's answer starts with `The agent of the step "Write the plan" answered this, not a person:`.
+The coder's answer starts with `The step "Write the plan" answered this, not a person:`.
 kagent has no field for who answered. So when a question has choices, the coder gets that sentence and
 then the choice, not the choice alone.
 
@@ -1150,7 +1156,7 @@ as that namespace's invoker, with `data` like this after its message:
 }
 ```
 
-The data never holds the task's questions, tool names or tool arguments, because they can
+The data never holds the approval's `body`, or the task's questions, tool names or tool arguments, because they can
 hold secrets. The person the agent reminds opens the inbox link to see them.
 
 - The agent decides who to message and when to escalate. An org chart MCP server, kagent
@@ -1291,7 +1297,8 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   the run's `kw-status` query, which adds no event to the run's history (test
   `TestTheStatusQueryAddsNoHistoryEvents`). A closed run answers it too, for as long as Temporal
   keeps the run (test `TestAClosedRunKeepsItsSteps`). `workflow` is the name of the run's
-  Workflow, and `title` is the run's [title](#a-runs-title).
+  Workflow, `title` is the run's [title](#a-runs-title), and `about` says [more of
+  it](#what-a-run-is-about).
   - `steps` lists the run's top-level steps or stages, as [the next section](#the-steps-of-a-run)
     describes.
   - `descriptions` maps the name of each step or stage that has a
@@ -1314,6 +1321,11 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     Messages up to it don't do that again. `messagesTo` repeats the Workflow's `conversation.messagesTo`, and
     `historyFull` says that the run's history has [no room to go back](stages.md#send-messages-to-one-agent)
     for a message.
+  - `earlier` has the latest 10 visits of steps that a later round replaced in `steps`, in the order they ran
+    and in the same shape. It lists a visit only if it has a `report` or a `back`, or didn't end well. A reader
+    that missed the end of a round finds it there (tests `TestRoundsThatNobodyReadInTime` and
+    `TestEarlierVisitsAreBounded`). An agent that calls `runStatus` doesn't get it (test
+    `TestAStatusWithoutQuotes`).
   - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
     agent's reply to them alone. A turn whose report comes out empty isn't listed (test
@@ -1325,7 +1337,8 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     that failed (test `TestTheRecordOfAgentsAnswers`).
   - `shown` has the latest 30 posts, and at most 64 KiB, that a wait's [`show`](#waiting-for-events) made for the run's
     thread, oldest first. Each has its `number`, its `events` with `author`, `text`, `link` and `fate`, and how many `more`
-    it doesn't list. `fate` is `refused` or `changed`, as the thread says it, and absent otherwise. An agent that calls
+    it doesn't list. `fate` is `refused` or `changed`, as the thread says it, and absent otherwise. `took` is the visit of the agent's
+    step that the event sent the run to, as in "I'm looking into it." An agent that calls
     `runStatus` doesn't get it (tests `TestAStatusKeepsTheLatestPosts`, `TestAStatusWithoutQuotes`).
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
   and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
@@ -1451,6 +1464,45 @@ on without one (test `TestABadTitleDoesNotFailTheRun`).
 
 A title can quote the run's input, so choose what it shows. Everyone who may read the run sees
 it, and so does everyone in the run's Slack channel. An agent that calls `runStatus` doesn't.
+
+### What a run is about
+
+`spec.conversation.about` says in a sentence or two what the title leaves out, such as a summary of the issue
+that the run works on. The first message of the run's Slack thread [quotes it under the
+title](slack.md#the-first-message), and `GET /v1/runs/{namespace}/{id}` returns it as `about`. Unlike the title,
+it may read any step:
+
+```yaml
+conversation:
+  title: 'issue #${{ input.issue }}: ${{ input.title }}'
+  about: |-
+    ${{ steps.read.output.data.summary }}
+
+    [View the issue](https://github.com/${{ input.repo }}/issues/${{ input.issue }})
+```
+
+When a person asks for the run with only the issue's number, the title can't name the issue. Have the agent reply
+with its title too, and put that in bold before the summary.
+
+The engine evaluates it each time a top-level step it reads has succeeded. A text that reads no step is evaluated
+before the first step. Until then the thread shows the title alone. A step that hasn't run has the status `pending` and
+an empty output. So a text can grow as the run goes on, when it checks the status first:
+
+```yaml
+about: >-
+  ${{ steps.read.output.data.summary }} ${{ steps.opened.status == 'succeeded' ?
+  '[Pull request](' + steps.opened.output.event.data.pull_request.html_url + ')' : '' }}
+```
+
+A step that was skipped or failed, and a text that is empty or fails
+to evaluate, change nothing in the thread and don't fail the run (tests
+`TestWhatARunIsAbout` and `TestWhatARunIsAboutFollowsTheRounds`). As with a report, the run goes on once the
+evaluation ends. That takes milliseconds, or about 13 seconds when each of its [three
+attempts](cel-functions.md) runs out of time.
+
+The text is Markdown, cleaned and cut as a [report](#reports-and-a-runs-result) is, and the same people see it. A
+long text loses its end, so cut an agent's words in the expression when a link comes after them. The
+[`pull-request-feedback`](../examples/pull-request-feedback/) example does that.
 
 ### Reports and a run's result
 
@@ -1607,7 +1659,7 @@ is an object with the changed keys.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
   reply that repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
-  new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
+  new plan. Read `output.data` for the current values, and put a `data` key in an approval's `body`.
 - **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
   wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` or an empty string in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
@@ -1778,7 +1830,7 @@ else may send it, because it says what other people wrote:
 | `linkedOmitted` | How many messages of linked threads it left out. |
 | `requests` | The phrases by which the person can start a run in the chat. The agent is told that it can't start one. |
 | `howToStop` | How a person stops the run in this chat, in the bridge's words. Only the [agent that answers in a run's thread](#messages-to-a-run) gets it. |
-| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did, and `quote` is what its post shows under that line, such as a step's report. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did, and `quote` is what its post shows under that line, such as a step's report. A post that begins with a report has an empty `text` and all of it in `quote`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose
 turn finished and whose context doesn't lack the `thread`. It gives the agent only what came

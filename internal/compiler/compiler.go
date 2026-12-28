@@ -135,6 +135,18 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 				errs = append(errs, fmt.Errorf("conversation.checklist: %q is not a top-level step or a stage", name))
 			}
 		}
+		if c.About != "" {
+			reads, err := expr.TemplateReads(c.About, l.hide(expr.StepScope(seen)))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("conversation.about: %w", err))
+			}
+			def.About = &ir.About{Text: c.About}
+			for _, read := range slices.Sorted(maps.Keys(reads)) {
+				if step, ok := strings.CutPrefix(read, "steps."); ok {
+					def.About.Reads = append(def.About.Reads, step)
+				}
+			}
+		}
 		if c.Result != nil {
 			var err error
 			def.Result, err = lowerResult(c.Result, top, l.hide(expr.StepScope(seen)))
@@ -650,6 +662,9 @@ func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEac
 	var errs []error
 	for _, s := range steps {
 		step, err := l.leaf(s, l.hide(scope(seen)), body)
+		if s.WaitEvent != nil && s.WaitEvent.Asks != "" {
+			err = errors.Join(err, errors.New("asks is only for a top-level step or a stage, because the thread shows no row for a step inside another"))
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
@@ -793,6 +808,13 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 	case reads["event"]:
 		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
 	}
+	asked, err := expr.TemplateReads(w.Asks, scope)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("asks: %w", err))
+	case asked["event"]:
+		errs = append(errs, errors.New("asks cannot read event, because the run evaluates it before one comes"))
+	}
 	// From here on, event is the incoming one, which a run started through the inbox gets too.
 	scope.Hidden = nil
 	if w.Filter != "" {
@@ -812,6 +834,7 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 		Early:  early,
 
 		CollectFor: w.CollectFor.Duration,
+		Asks:       w.Asks,
 	}
 	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
 	errs = append(errs, err)
@@ -893,22 +916,27 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 	return out, errors.Join(errs...)
 }
 
-// lowerApproval rejects a title in a forEach body that reads nothing that varies per item,
+// lowerApproval rejects an approval in a forEach whose title and body read nothing that varies per item,
 // because an approver could not tell the items' tasks apart.
 func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scope expr.Scope, body map[string]bool) (*ir.ApprovalStep, error) {
 	var errs []error
 	reads, err := expr.TemplateReads(a.Title, scope)
-	switch {
-	case err != nil:
+	if err != nil {
 		errs = append(errs, fmt.Errorf("title: %w", err))
-	case body != nil && !reads["item"] && !reads["index"] && !readsStep(reads, body):
-		errs = append(errs, errors.New("title reads nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
+	}
+	more, err := expr.TemplateReads(a.Body, scope)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("body: %w", err))
+	}
+	varies := func(reads map[string]bool) bool { return reads["item"] || reads["index"] || readsStep(reads, body) }
+	if len(errs) == 0 && body != nil && !varies(reads) && !varies(more) {
+		errs = append(errs, errors.New("title and body read nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
 	}
 	pol, ok := policies[a.Policy]
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, Body: a.Body}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

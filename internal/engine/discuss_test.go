@@ -695,8 +695,7 @@ func (c liveTemporal) running(id string) bool {
 
 func (c liveTemporal) replays(id string) {
 	c.t.Helper()
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(c.t, &engine.Activities{})
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
 		c.t.Fatalf("%s can't replay: %v", id, err)
 	}

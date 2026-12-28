@@ -22,6 +22,13 @@ func person(id string) chat.Piece   { return chat.Piece{Person: id} }
 func when(at time.Time) chat.Piece  { return chat.Piece{At: at} }
 func words(text string) line        { return line{raw(text)} }
 
+// marked is l with mark before it.
+func marked(mark chat.Mark, l line) line {
+	out := slices.Clone(l)
+	out[0].Mark = mark
+	return out
+}
+
 // sentences joins those of lines that say something, with a space between two.
 func sentences(lines ...line) line {
 	var out line
@@ -37,7 +44,7 @@ func sentences(lines ...line) line {
 	return out
 }
 
-// typed is l without its formats.
+// typed is l without its formats and marks.
 func typed(l line) string {
 	var out strings.Builder
 	for _, p := range l {
@@ -53,10 +60,27 @@ func typed(l line) string {
 	return out.String()
 }
 
+// markSize is how many characters a chat service can store for a mark, such as :hourglass_flowing_sand: and a space.
+const markSize = 26
+
+// escaped is as long as text can be in a chat service, where a : can get a character that keeps it from
+// starting an emoji's code.
+var escaped = strings.NewReplacer(":", "::", "&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// length is how many characters a chat service can store for parts.
 func length(parts []chat.Part) int {
 	n := 0
 	for _, p := range parts {
-		n += utf8.RuneCountInString(typed(p.Line)+p.Markdown+p.Typed) + 1
+		for _, piece := range p.Line {
+			if piece.Mark != "" {
+				n += markSize
+			}
+		}
+		text := p.Markdown
+		if p.Quote {
+			text = "> " + strings.ReplaceAll(text, "\n", "\n> ")
+		}
+		n += utf8.RuneCountInString(escaped.Replace(typed(p.Line)+text+p.Typed)) + 1
 	}
 	return n
 }
@@ -71,7 +95,7 @@ type post struct {
 
 const (
 	unshown = "I couldn't post the whole answer to your message here. Ask again, perhaps for a shorter one, or tell an operator if it keeps failing."
-	unasked = "The agent asks you something that I can't show here. Answer it in the inbox."
+	unasked = "I have a question for you that I can't show here. Answer it in the inbox."
 )
 
 func linePost(key string, l line) post {
@@ -86,14 +110,6 @@ func quoted(lead line, report string) []chat.Part {
 // named is what people read for a step: its description, or its name when it has none.
 func named(descriptions map[string]string, step string) string {
 	return cmp.Or(descriptions[step], step)
-}
-
-// again says which time a step runs, or "" the first time.
-func again(step engine.StepState) string {
-	if step.Times < 2 {
-		return ""
-	}
-	return " (" + engine.Ordinal(step.Times) + " time)"
 }
 
 func countOf(n int, what string) string {

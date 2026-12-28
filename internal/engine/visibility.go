@@ -116,6 +116,7 @@ func (r *runner) setTitle(ctx workflow.Context) error {
 type TaskSummary struct {
 	Kind       string            `json:"kind"`
 	Title      string            `json:"title"`
+	Body       string            `json:"body,omitempty"`
 	Namespace  string            `json:"namespace"`
 	Workflow   string            `json:"workflow"`
 	Step       string            `json:"step"`
@@ -143,7 +144,7 @@ func Assignees(users, groups []string) []string {
 // humanTaskVisibility is the memo and search attributes of a task started at now.
 func humanTaskVisibility(in TaskInput, now time.Time) (map[string]any, temporal.SearchAttributes) {
 	memo := TaskMemo{
-		Namespace: in.Namespace, Workflow: in.Workflow, Step: in.Step, Item: in.Item, Kind: in.Kind, Title: in.Title,
+		Namespace: in.Namespace, Workflow: in.Workflow, Step: in.Step, Item: in.Item, Kind: in.Kind, Title: in.Title, Body: in.Body,
 		Questions: in.Questions, Tools: in.Tools, CreatedAt: now, DiscussWith: in.DiscussWith,
 		Initiator: in.Initiator, InitiatorSystem: in.InitiatorSystem, ExcludeInitiator: in.Policy.ExcludeInitiator,
 	}

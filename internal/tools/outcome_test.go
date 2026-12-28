@@ -57,6 +57,14 @@ func start(p protocol, https bool) *server { return startWith(p, https, nil) }
 
 func startWith(p protocol, https bool, opts *mcp.ServerOptions) *server {
 	s := &server{answer: "did it"}
+	if opts == nil {
+		opts = &mcp.ServerOptions{}
+	}
+	if p == legacySSE {
+		// Without this, go-sdk v1.9.1 sometimes agrees on a newer version, whose client sends no
+		// notifications/initialized. Then beforeCall doesn't run.
+		opts.SupportedProtocolVersions = []string{"2024-11-05"}
+	}
 	m := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "0"}, opts)
 	m.AddTool(&mcp.Tool{Name: "act", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(_ context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if s.hold != nil {
@@ -87,6 +95,12 @@ func newServer(t *testing.T, p protocol) *server {
 	s := start(p, false)
 	t.Cleanup(func() { s.CloseClientConnections(); s.Close() })
 	return s
+}
+
+// refusing is the server's port on the IPv6 loopback address, where the server doesn't listen. A closed
+// listener's port isn't used, because another test's server can get it.
+func (s *server) refusing() string {
+	return strings.Replace(s.Listener.Addr().String(), "127.0.0.1", "[::1]", 1)
 }
 
 // restart forgets every session.
@@ -185,13 +199,24 @@ func outcomeCases() []outcomeCase {
 			}
 		}
 		add("ok", Answered, "", 1, nil)
-		add("refused at connect", NotSent, Unreachable, 0, func(_ *testing.T, s *server, _ *caller) { s.Close() })
+		add("refused at connect", NotSent, Unreachable, 0, func(t *testing.T, s *server, c *caller) {
+			url := "http://" + s.refusing()
+			c.spec["url"] = url
+			c.list(t, opening(url))
+		})
 		add("TLS untrusted", NotSent, Unreachable, 0, nil).https = true
 		add("TLS trusted", Answered, "", 1, func(_ *testing.T, s *server, c *caller) {
 			c.transport.TLSClientConfig = &tls.Config{RootCAs: s.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
 		}).https = true
-		add("refused at the call", NotSent, Unreachable, 0, func(_ *testing.T, s *server, _ *caller) {
-			s.beforeCall = func() { _ = s.Listener.Close() }
+		add("refused at the call", NotSent, Unreachable, 0, func(_ *testing.T, s *server, c *caller) {
+			var refuse atomic.Bool
+			s.beforeCall = func() { refuse.Store(true) }
+			c.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if refuse.Load() {
+					addr = s.refusing()
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}
 		})
 		want, ran := Answered, int32(1)
 		kind := ""

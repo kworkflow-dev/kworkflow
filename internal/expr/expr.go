@@ -1231,9 +1231,11 @@ func (b *Budget) Value(tpl string, vars map[string]any) (any, error) {
 
 // Format renders a value as prompt text. JSON numbers arrive as float64, so a whole
 // number prints without a decimal point: a PR number must read 42, not 42.000000.
-// Maps and lists print as JSON, never as Go syntax.
+// Maps and lists print as JSON, never as Go syntax, and null prints nothing (TestFormatValue).
 func Format(v any) string {
 	switch v := v.(type) {
+	case nil:
+		return ""
 	case string:
 		return v
 	case float64:

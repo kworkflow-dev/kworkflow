@@ -11,7 +11,6 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -38,6 +37,7 @@ func (s *service) once(place chat.Place, texts []string) {
 
 // TestLongMessagesForABusyAgent are more text than Temporal lets a workflow carry.
 func TestLongMessagesForABusyAgent(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(atWork())
 	texts := s.sayLong(place, 70, 40_000-3)
@@ -47,12 +47,14 @@ func TestLongMessagesForABusyAgent(t *testing.T) {
 	for i := range texts {
 		s.Reply(place, s.id, i+1, "Got it.")
 	}
-	require.NoError(t, s.Client.SignalWorkflow(t.Context(), place.ThreadID(), "", engine.TurnChangedSignal, nil))
+	// A turn comes in a signal of its own, and the thread reads what fits in one call at a time.
+	require.Eventually(t, func() bool { s.signals(place); return s.answered() >= len(texts) }, testutil.Scale(time.Minute), 200*time.Millisecond)
 	s.once(place, texts)
 }
 
 // TestLongMessagesInAChatOutage wait for their answers, while the thread continues as new.
 func TestLongMessagesInAChatOutage(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 60)
 	place := s.begin(fixing())
 	began := s.runID(place)
@@ -66,6 +68,7 @@ func TestLongMessagesInAChatOutage(t *testing.T) {
 
 // TestEachLongTextFits sends the 40,000 characters that a chat service may allow, of each kind that takes more bytes as JSON.
 func TestEachLongTextFits(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	var texts []string

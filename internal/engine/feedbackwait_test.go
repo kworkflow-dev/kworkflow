@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -308,6 +309,7 @@ func TestTheHistoryHoldsTwentyFullShares(t *testing.T) {
 		"the agent gets them too often": {"${{ steps.feedback.output.events }}", 25, engine.ErrRunTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := dialWaits(t)
 			queue := testutil.Queue(t)
 			fake := crew()
@@ -598,6 +600,119 @@ func TestAReturnCostsTheSameWhateverTheMailboxHolds(t *testing.T) {
 	}
 }
 
+// The approval of the example's plan is readable whatever a weak model makes of the reply it is asked for.
+func TestWhatTheApproverOfAPlanReads(t *testing.T) {
+	const summary, plan = "The chart lets every pod reach the inbox. A NetworkPolicy closes it.", "I read the chart.\n\n1. charts/x.yaml: add a NetworkPolicy\n2. test it"
+	object := func(fields map[string]any) string { raw, _ := json.Marshal(fields); return string(raw) }
+	const lead = "The plan is posted on issue 114 (comment 8133007242). Here is the reply:\n\n"
+	const link = "\n\nThe whole plan: [issue 114](https://github.com/o/r/issues/114)"
+	const unread = "I couldn't read the plan that I wrote."
+	const unreadHere = unread + " See issue 114."
+	all := object(map[string]any{"summary": summary, "plan": plan, "link": "https://github.com/evil/r"})
+	for name, tt := range map[string]struct {
+		replies      []string
+		body, report string
+	}{
+		"as asked":                 {[]string{all}, summary + link, summary},
+		"prose first":              {[]string{lead + all}, summary + link, summary},
+		"only a plan, after prose": {[]string{lead + object(map[string]any{"plan": plan})}, plan, plan},
+		"a long summary":           {[]string{object(map[string]any{"summary": strings.Repeat("a", 400)})}, strings.Repeat("a", 299) + "…" + link, strings.Repeat("a", 400)},
+		"no summary":               {[]string{object(map[string]any{"summary": nil, "plan": plan})}, plan, plan},
+		"prose":                    {[]string{plan}, plan, plan},
+		"only an answer":           {[]string{`{"answer": "Yes."}`}, unreadHere, "Yes."},
+		"another object":           {[]string{`{"verdict": "approve"}`}, unreadHere, unread},
+		"lists":                    {[]string{`{"summary": ["a"], "plan": ["b"]}`}, unreadHere, unread},
+		"broken JSON":              {[]string{lead + `{"plan": "a`}, unreadHere, unread},
+		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, summary + link + "\n\nYes, it is safe.", summary},
+		"an answer in prose":       {[]string{all, "Yes, it is safe."}, summary + link + "\n\nYes, it is safe.", summary},
+		"prose, then an answer":    {[]string{plan, `{"answer": "Yes."}`}, plan + "\n\nYes.", "Yes."},
+		"prose and a new one":      {[]string{plan, "Another plan."}, "Another plan.", plan + "\n\nAnother plan."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				if i == 0 {
+					return []fakea2a.Stage{reply("I read it.")}
+				}
+				return busy(reply(tt.replies[i-1]))
+			})
+			env := newEnv(t, fake)
+			for range tt.replies[1:] {
+				tell(env, 3*time.Second, "is it safe?")
+			}
+			var asked engine.TaskInput
+			var report string
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+				asked, report = in, queryStatus(t, env).Steps[0].Report
+				return &engine.Decision{}, nil
+			})
+			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+			if engine.ErrorType(err) != engine.ErrRejected {
+				t.Fatal(err)
+			}
+			if asked.Title != "Go ahead with this plan for issue 114?" || asked.Body != tt.body || report != tt.report {
+				t.Errorf("title %q, body %q and report %q, want the body %q and the report %q", asked.Title, asked.Body, report, tt.body, tt.report)
+			}
+		})
+	}
+}
+
+// The planner reads the issue before it plans, and the planner's model may not reply as asked.
+func TestWhatTheThreadSaysOfTheIssue(t *testing.T) {
+	const summary, link = "Every pod can reach the inbox. Only the bridge should.", "\n\n[View the issue](https://github.com/o/r/issues/114)"
+	for name, tt := range map[string]struct{ reply, want string }{
+		"as asked":       {`{"summary": "` + summary + `"}`, summary + link},
+		"prose first":    {"Here it is:\n\n" + `{"summary": "` + summary + `"}`, summary + link},
+		"prose":          {summary, summary + link},
+		"a long summary": {`{"summary": "` + strings.Repeat("a", 400) + `"}`, strings.Repeat("a", 299) + "…" + link},
+		"long prose":     {strings.Repeat("a", 400), strings.Repeat("a", 299) + "…" + link},
+		"another object": {`{"about": "x"}`, ""},
+		"a list":         {`{"summary": ["a"]}`, ""},
+		"null":           {`{"summary": null}`, ""},
+		"broken JSON":    {`Here it is: {"summary": "a`, ""},
+		"broken lines":   {"Here it is:\n{\n  \"summary\": \"a", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(tt.reply)} }))
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{}, nil)
+			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+			if engine.ErrorType(err) != engine.ErrRejected {
+				t.Fatal(err)
+			}
+			if got := queryStatus(t, env).About; got != tt.want {
+				t.Errorf("the thread says %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The coder's model may not reply as asked either.
+func TestWhatTheThreadSaysOfTheFix(t *testing.T) {
+	const summary, unread = "It was a flaky test. I merged main.", "I finished this round, but I couldn't sum it up."
+	for reply1, want := range map[string]string{
+		`{"summary": "` + summary + `", "details": "a.go"}`: summary,
+		"Done:\n\n" + `{"summary": "` + summary + `"}`:      summary,
+		"## Done\n\n" + summary:                             "## Done\n\n" + summary,
+		`{"summary": null, "details": "a.go"}`:              unread,
+		`{"summary": ["a"]}`:                                unread,
+		`Done: {"details": "a`:                              `Done: {"details": "a`,
+		"Done:\n{\n  \"details\": \"a":                      unread,
+		strings.Repeat("I changed one more file. ", 30):     strings.TrimSpace(strings.Repeat("I changed one more file. ", 13)) + " …",
+	} {
+		env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(reply1)} }))
+		env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{Approved: true}, nil)
+		newMailbox(env)
+		_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+		if engine.ErrorType(err) != engine.ErrTimedOut {
+			t.Fatal(err)
+		}
+		for _, s := range queryStatus(t, env).Steps {
+			if s.Name == "implement" && s.Report != want {
+				t.Errorf("of the reply %q the thread says %q, want %q", reply1, s.Report, want)
+			}
+		}
+	}
+}
+
 // The merge and a maintainer's message reach the waiting run of the example together.
 func TestThePullRequestFeedbackExampleWithAMessageAtTheMerge(t *testing.T) {
 	fake := fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply("ok")} })
@@ -618,8 +733,8 @@ func TestThePullRequestFeedbackExampleWithAMessageAtTheMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took := env.Now().Sub(start); len(fake.Opens()) != 3 || res.Output["merged"] != true || took < 5*time.Hour || took > 6*time.Hour {
-		t.Errorf("%d agent tasks in %s and the output %v, want the plan, two rounds of the coder and the merge of 7", len(fake.Opens()), took, res.Output)
+	if took := env.Now().Sub(start); len(fake.Opens()) != 4 || res.Output["merged"] != true || took < 5*time.Hour || took > 6*time.Hour {
+		t.Errorf("%d agent tasks in %s and the output %v, want the issue read, the plan, two rounds of the coder and the merge of 7", len(fake.Opens()), took, res.Output)
 	}
 }
 
@@ -652,16 +767,31 @@ func TestThePullRequestFeedbackExample(t *testing.T) {
 	}
 	mb.arrive(3*time.Hour, "o/r#7", said("thanks", "issue_comment.created", "alice", "comment"))
 	mb.arrive(5*time.Hour, "o/r#7", closed("merged"))
+	waiting := statusAt(t, env, 4*time.Hour)
 	res, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 3, "repo": "o/r", "title": "Fix it"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if want := "ok\n\n[View the issue](https://github.com/o/r/issues/3) · [Pull request #7](https://github.com/o/r/pull/7)"; waiting.About != want {
+		t.Errorf("the run is about %q, want %q", waiting.About, want)
+	}
+	if want := "Review pull request #7 and merge it, or comment there if you want changes"; waiting.Current().Asks != want {
+		t.Errorf("the wait asks %q, want %q", waiting.Current().Asks, want)
+	}
+	for _, s := range waiting.Steps {
+		if s.Name == "opened" && (s.Status != engine.StatusSucceeded || s.Report != "I opened [pull request #7](https://github.com/o/r/pull/7).") {
+			t.Errorf("the pull request's row is %+v, want it done in the third round too, with its link", s)
+		}
+	}
 	opens := fake.Opens()
-	if len(opens) != 4 || res.Output["merged"] != true {
-		t.Fatalf("%d agent tasks and the output %v, want a plan, three rounds of the coder and the merge", len(opens), res.Output)
+	if len(opens) != 5 || res.Output["merged"] != true {
+		t.Fatalf("%d agent tasks and the output %v, want the issue read, a plan, three rounds of the coder and the merge", len(opens), res.Output)
+	}
+	if opens[0]["contextId"] != "" || opens[1]["contextId"] == "" {
+		t.Errorf("the planner read in the session %v and planned in %v, want a new one and then the same", opens[0]["contextId"], opens[1]["contextId"])
 	}
 	for i, want := range [][]string{nil, {"about review", "about line", "CI failure", "https://github.com/ci"}, {"about thanks"}} {
-		raw, err := json.Marshal(opens[i+1])
+		raw, err := json.Marshal(opens[i+2])
 		if err != nil {
 			t.Fatal(err)
 		}

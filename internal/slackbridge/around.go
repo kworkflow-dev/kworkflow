@@ -260,7 +260,7 @@ func (b *apis) said(team string, msgs []slack.Message) []*engine.ContextMessage 
 	var out []*engine.ContextMessage
 	add := func(m engine.ContextMessage) *engine.ContextMessage {
 		m.Text = strings.TrimSpace(unescape(m.Text))
-		if m.Text == "" && len(m.Files) == 0 && !m.Cut {
+		if m.Text == "" && m.Quote == "" && len(m.Files) == 0 && !m.Cut {
 			return nil
 		}
 		cut(&m)
@@ -368,7 +368,14 @@ func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessa
 		m.Author, m.Text = b.me.Load().UserID, withoutBar(body)
 	case engine.KindNotice:
 		m.Text, m.Quote, _ = strings.Cut(b.withNames(team, body), "\n")
+		if strings.HasPrefix(body, "&gt;") {
+			// A report without a line of kworkflow's over it.
+			m.Text, m.Quote = "", b.withNames(team, body)
+		}
 		m.Quote = unescape(m.Quote)
+		for mark := range emojis {
+			m.Text = strings.TrimPrefix(m.Text, emojiCode(mark))
+		}
 	case engine.KindDecision:
 		_, key, _ := b.ours(msg)
 		switch {

@@ -146,11 +146,22 @@ spec:
                   agent step receives them in the data of another turn when it finishes its own. Otherwise
                   the next agent step to start receives them in its data.
                 properties:
+                  about:
+                    description: |-
+                      About says in a sentence or two what the run is about, such as a summary of the issue it works
+                      on. It is Markdown, and the first message of the run's Slack thread quotes it under the title.
+                      May contain ${{ }} expressions over input, run, event and any step. The engine evaluates it
+                      each time that a top-level step it reads has succeeded, and at the start when it reads none. A
+                      step that hasn't run yet has the status pending, so check steps.<name>.status before you read
+                      the output of a later one. When the text fails to evaluate or comes out empty, the thread shows
+                      what it had before, and the run goes on. A text over 500 characters is cut to 350 or fewer.
+                      Everyone who may read the run and everyone in its Slack channel sees it.
+                    type: string
                   agent:
                     description: |-
                       Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
                       Everyone who may send the run a message may talk to it. With each message it gets where the
-                      run is: its title, what each step does, did and waits for, the steps' reports and the run's
+                      run is: its title, what it is about, what each step does, did and waits for, the steps' reports and the run's
                       result. It also gets what the thread shows, such as the title of each approval, and nothing
                       else of what a step produced.
                       The message still goes to the run. When it ends an approval or a waitEvent, as messagesTo says,
@@ -459,6 +470,11 @@ spec:
                       description: ApprovalStep waits for a human decision with no
                         agent involved.
                       properties:
+                        body:
+                          description: |-
+                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                          type: string
                         onReject:
                           description: OnReject decides whether a rejection fails
                             the run or lets it continue.
@@ -598,6 +614,11 @@ spec:
                                 description: ApprovalStep waits for a human decision
                                   with no agent involved.
                                 properties:
+                                  body:
+                                    description: |-
+                                      Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                      ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                    type: string
                                   onReject:
                                     description: OnReject decides whether a rejection
                                       fails the run or lets it continue.
@@ -651,6 +672,17 @@ spec:
                                   event that arrived by then as events, and the first as event. In a stage, an event that comes
                                   between two visits is there at the next.
                                 properties:
+                                  asks:
+                                    description: |-
+                                      Asks says what a person can do while the run waits, such as Review pull request
+                                      #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+                                      then says "Your turn: " and this text, and shows it in the checklist instead of the
+                                      description. It is a template that reads what correlation.value reads, evaluated each time
+                                      the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+                                      or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+                                      read the thread or the run sees it. Only a top-level step or a stage can have it.
+                                    minLength: 1
+                                    type: string
                                   collectFor:
                                     description: |-
                                       CollectFor is how long the wait goes on after its first matching event, to return what comes
@@ -689,9 +721,10 @@ spec:
                                       events, also those that the filter refuses.
                                     properties:
                                       author:
-                                        description: Author is a template for who
-                                          caused the event. At most 40 characters
-                                          show.
+                                        description: |-
+                                          Author is a template for who caused the event. At most 40 characters show. It can come
+                                          out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                          The thread then names only the site.
                                         minLength: 1
                                         type: string
                                       filter:
@@ -930,6 +963,11 @@ spec:
                                       description: ApprovalStep waits for a human
                                         decision with no agent involved.
                                       properties:
+                                        body:
+                                          description: |-
+                                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                          type: string
                                         onReject:
                                           description: OnReject decides whether a
                                             rejection fails the run or lets it continue.
@@ -983,6 +1021,17 @@ spec:
                                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                                         between two visits is there at the next.
                                       properties:
+                                        asks:
+                                          description: |-
+                                            Asks says what a person can do while the run waits, such as Review pull request
+                                            #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+                                            then says "Your turn: " and this text, and shows it in the checklist instead of the
+                                            description. It is a template that reads what correlation.value reads, evaluated each time
+                                            the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+                                            or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+                                            read the thread or the run sees it. Only a top-level step or a stage can have it.
+                                          minLength: 1
+                                          type: string
                                         collectFor:
                                           description: |-
                                             CollectFor is how long the wait goes on after its first matching event, to return what comes
@@ -1024,9 +1073,10 @@ spec:
                                             refuses.
                                           properties:
                                             author:
-                                              description: Author is a template for
-                                                who caused the event. At most 40 characters
-                                                show.
+                                              description: |-
+                                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                                The thread then names only the site.
                                               minLength: 1
                                               type: string
                                             filter:
@@ -1149,8 +1199,8 @@ spec:
                         contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
                         when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
                         invisible format characters, and cuts a report of over 500 characters to its first paragraphs
-                        or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
-                        and all of it in a message when the step ends, if conversation.checklist has the step. When
+                        or sentences, 350 characters at most. The run's Slack thread shows
+                        it in a message when the step ends, if conversation.checklist has the step. When
                         people send messages while the step's agent works, the thread also shows the report on each of
                         its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
                         who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
@@ -1177,6 +1227,17 @@ spec:
                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                         between two visits is there at the next.
                       properties:
+                        asks:
+                          description: |-
+                            Asks says what a person can do while the run waits, such as Review pull request
+                            #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+                            then says "Your turn: " and this text, and shows it in the checklist instead of the
+                            description. It is a template that reads what correlation.value reads, evaluated each time
+                            the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+                            or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+                            read the thread or the run sees it. Only a top-level step or a stage can have it.
+                          minLength: 1
+                          type: string
                         collectFor:
                           description: |-
                             CollectFor is how long the wait goes on after its first matching event, to return what comes
@@ -1214,8 +1275,10 @@ spec:
                             also those that the filter refuses.
                           properties:
                             author:
-                              description: Author is a template for who caused the
-                                event. At most 40 characters show.
+                              description: |-
+                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                The thread then names only the site.
                               minLength: 1
                               type: string
                             filter:
@@ -1407,6 +1470,11 @@ spec:
                       description: ApprovalStep waits for a human decision with no
                         agent involved.
                       properties:
+                        body:
+                          description: |-
+                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                          type: string
                         onReject:
                           description: OnReject decides whether a rejection fails
                             the run or lets it continue.
@@ -1546,6 +1614,11 @@ spec:
                                 description: ApprovalStep waits for a human decision
                                   with no agent involved.
                                 properties:
+                                  body:
+                                    description: |-
+                                      Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                      ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                    type: string
                                   onReject:
                                     description: OnReject decides whether a rejection
                                       fails the run or lets it continue.
@@ -1599,6 +1672,17 @@ spec:
                                   event that arrived by then as events, and the first as event. In a stage, an event that comes
                                   between two visits is there at the next.
                                 properties:
+                                  asks:
+                                    description: |-
+                                      Asks says what a person can do while the run waits, such as Review pull request
+                                      #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+                                      then says "Your turn: " and this text, and shows it in the checklist instead of the
+                                      description. It is a template that reads what correlation.value reads, evaluated each time
+                                      the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+                                      or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+                                      read the thread or the run sees it. Only a top-level step or a stage can have it.
+                                    minLength: 1
+                                    type: string
                                   collectFor:
                                     description: |-
                                       CollectFor is how long the wait goes on after its first matching event, to return what comes
@@ -1637,9 +1721,10 @@ spec:
                                       events, also those that the filter refuses.
                                     properties:
                                       author:
-                                        description: Author is a template for who
-                                          caused the event. At most 40 characters
-                                          show.
+                                        description: |-
+                                          Author is a template for who caused the event. At most 40 characters show. It can come
+                                          out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                          The thread then names only the site.
                                         minLength: 1
                                         type: string
                                       filter:
@@ -1848,6 +1933,11 @@ spec:
                                       description: ApprovalStep waits for a human
                                         decision with no agent involved.
                                       properties:
+                                        body:
+                                          description: |-
+                                            Body is Markdown shown under the title, such as the summary of a plan. May contain
+                                            ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+                                          type: string
                                         onReject:
                                           description: OnReject decides whether a
                                             rejection fails the run or lets it continue.
@@ -1901,6 +1991,17 @@ spec:
                                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                                         between two visits is there at the next.
                                       properties:
+                                        asks:
+                                          description: |-
+                                            Asks says what a person can do while the run waits, such as Review pull request
+                                            #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+                                            then says "Your turn: " and this text, and shows it in the checklist instead of the
+                                            description. It is a template that reads what correlation.value reads, evaluated each time
+                                            the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+                                            or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+                                            read the thread or the run sees it. Only a top-level step or a stage can have it.
+                                          minLength: 1
+                                          type: string
                                         collectFor:
                                           description: |-
                                             CollectFor is how long the wait goes on after its first matching event, to return what comes
@@ -1942,9 +2043,10 @@ spec:
                                             refuses.
                                           properties:
                                             author:
-                                              description: Author is a template for
-                                                who caused the event. At most 40 characters
-                                                show.
+                                              description: |-
+                                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                                The thread then names only the site.
                                               minLength: 1
                                               type: string
                                             filter:
@@ -2067,8 +2169,8 @@ spec:
                         contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
                         when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
                         invisible format characters, and cuts a report of over 500 characters to its first paragraphs
-                        or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
-                        and all of it in a message when the step ends, if conversation.checklist has the step. When
+                        or sentences, 350 characters at most. The run's Slack thread shows
+                        it in a message when the step ends, if conversation.checklist has the step. When
                         people send messages while the step's agent works, the thread also shows the report on each of
                         its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
                         who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
@@ -2095,6 +2197,17 @@ spec:
                         event that arrived by then as events, and the first as event. In a stage, an event that comes
                         between two visits is there at the next.
                       properties:
+                        asks:
+                          description: |-
+                            Asks says what a person can do while the run waits, such as Review pull request
+                            #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+                            then says "Your turn: " and this text, and shows it in the checklist instead of the
+                            description. It is a template that reads what correlation.value reads, evaluated each time
+                            the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+                            or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+                            read the thread or the run sees it. Only a top-level step or a stage can have it.
+                          minLength: 1
+                          type: string
                         collectFor:
                           description: |-
                             CollectFor is how long the wait goes on after its first matching event, to return what comes
@@ -2132,8 +2245,10 @@ spec:
                             also those that the filter refuses.
                           properties:
                             author:
-                              description: Author is a template for who caused the
-                                event. At most 40 characters show.
+                              description: |-
+                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                The thread then names only the site.
                               minLength: 1
                               type: string
                             filter:

@@ -370,6 +370,9 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 	if m.At.After(t.Latest) {
 		t.Latest = m.At
 	}
+	if m.At.After(t.Wrote) {
+		t.Wrote = m.At
+	}
 	if m.Person.User == "" {
 		t.tellWriter(ctx, q, line{raw(unmapped)})
 		return "unmapped"

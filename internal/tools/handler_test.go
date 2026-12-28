@@ -413,7 +413,7 @@ func TestNoArgumentIsLogged(t *testing.T) {
 		"a status":      {func(s *server) { s.onCall = reply(403, "the-answer") }, nil, NotSent},
 		"not JSON":      {func(s *server) { s.onCall = reply(200, "the-answer") }, nil, Unsure},
 		"no session":    {func(s *server) { s.onOther = reply(500, "the-answer") }, nil, NotSent},
-		"no connection": {func(s *server) { s.Close() }, nil, NotSent},
+		"no connection": {func(s *server) { s.URL = "http://" + s.refusing() }, nil, NotSent},
 		"a bad header":  {func(*server) {}, func(c *caller) { c.secrets["app"] = credential + "\n" }, NotSent},
 	}
 	for name, tc := range cases {

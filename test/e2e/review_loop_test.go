@@ -88,6 +88,22 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 		objects = append(objects, obj)
 	}
+	// The example says what a run is about in its title, so another Workflow has the agent say it.
+	about := &v1alpha1.Workflow{Namespace: testNS, Name: "about"}
+	if err := yaml.UnmarshalStrict([]byte(`
+humanPolicies: {maintainers: {users: [alice]}}
+allowedStarters: {policies: [maintainers]}
+conversation:
+  about: "${{ steps.read.output.data.summary }}\n\n[View the issue](https://github.com/o/r/issues/${{ input.issue }})"
+steps:
+  - name: read
+    agent: {agentRef: {name: coder}, message: "Read issue ${{ input.issue }}."}
+  - name: approve
+    approval: {policy: maintainers, title: "Fix it?"}
+`), &about.Spec); err != nil {
+		t.Fatal(err)
+	}
+	objects = append(objects, about)
 	apply(t, ctx, kube, objects...)
 
 	// coder replies with sha(issue, visit). reviewer's verdict depends on the issue: on
@@ -127,13 +143,15 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, sha(1, 2)), strings.Contains(text, sha(4, 2)), strings.Contains(text, sha(21, 1)), strings.Contains(text, "for issue 2."):
 				reply = `{"verdict": "changes", "findings": ["add a test"]}`
 			case strings.Contains(text, "is it safe?"):
-				reply = `{"verdict": "approve", "findings": [], "answer": "It only adds a test."}`
+				reply = "The review is posted on issue 7 (comment 41). Here is the reply:\n\n" + `{"verdict": "approve", "findings": [], "answer": "It *only* adds a test.\n\n1. a.go"}`
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
-		} else if strings.HasPrefix(text, "Another agent") {
+		} else if strings.HasPrefix(text, "Read issue 12.") {
+			reply = `{"summary": "The login page is blank."}`
+		} else if strings.HasPrefix(text, "A later step of this") {
 			reply = `{"answer": "a new one"}`
-		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"an agent works on it`) {
+		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"under way`) {
 			reply = "The coder writes the fix."
 		} else {
 			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
@@ -453,10 +471,10 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		for _, a := range fake.Answers() {
 			got = append(got, fmt.Sprint(a.Payload["answers"]))
 		}
-		if len(got) != 2 || !strings.Contains(got[0], "the old one") || !strings.Contains(got[1], `The agent of the step "Review the fix" answered this, not a person: a new one`) {
+		if len(got) != 2 || !strings.Contains(got[0], "the old one") || !strings.Contains(got[1], `The step "Review the fix" answered this, not a person: a new one`) {
 			t.Errorf("the coder got %q, want alice's answer and then the reviewer's", got)
 		}
-		asked, reviews := opens("Another agent"), opens("Review commit "+sha(21, 2))
+		asked, reviews := opens("A later step of this"), opens("Review commit "+sha(21, 2))
 		if len(asked) != 1 || len(reviews) != 1 || asked[0]["contextId"] == "" || asked[0]["contextId"] != reviews[0]["contextId"] {
 			t.Errorf("the reviewer got %v, want one question in its session", asked)
 		}
@@ -496,7 +514,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		run := labelled(t, 7)
 		ci(t, "YOUR-CI-WORKFLOW", sha(7, 1), "completed", "success")
 		title := "Merge the fix for issue 7 at " + sha(7, 1) + "?"
-		var asked string
+		var asked, again string
 		waitFor(t, time.Minute, "the merge approval", func() bool {
 			v, status := alice.Run(run.GetID())
 			if status != http.StatusOK || len(v.Tasks) != 1 || v.Tasks[0].Title != title || v.Tasks[0].DiscussWith != "review" {
@@ -508,16 +526,20 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if status, body := alice.Message(run.GetID(), "is it safe?"); status != http.StatusAccepted {
 			t.Fatalf("send a message: %d %s, want 202", status, body)
 		}
-		answered := title + " It only adds a test."
 		waitFor(t, time.Minute, "the approval with the answer", func() bool {
 			v, status := alice.Run(run.GetID())
-			return status == http.StatusOK && len(v.Tasks) == 1 && v.Tasks[0].Title == answered &&
-				len(v.Decisions) == 1 && v.Decisions[0].Task == asked && v.Decisions[0].Outcome == engine.OutcomeReplied
+			if status != http.StatusOK || len(v.Tasks) != 1 || v.Tasks[0].Title != title || v.Tasks[0].Body != "It *only* adds a test.\n\n1. a.go" {
+				return false
+			}
+			again = v.Tasks[0].ID
+			return len(v.Decisions) == 1 && v.Decisions[0].Task == asked && v.Decisions[0].Outcome == engine.OutcomeReplied
 		})
 		if status, body := alice.Respond(asked, map[string]any{"approved": true}); status != http.StatusConflict {
 			t.Errorf("approve the closed task: %d %s, want 409", status, body)
 		}
-		decide(t, answered, map[string]any{"approved": true})
+		if status, body := alice.Respond(again, map[string]any{"approved": true}); status != http.StatusOK {
+			t.Fatalf("approve: %d %s", status, body)
+		}
 		res := finish(t, run)
 		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 2, "approve": 2}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
@@ -611,6 +633,24 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if status, body := viaBridge.Start(testNS, "review-loop", input, ""); status != http.StatusForbidden {
 			t.Errorf("a bridge starts the workflow as itself: %d %s, want 403", status, body)
 		}
+	})
+
+	t.Run("a run says what it is about once the step that knows it succeeded", func(t *testing.T) {
+		status, id := alice.Start(testNS, "about", map[string]any{"issue": 12}, "")
+		if status != http.StatusCreated {
+			t.Fatalf("start the workflow: %d %s, want 201", status, id)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		waitFor(t, 30*time.Second, "the run to wait in approve", func() bool {
+			v, status := alice.Run(id)
+			if status != http.StatusOK || current(v) != "approve" {
+				return false
+			}
+			if want := "The login page is blank.\n\n[View the issue](https://github.com/o/r/issues/12)"; v.About != want {
+				t.Errorf("the run is about %q, want %q", v.About, want)
+			}
+			return true
+		})
 	})
 
 	t.Run("a maintainer asks for a run in Slack, with the phrase the workflow declares", func(t *testing.T) {

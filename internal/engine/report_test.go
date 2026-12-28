@@ -323,7 +323,7 @@ func TestReviewLoopCountsTheLastVerdict(t *testing.T) {
 	}
 }
 
-// Messages, one after the other, close the merge approval. Its title and the review's report show the
+// Messages, one after the other, close the merge approval. Its body and the review's report show the
 // answer to the last one only. An answer that is no verdict doesn't send the run to a person.
 func TestReviewLoopShowsTheLastAnswer(t *testing.T) {
 	const sha, approve = "abcdef0123456789abcdef0123456789abcdef01", `{"verdict": "approve", "findings": []`
@@ -343,12 +343,13 @@ func TestReviewLoopShowsTheLastAnswer(t *testing.T) {
 	env.RegisterDelayedCallback(env.CancelWorkflow, 3*time.Hour)
 	_, err := run(t, env, *exampleLoop(t), map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"})
 	require.Equal(t, []string{"It adds a test. Nothing to change.", "Nothing to change."}, reports, err)
-	var titles []string
+	var bodies []string
 	for visit := range 5 {
-		titles = append(titles, g.opened[strings.Replace(gateID(visit+1), "/ok/", "/approve/", 1)].Title)
+		opened := g.opened[strings.Replace(gateID(visit+1), "/ok/", "/approve/", 1)]
+		require.Equal(t, "Merge the fix for issue 12 at "+sha+"?", opened.Title)
+		bodies = append(bodies, opened.Body)
 	}
-	merge := "Merge the fix for issue 12 at " + sha + "?"
-	require.Equal(t, []string{merge, merge + " It adds a test.", merge, merge + " You're welcome!", merge + " Any time."}, titles, err)
+	require.Equal(t, []string{"", "It adds a test.", "", "You're welcome!", "Any time."}, bodies, err)
 }
 
 func TestReviewLoopReportsShowNoJSON(t *testing.T) {
@@ -366,8 +367,8 @@ func TestReviewLoopReportsShowNoJSON(t *testing.T) {
 		"implement": {
 			`{"sha": "0123456789", "answer": "I use the helper now."}`: "I use the helper now.",
 			`{"sha": "0123456789"}`:                      "Commit 0123456",
-			`{"sha": "0123456789", "answer": "a "b" c"}`: "The coder's reply couldn't be read.",
-			`{"note": "x"}`:                              "The coder's reply couldn't be read.",
+			`{"sha": "0123456789", "answer": "a "b" c"}`: "I couldn't read what I wrote about the change.",
+			`{"note": "x"}`:                              "I couldn't read what I wrote about the change.",
 			"I use the helper now [see it](https://a).":  "I use the helper now [see it](https://a).",
 		},
 		"review": {
@@ -376,9 +377,9 @@ func TestReviewLoopReportsShowNoJSON(t *testing.T) {
 			`{"answer": "Yes, it's safe."}`:                                       "Yes, it's safe.",
 			`{"verdict": "changes"}`:                                              "The reviewer asked for changes and didn't say which.",
 			`{"verdict": null, "findings": ["Fix X."]}`:                           "Fix X.",
-			`{"verdict": "changes", "findings": ["Fix X.",]}`:                     "The reviewer's reply couldn't be read.",
-			"X is broken. {\"verdict\": \"changes\"}":                             "The reviewer's reply couldn't be read.",
-			`["Fix X."]`:   "The reviewer's reply couldn't be read.",
+			`{"verdict": "changes", "findings": ["Fix X.",]}`:                     "I couldn't read what I wrote about the review.",
+			"X is broken. {\"verdict\": \"changes\"}":                             "I couldn't read what I wrote about the review.",
+			`["Fix X."]`:   "I couldn't read what I wrote about the review.",
 			"X is broken.": "X is broken.",
 			`{"verdict": "changes", "findings": [{"file": "a.go"}]}`: "",
 			`{"ok": true}`: "",
@@ -531,9 +532,10 @@ func TestALinksAddress(t *testing.T) {
 // A called agent may read a run's status, and not what its texts quote.
 func TestAStatusWithoutQuotes(t *testing.T) {
 	const secret = "secret"
-	s := engine.RunStatus{Title: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
+	s := engine.RunStatus{Title: secret, About: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
 		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}, MessageReports: []engine.MessageReport{{Step: "a", Number: 1, Report: secret}},
-		Shown: []engine.ShownPost{{Number: 1, Events: []engine.ShownEvent{{Text: secret}}}}}
+		Earlier: []engine.StepState{{Name: "a", Report: secret}},
+		Shown:   []engine.ShownPost{{Number: 1, Events: []engine.ShownEvent{{Text: secret}}}}}
 	require.Equal(t, engine.RunStatus{Workflow: "w", Steps: []engine.StepState{{Name: "a", Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2}}, {Name: "b"}}}, s.WithoutQuotes())
 	require.Equal(t, secret, s.Steps[0].Back.Report, "the status itself is as it was")
 }

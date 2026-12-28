@@ -23,6 +23,8 @@ const (
 	// cut to maxExcerpt, which is about half the screen of a phone.
 	maxReport  = 500
 	maxExcerpt = 350
+	// maxTurn is how many characters a waitEvent's asks may have, about three lines on a phone.
+	maxTurn = 120
 	// maxAddress is the longest address of a result's link.
 	maxAddress = 1000
 )
@@ -33,7 +35,9 @@ type publicInput struct {
 	Address  bool
 	// Markdown keeps the lines of the text.
 	Markdown bool
-	Vars     map[string]any
+	// Limit is how many characters one line may have, or 0 for maxReport.
+	Limit int
+	Vars  map[string]any
 }
 
 // publicText is what a template gave, or why it gave nothing. The reason can quote step data, and
@@ -54,9 +58,9 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	case err == nil && in.Address:
 		text, err = address(text)
 	case in.Markdown:
-		text = excerpt(cleaned(text))
+		text = Excerpt(cleaned(text), maxReport, maxExcerpt)
 	default:
-		text = oneLine(text, maxReport)
+		text = oneLine(text, cmp.Or(in.Limit, maxReport))
 	}
 	if err != nil {
 		return publicText{Failed: err.Error()}, nil
@@ -75,22 +79,22 @@ func cleaned(text string) string {
 	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
-// excerpt is the start of a Markdown text that is too long for a report, at least half of maxExcerpt. It ends
-// with a paragraph, or else with a sentence, a line or a word, and where it can not inside code or bold text.
-func excerpt(text string) string {
+// Excerpt is text, or when that has over most characters its start, of cut characters at most and half of them
+// at least. The start of a Markdown text ends with a paragraph, or else with a sentence, a line or a word, and where it can not inside code or bold text.
+func Excerpt(text string, most, cut int) string {
 	all := []rune(text)
-	if len(all) <= maxReport {
+	if len(all) <= most {
 		return text
 	}
 	const openCode, closeCode = "\n```\n", "\n```\n…"
-	longest := maxExcerpt - utf8.RuneCountInString(closeCode)
+	longest := cut - utf8.RuneCountInString(closeCode)
 	whole := func(end int) bool {
 		head := string(all[:end])
 		return strings.Count(head, "`")%2 == 0 && strings.Count(head, "**")%2 == 0 && all[end-1] != ':'
 	}
 	anywhere := func(int) bool { return true }
 	last := func(ends, and func(int) bool) int {
-		for i := longest; i > maxExcerpt/2; i-- {
+		for i := longest; i > cut/2; i-- {
 			if ends(i) && and(i) {
 				return i
 			}
@@ -109,11 +113,11 @@ func excerpt(text string) string {
 		// A link that lost its end goes somewhere else, so it shows as code.
 		head := string(all[:end-len(openCode)])
 		at := strings.LastIndexAny(head, " \n") + 1
-		if cut := head[at:]; strings.Contains(cut, "://") || strings.Contains(cut, "www.") {
+		if link := head[at:]; strings.Contains(link, "://") || strings.Contains(link, "www.") {
 			if strings.Count(head, "```")%2 == 0 {
-				cut = openCode + cut
+				link = openCode + link
 			}
-			return strings.TrimSpace(head[:at]+cut) + closeCode
+			return strings.TrimSpace(head[:at]+link) + closeCode
 		}
 	}
 	head := strings.TrimSpace(string(all[:end]))
@@ -160,6 +164,8 @@ func address(text string) (string, error) {
 // (TestABadReportDoesNotFailTheRun).
 func (r *runner) public(ctx workflow.Context, field string, in publicInput) string {
 	out, err := evaluate(ctx, evalPublic, in)
+	r.meter(ctx)
+	r.sent += r.stored(encodedSize(out))
 	switch {
 	case err != nil:
 		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out", "field", field, "error", err)
@@ -177,13 +183,27 @@ func (r *runner) report(ctx workflow.Context, step ir.Step) string {
 	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
 }
 
-// conclude evaluates the definition's Result, also for a run that failed or was cancelled
-// (TestEveryEndHasItsResult). Steps that never ran read as pending.
-func (r *runner) conclude(ctx workflow.Context) {
-	want := r.in.Definition.Result
-	if want == nil {
+// setAbout evaluates what the run is about when ended is a step that the text reads, or has one inside, that
+// succeeded. ended is nil at the run's start, for a text that reads none. An empty text or one that fails
+// leaves the one before (TestWhatARunIsAboutFollowsTheRounds).
+func (r *runner) setAbout(ctx workflow.Context, ended *ir.Step) {
+	about := r.in.Definition.About
+	if about == nil || (ended == nil) != (len(about.Reads) == 0) {
 		return
 	}
+	succeeded := func(s ir.Step) bool {
+		return slices.Contains(about.Reads, s.Name) && r.top.steps[s.Name].Status == StatusSucceeded
+	}
+	if ended != nil && !succeeded(*ended) && !slices.ContainsFunc(slices.Collect(ir.Leaves([]ir.Step{*ended})), succeeded) {
+		return
+	}
+	if text := r.public(ctx, "conversation.about", publicInput{Template: about.Text, Markdown: true, Vars: r.varsOfAll()}); text != "" {
+		r.about = text
+	}
+}
+
+// varsOfAll are the run's variables with every step, those that haven't run too.
+func (r *runner) varsOfAll() map[string]any {
 	vars := r.vars(r.top)
 	steps := vars["steps"].(map[string]any)
 	list := r.in.Definition.Steps
@@ -192,6 +212,17 @@ func (r *runner) conclude(ctx workflow.Context) {
 			steps[s.Name] = map[string]any{"status": string(StatusPending), "output": emptyOutput(s)}
 		}
 	}
+	return vars
+}
+
+// conclude evaluates the definition's Result, also for a run that failed or was cancelled
+// (TestEveryEndHasItsResult). Steps that never ran read as pending.
+func (r *runner) conclude(ctx workflow.Context) {
+	want := r.in.Definition.Result
+	if want == nil {
+		return
+	}
+	vars := r.varsOfAll()
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	result := &ir.Result{Text: r.public(dctx, "conversation.result.text", publicInput{Template: want.Text, Vars: vars}), Quote: want.Quote}
@@ -205,7 +236,7 @@ func (r *runner) conclude(ctx workflow.Context) {
 
 // WithoutQuotes is s without the texts that can quote a run's input or output.
 func (s RunStatus) WithoutQuotes() RunStatus {
-	s.Title, s.Result, s.MessageReports, s.Shown, s.Steps = "", nil, nil, nil, slices.Clone(s.Steps)
+	s.Title, s.About, s.Result, s.MessageReports, s.Shown, s.Earlier, s.Steps = "", "", nil, nil, nil, nil, slices.Clone(s.Steps)
 	for i := range s.Steps {
 		s.Steps[i] = s.Steps[i].withoutReports()
 	}
@@ -213,7 +244,7 @@ func (s RunStatus) WithoutQuotes() RunStatus {
 }
 
 func (s StepState) withoutReports() StepState {
-	s.Report = ""
+	s.Report, s.Asks = "", ""
 	if s.Back != nil {
 		back := *s.Back
 		back.Report = ""

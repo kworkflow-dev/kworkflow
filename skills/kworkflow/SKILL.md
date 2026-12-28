@@ -143,7 +143,7 @@ most common compile error.
 
 - **A condition is bare CEL.** A step's `if` and a trigger's `filter` are conditions.
   Write `if: steps.a.status == 'succeeded'`, never `if: ${{ ... }}`.
-- **A template is text with `${{ }}` holes.** `message`, `title`, `data` values, `input`
+- **A template is text with `${{ }}` holes.** `message`, `title`, `body`, `data` values, `input`
   values and `output` values are templates. A template that is exactly one hole keeps the
   value's type, so `${{ input.count }}` stays a number. Any other template is text. A
   whole number prints without a decimal point, and a map or list prints as JSON.
@@ -165,7 +165,7 @@ Each place may read these variables:
 | Place | Variables |
 |---|---|
 | Trigger `filter` and `input` | `event` only |
-| Step `if`, `message`, `title`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
+| Step `if`, `message`, `title`, `body`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
 | `waitEvent` `correlation.value` | `input`, `run`, and `steps.<name>` of earlier steps only. Not `event`. |
 | `waitEvent` `filter` and `show` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
@@ -173,7 +173,7 @@ Each place may read these variables:
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
 | `conversation.title` | `input`, `event` and `run`. No steps. |
 | A step's or a stage's `report` | The same as its other templates, plus its own output, and the steps inside it when it is a `parallel` |
-| Workflow `output`, and `text` and `links[].url` in `conversation.result` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
+| Workflow `output`, `conversation.about`, and `text` and `links[].url` in `conversation.result` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
 
 The variables hold these values:
 
@@ -318,9 +318,11 @@ Each rule prevents a failure that the schema alone does not catch.
    the whole workflow, steps inside a `parallel` or `forEach` included.
 2. **Ask the agent for a JSON object when later steps need structured values.** The
    engine parses a reply that is only a JSON object, or only one fenced code block
-   holding one, into `output.data`. It also accepts prose before the block when that prose
-   has no other fenced block and no `{`, and the reply ends with the block. Any other prose
-   leaves `data` empty, so ask for the JSON object alone. The block can be untrusted text
+   holding one, into `output.data`. It also accepts prose before the block, or before an object
+   that starts on a line of its own, when that prose has no other fenced block and no `{`, and the
+   reply ends with the block or the object. An object without a fence is no data right after a line
+   that starts with `>`, `[` or a list marker, or ends with an open HTML tag. Any other prose
+   leaves `data` empty, so ask for the JSON object alone. The object can be untrusted text
    the agent quoted, so keep an approval before a step that merges, deploys or deletes. Read `data` fields behind `has()` and fall back to
    `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning.
    An agent with an output schema replies with JSON that matches the schema. `text`
@@ -355,7 +357,7 @@ Each rule prevents a failure that the schema alone does not catch.
    task afterwards. When a part has to happen, check it in a later step, such as a wait for CI.
    Nobody can interrupt an agent in a `parallel` or `forEach`, or one that people talk to in a conversation.
    Read `output.data`, never `json.parse(output.text)`, and put a `data` key in an approval's
-   `title`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
+   `body`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is
    broken" after `{"verdict": "approve"}` leaves the verdict at `approve`. So before a step that can't
    be undone, read the approval from the last reply alone, with
@@ -383,17 +385,22 @@ Each rule prevents a failure that the schema alone does not catch.
    Use it only when the Workflow asks nobody and the run that calls it shows the failure. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
-   input. Under it the thread's first message lists the steps with a mark for each: done, running,
-   waiting or to do. While an agent works, it also says how many tool calls the agent has made and
+   input. When the title doesn't say enough for someone who doesn't know the work, set `spec.conversation.about` to at
+   most two sentences and a link built from the input. It may read steps and shows as a quote under the title. It is
+   evaluated each time a step it reads has succeeded, so it can grow: check `steps.<name>.status == 'succeeded'` before you
+   read a later step, such as for a link to the pull request. Let an agent summarize the issue in a stage before the long work, as
+   `examples/pull-request-feedback` does. It is cut like a `report`. When its text can be raw JSON, return `''`, which leaves the
+   post as it is. Under it the thread's first message lists the steps with an emoji for each: done, running,
+   waiting for a person, or to do. While an agent works, its row also says how many tool calls the agent has made and
    when the latest was, never which. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
    runs never need. To have replies in the thread answered in an agent's words, set
-   `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
+   `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title and `about`, each
    step's description, state and `report`, the run's `result`, and what the thread shows, which
-   includes each approval's `title`. While an agent works, the state has the number of its tool calls
+   includes each approval's `title` and `body`. While an agent works, the state has the number of its tool calls
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
-   ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
+   ask about into a `report`, as rule 22 says, or the approval's `body`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
    without tool approvals, because everyone who may send can direct it. With
    `conversation.messagesTo`, it doesn't answer a reply at an approval or a wait: the reply ends that
@@ -564,23 +571,27 @@ Each rule prevents a failure that the schema alone does not catch.
     valid tokens arrive at once. Send the event again after the seconds its `Retry-After`
     header names.
 21. **Describe every step and stage that people will see.** Set `description` to a short
-    instruction, such as `Write the fix` or `Wait for the coder's new commit`. A run's Slack
-    thread shows it in place of the name, as a row of its checklist and in lines such as "Now:
+    instruction, such as `Write the fix` or `Wait for the new commit`. A run's Slack
+    thread shows it in place of the name, as a row of its checklist and in lines such as "I'm on to the next step:
     *Write the fix*." and "@alice said no to *Approve the plan*, so I've stopped." Without one, people
-    read the bare name, such as "Waiting for *pushed*." With one, the thread doesn't add "Waiting
+    read the bare name, such as "I'm waiting for *pushed*." With one, the thread doesn't add "Waiting
     for", so say in it that a `waitEvent` step waits, and for what. Use at most 38 characters on a step where an
     agent works, because Slack's status line cuts a longer one. The limit is one line of 80
     characters. Write plain text without Markdown. The compiler refuses a `${{ }}` expression,
     so put what differs between runs in `conversation.title`.
+    Name no agent here, or in a `title`, `about`, `body`, `report` or `result`. The thread speaks as one
+    teammate, so write `Review the fix` and not `Ask the reviewer agent`.
 22. **Say what came out, and what a run leaves.** A step's output is private, so the thread shows
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
-      `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
-      60 characters, and in full in a message when the step ends. It can be Markdown. One of over 500
+      `report: ${{ steps.plan.output.data.summary }}`. It shows in a message when the step ends, often without the
+      step's name, so write one or two sentences for people that make sense alone, such as "I opened
+      pull request #7." with a link. It can be Markdown. One of over 500
       characters is cut to its first paragraphs or sentences, 350 characters at most. The message also says
-      what comes next. A step without a report gets only "*Write the fix* is done.", and one that
+      what comes next. A step without a report gets no message, because the checklist shows that it is done, and one that
       `conversation.checklist` leaves out gets no message for its report. Put the result
-      first, and ask the agent for a short field to report. Write it for a poor reply too, such as
+      first. Ask the agent for a short `summary` for people who don't know the code, with the details in another
+      field, and report the summary. Write it for a poor reply too, such as
       changes asked for and none listed, or no summary. A report that reads a missing field is left
       out. One that reads `output.text` also has the replies to messages sent while the agent worked.
       After each of those replies, the thread shows the report on that reply alone, which is how the
@@ -918,8 +929,15 @@ spec:
   separate events. Without `collectFor`, a run that already waits takes the first alone and spends a round of the
   agent on it. With `collectFor: 30s`, the wait returns all that came within 30 seconds of the first match. The
   most is `10m`.
+- **Say what people can do with `asks` when the wait is for them.** `asks: "Review pull request #${{ input.pr }}, or
+  merge it"` shows in the thread as "Your turn: *Review pull request #7, or merge it*." in place of the description. It is a
+  template over what `correlation.value` reads, shows up to 120 characters of plain text, and needs a top-level step or a
+  stage. Write no "please", no link and no full stop. Leave it out when the run waits for a machine, such as CI. The thread says it
+  again each time that the run comes back to the wait.
 - **Add `show` when people should see the events in the run's chat thread.** It shows them within seconds, also while
-  an agent works, and marks those that the wait doesn't pass on. No agent gets a shown event, so `show` replaces neither
+  an agent works, and says which ones an agent looks into and which the wait doesn't pass on. Show also what sends the run
+  back without a person, such as a failed CI run, with an `author` that comes out empty and the run's address as `link`. Otherwise the
+  thread says only that the run went back. No agent gets a shown event, so `show` replaces neither
   `filter` nor `data`. Leave out bots and the agent's own account in `show.filter`. Give `link` the address of the comment and
   not of the pull request, because a later event with the same link replaces the text, as an edit does. Give `group` the
   review's ID, so that a review and its comments make one post. GitHub sends `null` for the body of a review
@@ -1025,8 +1043,8 @@ spec:
   `timed_out` when that is why it failed. A step cancelled from outside the run reads
   `canceled`, and a step that never ran reads `skipped`.
   Put `retry` on the agent steps inside. It is not allowed on a `parallel` or `forEach`.
-- **Name the item in every approval title inside a `forEach`.** The compiler rejects a
-  title that reads none of `item`, `index` or an earlier step of the same item, because
+- **Name the item in every approval inside a `forEach`.** The compiler rejects an
+  approval whose title and body read none of `item`, `index` or an earlier step of the same item, because
   every item's approval would look the same. The inbox shows the item's index on each task
   from a `forEach`.
 - **A `waitEvent` inside a `forEach` waits for its own item.** A `correlation.value` that
@@ -1266,11 +1284,11 @@ spec:
       description: Approve the merge
       approval:
         policy: maintainers
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
         # The reviewer's answer, when a maintainer's message sent the run back to it.
-        title: >-
-          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
-          cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? ' ' + last.text :
-          last.data.?answer.optMap(a, type(a) == string && a != '' ? ' ' + a : '').orValue('')) }}
+        body: >-
+          ${{ cel.bind(last, steps.review.output.replies.last().value(), last.data == {} ? last.text :
+          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
         onReject: continue
       next:
         - when: steps.approve.output.approved
@@ -1345,7 +1363,7 @@ spec:
   `policy`, with the `step` whose agent is likely to know: the planner for a coder, or `review` for a
   coder in a review loop. A person gets the question when that step hasn't succeeded yet, or when its
   agent gives no answer in time. An attempt asks at most three times. The answer
-  begins with `The agent of the step "..." answered this, not a person:`, so don't tell the agent to match
+  begins with `The step "..." answered this, not a person:`, so don't tell the agent to match
   a choice exactly. Leave `askFirst` off a step whose questions stand for a person's decision, and use an
   `approval` step for those. Tool approvals always go to people. Name an agent whose tools
   only read, because the question can quote untrusted text.
@@ -1356,15 +1374,18 @@ spec:
   stage finishes first, and the agent gets the message before the next stage starts or the run
   ends. List the agents that can act on feedback, such as the planner and the coder, and not the
   reviewers. It needs `stages`. To make it work:
-  - Show the work and the agent's answer in the approval's `title`, because that is all the approver
-    sees. Ask for JSON such as `{"plan": ..., "answer": ...}`, with `plan` only when it changes. Show
-    `steps.plan.output.data.plan` and then the `answer` of the last of `output.replies`, as
+  - Make the approval's `title` one short question, and show the agent's answer and a summary of the work in its
+    `body`, because the approver sees nothing else. Keep it short by asking for JSON such as
+    `{"summary": ..., "plan": ..., "answer": ...}`, with `summary` in at most two short sentences for
+    people and the whole `plan` for the next agent, both only when they change. Link to the whole plan when it
+    has a page, with an address built from `input` and not from the reply, and before any text that can be long. Show the `answer` of the last of `output.replies` and then the summary, and fall back to the
+    plan, then to a reply in prose, and last to a sentence of your own, never to raw JSON, as
     [docs/stages.md](../../docs/stages.md#send-messages-to-one-agent) does. A reply to a
     message changes only the `data` keys it sends with a value, so the plan stays. `output.text` has the plan
-    and then every reply, so a title with it grows with each message, and a changed plan comes below the old
+    and then every reply, so a body with it grows with each message, and a changed plan comes below the old
     one. For a planner that writes the whole plan as text each time, use
     `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`.
-    Keep the title under 3,000 characters, or Slack shows no buttons. An answer only in prose, or in
+    Slack shows at most 700 characters of a body over 1,000, and no buttons for a title over 3,000. An answer only in prose, or in
     broken JSON, leaves the keys as they were, so give the agent that does the approved work
     `output.replies` in its `data` too, and say that a later reply counts over the plan.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
@@ -1637,7 +1658,7 @@ spec:
 An approval inside a `forEach` whose title is the same for every item:
 
 ```yaml invalid
-# error: title reads nothing that changes per item
+# error: title and body read nothing that changes per item
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:

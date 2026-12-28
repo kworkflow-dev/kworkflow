@@ -66,6 +66,9 @@ type change struct {
 // Fake is a chat service, its bridge and an inbox behind it. It implements chat.Bridge, and several
 // chat.Handlers can share it.
 type Fake struct {
+	// OnPost, when set, gets each post, change and note that the service stores.
+	OnPost func(chat.Post)
+
 	now func() time.Time
 
 	mu       sync.Mutex
@@ -303,6 +306,12 @@ func (f *Fake) Posts() []Message {
 	return out
 }
 
+func (f *Fake) stored(p chat.Post) {
+	if f.OnPost != nil {
+		f.OnPost(p)
+	}
+}
+
 func (f *Fake) store(place chat.Place, m Message, late time.Duration) *Message {
 	f.next++
 	m.ID, m.At, m.Place = fmt.Sprintf("m%04d", f.next), f.now().Add(late), place
@@ -310,6 +319,9 @@ func (f *Fake) store(place chat.Place, m Message, late time.Duration) *Message {
 		m.Place.Thread = m.ID
 	}
 	f.messages = append(f.messages, &m)
+	if m.Person == nil {
+		f.stored(m.Post)
+	}
 	return &m
 }
 
@@ -399,6 +411,7 @@ func (f *Fake) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 	if f.find(call.Message) == nil {
 		return chat.Result{Outcome: chat.Refused, Reason: chat.Gone}
 	}
+	f.stored(call.Post)
 	f.changes = append(f.changes, change{f.now().Add(fault.Late), call.Message, call.Post})
 	return fault.end()
 }

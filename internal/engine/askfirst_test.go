@@ -32,9 +32,9 @@ import (
 const (
 	thePlan = `{"plan": "Rename it."}`
 	// sideTurn starts what a colleague is told.
-	sideTurn = "Another agent"
+	sideTurn = "A later step of this"
 	// fromPlan starts an answer from the agent of plan.
-	fromPlan = `The agent of the step "Write the plan" answered this, not a person: `
+	fromPlan = `The step "Write the plan" answered this, not a person: `
 )
 
 func asks(id string, choices ...string) fakea2a.Stage {
@@ -276,7 +276,7 @@ func TestAToolApprovalNeverGoesToAColleague(t *testing.T) {
 	if _, err := run(t, env, definition(planStep(), askingStep("work", "plan")), nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(*got) != 1 || (*got)[0].Kind != engine.KindToolApproval || len(sideTurns(fake)) != 0 {
+	if len(*got) != 1 || (*got)[0].Kind != engine.KindToolApproval || (*got)[0].Title != "May I run this tool?" || len(sideTurns(fake)) != 0 {
 		t.Errorf("a person got %+v and the colleague %d questions, want the approval and none", *got, len(sideTurns(fake)))
 	}
 }
@@ -552,8 +552,10 @@ func TestAStopDuringAQuestionToAColleague(t *testing.T) {
 	l.replay(step)
 }
 
-// Eight agents ask at once. A stop ends the turn that the colleague has, and the seven that wait start
-// none in the session that this frees.
+// Eight agents ask at once. A stop ends the turn that the colleague has, and the seven that wait leave
+// no task running in the session that this frees. A waiter whose retry fires after the turn ends and
+// before its own cancel arrives can still start a turn, and the step then cancels its task, so the
+// test checks the tasks and doesn't count the turns.
 func TestAStopWhileAgentsWaitForAColleague(t *testing.T) {
 	t.Parallel()
 	const items = 8
@@ -572,8 +574,13 @@ func TestAStopWhileAgentsWaitForAColleague(t *testing.T) {
 	if took := time.Since(stopped); took > testutil.Scale(10*time.Second) {
 		t.Errorf("the run closed %s after the stop", took)
 	}
-	if got := len(sideTurns(l.fake)); got != 1 {
-		t.Errorf("the colleague had %d turns, want the one from before the stop", got)
+	if len(sideTurns(l.fake)) == 0 {
+		t.Error("the colleague had no turn before the stop")
+	}
+	for i := 1; i < len(l.fake.Opens()); i++ {
+		if got := l.fake.TaskState(fmt.Sprintf("task-%d", i)); got != "TASK_STATE_CANCELED" {
+			t.Errorf("task-%d is %s after the stop, want canceled", i, got)
+		}
 	}
 }
 

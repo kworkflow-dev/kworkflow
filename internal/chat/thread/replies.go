@@ -20,17 +20,18 @@ const (
 	heardKey = "heard/"
 
 	noText   = "I can only read text, so I didn't get your file."
-	noMore   = "I can't pass on messages any more."
+	noMore   = "I've stopped taking messages."
+	noReader = "I'm not reading here any more. Mention me outside this thread if you need something new."
 	noStatus = "I can't see where this run is right now. Try again in a minute."
 	noNote   = "I couldn't answer you in private."
 	noAsk    = "I couldn't ask you in private whether to stop, so I'm going on. Write "
 	noAskEnd = " again, or press Stop on this thread's first message if it has the button."
 	unmapped = "I can't match your account here to a kworkflow user, so I can't act for you. Ask an operator to add you to the bridge's people."
 	// late follows the name of somebody whose message waits.
-	late      = ", I can't pass your message on right now. I'll keep trying, so you don't need to send it again."
+	late      = ", I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	lateClick = ", I can't do that right now. I'll keep trying, so you don't need to press it again."
 	// askAgain follows what became of a reply that closed an approval.
-	askAgain = " After that, I'll ask for the decision again."
+	askAgain = " I'll look at that and ask for the decision again."
 	// editedAfter and editedBefore follow a person's name.
 	editedAfter  = ", this is about your message from before you changed it."
 	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
@@ -142,9 +143,9 @@ func messageRefusal(r chat.Result) string {
 	case chat.Gone:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
 	case chat.Full:
-		return "too many messages wait for an agent, so I didn't pass yours on. Send it again later."
+		return "too many messages are waiting, so I didn't take yours. Send it again later."
 	case chat.TooLarge:
-		return "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages."
+		return "your message is over 4 KiB, so I didn't take it. Send it as shorter messages."
 	}
 	return "I couldn't take your message."
 }
@@ -162,13 +163,15 @@ func standing(run inbox.RunDetail, stopper string) line {
 	case step == nil:
 		return words("I'm between two steps.")
 	}
-	on := line{strong(named(run.Descriptions, step.Name)), raw(again(*step))}
+	on := line{strong(named(run.Descriptions, step.Name))}
 	about := func(before, after string) line { return append(append(words(before), on...), raw(after)) }
 	switch {
 	case step.Kind == ir.KindApproval && step.MessagesTo != "":
 		return about("I'm waiting for a decision: ", ".")
 	case step.Kind == ir.KindApproval:
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
+	case step.Asks != "":
+		return dotted(line{raw("It's your turn: "), strong(step.Asks)})
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
 	case step.EndsLast():
@@ -213,10 +216,14 @@ func became(run inbox.RunDetail, replies []Reply) line {
 		}
 		return fmt.Sprintf("your %d messages", n)
 	}
-	step := cmp.Or(run.Current(), &engine.StepState{})
+	step, it := cmp.Or(run.Current(), &engine.StepState{}), "it"
+	if waiting > 1 {
+		it = "them"
+	}
+	later := "I'll read " + yours(waiting) + " later, if I get to " + it + "."
 	var had, next, over line
 	if read > 0 {
-		said := "The agent has " + yours(read) + "."
+		said := "Got " + yours(read) + "."
 		if run.AsksAgain() {
 			said += askAgain
 		}
@@ -224,29 +231,29 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	}
 	switch {
 	case waits == engine.FateNoAgent && run.Close != nil:
-		next = words("I may have ended before an agent read " + yours(waiting) + ".")
+		next = words("I may have finished before I read " + yours(waiting) + ".")
 	case waits == engine.FateNoAgent:
-		next = words("I start no more agents, so none will read " + yours(waiting) + ".")
+		next = words("I'm stopping, so I won't read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
-		said := " gets " + yours(waiting) + " now."
-		if step.Kind == ir.KindApproval {
-			said = " gets " + yours(waiting) + "." + askAgain
+		next = words("Got " + yours(waiting) + "." + askAgain)
+		if step.Kind != ir.KindApproval {
+			next = line{raw("Got " + yours(waiting) + ". I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(" with " + it + ".")}
 		}
-		next = line{raw("The agent for "), strong(named(run.Descriptions, step.MessagesTo)), raw(said)}
 	case waits == engine.FateStepEnd:
-		next = line{raw("An agent gets " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
+		next = line{raw("I'll read " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
 	case waits == engine.FateUsedUp:
-		next = words("I can't go back to an agent for messages any more, so I'll keep " + yours(waiting) + " for the next step that takes messages.")
+		next = words("I can't go back to an earlier step for messages any more, so " + later)
 	case waits == engine.FateTurnEnd:
-		next = words("The agent gets " + yours(waiting) + " when it finishes what it's doing, if there's time.")
-	case waits == engine.FateNextAgent && run.MessagesTo != nil:
-		next = words("I'll pass " + yours(waiting) + " to the next agent that takes messages.")
+		next = words("I'll read " + yours(waiting) + " when I finish what I'm doing, if there's time.")
 	case waits == engine.FateNextAgent:
-		next = words("I'll pass " + yours(waiting) + " to the next agent that starts.")
+		next = words(later)
 	case waits == engine.FateUnanswered:
-		next = words("The agent couldn't answer " + yours(waiting) + ". The next agent that takes messages gets it too.")
+		next = words("I couldn't answer " + yours(waiting) + ". I'll try again later, if I get to " + it + ".")
 	}
-	if late {
+	switch {
+	case late && run.Close != nil:
+		over = words(noReader)
+	case late:
 		over = words(noMore)
 	}
 	return sentences(append([]line{had, next, over}, refusals...)...)
@@ -291,7 +298,7 @@ func lost(run inbox.RunDetail, replies []Reply) line {
 	var out []line
 	what := "message"
 	if unread > 0 {
-		said := countOf(unread, what) + " still waited for an agent"
+		said := countOf(unread, what) + " still waited for me"
 		switch {
 		case both == 0:
 		case unread == 1:

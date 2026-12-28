@@ -112,6 +112,48 @@ func titled(title string) func(*v1alpha1.Workflow) {
 	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{Title: title} }
 }
 
+func telling(about string) func(*v1alpha1.Workflow) {
+	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{About: about} }
+}
+
+// askingWait adds a wait that says what a person can do meanwhile.
+func askingWait(asks string) func(*v1alpha1.Workflow) {
+	return func(wf *v1alpha1.Workflow) {
+		wf.Spec.Steps = append(wf.Spec.Steps, v1alpha1.Step{Name: "ci", WaitEvent: &v1alpha1.WaitEventStep{
+			SourceRef: v1alpha1.LocalRef{Name: "github"}, Correlation: v1alpha1.WaitCorrelation{Key: "pr", Value: "7"}, Asks: asks}})
+	}
+}
+
+func TestCompileAsks(t *testing.T) {
+	const asks = "Review pull request #${{ input.pr }}, or merge it"
+	wf := valid()
+	askingWait(asks)(wf)
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := def.Steps[len(def.Steps)-1].WaitEvent.Asks; got != asks {
+		t.Errorf("asks = %q, want %q", got, asks)
+	}
+}
+
+func TestCompileAbout(t *testing.T) {
+	for about, reads := range map[string][]string{
+		"Issue ${{ input.issue }}": nil,
+		"${{ steps.approve.status }} ${{ steps.analyze.output.text }} ${{ steps.analyze.status }}": {"analyze", "approve"},
+	} {
+		wf := valid()
+		telling(about)(wf)
+		def, err := Compile(wf, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (&ir.About{Text: about, Reads: reads}); !reflect.DeepEqual(def.About, want) {
+			t.Errorf("about = %+v, want %+v", def.About, want)
+		}
+	}
+}
+
 func TestCompileTitle(t *testing.T) {
 	const title = "${{ input.repo }} ${{ event.data.pr }} by ${{ run.initiator }}"
 	wf := valid()
@@ -754,6 +796,15 @@ func TestShowIsLowered(t *testing.T) {
 	}
 }
 
+func TestABodyTellsTheItemsApart(t *testing.T) {
+	wf := fanOut()
+	ask := wf.Spec.Steps[3].ForEach.Steps[1].Approval
+	ask.Title, ask.Body = "Merge it?", "${{ item.number }}"
+	if _, err := Compile(wf, 0); err != nil {
+		t.Error(err)
+	}
+}
+
 func leaf(name, message string) v1alpha1.LeafStep {
 	return v1alpha1.LeafStep{Name: name, Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: message}}
 }
@@ -829,7 +880,7 @@ func TestCompileFanOutErrors(t *testing.T) {
 		{"a step after a forEach reads a body step", func(s []v1alpha1.Step) { s[4].Agent.Message = "${{ steps.review.output.text }}" }, "steps.review is not an earlier step"},
 		{"retry on a parallel", func(s []v1alpha1.Step) { s[2].Retry = &v1alpha1.RetryPolicy{MaxAttempts: 2} }, "retry is not allowed on a parallel or forEach"},
 		{"retry on a forEach", func(s []v1alpha1.Step) { s[3].Retry = &v1alpha1.RetryPolicy{MaxAttempts: 2} }, "retry is not allowed on a parallel or forEach"},
-		{"an approval title that is the same for every item", func(s []v1alpha1.Step) { s[3].ForEach.Steps[1].Approval.Title = "Merge ${{ input.pr }}?" }, "title reads nothing that changes per item"},
+		{"an approval title that is the same for every item", func(s []v1alpha1.Step) { s[3].ForEach.Steps[1].Approval.Title = "Merge ${{ input.pr }}?" }, "title and body read nothing that changes per item"},
 		{"unknown onFailure", func(s []v1alpha1.Step) { s[3].ForEach.OnFailure = "wait" }, `unknown onFailure "wait"`},
 		{"a negative concurrency", func(s []v1alpha1.Step) { s[3].ForEach.Concurrency = -1 }, "concurrency is -1, must be from 1 to 50"},
 		{"a concurrency over the CRD's maximum", func(s []v1alpha1.Step) { s[3].ForEach.Concurrency = 51 }, "concurrency is 51"},
@@ -917,6 +968,7 @@ func TestCompileErrors(t *testing.T) {
 		{"if reads a later step", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].If = "steps.approve.output.approved" }, "steps.approve is not an earlier step"},
 		{"if reads visits on a step of a workflow without stages", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].If = "steps.analyze.visits > 1" }, "steps.analyze.visits: only a stage has visits"},
 		{"message reads a misspelled step", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].Approval.Title = "${{ steps.analyse.output.text }}" }, "steps.analyse is not an earlier step"},
+		{"body reads a misspelled step", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].Approval.Body = "${{ steps.analyse.output.text }}" }, "body: "},
 		{"output reads an unknown step", func(w *v1alpha1.Workflow) { w.Spec.Output["x"] = "${{ steps.nope.output }}" }, "steps.nope is not an earlier step"},
 		{"unknown separationOfDuties", func(w *v1alpha1.Workflow) {
 			p := w.Spec.HumanPolicies["reviewers"]
@@ -949,6 +1001,19 @@ func TestCompileErrors(t *testing.T) {
 		{"a quote of a step without a report", resulting(v1alpha1.ConversationResult{Quote: "analyze"}), `conversation.result.quote: "analyze" is not a top-level step or a stage with a report`},
 		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
 		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
+		{"asks doesn't parse", askingWait("${{ input. }}"), `step "ci": asks: `},
+		{"asks reads the event", askingWait("Look at ${{ event.data.pr }}"), `step "ci": asks cannot read event`},
+		{"asks in a parallel", func(wf *v1alpha1.Workflow) {
+			askingWait("Go.")(wf)
+			inner := wf.Spec.Steps[len(wf.Spec.Steps)-1].LeafStep
+			wf.Spec.Steps[len(wf.Spec.Steps)-1] = v1alpha1.Step{Name: "both", Parallel: &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{{Steps: []v1alpha1.LeafStep{inner}}}}}
+		}, "asks is only for a top-level step or a stage"},
+		{"about doesn't parse", telling("${{ input. }}"), "conversation.about: "},
+		{"about reads no step", telling("${{ steps.nope.output.text }}"), "conversation.about: "},
+		{"allowedStarters with an about that reads event", func(w *v1alpha1.Workflow) {
+			telling("${{ event.data.pr }}")(w)
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}, `conversation.about: "event.data.pr": event is not available here`},
 		{"allowedStarters with a title that reads event", func(w *v1alpha1.Workflow) {
 			titled("${{ event.data.pr }}")(w)
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}

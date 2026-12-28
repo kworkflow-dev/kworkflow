@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.39.0-alpha.9](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.8...v0.39.0-alpha.9) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chart:** the chart refuses quickstart.enabled with worker.versioning.enabled.
+* **chat:** let open ChatThread_v1 workflows end, or terminate them, before the upgrade or a rollback. Open runs replay and go on.
+* an open EventMailbox_v1 that dropped a run too early and then got an event can't replay. Terminate it.
+* **chat:** let open ChatThread_v1 workflows end, or terminate them, before the upgrade or a rollback. Open runs replay and go on.
+* **chat:** let open ChatThread_v1 workflows end, or terminate them, before the upgrade or a rollback. Open runs replay and go on.
+* **chat:** let open ChatThread_v1 workflows end, or terminate them, before the upgrade or a rollback. Open runs replay and go on.
+
+### Features
+
+* **chat:** show that the bot works, and since when ([f6a9b94](https://github.com/kworkflow-dev/kworkflow/commit/f6a9b94cebd324156b25729eefe87f9717a72c7f))
+* **chat:** show that the bot works, and since when ([d39435f](https://github.com/kworkflow-dev/kworkflow/commit/d39435f61d0734143363155ac65ab1ee54638a84))
+
+
+### Bug Fixes
+
+* **chart:** admit only the chart's pods to the quickstart Temporal ([8878872](https://github.com/kworkflow-dev/kworkflow/commit/887887207160f28f3167ff0d7542b6a1170058dd))
+* **chart:** refuse quickstart.enabled with worker.versioning.enabled ([79c8063](https://github.com/kworkflow-dev/kworkflow/commit/79c8063e907f91f422e4404a141f3680e1156619))
+* **chat:** have the thread alone decide what has :eyes: ([73d58c1](https://github.com/kworkflow-dev/kworkflow/commit/73d58c16a89645da4f624bc1e044d9468a2b991b))
+* **chat:** leave the date out of a time that is under 12 hours old ([39671f6](https://github.com/kworkflow-dev/kworkflow/commit/39671f6c3c6aa86b1d4d08de31c3f6afef7caee1))
+* **chat:** set :eyes: right after a long outage ([c856801](https://github.com/kworkflow-dev/kworkflow/commit/c8568011eb7418911876b6f9a8b481e45f81cfbf))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 17d82d8 ([ee47a61](https://github.com/kworkflow-dev/kworkflow/commit/ee47a61268bdfaee874134818d085431858bc53f))
+* **engine:** a repeated Subscribe keeps the later Until ([5feb642](https://github.com/kworkflow-dev/kworkflow/commit/5feb6423996864c60d5b266636a340f5fbc96d8f))
+* **engine:** a repeated Subscribe keeps the later Until ([703cf7a](https://github.com/kworkflow-dev/kworkflow/commit/703cf7a234956c7d39da4dfe1c7333af57743d24)), refs [#168](https://github.com/kworkflow-dev/kworkflow/issues/168)
+
+
+### Documentation
+
+* note that a mailbox keeps the later Until ([38a476f](https://github.com/kworkflow-dev/kworkflow/commit/38a476f674c5befbb4ae4656dc75f95e84a472ea))
+
 ## [0.39.0-alpha.8](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.7...v0.39.0-alpha.8) (2026-12-28)
 
 

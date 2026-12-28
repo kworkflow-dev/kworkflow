@@ -46,6 +46,12 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   loses every run, open or finished, and every schedule and open task. It registers
   kworkflow's search attributes at start, so after it restarts, new runs and the inbox work
   without a restart of the worker.
+- Runs a NetworkPolicy `<release>-temporal` that admits only pods labeled
+  `app.kubernetes.io/name: kworkflow` with one of the chart's components to the dev
+  server's port 7233. The dev server listens in plaintext with no auth, so any pod that
+  reaches it can read every payload and decide any task. Your cluster's CNI must enforce
+  the policy; Flannel alone doesn't, as [Limit who reaches the frontend](#limit-who-reaches-the-frontend)
+  says.
 - Writes a new Ed25519 key to the Secret `responseSigning.secret`, and gives the worker its
   public key along with any in `responseSigning.publicKeys`. A new key restarts the server
   and the worker, because both read the key only at start.
@@ -67,7 +73,9 @@ quickstart has no way to keep them in those flows, so don't use it with them. He
 `token` on every upgrade, so an edit to `tokens.json` is lost. Install into a namespace that
 doesn't have Secrets with these names, or Helm refuses to take them over. The chart refuses
 `quickstart.enabled` with `temporal.address`, `temporal.proxy`, `temporal.tls` or
-`temporal.apiKey` set, because the dev server takes only plaintext.
+`temporal.apiKey` set, because the dev server takes only plaintext. The chart also refuses
+`quickstart.enabled` with `worker.versioning.enabled`, because the dev server's NetworkPolicy
+keeps the Temporal Worker Controller out and runs would hang.
 
 The quickstart needs Helm 3.8.0 or later. The README installs the chart from an OCI
 registry, which Helm supports without an experimental flag from 3.8.0. The chart also needs
@@ -2178,7 +2186,9 @@ kagent      the agent's spans
 - A called run is in the trace of the run that called it.
 - `RunWorkflow:WorkflowRun_v1` links to each event that a `waitEvent` step returned. An event that the step's
   filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
-  `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`).
+  `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`). A report, a part of the result or a wait's `asks` or
+  `now` that begins to fail is the span event `a text failed to evaluate and is left out`, once, with the field in
+  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`

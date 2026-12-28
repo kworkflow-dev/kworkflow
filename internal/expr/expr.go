@@ -38,6 +38,9 @@ import (
 
 const costLimit = 1_000_000
 
+// Arrived is the variable that holds every event that has come for a waitEvent's key value.
+const Arrived = "arrived"
+
 // EvalTimeout is the deadline of one Budget.
 var EvalTimeout = time.Second
 
@@ -46,8 +49,9 @@ const unbounded = costLimit + 1
 
 var (
 	templateRE    = regexp.MustCompile(`(?s)\$\{\{\s*(.*?)\s*\}\}`)
-	variables     = []string{"input", "steps", "event", "run", "item", "index"}
+	variables     = []string{"input", "steps", "event", "run", "item", "index", Arrived}
 	stepVariables = variables[:4]
+	itemVariables = variables[:6]
 	jsonValueType = reflect.TypeFor[*structpb.Value]()
 	env           = must(newEnv())
 	optimizer     = must(cel.NewStaticOptimizer(rewrite{}))
@@ -1045,7 +1049,13 @@ func StepScope(steps map[string]bool) Scope {
 // ItemScope is what a step inside a forEach sees: a step's scope plus the element of the
 // list as item and its position as index.
 func ItemScope(steps map[string]bool) Scope {
-	return Scope{Vars: variables, Steps: steps}
+	return Scope{Vars: itemVariables, Steps: steps}
+}
+
+// WaitTextScope is what a waitEvent's asks and now see: s plus arrived.
+func WaitTextScope(s Scope) Scope {
+	s.Vars = append(slices.Clone(s.Vars), Arrived)
+	return s
 }
 
 // Check validates a CEL expression against a scope.
@@ -1084,6 +1094,8 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 			reads[name] = true
 			if why, hidden := scope.Hidden[name]; hidden {
 				err = fmt.Errorf("%s is not available here: %s", name, why)
+			} else if name == Arrived && !slices.Contains(scope.Vars, name) {
+				err = errors.New("arrived is not available here: only the asks and the now of a top-level waitEvent read it")
 			} else if !slices.Contains(scope.Vars, name) {
 				err = fmt.Errorf("%s is not available here (only %s)", name, strings.Join(scope.Vars, ", "))
 			}

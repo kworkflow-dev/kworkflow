@@ -163,6 +163,13 @@ func address(text string) (string, error) {
 // public evaluates the template of field. One that fails gives "" and doesn't fail the run
 // (TestABadReportDoesNotFailTheRun).
 func (r *runner) public(ctx workflow.Context, field string, in publicInput) string {
+	text, _ := r.publicText(ctx, field, in)
+	return text
+}
+
+// publicText is public, and says whether the template evaluated. The run's span names the field of one that begins
+// to fail, once (TestAWaitsTextThatFailsIsInTheRunsTrace).
+func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) (string, bool) {
 	out, err := evaluate(ctx, evalPublic, in)
 	r.meter(ctx)
 	r.sent += r.stored(encodedSize(out))
@@ -171,8 +178,47 @@ func (r *runner) public(ctx workflow.Context, field string, in publicInput) stri
 		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out", "field", field, "error", err)
 	case out.Failed != "":
 		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out, and the evalPublic activity's result says why", "field", field)
+	default:
+		delete(r.failing, field)
+		return out.Text, true
 	}
-	return out.Text
+	if !r.failing[field] {
+		traceLeftOut(ctx, field)
+		if r.failing == nil {
+			r.failing = map[string]bool{}
+		}
+		r.failing[field] = true
+	}
+	return "", false
+}
+
+// waitTexts evaluates a wait's asks and now, with the events that came for value as arrived. While now has a text or
+// fails, the wait asks nobody (TestAWaitsTextThatFailsLosesNoEvent). A visit whose value is new reads none of the
+// events of the last one (TestAWaitsTextsReadOnlyTheirOwnKeysEvents).
+func (r *runner) waitTexts(ctx workflow.Context, sc *scope, step ir.Step, value string) (asks, now string) {
+	w := step.WaitEvent
+	if w == nil || w.Asks == "" && w.Now == "" {
+		return "", ""
+	}
+	vars := r.vars(sc)
+	if w.Live {
+		r.receive()
+		arrived := []map[string]any{}
+		if c, ok := r.subs[sc.site(step.Name)]; ok && c.feed.key.Value == value {
+			arrived, c.told = c.feed.events, len(c.feed.events)
+		}
+		vars[expr.Arrived] = arrived
+	}
+	if w.Now != "" {
+		var ok bool
+		if now, ok = r.publicText(ctx, "step "+step.Name+": waitEvent.now", publicInput{Template: w.Now, Limit: maxTurn, Vars: vars}); now != "" || !ok {
+			return "", now
+		}
+	}
+	if w.Asks != "" {
+		asks = r.public(ctx, "step "+step.Name+": waitEvent.asks", publicInput{Template: w.Asks, Limit: maxTurn, Vars: vars})
+	}
+	return asks, now
 }
 
 // report evaluates what a top-level step says came out of it, from its result in r.top.
@@ -244,7 +290,7 @@ func (s RunStatus) WithoutQuotes() RunStatus {
 }
 
 func (s StepState) withoutReports() StepState {
-	s.Report, s.Asks = "", ""
+	s.Report, s.Asks, s.Now, s.Asked = "", "", "", nil
 	if s.Back != nil {
 		back := *s.Back
 		back.Report = ""

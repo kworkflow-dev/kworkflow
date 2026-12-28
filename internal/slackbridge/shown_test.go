@@ -100,7 +100,7 @@ func TestAReviewShowsInTheRunsThread(t *testing.T) {
 	send := p.github(source)
 	wait := wf.Spec.Stages["feedback"]
 	wait.WaitEvent.Correlation.Value, wait.WaitEvent.CollectFor.Duration = "${{ input.repo + '#7' }}", time.Second
-	wait.WaitEvent.Asks = "Review it"
+	wait.WaitEvent.Asks, wait.WaitEvent.Now = "Review it", ""
 	work := v1alpha1.Stage{}
 	require.NoError(t, yaml.Unmarshal([]byte(`
 description: Write the fix
@@ -239,7 +239,7 @@ func twoRoundsUnread(t *testing.T, after string) (all []string) {
 	send := p.github(source)
 	wait := wf.Spec.Stages["feedback"]
 	wait.WaitEvent.Correlation.Value, wait.WaitEvent.CollectFor.Duration = "${{ input.repo + '#7' }}", 0
-	wait.WaitEvent.Asks = "Review it"
+	wait.WaitEvent.Asks, wait.WaitEvent.Now = "Review it", ""
 	var spec v1alpha1.WorkflowSpec
 	require.NoError(t, yaml.Unmarshal([]byte(`
 start: implement

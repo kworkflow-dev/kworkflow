@@ -57,6 +57,10 @@ type StepState struct {
 	Report string `json:"report,omitempty"`
 	// Asks is what a person can do while a waitEvent waits, from its Workflow, on one line.
 	Asks string `json:"asks,omitempty"`
+	// Now is what a waitEvent waits for now, from its Workflow, on one line. While it has a text, Asks is empty.
+	Now string `json:"now,omitempty"`
+	// Asked is when Asks got its text, if that was after the step started.
+	Asked *time.Time `json:"asked,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
 	Unlisted bool `json:"unlisted,omitempty"`
 }

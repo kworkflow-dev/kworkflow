@@ -126,8 +126,8 @@ const (
 	Tombstone = "a deleted message"
 )
 
-// New starts a Slack whose app has scopes. It reports a wrong call to t. The caller closes it, because a command without a test
-// can't use Cleanup.
+// New starts a Slack whose app has scopes. It reports a wrong call to t. The caller closes it,
+// because a command without a test can't use Cleanup.
 func New(t T, scopes []string) *Server {
 	f := &Server{t: t, Acks: map[string]bool{}, statuses: map[string]string{}, reacted: map[string]bool{}, Calls: map[string]int{}, Methods: map[string]int{}, PageCap: 1000, Scopes: scopes}
 	mux := http.NewServeMux()

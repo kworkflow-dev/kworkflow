@@ -458,7 +458,9 @@ type runner struct {
 	// last is the listed step that ended last.
 	rows []StepState
 	now  *StepState
-	last *Return
+	// failing has the fields whose text failed at its last evaluation.
+	failing map[string]bool
+	last    *Return
 	// round has the steps that started or were skipped in the current round, in that order.
 	round []string
 	// ahead are the steps of the round before that the current one hasn't reached, in the order they ran, as
@@ -768,13 +770,10 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil
 	}
 	if sc == r.top {
-		asks := ""
-		if step.WaitEvent != nil && step.WaitEvent.Asks != "" {
-			// Before the step begins, so that nobody reads of the wait without it.
-			asks = r.public(ctx, "step "+step.Name+": waitEvent.asks", publicInput{Template: step.WaitEvent.Asks, Limit: maxTurn, Vars: r.vars(sc)})
-		}
+		// Before the step begins, so that nobody reads of the wait without them.
+		asks, now := r.waitTexts(ctx, sc, step, rendered.Value)
 		r.begin(ctx, step)
-		r.now.Asks = asks
+		r.now.Asks, r.now.Now = asks, now
 	}
 	var sr StepResult
 	switch step.Kind {

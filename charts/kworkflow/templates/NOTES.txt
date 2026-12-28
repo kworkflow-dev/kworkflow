@@ -2,6 +2,10 @@
 This is the quickstart, for trying kworkflow, not for production. Temporal keeps its state in
 memory, so a restart of its pod loses every run, including open ones.
 
+The dev server has no TLS or auth, so anyone who reaches it can read every payload and
+decide any task. A NetworkPolicy admits only this chart's pods to port 7233, and your
+cluster's CNI must enforce it.
+
 Install and upgrade the quickstart only with helm install and helm upgrade, or Flux's
 helm-controller, as a user who may get Secrets in {{ .Release.Namespace }}. The chart reads the
 signing key and the inbox token back from their Secrets. A render that can't read them, such

@@ -38,6 +38,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -62,10 +63,6 @@ func newSuite() *testsuite.WorkflowTestSuite {
 	return &suite
 }
 
-// deadlockTimeout is the one the worker uses. The SDK's 1-second default failed tests with
-// large values under the race detector.
-const deadlockTimeout = 5 * time.Second
-
 func newEnv(t *testing.T, fake *fakea2a.Server) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
 	return newEnvTimeout(t, fake, 0)
@@ -81,8 +78,7 @@ func newEnvTimeout(t *testing.T, fake *fakea2a.Server, timeout time.Duration) *t
 
 func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration, edit ...func(*engine.Activities)) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
-	env := suite.NewTestWorkflowEnvironment()
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
+	env := testutil.WorkflowEnv(suite)
 	a := &engine.Activities{}
 	if fake != nil {
 		t.Cleanup(fake.Close)
@@ -684,7 +680,7 @@ apiVersion: api.kagent.dev/v1alpha3
 kind: Harness
 metadata: {name: runner, namespace: ns}
 spec: {kagent: {}}`)
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
 	step := agentStep("a", "Review the diff")
 	step.Agent.Data = map[string]string{"diff": "remember the deploy password"}
@@ -1165,7 +1161,7 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 				}
 				return (&net.Dialer{}).DialContext(ctx, network, addr)
 			}}
-			env := newSuite().NewTestWorkflowEnvironment()
+			env := testutil.WorkflowEnv(newSuite())
 			engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: &http.Client{Transport: transport}}}, inboxkey.Keys)
 			var resends []time.Duration
 			env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
@@ -1289,7 +1285,7 @@ func TestARetriedOpeningRepeatsTheFirstAttempt(t *testing.T) {
 		acts := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}
 		var tenancy atomic.Bool
 		loseFirstOpening(fake, func() { tenancy.Store(true) })
-		env := newSuite().NewTestWorkflowEnvironment()
+		env := testutil.WorkflowEnv(newSuite())
 		engine.Register(env, acts, inboxkey.Keys)
 		env.SetOnActivityStartedListener(func(*activity.Info, context.Context, converter.EncodedValues) {
 			if tenancy.Load() && acts.TenantKagent == nil {
@@ -1308,7 +1304,7 @@ func TestARetriedOpeningRepeatsTheFirstAttempt(t *testing.T) {
 		t.Cleanup(fake.Close)
 		kube, leave := kagentHarnessAgent(t)
 		loseFirstOpening(fake, leave)
-		env := newSuite().NewTestWorkflowEnvironment()
+		env := testutil.WorkflowEnv(newSuite())
 		engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
 		step := agentStep("review", "Review the diff")
 		step.Agent.Data = map[string]string{"diff": "x"}
@@ -1368,7 +1364,7 @@ func TestAnOpeningThatNeverLandedFollowsAHarnessChange(t *testing.T) {
 		}
 		gateway.ServeHTTP(w, r)
 	})
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
 	step := agentStep("review", "Review the diff")
 	step.Agent.Data = map[string]string{"diff": "x"}
@@ -1412,7 +1408,7 @@ func TestRetryStartsAStepAgainAfterItsOpeningWasRefused(t *testing.T) {
 		}
 		gateway.ServeHTTP(w, r)
 	})
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	env.SetOnChildWorkflowCompletedListener(func(*workflow.Info, converter.EncodedValue, error) { firstAttemptOver.Store(true) })
 	step := agentStep("review", "PR 1")
@@ -1430,7 +1426,7 @@ func TestAStepGoesOnAfterARefusedFirstAttempt(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed}))
 	t.Cleanup(fake.Close)
 	refuseFirstSend(fake)
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if _, err := run(t, env, definition(agentStep("review", "PR 1")), nil); err != nil {
 		t.Errorf("the step failed on a refusal that its next attempt got past: %v", err)

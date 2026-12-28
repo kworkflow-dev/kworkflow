@@ -589,8 +589,7 @@ func TestARunsAgentOnTheDevServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := c.runHistory(k.ID(), d.WorkflowExecution.RunID)
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(t, &engine.Activities{})
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: k.ID(), RunID: "replay"}}); err != nil {
 		t.Fatalf("the conversation can't replay: %v", err)
 	}

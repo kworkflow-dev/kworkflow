@@ -409,7 +409,7 @@ func TestAQuestionGoesAsTheIdentityOfTheColleaguesSession(t *testing.T) {
 		}
 		gateway.ServeHTTP(w, r)
 	})
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{
 		Kagent:       &kagent.Client{BaseURL: fake.URL, UserID: "worker"},
 		TenantKagent: &kagent.Client{BaseURL: fake.URL, UserID: "invoker"},
@@ -667,7 +667,7 @@ func TestAQuestionThatStartsAfterItsTimeoutHasNoTurn(t *testing.T) {
 	fake := fakea2a.New(nil)
 	talks(fake, []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}, []fakea2a.Stage{reply(`{"answer": "B"}`)})
 	env := newEnv(t, fake)
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{&lateQuestions{late: 6 * time.Minute}}})
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: testutil.DeadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{&lateQuestions{late: 6 * time.Minute}}})
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, _ engine.TaskInput) (*engine.Decision, error) {
 		return &engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}}, workflow.Sleep(ctx, 20*time.Minute)
 	})

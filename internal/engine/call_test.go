@@ -17,11 +17,11 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -220,8 +220,7 @@ func newCallEnv() *callEnv {
 	env := &callEnv{}
 	suite := newSuite()
 	suite.SetLogger(slog.New(slog.NewTextHandler(&env.logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	env.TestWorkflowEnvironment = suite.NewTestWorkflowEnvironment()
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
+	env.TestWorkflowEnvironment = testutil.WorkflowEnv(suite)
 	engine.Register(env, &engine.Activities{}, inboxkey.Keys)
 	// The parent has its own type, because the mock would replace it too.
 	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
@@ -333,7 +332,7 @@ func TestAgentsWaitForRoomInTheHistory(t *testing.T) {
 
 // The history gets references to the messages, which come to 50 MiB.
 func TestStoredMessagesTakeNoRoomInTheHistory(t *testing.T) {
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{ExternalStorage: true}, inboxkey.Keys)
 	env.SetCurrentHistorySize(32 << 20)
 	in := prs(50)

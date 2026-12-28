@@ -836,8 +836,7 @@ func TestAConversationOnTheDevServer(t *testing.T) {
 	if last == first {
 		t.Fatalf("the conversation ended in run %s, want it to have continued as new first", last)
 	}
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(t, &engine.Activities{})
 	for name, run := range map[string]string{"conversation_v1": first, "conversation_idle_v1": last} {
 		h := c.runHistory(id, run)
 		t.Logf("%s: %d events", name, len(h.Events))

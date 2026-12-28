@@ -19,6 +19,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -466,7 +467,7 @@ func TestTheFollowUpGoesAsTheSessionsIdentity(t *testing.T) {
 		users = append(users, r.Header.Get("X-User-Id"))
 		return false
 	})
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{
 		Kagent:       &kagent.Client{BaseURL: fake.URL, UserID: "worker"},
 		TenantKagent: &kagent.Client{BaseURL: fake.URL, UserID: "invoker"},

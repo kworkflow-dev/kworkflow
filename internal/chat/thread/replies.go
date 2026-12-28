@@ -21,6 +21,7 @@ const (
 
 	noText   = "I can only read text, so I didn't get your file."
 	noMore   = "I've stopped taking messages."
+	noReader = "I'm not reading here any more. Mention me outside this thread if you need something new."
 	noStatus = "I can't see where this run is right now. Try again in a minute."
 	noNote   = "I couldn't answer you in private."
 	noAsk    = "I couldn't ask you in private whether to stop, so I'm going on. Write "
@@ -30,7 +31,7 @@ const (
 	late      = ", I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	lateClick = ", I can't do that right now. I'll keep trying, so you don't need to press it again."
 	// askAgain follows what became of a reply that closed an approval.
-	askAgain = " I'll ask for the decision again once I've looked at that."
+	askAgain = " I'll look at that and ask for the decision again."
 	// editedAfter and editedBefore follow a person's name.
 	editedAfter  = ", this is about your message from before you changed it."
 	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
@@ -162,13 +163,15 @@ func standing(run inbox.RunDetail, stopper string) line {
 	case step == nil:
 		return words("I'm between two steps.")
 	}
-	on := line{strong(named(run.Descriptions, step.Name)), raw(again(*step))}
+	on := line{strong(named(run.Descriptions, step.Name))}
 	about := func(before, after string) line { return append(append(words(before), on...), raw(after)) }
 	switch {
 	case step.Kind == ir.KindApproval && step.MessagesTo != "":
 		return about("I'm waiting for a decision: ", ".")
 	case step.Kind == ir.KindApproval:
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
+	case step.Asks != "":
+		return dotted(line{raw("It's your turn: "), strong(step.Asks)})
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
 	case step.EndsLast():
@@ -232,11 +235,10 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateNoAgent:
 		next = words("I'm stopping, so I won't read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
-		said := " with " + yours(waiting) + "."
-		if step.Kind == ir.KindApproval {
-			said += askAgain
+		next = words("Got " + yours(waiting) + "." + askAgain)
+		if step.Kind != ir.KindApproval {
+			next = line{raw("Got " + yours(waiting) + ". I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(" with " + it + ".")}
 		}
-		next = line{raw("I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(said)}
 	case waits == engine.FateStepEnd:
 		next = line{raw("I'll read " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
 	case waits == engine.FateUsedUp:
@@ -248,7 +250,10 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateUnanswered:
 		next = words("I couldn't answer " + yours(waiting) + ". I'll try again later, if I get to " + it + ".")
 	}
-	if late {
+	switch {
+	case late && run.Close != nil:
+		over = words(noReader)
+	case late:
 		over = words(noMore)
 	}
 	return sentences(append([]line{had, next, over}, refusals...)...)

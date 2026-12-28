@@ -173,7 +173,7 @@ func TestAReturnFromAFanOutThatPartlyFailed(t *testing.T) {
 		if _, err := run(t, env, def, map[string]any{}); err != nil {
 			t.Fatal(err)
 		}
-		wantRows(t, queryStatus(t, env), "fix succeeded x2 after checks succeeded 1/2", "checks pending x1"+unlisted, "note pending x1 unlisted")
+		wantRows(t, queryStatus(t, env), "fix succeeded x2 after checks succeeded 1/2", "checks succeeded x1 1+1/2"+unlisted, "note succeeded x1 unlisted")
 	}
 }
 
@@ -191,7 +191,7 @@ func TestAWaitThatGivesUpIsNoReasonToGoBack(t *testing.T) {
 	if _, err := run(t, env, def, map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	wantRows(t, queryStatus(t, env), "fix succeeded x2 after review succeeded", "review pending x1", "newer pending x1")
+	wantRows(t, queryStatus(t, env), "fix succeeded x2 after review succeeded", "review succeeded x1", "newer timed_out x1")
 }
 
 // A skip isn't a time, and a step the run never reached stays pending.

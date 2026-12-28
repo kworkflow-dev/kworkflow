@@ -22,7 +22,7 @@ func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
 	s := newService(t, 0)
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("ReadRun") >= 3 })
-	run := moves(fixing(), "implement", "", "review")
+	run := moves(fixing(), "implement", fixed, "review")
 	run.ID = s.id
 	s.SetRun(run)
 	// The first ID is taken, and nobody waits a day for that opener to continue.

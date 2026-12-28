@@ -18,8 +18,7 @@ import (
 
 const (
 	passedOn   = "I'll read your message later, if I get to it."
-	discussing = "I'll go back to {b:Write a plan} with your message. I'll ask for the decision again once I've looked at that."
-	hasIt      = "Got your message. I'll ask for the decision again once I've looked at that."
+	discussing = "Got your message. I'll look at that and ask for the decision again."
 )
 
 // TestEveryReplyGetsAnAnswer has what a run without an agent for people answers, by where it is.
@@ -50,15 +49,15 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	}{
 		"an agent works":                 {on("implement", nothing), "I'm on Write the fix. " + passedOn},
 		"an agent takes messages":        {on("implement", func(s *engine.StepState) { s.TakesMessages = true }), "I'm on Write the fix. I'll read your message when I finish what I'm doing, if there's time."},
-		"it works again":                 {on("implement", func(s *engine.StepState) { s.Times = 2 }), "I'm on Write the fix (2nd time). " + passedOn},
+		"it works again":                 {on("implement", func(s *engine.StepState) { s.Times = 2 }), "I'm on Write the fix. " + passedOn},
 		"an agent waits for someone":     {paused, "I'm on Write the fix, and I'm waiting for an answer. A reply here doesn't give it. " + passedOn},
 		"it ends its last agent":         {on("implement", func(s *engine.StepState) { s.Agents, s.Ending = 0, 1 }), "I'm on Write the fix. I'm wrapping up my last try before I go on. " + passedOn},
 		"it tries again":                 {on("implement", func(s *engine.StepState) { s.Agents, s.Retries = 0, &engine.Retries{Count: 1, Next: *clock(9, 30)} }), "I'm on Write the fix. That failed, and I'll try again soon. " + passedOn},
 		"an approval":                    {on("approve_plan", nothing), "I'm waiting for a decision: Approve the plan. A reply here doesn't decide it. " + passedOn},
-		"an approval that takes replies": {on("approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" }), "I'm waiting for a decision: Approve the plan. I'll go back to Write a plan with your message. I'll ask for the decision again once I've looked at that."},
-		"the approval that it closed":    {taken, "I'm on Write a plan. Got your message. I'll ask for the decision again once I've looked at that."},
+		"an approval that takes replies": {on("approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" }), "I'm waiting for a decision: Approve the plan. Got your message. I'll look at that and ask for the decision again."},
+		"the approval that it closed":    {taken, "I'm on Write a plan. Got your message. I'll look at that and ask for the decision again."},
 		"an event":                       {on("ci", nothing), "I'm waiting for an event: Wait for the tests. " + passedOn},
-		"a wait that takes replies":      {coding, "I'm waiting for an event: Wait for the tests. I'll go back to Write the fix with your message."},
+		"a wait that takes replies":      {coding, "I'm waiting for an event: Wait for the tests. Got your message. I'll go back to Write the fix with it."},
 		"the wait that it ended":         {wrote, "I'm on Write the fix. Got your message."},
 		"another agent takes messages":   {later, "I'm on Write the fix. I'll read your message when Write the fix is done."},
 		"no agent took messages yet":     {other, "I'm on Write the fix. I'll read your message later, if I get to it."},
@@ -363,7 +362,7 @@ func TestAReplyGoesToTheAgentOfTheDecision(t *testing.T) {
 				require.Equal(t, []string{"is it safe?", "and add a test"}, w.Sent(stubRun))
 				w.show(planning(2))
 			})
-			w.then(func() { require.Equal(t, []string{hasIt, hasIt}, w.shown()) })
+			w.then(func() { require.Equal(t, []string{discussing, discussing}, w.shown()) })
 			w.after(5*time.Minute, w.close)
 			w.lives()
 			require.Zero(t, w.Calls("ReadTurns"), "the run's agent has nothing to answer")
@@ -371,6 +370,19 @@ func TestAReplyGoesToTheAgentOfTheDecision(t *testing.T) {
 			require.Empty(t, w.told(alice))
 		})
 	}
+}
+
+// TestAnAnswerNeedsNoQuote when only the bot wrote after the message, because one sentence says what becomes of it.
+func TestAnAnswerNeedsNoQuote(t *testing.T) {
+	run := deciding("lead")
+	run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	w := newWorld(t, deciding("lead"))
+	w.begins()
+	w.then(func() { w.Lag(5 * time.Second); w.show(run) })
+	w.after(time.Second, func() { w.say(alice, "make it smaller") })
+	w.then(func() { require.Contains(t, w.shown(), discussing) })
+	w.then(w.close)
+	w.lives()
 }
 
 // TestAReplyThatLosesToADecision comes just as somebody presses Approve, so the message goes to the next agent.
@@ -427,12 +439,12 @@ func TestTheLineOfAReplyStaysTrue(t *testing.T) {
 		looks []inbox.RunDetail
 		want  []string
 	}{
-		"an old look":                 {[]inbox.RunDetail{before, planning(1)}, []string{discussing, hasIt}},
+		"an old look":                 {[]inbox.RunDetail{before, planning(1)}, []string{discussing, discussing}},
 		"nobody can read the run":     {[]inbox.RunDetail{unread}, []string{"I may have finished before I read your message."}},
-		"the planner answers":         {[]inbox.RunDetail{planning(1), reopened(), planning(2)}, []string{hasIt, has, has}},
-		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{hasIt, "I couldn't answer your message. I'll try again later, if I get to it."}},
-		"somebody stops the planner":  {[]inbox.RunDetail{planning(1), stopped}, []string{hasIt, has}},
-		"the run ends in the planner": {[]inbox.RunDetail{planning(1), failed}, []string{hasIt, has}},
+		"the planner answers":         {[]inbox.RunDetail{planning(1), reopened(), planning(2)}, []string{discussing, has, has}},
+		"the planner can't":           {[]inbox.RunDetail{planning(1), reopened(1)}, []string{discussing, "I couldn't answer your message. I'll try again later, if I get to it."}},
+		"somebody stops the planner":  {[]inbox.RunDetail{planning(1), stopped}, []string{discussing, has}},
+		"the run ends in the planner": {[]inbox.RunDetail{planning(1), failed}, []string{discussing, has}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, deciding("lead"))
@@ -470,7 +482,7 @@ func TestTheThreadOfAReplyAtADecision(t *testing.T) {
 		waiting []int
 		want    []string
 	}{
-		"it answers": {answer, nil, []string{"Got your message.", "✓ {b:Write a plan} is done:\n> " + answer}},
+		"it answers": {answer, nil, []string{"Got your message.", "> " + answer}},
 		"it fails":   {"", []int{1}, []string{"I couldn't answer your message. I'll try again later, if I get to it."}},
 	} {
 		t.Run(name, func(t *testing.T) {

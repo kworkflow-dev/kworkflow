@@ -161,6 +161,8 @@ type State struct {
 	Unsure string `json:",omitempty"`
 	// Latest is when somebody last wrote in the thread, the bot included.
 	Latest time.Time `json:",omitzero"`
+	// Wrote is when a person last did.
+	Wrote time.Time `json:",omitzero"`
 
 	// Posts wait to go out in this order, and Changes each until its message shows it. Shown has the
 	// digest of what a message shows that can change.
@@ -187,8 +189,6 @@ type thread struct {
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
-	// looks is what lookAgain last had a timer for.
-	looks string
 	// pressing are the messages for which pressed waits.
 	pressing map[int]bool
 	// talk is what the last read for the first of Asked found.

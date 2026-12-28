@@ -256,6 +256,7 @@ func TestWaitEventRace(t *testing.T) {
 		}
 		ci := wf.Spec.Steps[0]
 		ci.WaitEvent.Filter = "event.type == 'check_suite.completed'"
+		ci.WaitEvent.Asks = "Make CI pass on ${{ input.headSha }}"
 		wf.Spec.Steps, wf.Spec.Start = nil, "ci"
 		wf.Spec.Stages = map[string]v1alpha1.Stage{"ci": {
 			Timeout: ci.Timeout, WaitEvent: ci.WaitEvent,
@@ -279,6 +280,15 @@ func TestWaitEventRace(t *testing.T) {
 		waitFor(t, 30*time.Second, "the mailbox to buffer both failures", mailboxGot(engine.EventSignal, 2))
 		run := c.opened()
 		waitFor(t, 30*time.Second, "the run to come back to its wait", mailboxGot(engine.SubscribeSignal, 2))
+		var got engine.RunStatus
+		if v, err := r.tc.QueryWorkflow(ctx, run, "", engine.StatusQuery); err != nil {
+			t.Fatal(err)
+		} else if err := v.Get(&got); err != nil {
+			t.Fatal(err)
+		}
+		if want := "Make CI pass on " + c.sha; got.Current() == nil || got.Current().Asks != want {
+			t.Errorf("the run waits as %+v, want it to ask %q", got.Current(), want)
+		}
 		c.received(run, c.passed(3), 2)
 	})
 

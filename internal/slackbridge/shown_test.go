@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // feedbackExample is examples/pull-request-feedback.
@@ -47,6 +50,10 @@ func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string,
 	return func(event string, body map[string]any) {
 		p.t.Helper()
 		body["repository"], body["pull_request"] = map[string]any{"full_name": p.workflow}, map[string]any{"number": 7}
+		if event == "workflow_run" {
+			delete(body, "pull_request")
+			body["workflow"] = map[string]any{"id": 1}
+		}
 		if event == "issue_comment" {
 			delete(body, "pull_request")
 			body["issue"] = map[string]any{"number": 7}
@@ -92,10 +99,12 @@ func TestAReviewShowsInTheRunsThread(t *testing.T) {
 	send := p.github(source)
 	wait := wf.Spec.Stages["feedback"]
 	wait.WaitEvent.Correlation.Value, wait.WaitEvent.CollectFor.Duration = "${{ input.repo + '#7' }}", time.Second
+	wait.WaitEvent.Asks = "Review it"
 	work := v1alpha1.Stage{}
 	require.NoError(t, yaml.Unmarshal([]byte(`
 description: Write the fix
 agent: {agentRef: {name: coder}, message: Work., data: {feedback: "${{ steps.feedback.output.events.map(e, e.data.sender.login) }}"}}
+report: ${{ steps.implement.output.text }}
 maxVisits: 5
 next: [{to: feedback}]
 `), &work))
@@ -116,7 +125,7 @@ next: [{to: feedback}]
 
 	send("issue_comment", githubSaid("created", "comment", 1, "alice", map[string]any{"body": "Please rebase."}))
 	p.soon("the agent to work", func() bool { return len(p.agent.Opens()) == 1 })
-	p.soon("the comment", func() bool { return len(posts("alice")) == 1 })
+	p.soon("the comment", func() bool { return len(posts("I'm looking into it.")) == 1 })
 	line := func(id int, text string) {
 		send("pull_request_review_comment", githubSaid("created", "comment", id, "alice", map[string]any{"pull_request_review_id": 2, "body": text}))
 	}
@@ -130,7 +139,7 @@ next: [{to: feedback}]
 	p.soon("the review and the stranger's comment", func() bool { return len(posts("And ")) == 1 && len(posts("mallory")) == 1 })
 	const link = "<github.example: https://github.example/o/r/pull/7#"
 	require.Equal(t, []string{
-		"text {b:alice} wrote on " + link + "1>:\n/\nquote Please rebase.",
+		"text {b:alice} wrote on " + link + "1>:\n/\nquote Please rebase.\n/\ntext I'm looking into it.",
 		"text {b:alice} wrote on " + link + "2>:\n/\nquote Asked for changes.\n/\n" +
 			"text And on " + link + "3>:\n/\nquote Use a *map* here.\n/\ntext And on " + link + "4>:\n/\nquote And <here>.",
 	}, posts("alice wrote on github"))
@@ -141,6 +150,11 @@ next: [{to: feedback}]
 	send("issue_comment", githubSaid("edited", "comment", 1, "alice", map[string]any{"body": "Please don't rebase."}))
 	p.soon("the change", func() bool { return len(posts("Please don't")) == 1 })
 	require.Equal(t, []string{"text {b:alice} wrote on " + link + "1> (changed, and I have the text from before):\n/\nquote Please don't rebase."}, posts("#1"))
+
+	send("workflow_run", map[string]any{"action": "completed", "sender": map[string]any{"login": "coder"}, "workflow_run": map[string]any{
+		"conclusion": "failure", "run_attempt": 2, "html_url": "https://github.example/o/r/actions/runs/8", "pull_requests": []any{map[string]any{"number": 7}}}})
+	p.soon("the failed CI run", func() bool { return len(posts("CI failed")) == 1 })
+	require.Equal(t, []string{"quote CI failed on pull request #7.\n/\ntext From <github.example: https://github.example/o/r/actions/runs/8/attempts/2>"}, posts("CI failed"))
 
 	// A long post is one message, which can change.
 	for id := range 10 {
@@ -159,6 +173,7 @@ next: [{to: feedback}]
 	require.True(t, strings.HasSuffix(long, "text And 7 more."), long)
 
 	p.ready.Store(true)
+	p.soon("the report", func() bool { return len(posts("The budget test fails.")) > 0 })
 	p.soon("the next round", func() bool { return len(p.agent.Opens()) == 2 })
 	told := fmt.Sprint(p.agent.Opens()[1])
 	require.Equal(t, 3, strings.Count(told, `"alice"`), told)
@@ -183,12 +198,108 @@ next: [{to: feedback}]
 	// An agent that reads the thread gets none of the posts, whatever strangers wrote.
 	e, c, place := chatting(t)
 	for _, q := range p.in(first.ts, "") {
-		q.channel, q.thread = place.Channel, place.Thread
+		q.channel, q.thread, q.ts = place.Channel, place.Thread, ""
 		e.slack.add(q)
 	}
 	last := e.slack.add(post{channel: place.Channel, thread: place.Thread, user: "UALICE", text: "so?", bot: human})
 	require.Equal(t, chat.Done, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: last, Text: "so?"}).Outcome)
 	read := fmt.Sprint(brief(e.talks.last()))
-	require.Contains(t, read, "Wait for feedback or the merge")
+	require.Contains(t, read, "The budget test fails.")
 	require.NotContains(t, read, "wrote")
+}
+
+// TestRoundsThatNobodyReadInTime runs two rounds while the thread can't read the run. The thread then hears once what
+// came out of each, before why the run went back.
+func TestRoundsThatNobodyReadInTime(t *testing.T) {
+	const failed = "\n/\ntext 1 of 1 failed in {b:Check the fix}, "
+	t.Run("events that wait", func(t *testing.T) {
+		link := "text {b:alice} wrote on <github.example: https://github.example/o/r/pull/7#%d>:\n/\nquote Change %[1]d."
+		require.Equal(t, []string{
+			"quote Round 1." + failed + "and I went on.\n/\nquote Round 2." + failed + "and I went on. Something came in for {b:Wait for feedback or the merge}, so I'm working on {b:Write the fix} again.",
+			fmt.Sprintf(link, 1), fmt.Sprintf(link, 2),
+		}, twoRoundsUnread(t, "feedback"))
+	})
+	t.Run("checks that fail", func(t *testing.T) {
+		require.Equal(t, []string{
+			"quote Round 1." + failed + "so I've gone back to {b:Write the fix}.\n/\nquote Round 2." + failed + "so I've gone back to {b:Write the fix}.",
+		}, twoRoundsUnread(t, "implement"))
+	})
+}
+
+// twoRoundsUnread returns the thread's posts about a run that goes from its checks to the stage after.
+func twoRoundsUnread(t *testing.T, after string) (all []string) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	source, wf := feedbackExample(t)
+	source.Namespace = "team-a"
+	send := p.github(source)
+	wait := wf.Spec.Stages["feedback"]
+	wait.WaitEvent.Correlation.Value, wait.WaitEvent.CollectFor.Duration = "${{ input.repo + '#7' }}", 0
+	wait.WaitEvent.Asks = "Review it"
+	var spec v1alpha1.WorkflowSpec
+	require.NoError(t, yaml.Unmarshal([]byte(`
+start: implement
+stages:
+  implement:
+    description: Write the fix
+    agent: {agentRef: {name: coder}, message: Work.}
+    report: ${{ steps.implement.output.text }}
+    maxVisits: 9
+    next: [{to: checks}]
+  checks:
+    description: Check the fix
+    parallel:
+      onFailure: continue
+      branches:
+        - name: one
+          steps: [{name: lint, agent: {agentRef: {name: coder}, message: Lint., maxAttempts: 1}}]
+    maxVisits: 9
+    next: [{when: "steps.checks.visits < 9", to: feedback}, {to: end}]
+`), &spec))
+	checks := spec.Stages["checks"]
+	checks.Next[0].To = after
+	spec.Stages["checks"] = checks
+	if after == "feedback" {
+		spec.Stages["feedback"] = wait
+	}
+	wf.Spec, wf.Namespace, wf.Name = spec, "team-a", p.working.Name
+	def, err := compiler.Compile(&wf, 0)
+	require.NoError(t, err)
+	p.working = *def
+	var round atomic.Int32
+	p.agent.Plan = func(i int) []fakea2a.Stage {
+		if i%2 == 1 {
+			return []fakea2a.Stage{{State: string(kagent.StateFailed), Text: "no linter"}}
+		}
+		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: func() bool { return int(round.Load()) > i/2 }}, {State: string(kagent.StateCompleted), Text: fmt.Sprintf("Round %d.", i/2+1)}}
+	}
+	run := p.begins("fast", map[string]any{"repo": p.workflow})
+	first := p.threadOf(run.GetID())
+	p.soon("the agent to work", func() bool { return len(p.agent.Opens()) == 1 })
+	p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasPrefix(r.URL.Path, "/v1/runs/") {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}))
+	for n := range 2 {
+		if after == "feedback" {
+			send("issue_comment", githubSaid("created", "comment", n+1, "alice", map[string]any{"body": fmt.Sprintf("Change %d.", n+1)}))
+		}
+		round.Store(int32(n + 1))
+		p.soon("the next round", func() bool { return len(p.agent.Opens()) == 2*n+3 })
+	}
+	p.broken.Store(nil)
+	p.soon("both reports", func() bool { return len(p.in(first.ts, "Round 2.")) > 0 })
+	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.ts, "Change 2.")) > 0 })
+	for _, q := range p.in(first.ts, "") {
+		all = append(all, drawn(q.blocks.BlockSet))
+	}
+	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
+	require.Error(t, run.Get(t.Context(), nil))
+	return all
 }

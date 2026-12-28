@@ -61,6 +61,10 @@ type ShownEvent struct {
 	// Link is an address for which address found nothing wrong, or "".
 	Link string    `json:"link,omitempty"`
 	Fate ShownFate `json:"fate,omitempty"`
+	// Took is the StepState.Visit of the agent's step that began because of the event, or "". It is "" too for an
+	// event that replaced another (TestAChangeIsNoNews), and for one that came before the wait began
+	// (TestAnEventThatWaitsForTheAgent), because nobody hears of a post that changes.
+	Took string `json:"took,omitempty"`
 	// Traceparent is MailboxEvent's.
 	Traceparent string `json:"traceparent,omitempty"`
 	id          string
@@ -90,12 +94,23 @@ type shows struct {
 	// shown has the IDs of the events that posts show or count, and links their links.
 	shown, links map[string]bool
 	verdicts     map[string]verdict
+	// got are the events that the top-level wait's visit gotIn returned, and took has the visit that began because
+	// of an event.
+	got   []string
+	gotIn string
+	took  map[string]taking
 	// began is when the current hour did, and over the number of the post that counts what came over its limit.
 	began           time.Time
 	passed, refused int
 	over            int
 	// stop ends the evaluation of what is due.
 	stop workflow.CancelFunc
+}
+
+// taking is the visit of a step that began because of an event, and since when the wait before it had waited.
+type taking struct {
+	visit string
+	since time.Time
 }
 
 // dueEvent is an event that waits for the show of step.
@@ -106,12 +121,12 @@ type dueEvent struct {
 }
 
 // startShows evaluates the show of the run's waits for each event soon after it came, also while another step runs
-// (TestAnEventShowsWhileTheAgentWorks).
+// (TestAnEventThatWaitsForTheAgent).
 func (r *runner) startShows(ctx workflow.Context) {
 	if r.news.opener == nil || !slices.ContainsFunc(slices.Collect(ir.Leaves(r.in.Definition.AllSteps())), func(s ir.Step) bool { return s.WaitEvent != nil && s.WaitEvent.Show != nil }) {
 		return
 	}
-	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}}
+	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}, took: map[string]taking{}}
 	// A cancelled run still shows what came before.
 	dctx, stop := workflow.NewDisconnectedContext(ctx)
 	r.shows.stop = stop
@@ -298,6 +313,7 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 		s.verdicts[id] = one.Verdict
 	}
 	e := ShownEvent{Author: one.Author, Text: one.Text, Link: one.Link, Traceparent: ev.Traceparent, id: id, accepted: ev.Accepted}
+	e.Took = s.takenBy(e)
 	if e.Link != "" && s.links[e.Link] {
 		for i, p := range s.posts {
 			if j := slices.IndexFunc(p.Events, func(x ShownEvent) bool { return x.Link == e.Link }); j >= 0 {
@@ -305,6 +321,7 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 				if e.accepted.Before(old.accepted) {
 					old, e, outcome = e, old, outcomeOld
 				}
+				e.Took = ""
 				e.was = slices.Concat(e.was, old.was, []string{old.id})
 				e.Fate = s.fate(e)
 				s.posts[i].Events[j] = e
@@ -390,6 +407,41 @@ func (r *runner) judge(id string, v verdict) {
 			}
 		}
 	}
+}
+
+// returnedEvents notes which events a visit of a top-level wait ended with.
+func (r *runner) returnedEvents(events []map[string]any) {
+	if r.shows == nil {
+		return
+	}
+	r.shows.got, r.shows.gotIn = nil, r.now.Visit()
+	for _, ev := range events {
+		r.shows.got = append(r.shows.got, eventID(ev))
+	}
+}
+
+// takeEvents notes that visit of an agent's step begins right after the wait that returned them.
+func (r *runner) takeEvents(step ir.Step, visit string) {
+	s := r.shows
+	if s == nil || r.now == nil || step.Kind != ir.KindAgent || r.now.Status != StatusSucceeded || r.now.Visit() != s.gotIn {
+		return
+	}
+	for _, id := range s.got {
+		s.took[id] = taking{visit, *r.now.Since}
+	}
+	for _, p := range s.posts {
+		for i, e := range p.Events {
+			p.Events[i].Took = s.takenBy(e)
+		}
+	}
+}
+
+// takenBy is what e has as Took.
+func (s *shows) takenBy(e ShownEvent) string {
+	if took := s.took[e.id]; len(e.was) == 0 && !e.accepted.Before(took.since) {
+		return took.visit
+	}
+	return ""
 }
 
 // shownPosts are the posts for StatusQuery.

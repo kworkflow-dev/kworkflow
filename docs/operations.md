@@ -1292,7 +1292,12 @@ only once every worker runs the new release.
 
 The same release adds `conversation.about`. An older worker ignores the field, and a new one can't
 replay what that worker did, so the run stays `Running` with `[TMPRL1100]`. Set the field in a Workflow only once
-every worker runs the new release. Remove it, and let those runs finish or cancel them, before you roll back.
+every worker runs the new release. Remove it, and let those runs finish or cancel them, before you roll back. If you
+ran a build of `main` from between the two releases, its open runs whose `about` reads two or more steps can't replay
+either. Let them finish or cancel them before the upgrade.
+
+The same release adds `waitEvent.asks`, to which all of this applies too. It also changes what a run's thread says, so
+let each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
 
 In the same release, a null value prints nothing in a template, where it printed `<nil>`. A `waitEvent` whose
 `correlation.value` is null now fails the run, as an empty one does.

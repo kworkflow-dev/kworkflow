@@ -67,14 +67,9 @@ func TestTheStatusAfterAnInterrupt(t *testing.T) {
 		require.Equal(t, turnsEnd+"\n> Lint too.", w.shown()[1])
 		w.showsStatus(fix)()
 		now := w.env.Now()
-		waits := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now)
-		waits.Current().Until = new(now.Add(3 * time.Hour))
-		w.show(waits)
+		w.show(runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now))
 	})
-	w.after(2*time.Minute, func() {
-		require.Equal(t, "I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.", w.shown()[2])
-		w.showsStatus("")()
-	})
+	w.after(2*time.Minute, w.showsStatus(""))
 	w.then(w.close)
 	w.lives()
 }

@@ -105,7 +105,7 @@ func TestARunThatNeedsNobody(t *testing.T) {
 		w.show(run)
 	})
 	w.then(func() { require.Len(t, w.Posts(), 1); w.close() })
-	require.Equal(t, digestOf(firstMessage(run, nil)), w.opens(channel, nil)[0].Call.Digest)
+	require.Equal(t, digestOf(firstMessage(run, nil, time.Time{})), w.opens(channel, nil)[0].Call.Digest)
 }
 
 // TestTheOpenerForwardsSignals joins those that come close together, keeps the trace of the last one, and

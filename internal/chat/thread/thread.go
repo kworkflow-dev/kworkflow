@@ -31,10 +31,13 @@ const (
 
 const (
 	// slowRead is how soon a thread reads its run without a signal, for one that got lost
-	// (TestALostSignal). While nothing changes and no agent works, each wait is twice the one before, up to
+	// (TestALostSignal). While nothing changes, each wait is twice the one before, up to
 	// slowestRead (TestAnIdleThreadReadsLessOften).
 	slowRead    = 5 * time.Minute
 	slowestRead = 30 * time.Minute
+	// workRead is how soon a thread reads its run without a signal while an agent works, because nobody signals the
+	// tool calls that the first message counts (TestToolCallsWithoutASignal).
+	workRead = time.Minute
 	// holdFor is how long a message waits for a thread that can't be read, to come after those before it.
 	holdFor = 5 * time.Minute
 	// clickWait is how long the thread waits to hear who answered a task or stopped its run in the chat,
@@ -151,6 +154,8 @@ type State struct {
 	Answers []Answer `json:",omitempty"`
 	// Offers are the messages whose writers may still get the button that interrupts the agent.
 	Offers []Offer `json:",omitempty"`
+	// Marked are the messages that the chat service shows as at work.
+	Marked []Marked `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
@@ -327,19 +332,29 @@ func (t *thread) noteDirect(ctx workflow.Context) {
 	}
 }
 
+// runWorks says that the run is at work, as far as the thread can read.
+func (t *thread) runWorks() bool {
+	working, _ := t.atWork()
+	return t.Run != "" && working != ""
+}
+
 // tick asks for the slow reads.
 func (t *thread) tick(ctx workflow.Context) {
 	for every := slowRead; ; {
-		sooner, err := workflow.AwaitWithTimeout(ctx, every, func() bool { return t.stirred && every > slowRead })
+		sooner, err := workflow.AwaitWithTimeout(ctx, every, func() bool {
+			return t.stirred && every > slowRead || every > workRead && t.runWorks()
+		})
 		if err != nil {
 			return
 		}
-		// Nobody signals an agent's tool calls, which the first message counts (TestToolCallsWithoutASignal).
 		// A read that is refused stays so for long, and a failed one doesn't (TestARefusedRead).
 		failing := t.unread && t.refusedAt.IsZero()
-		if working, _ := t.atWork(); t.stirred || failing || t.Run != "" && working != "" {
+		switch {
+		case t.runWorks():
+			every = workRead
+		case t.stirred || failing || every < slowRead:
 			every = slowRead
-		} else {
+		default:
 			every = min(2*every, slowestRead)
 		}
 		t.stirred = false
@@ -388,6 +403,7 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		t.place()
 		if t.Starting != nil {
 			t.About, t.Since = t.Starting.About, t.Starting.At
+			t.Marked = append(t.Marked, Marked{ID: t.Starting.Message})
 		}
 		if s.First != "" {
 			t.First, t.Began, t.Rooted = s.First, s.Began, true

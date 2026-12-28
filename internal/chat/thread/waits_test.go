@@ -250,7 +250,7 @@ func TestToolCallsWithoutASignal(t *testing.T) {
 	w.after(time.Hour, func() {
 		w.SetRun(with(atWork(), "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: 17, Latest: *clock(9, 0)} }))
 	})
-	w.after(slowRead+time.Minute, func() { require.Contains(t, w.first(), "17 tool calls") })
+	w.after(workRead+time.Second, func() { require.Contains(t, w.first(), "17 tool calls") })
 	w.then(w.close)
 	w.lives()
 }

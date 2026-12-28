@@ -130,6 +130,7 @@ func (f *Fake) MessageAgent(ctx context.Context, call chat.AgentMessageCall) cha
 	}
 	before := len(f.turns[key])
 	out := chat.AgentMessaged{Result: fault.end(), Alone: f.agent.alone, Elsewhere: strings.Contains(call.Text, Elsewhere)}
+	f.marked[call.Message] = true
 	out.Turn = f.ask(call.Place, "", call.Person, call.Message, call.Text)
 	if len(f.turns[key]) > before {
 		ask := AgentAsk{AgentMessageCall: call}

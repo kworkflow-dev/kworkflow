@@ -93,8 +93,7 @@ type Post struct {
 	// Kind is engine.KindAgent, engine.KindDecision or engine.KindNotice, or "" for a post that no
 	// agent needs to read. In a post of KindAgent only the Markdown is the agent's words.
 	Kind string `json:"kind,omitempty"`
-	// Answers are the IDs of the messages that the post answers. The bridge takes its mark that an
-	// agent is at work off them.
+	// Answers are the IDs of the messages that the post answers.
 	Answers []string `json:"answers,omitempty"`
 	Parts   []Part   `json:"parts"`
 	Buttons []Button `json:"buttons,omitempty"`
@@ -129,6 +128,8 @@ type Piece struct {
 	Link   *Link     `json:"link,omitempty"`
 	At     time.Time `json:"at,omitzero"`
 	Person string    `json:"person,omitempty"`
+	// Ago has At show as a time of day and how long ago that was, for something that goes on.
+	Ago bool `json:"ago,omitempty"`
 }
 
 // Mark says how a step or a run stands. The bridge shows it as an emoji or another sign.
@@ -215,6 +216,9 @@ type PostCall struct {
 	Attempt
 	Place Place `json:"place"`
 	Post  Post  `json:"post"`
+	// Unmark are the IDs of messages that a StartCall, a RunMessageCall or an AgentMessageCall was for. Once Post is
+	// there, the bridge takes the mark off them that it put there when the call worked.
+	Unmark []string `json:"unmark,omitempty"`
 }
 
 // Posted has the IDs of the messages that show a post, which are several for a long text. A post that

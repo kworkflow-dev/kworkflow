@@ -10,6 +10,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 const (
@@ -38,6 +39,35 @@ type Sending struct {
 	Cause   string    `json:",omitempty"`
 	// Writers are the people who hear it when the thread gives up on Post.
 	Writers []string `json:",omitempty"`
+	// Unmark is chat.PostCall.Unmark.
+	Unmark []string `json:",omitempty"`
+}
+
+// Marked is a message that the bridge marked. Number is its number in the run, or 0 for the one that started the run.
+type Marked struct {
+	ID     string
+	Number int `json:",omitempty"`
+}
+
+// unmark forgets and returns the marked messages that nothing more happens to once p is there. One that waits in the
+// run stays marked, whatever the thread says of it meanwhile (TestAMarkStaysUntilTheRunReadsTheMessage).
+func (t *thread) unmark(p chat.Post) []string {
+	if strings.HasPrefix(p.Key, replyKey) {
+		return p.Answers
+	}
+	if t.Run == "" {
+		return nil
+	}
+	var out []string
+	t.Marked = slices.DeleteFunc(t.Marked, func(m Marked) bool {
+		read := m.Number == 0 || t.run != nil && (t.run.Close != nil || !t.run.Waits(m.Number))
+		if !read && (p.Kind != engine.KindAgent || !slices.Contains(p.Answers, m.ID)) {
+			return false
+		}
+		out = append(out, m.ID)
+		return true
+	})
+	return out
 }
 
 // attempt begins a try of s.
@@ -167,7 +197,10 @@ func soonest(list []Sending) int {
 func (t *thread) postNext(ctx workflow.Context) {
 	var a *Activities
 	s := &t.Posts[0]
-	call := chat.PostCall{Attempt: s.attempt(ctx), Place: t.in.Place, Post: s.Post}
+	if s.Tries == 0 {
+		s.Unmark = t.unmark(s.Post)
+	}
+	call := chat.PostCall{Attempt: s.attempt(ctx), Place: t.in.Place, Post: s.Post, Unmark: s.Unmark}
 	t.posting = s.Post.Key
 	var out chat.Posted
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.PostMessage, Call[chat.PostCall]{Place: t.in.Place, Call: call, Cause: s.Cause}).Get(ctx, &out); err != nil {

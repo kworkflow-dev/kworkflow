@@ -33,6 +33,8 @@ type Room interface {
 	Pings(person string) []string
 	// Mention is what somebody types to mention the bot.
 	Mention() string
+	// Marked says that the message with id has the bot's mark.
+	Marked(id string) bool
 	// Notes are what the chat service showed to the person with the ID person and to nobody else.
 	Notes(person string) []string
 	// Press has person press the button that says label under the message with id, and answer yes when the
@@ -156,6 +158,25 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 				require.Equal(t, chat.Done, r.Status(t.Context(), chat.StatusCall{Place: place, Text: text}).Outcome)
 			}
 			require.Len(t, r.read(place), 1, "a status is no message")
+		},
+		"a message has a mark until a post takes it off": func(t *testing.T, r *room) {
+			first := r.Say(r.Channel(), alice, "fix issue 78")
+			run := r.start(first.Place, first.Message.ID)
+			second := r.Say(first.Place, alice, "use a channel")
+			require.False(t, r.Marked(second.Message.ID))
+			require.Equal(t, chat.Done, r.MessageRun(t.Context(), chat.RunMessageCall{Place: first.Place, Person: alice.ID, Message: second.Message.ID, Text: "use a channel", Run: run}).Outcome)
+			r.AgentAnswers()
+			third := r.Say(r.Channel(), alice, "why?")
+			require.Equal(t, chat.Done, r.MessageAgent(t.Context(), chat.AgentMessageCall{Place: third.Place, Person: alice.ID, Message: third.Message.ID, Text: "why?"}).Outcome)
+			for _, e := range []chat.Event{first, second, third} {
+				id := e.Message.ID
+				post := chat.PostCall{SendBy: time.Now().Add(time.Minute), Place: e.Place, Post: chat.Post{Key: "to/" + id, Answers: []string{id}, Parts: []chat.Part{line(chat.Piece{Text: "Got it."})}}}
+				require.Equal(t, chat.Done, r.Post(t.Context(), post, nil).Outcome)
+				require.True(t, r.Marked(id), "a post can answer a message that still waits")
+				post.Unmark = []string{id}
+				require.Equal(t, chat.Done, r.Post(t.Context(), post, nil).Outcome)
+				require.False(t, r.Marked(id))
+			}
 		},
 		"a try takes a while to show": func(t *testing.T, r *room) {
 			require.Positive(t, r.Settle(), "a second try at a post waits for this long and then looks for the first")

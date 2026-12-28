@@ -92,15 +92,20 @@ func now(run inbox.RunDetail, at time.Time) line {
 	case run.Stopping:
 		return words("Stopping")
 	case step == nil && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Status != engine.StatusPending }):
-		return words("Choosing what to do next")
+		return marked(chat.Working, words("Choosing what to do next"))
 	case step == nil:
-		return words("Starting")
+		return marked(chat.Working, words("Starting"))
 	}
 	what := append(line{strong(does(run, *step))}, progress(*step, at)...)
-	if step.Asks != "" {
+	if step.Asks == "" {
+		what = append(words("Now: "), what...)
+	}
+	mark, _ := state(run, *step)
+	if step.Kind == ir.KindWaitEvent && mark == chat.Working {
+		// Alone above the list, it would read as work.
 		return what
 	}
-	return append(words("Now: "), what...)
+	return marked(mark, what)
 }
 
 // does is what people read for a running step: what they can do, or its name. A run that stops asks for nothing.
@@ -113,8 +118,8 @@ func does(run inbox.RunDetail, step engine.StepState) string {
 
 const yourTurn = "Your turn: "
 
-// progress says after a running step's name what a person can't tell from the name and the mark. It gives the time of
-// the latest tool call, because "a minute ago" would be wrong a minute later.
+// progress says after a running step's name what a person can't tell from the name and the mark. It gives
+// times, and the chat service works out how long ago they were, because "a minute ago" would be wrong a minute later.
 func progress(step engine.StepState, at time.Time) line {
 	var all []line
 	if step.Of > 0 {
@@ -134,14 +139,18 @@ func progress(step engine.StepState, at time.Time) line {
 	case step.Retries != nil:
 		all = append(all, line{raw("I'll try " + countOf(step.Retries.Count, "part") + " again from "), when(step.Retries.Next)})
 	}
+	waits := step.Kind == ir.KindWaitEvent || step.AsksSomeone()
+	if step.Since != nil && !waits && !step.EndsLast() && !step.TriesAgain() {
+		all = append(all, line{raw("started "), ago(*step.Since)})
+	}
 	if calls := step.ToolCalls; step.Agents > 0 && calls != nil && calls.Count > 0 {
 		parts := ""
 		if step.Kind != ir.KindAgent {
 			parts = countOf(step.Agents, "part") + " in progress, "
 		}
-		all = append(all, line{raw(parts + countOf(calls.Count, "tool call") + ", the latest "), when(calls.Latest)})
+		all = append(all, line{raw(parts + countOf(calls.Count, "tool call") + ", the latest "), ago(calls.Latest)})
 	}
-	if (step.Kind == ir.KindWaitEvent || step.AsksSomeone()) && step.Since != nil && at.Sub(*step.Since) >= longWait {
+	if waits && step.Since != nil && at.Sub(*step.Since) >= longWait {
 		all = append(all, line{raw("since "), when(*step.Since)})
 	}
 	var out line

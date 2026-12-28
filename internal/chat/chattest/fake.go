@@ -91,6 +91,7 @@ type Fake struct {
 	sent     map[string][]string
 	texts    map[string]string
 	statuses map[chat.Place]string
+	marked   map[string]bool
 	shown    []string
 	// discussed are the messages that came while a stage was open that a message ends.
 	discussed map[string]bool
@@ -102,7 +103,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{},
+		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{}, marked: map[string]bool{},
 		agent: agent{over: map[string]bool{}, tasks: map[string][]inbox.TaskItem{}, barred: map[string]bool{}}}
 }
 
@@ -398,7 +399,18 @@ func (f *Fake) Post(ctx context.Context, call chat.PostCall, have []string) (out
 		delete(f.statuses, call.Place)
 		f.mu.Unlock()
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, id := range call.Unmark {
+		delete(f.marked, id)
+	}
 	return out
+}
+
+func (f *Fake) Marked(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.marked[id]
 }
 
 func (f *Fake) Change(ctx context.Context, call chat.ChangeCall) chat.Result {

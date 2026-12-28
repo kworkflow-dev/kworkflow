@@ -458,12 +458,44 @@ func TestTheMarkOnAMessage(t *testing.T) {
 	require.Contains(t, reactions(e.slack, "reactions.add", place.Thread), working)
 	answer := chat.Post{Key: "reply/1", Kind: engine.KindAgent, Answers: []string{place.Thread}, Parts: []chat.Part{{Markdown: "hi"}}}
 	e.refuse("reactions.remove")
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome, "the mark is a courtesy")
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer, Unmark: answer.Answers}, nil).Outcome, "the mark is a courtesy")
 	e.refuse()
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
-	answer.Run = stubRun
-	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer}, nil).Outcome)
+	require.Empty(t, reactions(e.slack, "reactions.remove", place.Thread))
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: answer, Unmark: answer.Answers}, nil).Outcome)
 	require.Equal(t, []string{working}, reactions(e.slack, "reactions.remove", place.Thread))
+}
+
+// TestATimeThatGoesOn has Slack work out how long ago it was, in blocks and in text, beside the time of day.
+func TestATimeThatGoesOn(t *testing.T) {
+	e, c, place := chatting(t)
+	at := time.Date(2030, 1, 2, 9, 30, 0, 0, time.UTC)
+	post := chat.Post{Key: "open", Parts: []chat.Part{{Line: []chat.Piece{{Text: "started "}, {At: at, Ago: true}}}}}
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: post}, nil).Outcome)
+	posted := e.posted()[0]
+	require.Equal(t, "started Jan 2 09:30 UTC", posted.text)
+	blocks, err := json.Marshal(posted.blocks)
+	require.NoError(t, err)
+	require.Contains(t, string(blocks), `"format":"at {time} ({ago})","fallback":"Jan 2 09:30 UTC"`)
+	require.Equal(t, "<!date^1893576600^at {time} ({ago})|Jan 2 09:30 UTC>", bits{{At: at, Ago: true}}.mrkdwn())
+}
+
+// TestTheMarkOnAMessageToARun is on what a run took or began with, and a run that was there before gets none. When
+// Slack refuses the mark, the call still counts, and the trace and the log say so.
+func TestTheMarkOnAMessageToARun(t *testing.T) {
+	e := newTraced(t)
+	e.runs.open(running("review"))
+	c, place := e.Chat(), chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "1700000000.000001"}
+	send := chat.RunMessageCall{Place: place, Person: "UALICE", Message: "1700000000.000002", Text: "hunter", Run: stubRun}
+	require.Equal(t, chat.Done, c.MessageRun(t.Context(), send).Outcome)
+	require.Equal(t, []string{working}, reactions(e.slack, "reactions.add", send.Message))
+
+	e.slack.scopes = slices.DeleteFunc(slices.Clone(e.slack.scopes), func(s string) bool { return s == "reactions:write" })
+	send.Message = "1700000000.000003"
+	require.Equal(t, chat.Done, c.MessageRun(t.Context(), send).Outcome)
+	require.True(t, slices.ContainsFunc(e.facts(), func(f []string) bool { return slices.Contains(f, "error=missing_scope") }), e.facts())
+	require.Contains(t, e.logs.String(), "react to a message")
+	require.NotContains(t, e.logs.String(), "hunter")
 }
 
 // TestWhatTheAgentReadsOfPosts has an agent get a thread with posts of each kind as context.

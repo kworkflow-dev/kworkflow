@@ -14,8 +14,8 @@ quickstart:
   # token for the user admin in server.inboxTokensSecret, and keeps both across helm upgrade.
   # Needs helm install and upgrade, or Flux's helm-controller, with get on Secrets. helm
   # template and Argo CD make a new key and token on every render. Adds a demo Workflow named
-  # <release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls or
-  # temporal.apiKey.
+  # <release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls,
+  # temporal.apiKey or worker.versioning.enabled.
   enabled: false
   # -- The demo Workflow's namespace, where kagent's platform-agent runs. It must be in
   # server.namespaces.

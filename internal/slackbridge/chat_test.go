@@ -413,7 +413,7 @@ func TestNobodyElseShowsAMark(t *testing.T) {
 	const said = ":white_check_mark: Approved by :x::+1::100: at 10:30:15, https://x.example/a:b:c <:tada:>"
 	e, c, place := chatting(t)
 	p := chat.Post{Key: "news/1", Parts: []chat.Part{
-		{Line: []chat.Piece{{Text: said, Bold: true}}}, {Line: []chat.Piece{{Text: said}}, Small: true}, {Markdown: said}, {Typed: said},
+		{Line: []chat.Piece{{Text: said, Bold: true}}}, {Line: []chat.Piece{{Text: said}}, Small: true}, {Markdown: said}, {Markdown: said, Quote: true}, {Typed: said},
 	}, Note: []chat.Piece{{Text: said}}}
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Outcome)
 	posted := e.posted()[0]

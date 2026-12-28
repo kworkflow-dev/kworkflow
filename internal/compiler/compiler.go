@@ -135,6 +135,18 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 				errs = append(errs, fmt.Errorf("conversation.checklist: %q is not a top-level step or a stage", name))
 			}
 		}
+		if c.About != "" {
+			reads, err := expr.TemplateReads(c.About, l.hide(expr.StepScope(seen)))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("conversation.about: %w", err))
+			}
+			def.About = &ir.About{Text: c.About}
+			for _, read := range slices.Sorted(maps.Keys(reads)) {
+				if step, ok := strings.CutPrefix(read, "steps."); ok {
+					def.About.Reads = append(def.About.Reads, step)
+				}
+			}
+		}
 		if c.Result != nil {
 			var err error
 			def.Result, err = lowerResult(c.Result, top, l.hide(expr.StepScope(seen)))

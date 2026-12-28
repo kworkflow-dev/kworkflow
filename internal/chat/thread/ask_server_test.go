@@ -77,6 +77,7 @@ func (s *service) card(place chat.Place) chattest.Message {
 // TestAnAskedRunHasOneThread starts a run from a message, and has the run signal its opener. A bridge that
 // lists the run asks for an opener too, before the thread knows of its run and after.
 func TestAnAskedRunHasOneThread(t *testing.T) {
+	t.Parallel()
 	s := newAskService(t)
 	hold := make(chan struct{})
 	s.Fail("StartRun", chattest.Fault{Lost: true}, chattest.Fault{Hold: hold})
@@ -109,6 +110,7 @@ func TestAnAskedRunHasOneThread(t *testing.T) {
 
 // TestACardStartsWhatItShows for the person who asked and for nobody else, once.
 func TestACardStartsWhatItShows(t *testing.T) {
+	t.Parallel()
 	s := newAskService(t)
 	e := s.write(s.channel, alice, bot+"can you fix issue 78?")
 	card := s.card(e.Place)
@@ -144,6 +146,7 @@ func TestACardStartsWhatItShows(t *testing.T) {
 
 // TestACancelledCard starts nothing any more.
 func TestACancelledCard(t *testing.T) {
+	t.Parallel()
 	s := newAskService(t)
 	e := s.write(s.channel, alice, bot+"fix issue 78?")
 	card := s.card(e.Place)
@@ -157,6 +160,7 @@ func TestACancelledCard(t *testing.T) {
 
 // TestACardWhoseMessageIsGoneStartsNothing though no bridge told that somebody deleted it.
 func TestACardWhoseMessageIsGoneStartsNothing(t *testing.T) {
+	t.Parallel()
 	s := newAskService(t)
 	s.write(s.channel, bob, "the build is red")
 	root := s.Say(s.channel, bob, "the build is red").Place
@@ -171,6 +175,7 @@ func TestACardWhoseMessageIsGoneStartsNothing(t *testing.T) {
 
 // TestACardInAThreadThatGotARun can't start a second one, nor can one whose Workflow the channel lost.
 func TestACardInAThreadThatGotARun(t *testing.T) {
+	t.Parallel()
 	s := newAskService(t)
 	e := s.write(s.channel, alice, bot+"can you fix issue 78?")
 	card := s.card(e.Place)
@@ -193,6 +198,7 @@ func TestACardInAThreadThatGotARun(t *testing.T) {
 
 // TestASecondAskGetsTheOpenRun with a link to its thread, for the person who asked and nobody else.
 func TestASecondAskGetsTheOpenRun(t *testing.T) {
+	t.Parallel()
 	s := newAskService(t)
 	s.OneAtATime()
 	first := s.write(s.channel, alice, bot+"fix issue 78")
@@ -220,6 +226,7 @@ func TestASecondAskGetsTheOpenRun(t *testing.T) {
 
 // TestTheWorkerDiesAfterTheStart and before the thread knows of its run.
 func TestTheWorkerDiesAfterTheStart(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	s.Offer(offers...)
 	stop := s.work()

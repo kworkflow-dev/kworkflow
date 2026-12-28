@@ -88,6 +88,22 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 		objects = append(objects, obj)
 	}
+	// The example says what a run is about in its title, so another Workflow has the agent say it.
+	about := &v1alpha1.Workflow{Namespace: testNS, Name: "about"}
+	if err := yaml.UnmarshalStrict([]byte(`
+humanPolicies: {maintainers: {users: [alice]}}
+allowedStarters: {policies: [maintainers]}
+conversation:
+  about: "${{ steps.read.output.data.summary }}\n\n[View the issue](https://github.com/o/r/issues/${{ input.issue }})"
+steps:
+  - name: read
+    agent: {agentRef: {name: coder}, message: "Read issue ${{ input.issue }}."}
+  - name: approve
+    approval: {policy: maintainers, title: "Fix it?"}
+`), &about.Spec); err != nil {
+		t.Fatal(err)
+	}
+	objects = append(objects, about)
 	apply(t, ctx, kube, objects...)
 
 	// coder replies with sha(issue, visit). reviewer's verdict depends on the issue: on
@@ -131,6 +147,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
+		} else if strings.HasPrefix(text, "Read issue 12.") {
+			reply = `{"summary": "The login page is blank."}`
 		} else if strings.HasPrefix(text, "A later step of this") {
 			reply = `{"answer": "a new one"}`
 		} else if strings.Contains(text, `"text":"what are you doing?"`) && strings.Contains(text, `"now":{"step":"Write the fix","state":"under way`) {
@@ -615,6 +633,24 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if status, body := viaBridge.Start(testNS, "review-loop", input, ""); status != http.StatusForbidden {
 			t.Errorf("a bridge starts the workflow as itself: %d %s, want 403", status, body)
 		}
+	})
+
+	t.Run("a run says what it is about once the step that knows it succeeded", func(t *testing.T) {
+		status, id := alice.Start(testNS, "about", map[string]any{"issue": 12}, "")
+		if status != http.StatusCreated {
+			t.Fatalf("start the workflow: %d %s, want 201", status, id)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		waitFor(t, 30*time.Second, "the run to wait in approve", func() bool {
+			v, status := alice.Run(id)
+			if status != http.StatusOK || current(v) != "approve" {
+				return false
+			}
+			if want := "The login page is blank.\n\n[View the issue](https://github.com/o/r/issues/12)"; v.About != want {
+				t.Errorf("the run is about %q, want %q", v.About, want)
+			}
+			return true
+		})
 	})
 
 	t.Run("a maintainer asks for a run in Slack, with the phrase the workflow declares", func(t *testing.T) {

@@ -37,12 +37,33 @@ spec:
       users: [alice, bob]
   conversation:
     title: 'issue #${{ input.issue }}: ${{ input.title }}'
+    # Shows under the title once the planner has read the issue: its summary, or a short reply in prose, but never raw
+    # JSON. Anyone may write an issue, so the thread quotes these words. The link comes from the input.
+    about: >-
+      ${{ cel.bind(d, steps.read.output.data, cel.bind(said, type(d.?summary.orValue(0)) == string ? d.summary :
+      d == {} && !steps.read.output.text.matches('[{]\\s*"') ? steps.read.output.text : '',
+      said == '' ? '' : (said.size() > 300 ? said.substring(0, 299) + '…' : said) + '\n\n[View the issue](https://github.com/' +
+      input.repo + '/issues/' + string(input.issue) + ')')) }}
     allowedSenders:
       policies: [maintainers]
     # A maintainer's message goes to the planner before the approval, and then to the coder.
     messagesTo: [plan, implement]
-  start: plan
+  start: read
   stages:
+    # Apart from plan, because a stage has its result only when it ends, and the thread should say what the issue is
+    # about before the plan is there.
+    read:
+      description: Read the issue
+      timeout: 10m
+      agent:
+        agentRef:
+          name: planner
+        message: >-
+          Read issue ${{ input.issue }} in ${{ input.repo }}, and change nothing. Reply with only a JSON object:
+          {"summary": "<what the issue is about, for people who don't know the code, in at most two short
+          sentences>"}.
+      next:
+        - to: plan
     plan:
       description: Plan the fix
       agent:
@@ -54,7 +75,8 @@ spec:
           sentences, without file paths>", "plan": "<the whole plan, in under 2,000 characters>"}. When the
           data has messages, reply with {"answer": "<a short answer>"}, and add the new "summary" and "plan" if
           the plan changes.
-        continueFrom: plan
+        # The planner has read the issue in this session. A visit for a message continues the same one.
+        continueFrom: read
       # The first of these texts that the reply has, and never raw JSON. A reply to a message can have only an answer.
       report: >-
         ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),

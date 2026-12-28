@@ -183,13 +183,14 @@ The release workflow reads one optional variable, which [Releases](#releases) de
 
 ### How much of the end-to-end suite runs
 
-`ci.yaml` runs the Go checks in five jobs at the same time. `static` runs the format, tidy,
-vet, govulncheck, modernizer, lint, deadcode and generated-file checks, and the hack script
-tests. `test` runs the unit tests of every package but `internal/engine`. `test-engine` runs
-those of `internal/engine`, which take longer than the other packages together, so it has its own runner
-and its own 20 minutes. `coverage` merges the coverage of the two and checks the floor.
-`e2e-temporal` runs the end-to-end tests that need only Temporal. `test`, `test-engine` and
-`e2e-temporal` each start their own Temporal dev server.
+`ci.yaml` runs the Go checks in jobs that start at the same time, except `coverage`, which waits
+for `test` and `test-engine`. `static` runs the format, tidy, vet, govulncheck, modernizer,
+lint, deadcode and generated-file checks, and the hack script tests. `test` runs the unit
+tests of every package but `internal/engine`. `test-engine` runs those of `internal/engine`,
+which take longer than the other packages together, so it has its own runner and its own 20
+minutes. `coverage` merges the coverage of the two and checks the floor. `e2e-temporal` runs
+the end-to-end tests that need only Temporal. `test`, `test-engine` and `e2e-temporal` each
+start their own Temporal dev server.
 
 The `scope` job in `ci.yaml` reads the files a pull request changes and picks what runs:
 
@@ -219,12 +220,12 @@ branch, start CI by hand: `gh workflow run ci.yaml --ref <branch>`. Without the
 release app that [Releases](#releases) describes, CI on the release-please pull request waits,
 as `action_required`, until a maintainer approves the run.
 
-On a pull request, `test` and `test-engine` run `go test -short`, which skips the engine tests that take
-tens of seconds each on the dev server. `test-engine` runs those tests when the pull request
-changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to-end tests. `internal/expr` skips its size and
-cost-limit tests under `-race`, so `test` runs that package a second time without it. The
-nightly run also runs the lane tests against a second dev server that suggests
-continue-as-new after 24 history events.
+On a pull request, `test` and `test-engine` run `go test -short`, which skips the engine tests
+that take tens of seconds each on the dev server. `test-engine` runs those tests when the pull
+request changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to-end tests.
+`internal/expr` skips its size and cost-limit tests under `-race`, so `test` runs that package
+a second time without it. The nightly run also runs the lane tests against a second dev server
+that suggests continue-as-new after 24 history events.
 
 ### Build caches
 

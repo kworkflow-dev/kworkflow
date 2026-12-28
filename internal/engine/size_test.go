@@ -187,7 +187,6 @@ func slowly(o *worker.Options) {
 // Temporal writes what a workflow task sends together with what arrived during it, and a write holds
 // 4 MiB. The replies of the first messages arrive while the next ones render.
 func TestLongMessagesAndRepliesFitInAWrite(t *testing.T) {
-	t.Parallel()
 	// Not parallel, because other tests delay the replies past the renders.
 	const n = 30
 	l := newCallLab(t, func(int) []fakea2a.Stage {
@@ -419,7 +418,9 @@ func (f *firstFails) attempts() (n int) {
 }
 
 // The worker is down when the items' waits for the next attempt end, so all 20 start again at once,
-// with 6 MB of messages.
+// with 3 MB of messages, more than the 1.9 MiB that a request holds. The first attempts take a few
+// seconds to start and fail, and the wait for the second is about 9.5 s, so the test fails when a
+// second attempt began before the worker stopped.
 func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
 	t.Parallel()
 	const n = 20
@@ -428,13 +429,19 @@ func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
 	l.fake.PlanText = tries.plan
 	stop := l.worker()
 	in := prs(n)
-	in["pad"] = strings.Repeat("p", 300_000)
+	in["pad"] = strings.Repeat("p", 150_000)
+	began := time.Now()
 	run := l.start(definition(forEachStep(n, false, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
 	eventually(t, "every first attempt has failed", func() bool {
 		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
 		return err == nil && tries.started() == n && len(d.RawResponse.PendingChildren) == 0
 	})
+	took := time.Since(began)
 	stop()
+	if got := tries.attempts(); got != n {
+		t.Fatalf("%d attempts started, and the %d first attempts took %s, so a second one began before the worker stopped", got, n, took)
+	}
+	t.Logf("the first attempts took %s", took)
 	time.Sleep(10 * time.Second)
 	l.worker()
 	l.result(run)

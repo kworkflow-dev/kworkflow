@@ -143,8 +143,7 @@ jobs:
       - uses: azure/setup-helm@v5
       - name: Install the envtest API server
         uses: ./.github/actions/envtest
-      # Includes TestReplayRecordedHistories, which catches changes that would break open runs,
-      # and TestCRDValidation, which runs the CRDs' rules in a real API server. -short skips
+      # Includes TestCRDValidation, which runs the CRDs' rules in a real API server. -short skips
       # the slowest tests on the dev server. internal/engine has its own job, so that its tests
       # and the others don't share 4 CPUs, one Temporal server and 20 minutes.
       - name: Test
@@ -153,7 +152,8 @@ jobs:
           SHORT: ${{ needs.scope.outputs.short == 'true' && '-short' || '-short=false' }}
         run: |
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
-          mapfile -t pkgs < <(go list ./... | grep -vx github.com/kworkflow-dev/kworkflow/internal/engine)
+          all=$(go list ./...)
+          mapfile -t pkgs < <(grep -vx github.com/kworkflow-dev/kworkflow/internal/engine <<<"$all")
           go test "${pkgs[@]}" -race "$SHORT" -count=1 -timeout 20m -coverpkg=./... -coverprofile=coverage.out
       # The step above skips internal/expr's size and cost-bound tests, which take minutes
       # under -race.
@@ -172,8 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # The external storage tests run a worker against a real Temporal server, with S3
-      # faked in process. Started first, so it is up by the time the tests run.
+      # The tests run workers against a real Temporal server. Started first, so it is up by the
+      # time the tests run.
       - uses: ./.github/actions/temporal-dev-server
       - uses: actions/setup-go@v7
         with:
@@ -182,6 +182,7 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           name: test-engine
+      # Includes TestReplayRecordedHistories, which catches changes that would break open runs.
       # -short skips the slowest tests on the dev server.
       - name: Test
         env:

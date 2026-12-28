@@ -97,6 +97,7 @@ func TestWhatARunIsAbout(t *testing.T) {
 		"a branch":              {about(read, "a"), []ir.Step{parallelStep(true, []ir.Step{agentStep("a", "Go.")}, []ir.Step{broken})}, "ok"},
 		"one of two steps":      {about(read, "a", "b"), []ir.Step{agentStep("a", "Go."), parallelStep(true, []ir.Step{broken})}, ""},
 		"an expression fails":   {about("${{ steps.a.output.data.missing }}", "a"), []ir.Step{agentStep("a", "Go.")}, ""},
+		"null":                  {about("${{ input.none }}"), []ir.Step{agentStep("a", "Go.")}, ""},
 		"invisible characters":  {about("a\u202eb\u200b", "a"), []ir.Step{agentStep("a", "Go.")}, "ab"},
 		"500 characters":        {about(strings.Repeat("é", 500), "a"), []ir.Step{agentStep("a", "Go.")}, strings.Repeat("é", 500)},
 		"more":                  {about(strings.Repeat("é", 501), "a"), []ir.Step{agentStep("a", "Go.")}, strings.Repeat("é", 344) + " …"},
@@ -113,7 +114,7 @@ func TestWhatARunIsAbout(t *testing.T) {
 			env := newEnv(t, fake)
 			def := definition(tt.steps...)
 			def.About = tt.about
-			_, err := run(t, env, def, map[string]any{"n": 12})
+			_, err := run(t, env, def, map[string]any{"n": 12, "none": nil})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, queryStatus(t, env).About)
 		})

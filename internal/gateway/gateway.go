@@ -511,7 +511,7 @@ func keyValues(v any) (out []string, more bool) {
 	}
 	for _, x := range list {
 		s := expr.Format(x)
-		if x == nil || s == "" || slices.Contains(out, s) {
+		if s == "" || slices.Contains(out, s) {
 			continue
 		}
 		if len(out) == maxKeyValues {

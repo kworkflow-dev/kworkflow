@@ -611,7 +611,7 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		}
 		events = append(events, more...)
 		if step.WaitEvent.Live && sc == r.top && len(c.feed.events) > c.told {
-			r.retell(ctx, sc, step)
+			r.retell(ctx, sc, step, c.feed.key.Value)
 		}
 		if len(events) > 0 && collected == nil && step.WaitEvent.CollectFor > 0 {
 			collected = workflow.NewTimer(tctx, step.WaitEvent.CollectFor)
@@ -665,8 +665,8 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 
 // retell evaluates the texts of the wait that runs again, with the events that came since
 // (TestAWaitsTextsFollowWhatArrived).
-func (r *runner) retell(ctx workflow.Context, sc *scope, step ir.Step) {
-	asks, now := r.waitTexts(ctx, sc, step)
+func (r *runner) retell(ctx workflow.Context, sc *scope, step ir.Step, value string) {
+	asks, now := r.waitTexts(ctx, sc, step, value)
 	if asks == r.now.Asks && now == r.now.Now {
 		return
 	}

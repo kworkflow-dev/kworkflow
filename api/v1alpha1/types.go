@@ -222,7 +222,8 @@ type WaitEventStep struct {
 	// event that has come for the wait's key value, oldest first, also those that the filter refused
 	// and those that an earlier visit returned. The run evaluates a text that reads arrived when the
 	// wait begins and again when events come. It shows on one line, as plain text, up to 120
-	// characters. Only a top-level step or a stage can have it.
+	// characters. While it fails to evaluate, the thread shows the description and not asks, and
+	// the run goes on. Only a top-level step or a stage can have it.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Now string `json:"now,omitempty"`

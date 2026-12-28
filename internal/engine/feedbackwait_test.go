@@ -765,7 +765,7 @@ func TestThePullRequestFeedbackExample(t *testing.T) {
 		said("review", "pull_request_review.submitted", "bob", "review"),
 		said("line", "pull_request_review_comment.created", "bob", "comment"),
 		said("own", "issue_comment.created", "coder[bot]", "comment"),
-		event("ci", "workflow_run.completed", "coder[bot]", map[string]any{"workflow_run": map[string]any{"conclusion": "failure", "html_url": "https://github.com/ci"}}),
+		attempt("ci", 1, "CI", "s0", "failure"),
 	}
 	mb.arrive(3*time.Hour, "o/r#7", said("thanks", "issue_comment.created", "alice", "comment"))
 	mb.arrive(5*time.Hour, "o/r#7", closed("merged"))

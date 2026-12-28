@@ -172,18 +172,22 @@ spec:
         correlation:
           key: pullRequest
           value: ${{ input.repo + '#' + string(int(steps.opened.output.event.data.pull_request.number)) }}
-        # What the thread says while a check has no green run on the newest commit. arrived has every event that
-        # came for the pull request. A push makes its commit the newest. A check that never reports stays in
-        # the text, and people can still comment or merge.
+        # What the thread says until each check is green on the newest commit, which is the commit of the push
+        # that GitHub dated last. Of each run it counts the last attempt, and no cancelled one. A check is green
+        # when it has such a run and none of them failed. arrived has every event that came for the pull request.
+        # A check that never reports stays in the text, and people can still comment or merge.
         now: >-
-          ${{ cel.bind(newest, arrived.filter(e, e.type == 'pull_request.synchronize')
-          .map(e, e.data.pull_request.head.sha).last()
+          ${{ cel.bind(pushes, arrived.map(e, e.type == 'pull_request.synchronize',
+          {'at': e.data.pull_request.updated_at, 'sha': e.data.pull_request.head.sha}),
+          cel.bind(newest, pushes.sortBy(push, push.at).last().optMap(push, push.sha)
           .orValue(steps.opened.output.event.data.pull_request.head.sha),
-          cel.bind(green, arrived.filter(e, e.type == 'workflow_run.completed' &&
-          e.data.workflow_run.head_sha == newest &&
-          e.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']).map(e, e.data.workflow_run.name),
-          cel.bind(open, ['CI', 'Lint'].filter(check, !(check in green)),
-          open.size() == 0 ? '' : 'Waiting for a green ' + open.join(' and ') + ' on the newest commit'))) }}
+          cel.bind(runs, arrived.map(e, e.type == 'workflow_run.completed' &&
+          e.data.workflow_run.head_sha == newest, e.data.workflow_run),
+          cel.bind(counted, runs.filter(run, run.conclusion != 'cancelled' &&
+          !runs.exists(later, later.id == run.id && later.run_attempt > run.run_attempt)),
+          cel.bind(red, counted.filter(run, !(run.conclusion in ['success', 'skipped', 'neutral'])).map(run, run.name),
+          cel.bind(open, ['CI', 'Lint'].filter(check, check in red || !counted.exists(run, run.name == check)),
+          open.size() == 0 ? '' : 'Waiting for a green ' + open.join(' and ') + ' on the newest commit')))))) }}
         # What people read as "Your turn: " in the thread once now is empty.
         asks: >-
           Review pull request #${{ string(int(steps.opened.output.event.data.pull_request.number)) }} and merge it, or

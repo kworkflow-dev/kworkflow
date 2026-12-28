@@ -174,8 +174,8 @@ feedback:
     sourceRef: {name: github}
     correlation: {key: pullRequest, value: "${{ input.repo + '#' + string(input.pr) }}"}
     now: >-
-      ${{ cel.bind(green, arrived.filter(e, e.type == 'workflow_run.completed' &&
-      e.data.workflow_run.conclusion == 'success').map(e, e.data.workflow_run.name),
+      ${{ cel.bind(green, arrived.map(e, e.type == 'workflow_run.completed' &&
+      e.data.workflow_run.conclusion == 'success', e.data.workflow_run.name),
       cel.bind(open, ['CI', 'Lint'].filter(check, !(check in green)),
       open.size() == 0 ? '' : 'Waiting for a green ' + open.join(' and '))) }}
     asks: "Review pull request #${{ input.pr }}, or merge it"
@@ -199,18 +199,31 @@ once `now` is empty "✋ Your turn: *Review pull request #7, or merge it*."
   green CI" and not "CI is running". People can comment or merge whatever the text says, so say in `asks` or in the
   description what they can do, and don't make the text a gate.
 - Order the events by what they hold and not by when they came. A late result of an old commit comes after the
-  push of a new one. [`pull-request-feedback`](../examples/pull-request-feedback/) counts only the newest commit.
+  push of a new one, and GitHub can deliver two pushes in the other order.
+  [`pull-request-feedback`](../examples/pull-request-feedback/) takes the push with the latest
+  `pull_request.updated_at` as the newest commit, and counts only that commit's runs.
+- Count a result that a later one replaces only once. When someone runs a GitHub workflow again, the run keeps its
+  `id` and gets a higher `run_attempt`. The example counts the last attempt of each run and no cancelled one. A
+  check is green when it has such a run and none of them failed (`TestTheExamplesChecksAreGreen`).
 - Send the key the events that the text needs, such as every finished run and not only the failed ones. Each
   event that reaches the run is in its history, and GitHub's `workflow_run` is about 22 KB.
 - `arrived` has what the run's subscription got. It starts again when a visit's `correlation.value` differs from
-  the one before.
+  the one before, and it is empty until the mailbox has the new subscription
+  (`TestAWaitsTextsReadOnlyTheirOwnKeysEvents`).
+- Take from `arrived` only the fields that the text needs, with `arrived.map(e, <test>, <field>)`. A list of whole
+  events costs with their size, so `arrived.filter(...)` alone fails past about 400 events of 20 KB. The example's
+  `now` reads 3,000 such events, which is more than a run's history holds, as long as the newest commit has no more
+  than about 150 finished runs (`TestTheExamplesNowReadsMoreEventsThanARunHolds` runs it with 100).
 - It shows as `asks` does, on one line of plain text of up to 120 characters, and only a top-level step or a stage
-  can have it. When it
-  fails to evaluate, it is empty, the worker logs `a report or a part of the result is left out` with a `field` that
-  ends in `waitEvent.now`, and the run goes on.
+  can have it.
+- When `now` fails to evaluate, the thread shows the description and no "Your turn", because the run can't tell
+  whether people can act. It stays so until an event comes and `now` evaluates. People can still comment or merge,
+  and the run goes on. The worker logs `a report or a part of the result is left out` with a `field` that ends in
+  `waitEvent.now`, and the run's span gets the event `a text failed to evaluate and is left out` with that field
+  (`TestAWaitsTextThatFailsIsInTheRunsTrace`).
 
 Tests: `TestAWaitsTextsFollowWhatArrived`, `TestAMergeEndsAWaitWhoseChecksNeverReport`,
-`TestAWaitsTextThatFailsLosesNoEvent`, `TestAWaitThatSaysWhatItWaitsFor`, `TestAWaitThatBeginsToAsk`, `TestCompileNow`.
+`TestAWaitsTextThatFailsLosesNoEvent`, `TestTheExamplesChecksAreGreen`, `TestAWaitThatSaysWhatItWaitsFor`, `TestAWaitThatBeginsToAsk`, `TestCompileNow`.
 
 ## Choose the checklist
 

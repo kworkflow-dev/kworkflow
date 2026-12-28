@@ -943,8 +943,10 @@ spec:
   those that an earlier visit returned. The run evaluates such a text again when events come.
   `now: "${{ arrived.exists(e, e.type == 'workflow_run.completed' && e.data.workflow_run.conclusion == 'success') ? '' : 'Waiting for a green CI' }}"`
   shows "Waiting for a green CI" until CI passes, and then the wait's `asks`. Write a text that stays true when the
-  event never comes, and count only the newest commit, as
+  event never comes. Count only the newest commit, and of each GitHub workflow run only the last `run_attempt`, as
   [`pull-request-feedback`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/pull-request-feedback) does.
+  Take only the fields that the text needs, with `arrived.map(e, <test>, <field>)`, because a list of whole events
+  costs with their size. While `now` fails to evaluate, the thread shows the description and no `asks`.
   The text decides nothing. The `filter` can't read `arrived`, and people can act whatever the text says.
 - **Add `show` when people should see the events in the run's chat thread.** It shows them within seconds, also while
   an agent works, and says which ones an agent looks into and which the wait doesn't pass on. Show also what sends the run

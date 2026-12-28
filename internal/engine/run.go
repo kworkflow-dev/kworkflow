@@ -769,7 +769,7 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	}
 	if sc == r.top {
 		// Before the step begins, so that nobody reads of the wait without them.
-		asks, now := r.waitTexts(ctx, sc, step)
+		asks, now := r.waitTexts(ctx, sc, step, rendered.Value)
 		r.begin(ctx, step)
 		r.now.Asks, r.now.Now = asks, now
 	}

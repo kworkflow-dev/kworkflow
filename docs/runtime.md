@@ -346,8 +346,9 @@ the wait's key value, oldest first, in the form of `output.events`. It also has 
 and those that earlier visits returned. The run evaluates such a text before the wait begins and after each event or
 batch of events, and the thread shows [what the run waits for now](stages.md#say-what-the-run-waits-for-now). Each
 evaluation adds a text of up to 120 characters to the run's history, and `arrived` itself is never a step's output,
-so the 768 KiB above don't bound it. A text that fails is empty and changes nothing else
-(`TestAWaitsTextThatFailsLosesNoEvent`).
+so the 768 KiB above don't bound it. A text that fails is empty and takes no event from the wait. While `now` fails,
+the wait also shows no `asks` (`TestAWaitsTextThatFailsLosesNoEvent`). A visit with another key value reads only that
+value's events (`TestAWaitsTextsReadOnlyTheirOwnKeysEvents`).
 
 **Show events in the run's thread.** With `show`, a run's chat thread says what people wrote on the pull request,
 also while an agent works and the run isn't at the wait:

@@ -26,6 +26,7 @@ const (
 	runAttr         = attribute.Key("kworkflow.run")
 	eventAttr       = attribute.Key("kworkflow.event.id")
 	stepAttr        = attribute.Key("kworkflow.step")
+	fieldAttr       = attribute.Key("kworkflow.field")
 	visitAttr       = attribute.Key("kworkflow.visit")
 	attemptAttr     = attribute.Key("kworkflow.attempt")
 	turnAttr        = attribute.Key("kworkflow.turn")
@@ -138,6 +139,11 @@ func traceMessage(ctx workflow.Context, sent TaskRef) {
 // traceRefused adds an event that the filter of step's wait refused to the run's span.
 func traceRefused(ctx workflow.Context, step, id string) {
 	workflowSpan(ctx).AddEvent("event refused by the wait's filter", trace.WithAttributes(stepAttr.String(step), eventAttr.String(id)))
+}
+
+// traceLeftOut adds an event to the run's span for the text of field, which failed to evaluate.
+func traceLeftOut(ctx workflow.Context, field string) {
+	workflowSpan(ctx).AddEvent("a text failed to evaluate and is left out", trace.WithAttributes(fieldAttr.String(field)))
 }
 
 // traceEvent links the run's span to an event that step's wait returned. A mailbox's signals carry no

@@ -435,6 +435,7 @@ type runner struct {
 	id     string
 	in     RunInput
 	title  string
+	about  string
 	bounds bounds
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
@@ -589,6 +590,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	if err := r.setTitle(ctx); err != nil {
 		return nil, err
 	}
+	r.setAbout(ctx, nil)
 	r.startShows(ctx)
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
@@ -670,6 +672,7 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		if sc == r.top {
 			if sr.Status != StatusSkipped {
 				r.row(step.Name).Report = r.report(ctx, step)
+				r.setAbout(ctx, &step)
 			}
 			r.end(ctx, step.Name, sr.Status)
 			if sr.Status != StatusSkipped {

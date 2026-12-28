@@ -441,6 +441,27 @@ func TestCuts(t *testing.T) {
 	require.Equal(t, strings.Repeat("a", 80), firstLine(strings.Repeat("a", 80)))
 }
 
+// TestTheFirstMessageSaysWhatTheRunIsAbout once the run knows it, in the message that is there already.
+func TestTheFirstMessageSaysWhatTheRunIsAbout(t *testing.T) {
+	const about = "✓ **Approved** by <@UALICE>.\n\n[View the issue](https://github.com/o/r/issues/12)"
+	run := runs(issueToPR(), "plan", clock(8, 0))
+	w := newWorld(t, run)
+	before := w.first()
+	w.begins()
+	w.then(func() {
+		run.About = about
+		w.show(run)
+	})
+	w.then(func() {
+		title, rest, _ := strings.Cut(before, "\n")
+		require.Equal(t, title+"\n> "+about+"\n"+rest, w.first(), "a quote under the title, so nobody takes it for a line of kworkflow's")
+		require.Empty(t, w.shown(), "no post of its own")
+	})
+	w.then(w.close)
+	w.lives()
+	require.Contains(t, w.first(), about)
+}
+
 func TestHowLongARunWaits(t *testing.T) {
 	for want, d := range map[string]time.Duration{
 		"1 minute":   time.Second,

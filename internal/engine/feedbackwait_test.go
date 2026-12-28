@@ -628,7 +628,12 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 		"prose and a new one":      {[]string{plan, "Another plan."}, "Another plan.", plan + "\n\nAnother plan."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fake := fakea2a.New(func(i int) []fakea2a.Stage { return busy(reply(tt.replies[i])) })
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				if i == 0 {
+					return []fakea2a.Stage{reply("I read it.")}
+				}
+				return busy(reply(tt.replies[i-1]))
+			})
 			env := newEnv(t, fake)
 			for range tt.replies[1:] {
 				tell(env, 3*time.Second, "is it safe?")
@@ -636,7 +641,7 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 			var asked engine.TaskInput
 			var report string
 			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-				asked, report = in, queryStatus(t, env).Steps[0].Report
+				asked, report = in, queryStatus(t, env).Steps[1].Report
 				return &engine.Decision{}, nil
 			})
 			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
@@ -645,6 +650,35 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 			}
 			if asked.Title != "Go ahead with this plan for issue 114?" || asked.Body != tt.body || report != tt.report {
 				t.Errorf("title %q, body %q and report %q, want the body %q and the report %q", asked.Title, asked.Body, report, tt.body, tt.report)
+			}
+		})
+	}
+}
+
+// The planner reads the issue before it plans, and the planner's model may not reply as asked.
+func TestWhatTheThreadSaysOfTheIssue(t *testing.T) {
+	const summary, link = "Every pod can reach the inbox. Only the bridge should.", "\n\n[View the issue](https://github.com/o/r/issues/114)"
+	for name, tt := range map[string]struct{ reply, want string }{
+		"as asked":       {`{"summary": "` + summary + `"}`, summary + link},
+		"prose first":    {"Here it is:\n\n" + `{"summary": "` + summary + `"}`, summary + link},
+		"prose":          {summary, summary + link},
+		"a long summary": {`{"summary": "` + strings.Repeat("a", 400) + `"}`, strings.Repeat("a", 299) + "…" + link},
+		"long prose":     {strings.Repeat("a", 400), strings.Repeat("a", 299) + "…" + link},
+		"another object": {`{"about": "x"}`, ""},
+		"a list":         {`{"summary": ["a"]}`, ""},
+		"null":           {`{"summary": null}`, ""},
+		"broken JSON":    {`Here it is: {"summary": "a`, ""},
+		"broken lines":   {"Here it is:\n{\n  \"summary\": \"a", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(tt.reply)} }))
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{}, nil)
+			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+			if engine.ErrorType(err) != engine.ErrRejected {
+				t.Fatal(err)
+			}
+			if got := queryStatus(t, env).About; got != tt.want {
+				t.Errorf("the thread says %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -670,8 +704,8 @@ func TestThePullRequestFeedbackExampleWithAMessageAtTheMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took := env.Now().Sub(start); len(fake.Opens()) != 3 || res.Output["merged"] != true || took < 5*time.Hour || took > 6*time.Hour {
-		t.Errorf("%d agent tasks in %s and the output %v, want the plan, two rounds of the coder and the merge of 7", len(fake.Opens()), took, res.Output)
+	if took := env.Now().Sub(start); len(fake.Opens()) != 4 || res.Output["merged"] != true || took < 5*time.Hour || took > 6*time.Hour {
+		t.Errorf("%d agent tasks in %s and the output %v, want the issue read, the plan, two rounds of the coder and the merge of 7", len(fake.Opens()), took, res.Output)
 	}
 }
 
@@ -709,11 +743,14 @@ func TestThePullRequestFeedbackExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	opens := fake.Opens()
-	if len(opens) != 4 || res.Output["merged"] != true {
-		t.Fatalf("%d agent tasks and the output %v, want a plan, three rounds of the coder and the merge", len(opens), res.Output)
+	if len(opens) != 5 || res.Output["merged"] != true {
+		t.Fatalf("%d agent tasks and the output %v, want the issue read, a plan, three rounds of the coder and the merge", len(opens), res.Output)
+	}
+	if opens[0]["contextId"] != "" || opens[1]["contextId"] == "" {
+		t.Errorf("the planner read in the session %v and planned in %v, want a new one and then the same", opens[0]["contextId"], opens[1]["contextId"])
 	}
 	for i, want := range [][]string{nil, {"about review", "about line", "CI failure", "https://github.com/ci"}, {"about thanks"}} {
-		raw, err := json.Marshal(opens[i+1])
+		raw, err := json.Marshal(opens[i+2])
 		if err != nil {
 			t.Fatal(err)
 		}

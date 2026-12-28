@@ -112,6 +112,27 @@ func titled(title string) func(*v1alpha1.Workflow) {
 	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{Title: title} }
 }
 
+func telling(about string) func(*v1alpha1.Workflow) {
+	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{About: about} }
+}
+
+func TestCompileAbout(t *testing.T) {
+	for about, reads := range map[string][]string{
+		"Issue ${{ input.issue }}": nil,
+		"${{ steps.approve.status }} ${{ steps.analyze.output.text }} ${{ steps.analyze.status }}": {"analyze", "approve"},
+	} {
+		wf := valid()
+		telling(about)(wf)
+		def, err := Compile(wf, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (&ir.About{Text: about, Reads: reads}); !reflect.DeepEqual(def.About, want) {
+			t.Errorf("about = %+v, want %+v", def.About, want)
+		}
+	}
+}
+
 func TestCompileTitle(t *testing.T) {
 	const title = "${{ input.repo }} ${{ event.data.pr }} by ${{ run.initiator }}"
 	wf := valid()
@@ -959,6 +980,12 @@ func TestCompileErrors(t *testing.T) {
 		{"a quote of a step without a report", resulting(v1alpha1.ConversationResult{Quote: "analyze"}), `conversation.result.quote: "analyze" is not a top-level step or a stage with a report`},
 		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
 		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
+		{"about doesn't parse", telling("${{ input. }}"), "conversation.about: "},
+		{"about reads no step", telling("${{ steps.nope.output.text }}"), "conversation.about: "},
+		{"allowedStarters with an about that reads event", func(w *v1alpha1.Workflow) {
+			telling("${{ event.data.pr }}")(w)
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}, `conversation.about: "event.data.pr": event is not available here`},
 		{"allowedStarters with a title that reads event", func(w *v1alpha1.Workflow) {
 			titled("${{ event.data.pr }}")(w)
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}

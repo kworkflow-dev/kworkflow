@@ -173,7 +173,7 @@ Each place may read these variables:
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
 | `conversation.title` | `input`, `event` and `run`. No steps. |
 | A step's or a stage's `report` | The same as its other templates, plus its own output, and the steps inside it when it is a `parallel` |
-| Workflow `output`, and `text` and `links[].url` in `conversation.result` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
+| Workflow `output`, `conversation.about`, and `text` and `links[].url` in `conversation.result` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
 
 The variables hold these values:
 
@@ -385,13 +385,17 @@ Each rule prevents a failure that the schema alone does not catch.
    Use it only when the Workflow asks nobody and the run that calls it shows the failure. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
-   input. Under it the thread's first message lists the steps with an emoji for each: done, running,
+   input. When the title doesn't say enough for someone who doesn't know the work, set `spec.conversation.about` to at
+   most two sentences and a link built from the input. It may read steps and shows as a quote under the title once
+   they have succeeded, so let an agent summarize the issue in a stage before the long work, as
+   `examples/pull-request-feedback` does. It is cut like a `report`. When its text can be raw JSON, return `''`, which leaves the
+   post as it is. Under it the thread's first message lists the steps with an emoji for each: done, running,
    waiting for a person, or to do. While an agent works, it also says how many tool calls the agent has made and
    when the latest was, never which. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
    runs never need. To have replies in the thread answered in an agent's words, set
-   `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
+   `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title and `about`, each
    step's description, state and `report`, the run's `result`, and what the thread shows, which
    includes each approval's `title` and `body`. While an agent works, the state has the number of its tool calls
    and how long ago the latest was. It gets nothing else of a step's output. So put what people will
@@ -574,7 +578,7 @@ Each rule prevents a failure that the schema alone does not catch.
     agent works, because Slack's status line cuts a longer one. The limit is one line of 80
     characters. Write plain text without Markdown. The compiler refuses a `${{ }}` expression,
     so put what differs between runs in `conversation.title`.
-    Name no agent here, or in a `title`, `body`, `report` or `result`. The thread speaks as one
+    Name no agent here, or in a `title`, `about`, `body`, `report` or `result`. The thread speaks as one
     teammate, so write `Review the fix` and not `Ask the reviewer agent`.
 22. **Say what came out, and what a run leaves.** A step's output is private, so the thread shows
     only what you pick.

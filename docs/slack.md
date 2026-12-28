@@ -293,7 +293,7 @@ The limits:
 - A run that already has the message keeps it as it was, and so do the
   [copies in Temporal and kagent](auth.md#what-a-conversation-keeps-of-a-thread).
 
-**What the agent knows.** With each reply it gets what the run's title says, what the run does now,
+**What the agent knows.** With each reply it gets what the run's title and `conversation.about` say, what the run does now,
 and what each step of the [checklist](#the-first-message) does and how it stands, such as "under
 way, started 4 minutes ago". While an agent works, that also says how many tool calls
 it has made and how long ago the latest was, for a question such as "is it stuck?":
@@ -423,6 +423,8 @@ first commit failed the tests:
 
 ```text
 issue #12: Fix the login page
+| Nobody can sign in since the last release. The page stays blank.
+| View the issue (https://github.com/acme/shop/issues/12)
 Now: Write the fix (2nd time), since Jan 2, 2030 at 10:16 AM.
 17 tool calls, the latest Jan 2, 2030 at 10:41 AM.
 
@@ -441,7 +443,12 @@ The first line is the Workflow's [`conversation.title`](runtime.md#a-runs-title)
 name. Everyone in the channel sees the title. The bridge sends it as plain text, so a mention, a
 link or a `*` in it does nothing. Test: `TestAThreadSaysWhatItIsAbout`.
 
-The second line says what the run does now:
+The quote under it is the Workflow's [`conversation.about`](runtime.md#what-a-run-is-about). It can come from an
+agent or from an issue that anyone may write, so it has the bar of a quote, which no line of kworkflow's has, and
+it can't mention anyone. A link in it shows its address, so nobody can hide where it goes. The bridge adds it to this message once the step that knows it has succeeded. A
+run without it shows no quote. Tests: `TestTheFirstMessageSaysWhatTheRunIsAbout`, `TestNothingLooksLikeALine`.
+
+The next line says what the run does now:
 
 | Line | When |
 |---|---|
@@ -458,7 +465,7 @@ The second line says what the run does now:
 
 Slack shows each time in the reader's own time zone.
 
-While an agent works, a third line helps tell work from a hang:
+While an agent works, another line helps tell work from a hang:
 
 | Line | When |
 |---|---|

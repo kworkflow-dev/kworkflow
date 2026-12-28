@@ -52,8 +52,11 @@ func firstMessage(run inbox.RunDetail, asked *chat.Link) chat.Post {
 	}
 	lines = append(lines, words(""), line{raw("Run ID: "), code(run.ID)})
 	p := chat.Post{Key: firstKey, Run: run.ID}
-	for _, l := range lines {
+	for i, l := range lines {
 		p.Parts = append(p.Parts, chat.Part{Line: l})
+		if i == 0 && run.About != "" {
+			p.Parts = append(p.Parts, chat.Part{Markdown: run.About, Quote: true})
+		}
 	}
 	if length(p.Parts) > maxFirst && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Report != "" }) {
 		run.Steps = slices.Clone(run.Steps)

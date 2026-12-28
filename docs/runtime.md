@@ -1291,7 +1291,8 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   the run's `kw-status` query, which adds no event to the run's history (test
   `TestTheStatusQueryAddsNoHistoryEvents`). A closed run answers it too, for as long as Temporal
   keeps the run (test `TestAClosedRunKeepsItsSteps`). `workflow` is the name of the run's
-  Workflow, and `title` is the run's [title](#a-runs-title).
+  Workflow, `title` is the run's [title](#a-runs-title), and `about` says [more of
+  it](#what-a-run-is-about).
   - `steps` lists the run's top-level steps or stages, as [the next section](#the-steps-of-a-run)
     describes.
   - `descriptions` maps the name of each step or stage that has a
@@ -1451,6 +1452,35 @@ on without one (test `TestABadTitleDoesNotFailTheRun`).
 
 A title can quote the run's input, so choose what it shows. Everyone who may read the run sees
 it, and so does everyone in the run's Slack channel. An agent that calls `runStatus` doesn't.
+
+### What a run is about
+
+`spec.conversation.about` says in a sentence or two what the title leaves out, such as a summary of the issue
+that the run works on. The first message of the run's Slack thread [quotes it under the
+title](slack.md#the-first-message), and `GET /v1/runs/{namespace}/{id}` returns it as `about`. Unlike the title,
+it may read any step:
+
+```yaml
+conversation:
+  title: 'issue #${{ input.issue }}: ${{ input.title }}'
+  about: |-
+    ${{ steps.read.output.data.summary }}
+
+    [View the issue](https://github.com/${{ input.repo }}/issues/${{ input.issue }})
+```
+
+When a person asks for the run with only the issue's number, the title can't name the issue. Have the agent reply
+with its title too, and put that in bold before the summary.
+
+The engine evaluates it when a top-level step it reads has succeeded, as soon as all the steps it reads have,
+and again when one of them succeeds on a later visit. A text that reads no step is evaluated before the first
+step. Until then the thread shows the title alone. A step that was skipped or failed, and a text that is empty or fails
+to evaluate, change nothing in the thread. None of this fails the run or makes it wait (tests
+`TestWhatARunIsAbout` and `TestWhatARunIsAboutFollowsTheRounds`).
+
+The text is Markdown, cleaned and cut as a [report](#reports-and-a-runs-result) is, and the same people see it. A
+long text loses its end, so cut an agent's words in the expression when a link comes after them. The
+[`pull-request-feedback`](../examples/pull-request-feedback/) example does that.
 
 ### Reports and a run's result
 

@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestInterruptRun has two people press for one message, while the agent works until somebody ends its turn.

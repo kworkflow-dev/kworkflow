@@ -22,8 +22,8 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 func forEachStep(concurrency int, keepGoing bool, body ...ir.Step) ir.Step {

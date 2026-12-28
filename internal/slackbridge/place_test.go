@@ -14,6 +14,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -35,16 +36,18 @@ func closedAs(run inbox.RunDetail, status enumspb.WorkflowExecutionStatus) inbox
 }
 
 // fromBridge is all that Slack got from the bridge.
-func fromBridge(fs *fakeSlack) []post { return fs.sent(func(p post) bool { return p.bot == "" }) }
+func fromBridge(fs *fakeSlack) []fakeslack.Post {
+	return fs.Sent(func(p fakeslack.Post) bool { return p.Bot == "" })
+}
 
 // TestAThreadStartsWhenItsRunNeedsAPerson is the whole thread of a run that worked alone at first, for
 // someone who never heard of it.
 func TestAThreadStartsWhenItsRunNeedsAPerson(t *testing.T) {
-	inThread := func(p post) bool { return p.thread != "" }
-	anywhere := func(post) bool { return true }
+	inThread := func(p fakeslack.Post) bool { return p.Thread != "" }
+	anywhere := func(fakeslack.Post) bool { return true }
 	for name, tt := range map[string]struct {
 		restarts bool
-		lose     func(post) bool
+		lose     func(fakeslack.Post) bool
 	}{
 		"one bridge":                        {},
 		"a restart at each poll":            {restarts: true},
@@ -74,7 +77,7 @@ func TestAThreadStartsWhenItsRunNeedsAPerson(t *testing.T) {
 			asked := waitsForAPerson()
 			step(asked)
 			require.Len(t, bridgeThreads(fs), 1)
-			require.Contains(t, bridgeThreads(fs)[0].text, "*issue #12: Fix the flaky test*\nWaiting for a decision: *Approve the plan*")
+			require.Contains(t, bridgeThreads(fs)[0].Text, "*issue #12: Fix the flaky test*\nWaiting for a decision: *Approve the plan*")
 			want := []string{"text {b:Write a plan} is done:\nquote " + planned, "*Shall I go ahead?* [Approve] [Reject]"}
 			require.Equal(t, want, visible(fs))
 
@@ -144,13 +147,13 @@ func TestTheNewsOfALongRun(t *testing.T) {
 		t.Run(report, func(t *testing.T) {
 			run := longRun(report)
 			s, b, fs, _ := newStub(t)
-			fs.refusal = func(p post) string {
-				meta, err := json.Marshal(p.metadata)
+			fs.Refusal = func(p fakeslack.Post) string {
+				meta, err := json.Marshal(p.Metadata)
 				require.NoError(t, err)
 				switch {
-				case utf8.RuneCountInString(p.text) > 4000:
+				case utf8.RuneCountInString(p.Text) > 4000:
 					return "msg_too_long"
-				case utf8.RuneCountInString(drawn(p.blocks.BlockSet)) > 4000:
+				case utf8.RuneCountInString(drawn(p.Blocks.BlockSet)) > 4000:
 					return "msg_blocks_too_long"
 				case len(meta) > 4000:
 					return "metadata_too_large"
@@ -173,11 +176,11 @@ func TestALimitedPostKeepsTheOrder(t *testing.T) {
 	run := longRun("a")
 	s, b, fs, _ := newStub(t)
 	n := 0
-	fs.limited = func(p post) bool {
-		if p.method == "chat.postMessage" && p.thread != "" {
+	fs.Limited = func(p fakeslack.Post) bool {
+		if p.Method == "chat.postMessage" && p.Thread != "" {
 			n++
 		}
-		return p.method == "chat.postMessage" && n == 3
+		return p.Method == "chat.postMessage" && n == 3
 	}
 	s.open(run)
 	b.pollOnce(t.Context())
@@ -192,8 +195,8 @@ func TestTheEndWaitsForALimitedPost(t *testing.T) {
 	run := runs(issueToPR(), "plan", clock(9, 0))
 	s.open(run)
 	b.pollOnce(t.Context())
-	fs.limited = func(p post) bool {
-		return p.method == "chat.postMessage" && p.metadata.EventPayload["key"] != closedKey
+	fs.Limited = func(p fakeslack.Post) bool {
+		return p.Method == "chat.postMessage" && p.Metadata.EventPayload["key"] != closedKey
 	}
 	s.open(closedAs(moves(run, "plan", planned, "implement"), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
 	for range maxCloseTries - 1 {
@@ -279,9 +282,9 @@ func TestALostAnswerOpensNoSecondThread(t *testing.T) {
 	for _, place := range []ir.Place{"", ir.PlaceWhenNeeded} {
 		s, b, fs, _ := newStub(t)
 		s.open(placed(place, waitsForAPerson()))
-		fs.loseAnswers(func(p post) bool { return p.thread == "" })
+		fs.loseAnswers(func(p fakeslack.Post) bool { return p.Thread == "" })
 		b.pollOnce(t.Context())
-		fs.refuse(func(p post) bool { return p.method == "conversations.history" })
+		fs.refuse(func(p fakeslack.Post) bool { return p.Method == "conversations.history" })
 		b.pollOnce(t.Context())
 		require.Empty(t, threadTexts(fs))
 		fs.refuse(nil)
@@ -299,16 +302,16 @@ func TestDeletedMessagesHideNoQuestion(t *testing.T) {
 	for _, place := range []ir.Place{"", ir.PlaceWhenNeeded} {
 		s, b, fs, _ := newStub(t)
 		for range 5 {
-			root := fs.add(post{channel: "C1", bot: human, user: "UBOB", text: "lunch?"})
-			fs.add(post{channel: "C1", thread: root, bot: human, user: "UALICE", text: "yes"})
-			fs.remove(root)
+			root := fs.Add(fakeslack.Post{Channel: "C1", Bot: fakeslack.Human, User: "UBOB", Text: "lunch?"})
+			fs.Add(fakeslack.Post{Channel: "C1", Thread: root, Bot: fakeslack.Human, User: "UALICE", Text: "yes"})
+			fs.Remove(root)
 		}
 		reads := 0
-		fs.limited = func(p post) bool {
-			if p.method == "conversations.replies" {
+		fs.Limited = func(p fakeslack.Post) bool {
+			if p.Method == "conversations.replies" {
 				reads++
 			}
-			return p.method == "conversations.replies"
+			return p.Method == "conversations.replies"
 		}
 		s.open(placed(place, waitsForAPerson()))
 		b.pollOnce(t.Context())
@@ -394,9 +397,9 @@ func TestAFailedReadHidesNoFailure(t *testing.T) {
 			b.pollOnce(t.Context())
 			failsAt(s, stubRun, time.Now())
 			if limited {
-				fs.limited = func(p post) bool { return p.method == "chat.postMessage" }
+				fs.Limited = func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" }
 				b.pollOnce(t.Context())
-				fs.limited = nil
+				fs.Limited = nil
 			}
 			s.update(func() { s.unreadable = true })
 			for range 3 {
@@ -430,9 +433,9 @@ func TestAFailureTheBridgeNeverReadOpen(t *testing.T) {
 func TestAFailureDuringTheRestartWaitsForSlack(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	failsAt(s, stubRun, b.started.Add(-time.Minute))
-	fs.limited = func(p post) bool { return p.method == "chat.postMessage" }
+	fs.Limited = func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" }
 	b.pollOnce(t.Context())
-	fs.limited = nil
+	fs.Limited = nil
 	failsAt(s, stubRun, b.started.Add(-restartGap))
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
@@ -496,7 +499,7 @@ func TestWhoeverAsksSeesTheRun(t *testing.T) {
 	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
 	b.pollOnce(t.Context())
 	require.Len(t, firstMessages(fs), 1)
-	require.Equal(t, root, firstMessages(fs)[0].thread)
+	require.Equal(t, root, firstMessages(fs)[0].Thread)
 }
 
 func TestTheCommandSaysThatARunIsQuiet(t *testing.T) {
@@ -508,11 +511,11 @@ func TestTheCommandSaysThatARunIsQuiet(t *testing.T) {
 		_, runs, b, fs := newAskStub(t)
 		runs.requests["alice"][0].Version, runs.place = "", place
 		var cmd slack.SlashCommand
-		cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", "start team-a/fix", "/kw", fs.server.URL+"/response"
+		cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", "start team-a/fix", "/kw", fs.URL+"/response"
 		b.HandleCommand(t.Context(), cmd)
 		var id string
 		for id = range runs.starts {
 		}
-		require.Equal(t, want, strings.Replace(fs.commandReplies()[0], id, "ID", 1))
+		require.Equal(t, want, strings.Replace(fs.CommandReplies()[0], id, "ID", 1))
 	}
 }

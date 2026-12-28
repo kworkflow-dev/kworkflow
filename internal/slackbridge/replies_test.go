@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -18,8 +19,8 @@ import (
 // answered are the timestamps of the replies that posts answer, one for each answer.
 func answered(fs *fakeSlack) []string {
 	var out []string
-	for _, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.bot == "" }) {
-		replies, _ := p.metadata.EventPayload["replies"].([]any)
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Bot == "" }) {
+		replies, _ := p.Metadata.EventPayload["replies"].([]any)
 		for _, ts := range replies {
 			out = append(out, ts.(string))
 		}
@@ -40,7 +41,7 @@ func replied(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, string) {
 	})
 	s.open(atWork("implement", 1))
 	b.pollOnce(t.Context())
-	return s, b, fs, bridgeThreads(fs)[0].ts
+	return s, b, fs, bridgeThreads(fs)[0].TS
 }
 
 // change edits the stub's run.
@@ -62,13 +63,13 @@ func (s *stubInbox) close(status engine.ExecutionStatus) {
 }
 
 // said are the texts of the bridge's posts in the run's thread.
-func said(fs *fakeSlack) []string { return textsIn(fs, bridgeThreads(fs)[0].ts) }
+func said(fs *fakeSlack) []string { return textsIn(fs, bridgeThreads(fs)[0].TS) }
 
 func last(texts []string) string { return texts[len(texts)-1] }
 
 // stopOn is the Stop button on p, or nil.
-func stopOn(p post) *slack.ButtonBlockElement {
-	for _, block := range p.blocks.BlockSet {
+func stopOn(p fakeslack.Post) *slack.ButtonBlockElement {
+	for _, block := range p.Blocks.BlockSet {
 		if actions, ok := block.(*slack.ActionBlock); ok {
 			return actions.Elements.ElementSet[0].(*slack.ButtonBlockElement)
 		}
@@ -77,13 +78,13 @@ func stopOn(p post) *slack.ButtonBlockElement {
 }
 
 // clickStop is user confirming the Stop button on p.
-func clickStop(t *testing.T, b *Bridge, p post, user string) {
+func clickStop(t *testing.T, b *Bridge, p fakeslack.Post, user string) {
 	t.Helper()
 	button := stopOn(p)
 	require.NotNil(t, button)
 	var cb slack.InteractionCallback
 	cb.Type, cb.Team.ID, cb.User.ID = slack.InteractionTypeBlockActions, "T1", user
-	cb.Container.ChannelID, cb.Container.MessageTs, cb.Container.ThreadTs = p.channel, p.ts, p.thread
+	cb.Container.ChannelID, cb.Container.MessageTs, cb.Container.ThreadTs = p.Channel, p.TS, p.Thread
 	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: button.ActionID, Value: button.Value}}
 	b.HandleInteraction(t.Context(), cb)
 }
@@ -136,7 +137,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 			b.pollOnce(t.Context())
 			require.Equal(t, []string{ts}, answered(fs))
 			require.Equal(t, 1, count(said(fs), tt.want), "%q", said(fs))
-			require.Empty(t, fs.sent(func(p post) bool { return p.method == "reactions.add" || p.method == "chat.postEphemeral" }))
+			require.Empty(t, fs.Sent(func(p fakeslack.Post) bool { return p.Method == "reactions.add" || p.Method == "chat.postEphemeral" }))
 		})
 	}
 }
@@ -209,7 +210,7 @@ func TestAnAnswerWaitsForAReadThatHasTheMessage(t *testing.T) {
 func TestAnAnswerSlackRefusedIsPostedLater(t *testing.T) {
 	_, b, fs, root := replied(t)
 	ts := write(t, b, fs, "C1", root, "UALICE", "how far?")
-	fs.refuse(func(p post) bool { return strings.HasPrefix(p.text, "I'm on") })
+	fs.refuse(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "I'm on") })
 	b.pollOnce(t.Context())
 	require.Empty(t, answered(fs))
 	fs.refuse(nil)
@@ -236,7 +237,7 @@ func TestARunEndsWithRepliesToAnswer(t *testing.T) {
 	require.Len(t, said(fs), 2)
 	require.Len(t, answered(fs), 3)
 	b.statuses.settle(t.Context())
-	require.Empty(t, fs.shownStatuses())
+	require.Empty(t, fs.ShownStatuses())
 }
 
 // A run can take a message and close before the bridge's inbox call returns, while a poll posts
@@ -257,7 +258,7 @@ func TestTheBridgeGivesUpOnAnAnswerAfterTheEnd(t *testing.T) {
 	s.close(completed)
 	b.pollOnce(t.Context())
 	write(t, b, fs, "C1", root, "UALICE", "hello?")
-	fs.refuse(func(p post) bool { return strings.HasPrefix(p.text, "This is over.") })
+	fs.refuse(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "This is over.") })
 	for range maxCloseTries {
 		b.pollOnce(t.Context())
 	}
@@ -272,11 +273,11 @@ func TestTheBridgeGivesUpOnAnAnswerAfterTheEnd(t *testing.T) {
 // the old bridge's last post.
 func TestRepliesWhileNoBridgeRan(t *testing.T) {
 	s, old, fs, root := replied(t)
-	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "me too", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Text: "me too", Bot: fakeslack.Human})
 	answeredBefore := write(t, old, fs, "C1", root, "UALICE", "skip the docs")
 	old.pollOnce(t.Context())
-	fs.add(post{channel: "C1", thread: root, user: "UEVE", text: "let me in", bot: human})
-	missed := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "use the helper", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UEVE", Text: "let me in", Bot: fakeslack.Human})
+	missed := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "use the helper", Bot: fakeslack.Human})
 
 	b := restart(old)
 	b.pollOnce(t.Context())
@@ -295,14 +296,14 @@ func TestRepliesWhileNoBridgeRan(t *testing.T) {
 func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	s, old, fs, root := replied(t)
 	s.close(completed)
-	missed := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "use the helper", bot: human})
+	missed := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "use the helper", Bot: fakeslack.Human})
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"I'm done. " + unsure}, said(fs))
 	require.Equal(t, []string{missed}, answered(fs))
 
-	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "thanks!", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "thanks!", Bot: fakeslack.Human})
 	b = restart(b)
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
@@ -322,15 +323,15 @@ func TestOldRefusalsStayPrivate(t *testing.T) {
 		return 0
 	})
 	posted := func(key, thread, text string) string {
-		return fs.add(post{channel: "C1", thread: thread, text: text,
-			metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": key}}})
+		return fs.Add(fakeslack.Post{Channel: "C1", Thread: thread, Text: text,
+			Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": key}}})
 	}
 	root := posted(openKey, "", "I've started on w.")
-	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "also do X", bot: human})
-	fs.add(post{channel: "C1", thread: root, user: "UALICE", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Text: "also do X", Bot: fakeslack.Human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Bot: fakeslack.Human})
 	posted("stage/implement/1", root, "Now: *implement*.")
-	lost := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "use the helper", bot: human})
-	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "and Y", bot: human})
+	lost := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "use the helper", Bot: fakeslack.Human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Text: "and Y", Bot: fakeslack.Human})
 	s.update(func() {
 		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
 		s.details[stubRun] = atWork("implement", 1)
@@ -339,13 +340,13 @@ func TestOldRefusalsStayPrivate(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"Now: *implement*.", "I'm on *implement*. I'll pass your message to the next agent that starts."}, said(fs))
 	require.Equal(t, []string{lost}, answered(fs))
-	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
+	require.Empty(t, fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" }))
 }
 
 func TestAReplyThatAnOlderBridgeSentGetsNoAnswer(t *testing.T) {
 	s, old, fs, root := replied(t)
 	s.update(func() { s.oldReceipts = true })
-	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "skip the docs", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "skip the docs", Bot: fakeslack.Human})
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
@@ -360,7 +361,7 @@ func TestAStopAfterTheEndLeavesNoStatus(t *testing.T) {
 	b.statuses.settle(t.Context())
 	clickStop(t, b, toldTo(fs, "UALICE")[0], "UALICE")
 	b.statuses.settle(t.Context())
-	require.Empty(t, fs.shownStatuses())
+	require.Empty(t, fs.ShownStatuses())
 	require.Equal(t, 1, toldAlice(fs, "I'm done."))
 }
 
@@ -388,7 +389,7 @@ func TestWaysToSayStop(t *testing.T) {
 func TestAReplyBeforeTheThreadIsRead(t *testing.T) {
 	s, old, fs, root := replied(t)
 	b := restart(old)
-	fs.refuse(func(p post) bool { return p.method == "conversations.replies" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Method == "conversations.replies" })
 	b.pollOnce(t.Context())
 	write(t, b, fs, "C1", root, "UALICE", "status")
 	ts := write(t, b, fs, "C1", root, "UALICE", "skip the docs")
@@ -407,14 +408,14 @@ func TestTheWordStatus(t *testing.T) {
 	}
 	require.Equal(t, 3, toldAlice(fs, "I'm on *implement*."))
 	write(t, b, fs, "C1", root, "UEVE", "status")
-	require.Contains(t, toldTo(fs, "UEVE")[0].text, "can't match your Slack account")
+	require.Contains(t, toldTo(fs, "UEVE")[0].Text, "can't match your Slack account")
 
-	fs.refuse(func(p post) bool { return p.method == "chat.postEphemeral" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" })
 	sent := []string{write(t, b, fs, "C1", root, "UALICE", "status"), write(t, b, fs, "C1", root, "UALICE", "stop")}
 	b.pollOnce(t.Context())
 	require.Equal(t, "I'm on *implement*. <@UALICE>, "+noNote+" <@UALICE>, "+noAsk, last(said(fs)))
 	require.Equal(t, sent, answered(fs))
-	for _, p := range fs.sent(func(p post) bool { return p.thread == root }) {
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Thread == root }) {
 		require.Nil(t, stopOn(p), "a button in the thread would stay after the run")
 	}
 	fs.refuse(nil)
@@ -438,7 +439,7 @@ func TestAWordWhileNoBridgeRan(t *testing.T) {
 	write(t, old, fs, "C1", root, "UALICE", "skip the docs")
 	old.pollOnce(t.Context())
 	require.Equal(t, 1, toldAlice(fs, askStop))
-	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "status", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "status", Bot: fakeslack.Human})
 	b := restart(old)
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, toldAlice(fs, askStop))
@@ -462,9 +463,9 @@ func TestAPersonStopsARun(t *testing.T) {
 			write(t, b, fs, "C1", root, "UALICE", "stop")
 			require.Equal(t, 1, toldAlice(fs, askStop))
 			require.Empty(t, s.canceled, "the word only asks")
-			fs.mu.Lock()
-			fs.posts = slices.DeleteFunc(fs.posts, func(p post) bool { return p.method == "chat.postEphemeral" })
-			fs.mu.Unlock()
+			fs.Mu.Lock()
+			fs.Posts = slices.DeleteFunc(fs.Posts, func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" })
+			fs.Mu.Unlock()
 
 			stop(b, fs, root)
 			require.Equal(t, []string{stubRun + " as alice"}, s.canceled)
@@ -488,8 +489,8 @@ func TestAPersonStopsARun(t *testing.T) {
 			b.settleUpdates(t)
 			opening := bridgeThreads(fs)[0]
 			require.Nil(t, stopOn(opening))
-			require.Contains(t, opening.text, "\nStopped, <!date")
-			require.Len(t, opening.blocks.BlockSet, 1)
+			require.Contains(t, opening.Text, "\nStopped, <!date")
+			require.Len(t, opening.Blocks.BlockSet, 1)
 		})
 	}
 }
@@ -529,9 +530,9 @@ func TestOnlyALoneWordIsForTheBridge(t *testing.T) {
 func TestAPersonWhoMayNotStopARun(t *testing.T) {
 	s, b, fs, _ := replied(t)
 	clickStop(t, b, bridgeThreads(fs)[0], "UBOB")
-	require.Contains(t, toldTo(fs, "UBOB")[0].text, "Only people who may send messages here can stop me.")
+	require.Contains(t, toldTo(fs, "UBOB")[0].Text, "Only people who may send messages here can stop me.")
 	clickStop(t, b, bridgeThreads(fs)[0], "UEVE")
-	require.Contains(t, toldTo(fs, "UEVE")[0].text, "can't match your Slack account")
+	require.Contains(t, toldTo(fs, "UEVE")[0].Text, "can't match your Slack account")
 	b.pollOnce(t.Context())
 	require.Empty(t, said(fs))
 	require.Empty(t, s.canceled)

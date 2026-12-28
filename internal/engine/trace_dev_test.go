@@ -22,8 +22,8 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 func attr(s sdktrace.ReadOnlySpan, key string) string {

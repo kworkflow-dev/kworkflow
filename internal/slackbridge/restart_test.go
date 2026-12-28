@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -26,15 +27,15 @@ func restart(b *Bridge) *Bridge {
 // textsIn are the texts the bridge posted in the thread at ts, in order.
 func textsIn(fs *fakeSlack, ts string) []string {
 	var out []string
-	for _, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == ts && p.bot == "" }) {
-		out = append(out, p.text)
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Thread == ts && p.Bot == "" }) {
+		out = append(out, p.Text)
 	}
 	return out
 }
 
 // bridgeThreads are the threads the bridge opened.
-func bridgeThreads(fs *fakeSlack) []post {
-	return fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" && p.bot == "" })
+func bridgeThreads(fs *fakeSlack) []fakeslack.Post {
+	return fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Thread == "" && p.Bot == "" })
 }
 
 // TestRestartReusesThreads restarts the bridge while one run waits on two tasks and another
@@ -54,18 +55,18 @@ func TestRestartReusesThreads(t *testing.T) {
 	clickApprove(t, old, fs, "One?")
 	threads := bridgeThreads(fs)
 	require.Len(t, threads, 2)
-	review, build := threads[0].ts, threads[1].ts
+	review, build := threads[0].TS, threads[1].TS
 
-	fs.add(post{channel: "C1", text: "Run `" + stubRun + "` started.", bot: "BOTHER",
-		metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": openKey}}})
+	fs.Add(fakeslack.Post{Channel: "C1", Text: "Run `" + stubRun + "` started.", Bot: "BOTHER",
+		Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": openKey}}})
 	s.update(func() {
 		s.list[1].Status = completed
 		s.details[stubRun] = running("review")
 		s.details[closing] = closedAt(time.Now())
 	})
-	fs.mu.Lock()
-	fs.pageCap = 1
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.PageCap = 1
+	fs.Mu.Unlock()
 
 	b := restart(old)
 	b.pollOnce(t.Context())
@@ -73,9 +74,9 @@ func TestRestartReusesThreads(t *testing.T) {
 	require.Len(t, bridgeThreads(fs), 2, "no thread opens twice")
 	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), ended("Two?", noLongerOpen)}, textsIn(fs, review))
 	require.Equal(t, []string{"I'm done."}, textsIn(fs, build))
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	require.Equal(t, 4, fs.calls["/api/conversations.history"], "a page for each of the 3 top-level messages, and the old bridge's empty read")
+	fs.Mu.Lock()
+	defer fs.Mu.Unlock()
+	require.Equal(t, 4, fs.Calls["/api/conversations.history"], "a page for each of the 3 top-level messages, and the old bridge's empty read")
 }
 
 // TestPollWaitsForTheScan restarts the bridge while Slack refuses to read the channel's
@@ -90,9 +91,9 @@ func TestPollWaitsForTheScan(t *testing.T) {
 
 	b := restart(old)
 	for _, method := range []string{"conversations.history", "conversations.replies"} {
-		fs.mu.Lock()
-		fs.fail = func(p post) bool { return p.method == method }
-		fs.mu.Unlock()
+		fs.Mu.Lock()
+		fs.Fail = func(p fakeslack.Post) bool { return p.Method == method }
+		fs.Mu.Unlock()
 		b.pollOnce(t.Context())
 		require.Len(t, bridgeThreads(fs), 1, "while Slack refuses %s", method)
 		require.Equal(t, before, threadTexts(fs), "while Slack refuses %s", method)
@@ -100,15 +101,15 @@ func TestPollWaitsForTheScan(t *testing.T) {
 	require.Contains(t, logs.String(), "read the channel's history")
 	require.Contains(t, logs.String(), "reuse thread")
 
-	fs.mu.Lock()
-	fs.fail = nil
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = nil
+	fs.Mu.Unlock()
 	s.update(func() { s.details[stubRun] = running("ship", approval("task/1", "One?")) })
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
 	require.Equal(t, before, threadTexts(fs))
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *ship*.")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "Now: *ship*.")
 }
 
 // TestRestartFindsARunListedLater restarts the bridge while the reader's list leaves out a
@@ -129,13 +130,13 @@ func TestRestartFindsARunListedLater(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *ship*.")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "Now: *ship*.")
 }
 
 func historyCalls(fs *fakeSlack) int {
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	return fs.calls["/api/conversations.history"]
+	fs.Mu.Lock()
+	defer fs.Mu.Unlock()
+	return fs.Calls["/api/conversations.history"]
 }
 
 // TestInboxBlipKeepsTheSearch lists a closed run without a thread, which the bridge looks
@@ -176,9 +177,9 @@ func TestScanFailureSyncsThreadedRuns(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), n)
 
-	fs.mu.Lock()
-	fs.fail = func(p post) bool { return p.method == "conversations.history" }
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool { return p.Method == "conversations.history" }
+	fs.Mu.Unlock()
 	s.update(func() {
 		s.list = append(s.list, inbox.RunItem{ID: "run/team-a/w/999", Status: engine.ExecutionRunning, Start: oldStart})
 		s.details["run/team-a/w/999"] = running("review")
@@ -189,7 +190,7 @@ func TestScanFailureSyncsThreadedRuns(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
 	for _, p := range bridgeThreads(fs) {
-		require.Contains(t, p.text, "Now: *ship*.")
+		require.Contains(t, p.Text, "Now: *ship*.")
 	}
 }
 
@@ -237,19 +238,19 @@ func TestPollFindsAForgottenThread(t *testing.T) {
 func TestRestartKeepsTheNewerThread(t *testing.T) {
 	s, old, fs, _ := newStub(t)
 	s.open(running("review"))
-	stale := fs.add(post{channel: "C1", text: "Run `" + stubRun + "` started.",
-		metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": openKey}}})
+	stale := fs.Add(fakeslack.Post{Channel: "C1", Text: "Run `" + stubRun + "` started.",
+		Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": openKey}}})
 	old.searched[stubRun] = true
 	old.pollOnce(t.Context())
 	threads := bridgeThreads(fs)
 	require.Len(t, threads, 2)
-	used := threads[1].ts
+	used := threads[1].TS
 	require.NotEqual(t, stale, used)
 	s.update(func() { s.details[stubRun] = running("ship") })
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
 	for _, p := range bridgeThreads(fs) {
-		require.Equal(t, p.ts == used, strings.Contains(p.text, "Now: *ship*."))
+		require.Equal(t, p.TS == used, strings.Contains(p.Text, "Now: *ship*."))
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -614,8 +615,8 @@ func TestHostileMarkdownIsCheap(t *testing.T) {
 }
 
 // replies are the posts of the agent's replies in the thread at root.
-func replies(fs *fakeSlack, root string) []post {
-	return fs.sent(func(p post) bool { return p.thread == root && p.bot == "" && p.method == "chat.postMessage" })
+func replies(fs *fakeSlack, root string) []fakeslack.Post {
+	return fs.Sent(func(p fakeslack.Post) bool { return p.Thread == root && p.Bot == "" && p.Method == "chat.postMessage" })
 }
 
 func TestAReplyRendersMarkdown(t *testing.T) {
@@ -625,8 +626,8 @@ func TestAReplyRendersMarkdown(t *testing.T) {
 	settle(t, b)
 	posts := replies(fs, root)
 	require.Len(t, posts, 1)
-	require.Equal(t, "text {b:Plan}\n/\ntext {b:Do} it (<x.example: https://x.example>) & <go>\n/\ncode make\n/\nhint", drawn(posts[0].blocks.BlockSet), "the hint isn't in the code that the agent left open")
-	require.Equal(t, "Plan\n\nDo it (https://x.example) &amp; &lt;go&gt;\n\n```\nmake\n```"+channelHint, posts[0].text)
+	require.Equal(t, "text {b:Plan}\n/\ntext {b:Do} it (<x.example: https://x.example>) & <go>\n/\ncode make\n/\nhint", drawn(posts[0].Blocks.BlockSet), "the hint isn't in the code that the agent left open")
+	require.Equal(t, "Plan\n\nDo it (https://x.example) &amp; &lt;go&gt;\n\n```\nmake\n```"+channelHint, posts[0].Text)
 }
 
 // Slack may return other blocks than the bridge sent. The bridge finds its posts by their
@@ -641,7 +642,7 @@ func TestReadingBackAReply(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, old, fs, _ := newTalkStub(t)
-			fs.shows = shows
+			fs.Shows = shows
 			root := write(t, old, fs, "C1", "", "UALICE", mention+"hello")
 			s.end(func(turn *engine.Turn) { turn.Reply, turn.NewSession = "**Hi** @bob\n\n- Two", true })
 			settle(t, old)
@@ -679,18 +680,18 @@ func TestAReplySlackWontRender(t *testing.T) {
 			root := write(t, b, fs, "D1", "", "UALICE", "hello")
 			s.end(says("**Hi** <!here>"))
 			refused := 0
-			fs.mu.Lock()
-			fs.refusal = func(p post) string {
-				if len(p.blocks.BlockSet) == 0 {
+			fs.Mu.Lock()
+			fs.Refusal = func(p fakeslack.Post) string {
+				if len(p.Blocks.BlockSet) == 0 {
 					return ""
 				}
 				refused++
 				return refusal
 			}
-			fs.mu.Unlock()
+			fs.Mu.Unlock()
 			settle(t, b)
 			require.Equal(t, []string{"Hi &lt;!here&gt;" + directHint}, textsIn(fs, root))
-			require.Empty(t, replies(fs, root)[0].blocks.BlockSet)
+			require.Empty(t, replies(fs, root)[0].Blocks.BlockSet)
 			require.Equal(t, 1, refused)
 
 			var why []string
@@ -715,25 +716,25 @@ func TestAReplyKeepsItsBlocks(t *testing.T) {
 			root := write(t, b, fs, "D1", "", "UALICE", "hello")
 			s.end(says("Hi."))
 			tries := 0
-			refuse := func(p post) bool {
-				if p.method != "chat.postMessage" {
+			refuse := func(p fakeslack.Post) bool {
+				if p.Method != "chat.postMessage" {
 					return false
 				}
 				tries++
 				return tries <= 5
 			}
-			fs.mu.Lock()
+			fs.Mu.Lock()
 			if trouble == "429" {
-				fs.limited = refuse
+				fs.Limited = refuse
 			} else {
-				fs.refusal = func(p post) string {
+				fs.Refusal = func(p fakeslack.Post) string {
 					if refuse(p) {
 						return trouble
 					}
 					return ""
 				}
 			}
-			fs.mu.Unlock()
+			fs.Mu.Unlock()
 			for range 6 {
 				b.followOnce(t.Context())
 				for _, talk := range b.talks {
@@ -742,7 +743,7 @@ func TestAReplyKeepsItsBlocks(t *testing.T) {
 			}
 			require.Equal(t, 6, tries, "one try at a time, with no text alone")
 			require.Len(t, replies(fs, root), 1)
-			require.NotEmpty(t, replies(fs, root)[0].blocks.BlockSet)
+			require.NotEmpty(t, replies(fs, root)[0].Blocks.BlockSet)
 		})
 	}
 }

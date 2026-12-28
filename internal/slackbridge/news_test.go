@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -62,7 +63,7 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 		"text {b:Review the fix} is done:\nquote Nothing to change.",
 		"I'm done. text Read the pull request and merge it on GitHub. [View the pull request · github.com]",
 	}
-	inThread := func(p post) bool { return p.thread != "" }
+	inThread := func(p fakeslack.Post) bool { return p.Thread != "" }
 	for name, tt := range map[string]struct {
 		restarts bool
 		slack    func(*fakeSlack)
@@ -73,10 +74,10 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 		"answers get lost before a restart": {restarts: true, slack: func(fs *fakeSlack) { fs.loseAnswers(inThread) }},
 		"each post fails once": {slack: func(fs *fakeSlack) {
 			tried := map[string]bool{}
-			fs.refuse(func(p post) bool {
-				again := tried[p.text]
-				tried[p.text] = true
-				return p.method == "chat.postMessage" && inThread(p) && !again
+			fs.refuse(func(p fakeslack.Post) bool {
+				again := tried[p.Text]
+				tried[p.Text] = true
+				return p.Method == "chat.postMessage" && inThread(p) && !again
 			})
 		}},
 	} {
@@ -222,7 +223,7 @@ func TestAReplyAsTheRunMovesOn(t *testing.T) {
 	fixing := runs(issueToPR(), "implement", clock(9, 0))
 	s.open(fixing)
 	b.pollOnce(t.Context())
-	write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", "how is it going?")
+	write(t, b, fs, "C1", bridgeThreads(fs)[0].TS, "UALICE", "how is it going?")
 	next := moves(fixing, "implement", "", "review")
 	next.Messages, next.Waiting = 1, []int{1}
 	s.open(next)
@@ -289,12 +290,12 @@ func TestNewsSlackWontRender(t *testing.T) {
 		b.pollOnce(t.Context())
 		b = restart(b)
 	}
-	posts := fs.sent(func(p post) bool { return p.thread != "" })
+	posts := fs.Sent(func(p fakeslack.Post) bool { return p.Thread != "" })
 	require.Len(t, posts, 1)
-	require.True(t, posts[0].plain)
-	require.Equal(t, "Write the fix is done:\n&gt; &lt;!here&gt; *done*\nI'm on to the next step: Review the fix.", posts[0].text)
+	require.True(t, posts[0].Plain)
+	require.Equal(t, "Write the fix is done:\n&gt; &lt;!here&gt; *done*\nI'm on to the next step: Review the fix.", posts[0].Text)
 	i := slices.IndexFunc(rec.Ended(), func(span sdktrace.ReadOnlySpan) bool {
-		return span.Name() == "slack post" && slices.Contains(span.Attributes(), attribute.String("slack.message", posts[0].ts))
+		return span.Name() == "slack post" && slices.Contains(span.Attributes(), attribute.String("slack.message", posts[0].TS))
 	})
 	require.GreaterOrEqual(t, i, 0)
 	require.Subset(t, rec.Ended()[i].Attributes(), []attribute.KeyValue{
@@ -308,10 +309,10 @@ func TestALostAnswerPostsNoNewsTwice(t *testing.T) {
 	fixing := runs(issueToPR(), "implement", clock(9, 0))
 	s.open(fixing)
 	b.pollOnce(t.Context())
-	fs.loseAnswers(func(p post) bool { return strings.HasPrefix(p.text, "Write the fix is done") })
+	fs.loseAnswers(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "Write the fix is done") })
 	s.open(moves(fixing, "implement", "", "review"))
 	b.pollOnce(t.Context())
-	fs.refuse(func(p post) bool { return p.method == "conversations.replies" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Method == "conversations.replies" })
 	s.open(leaves(reviewed(""), statusCompleted, ir.Result{}))
 	b.pollOnce(t.Context())
 	require.Len(t, threadTexts(fs), 1)
@@ -330,12 +331,12 @@ func TestADecisionSlackRefusedOutlivesALostAnswer(t *testing.T) {
 	fixing.Tasks = []inbox.TaskItem{approval("task/1", "One?")}
 	s.open(fixing)
 	b.pollOnce(t.Context())
-	fs.refuse(func(p post) bool { return p.method == "chat.update" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Method == "chat.update" })
 	clickApprove(t, b, fs, "One?")
-	fs.loseAnswers(func(p post) bool { return strings.HasPrefix(p.text, "Write the fix is done") })
+	fs.loseAnswers(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "Write the fix is done") })
 	b.threads[stubRun].tasks["task/1"].tries = maxUpdates
-	lose := fs.fail
-	fs.refuse(func(p post) bool { return p.text == ended("One?", "<@UALICE> approved.") || lose(p) })
+	lose := fs.Fail
+	fs.refuse(func(p fakeslack.Post) bool { return p.Text == ended("One?", "<@UALICE> approved.") || lose(p) })
 	s.open(moves(fixing, "implement", "", "review"))
 	b.pollOnce(t.Context())
 	fs.refuse(nil)

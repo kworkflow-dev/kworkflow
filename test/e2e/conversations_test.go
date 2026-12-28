@@ -23,9 +23,9 @@ import (
 	kubeinterceptor "sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // conversationRoutes serves the inbox to alice and bob, who may both talk to ns/agent.

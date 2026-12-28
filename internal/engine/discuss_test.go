@@ -695,7 +695,11 @@ func (c liveTemporal) running(id string) bool {
 
 func (c liveTemporal) replays(id string) {
 	c.t.Helper()
-	r := worker.NewWorkflowReplayer()
+	// With other tests on the machine, a large history can take the replayer past the detector's 1s.
+	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{DisableDeadlockDetection: true})
+	if err != nil {
+		c.t.Fatal(err)
+	}
 	engine.Register(r, &engine.Activities{}, nil)
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
 		c.t.Fatalf("%s can't replay: %v", id, err)

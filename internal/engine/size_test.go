@@ -346,19 +346,22 @@ func TestATitleOverAThirdOfTheLimitFailsTheStep(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, nil)
 	l.worker()
-	// An approval that opens waits for an hour.
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(20*time.Second))
-	defer cancel()
 	for name, def := range map[string]ir.Definition{
 		"alone":        definition(approvalStep(false)),
 		"in a forEach": definition(forEachStep(1, false, approvalStep(false))),
 		"in the body":  definition(withBody()),
 	} {
-		in := prs(1)
-		in["v"] = strings.Repeat("t", 1400<<10)
-		if err := l.start(def, in).Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
-			t.Errorf("%s: the run ended with %v, want InputTooLarge", name, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			// An approval that opens waits for an hour. Each run has its own time, so a slow one
+			// leaves the others theirs.
+			ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
+			defer cancel()
+			in := prs(1)
+			in["v"] = strings.Repeat("t", 1400<<10)
+			if err := l.start(def, in).Get(ctx, nil); engine.ErrorType(err) != engine.ErrInputTooLarge {
+				t.Errorf("the run ended with %v, want InputTooLarge", err)
+			}
+		})
 	}
 }
 
@@ -428,18 +431,17 @@ func (f *firstFails) attempts() (n int) {
 }
 
 // The worker is down when the items' waits for the next attempt end, so the items start again at
-// once, with 5 MB of messages. A request holds 1.9 MiB and ten messages take 2.5 MB, so ten items
-// are enough. On a slow machine up to ten start again before the worker stops, because the wait is
-// about 9.5 s.
+// once, with 5.4 MB of messages. A request holds 1.9 MiB and three messages take 2.7 MB, so three
+// items are enough. The wait is about 9.5 s, so up to three can start again before the worker stops.
 func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
 	t.Parallel()
-	const n, together = 20, 10
+	const n, together = 6, 3
 	l := newCallLab(t, nil)
 	var tries firstFails
 	l.fake.PlanText = tries.plan
 	stop := l.worker()
 	in := prs(n)
-	in["pad"] = strings.Repeat("p", 250_000)
+	in["pad"] = strings.Repeat("p", 900_000)
 	run := l.start(definition(forEachStep(n, false, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
 	eventually(t, "every first attempt has failed", func() bool {
 		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")

@@ -552,8 +552,10 @@ func TestAStopDuringAQuestionToAColleague(t *testing.T) {
 	l.replay(step)
 }
 
-// Eight agents ask at once. A stop ends the turn that the colleague has, and the seven that wait start
-// none in the session that this frees.
+// Eight agents ask at once. A stop ends the turn that the colleague has, and the seven that wait leave
+// no task running in the session that this frees. A waiter whose retry fires after the turn ends and
+// before its own cancel arrives can still start a turn, and the step then cancels its task, so the
+// test checks the tasks and doesn't count the turns.
 func TestAStopWhileAgentsWaitForAColleague(t *testing.T) {
 	t.Parallel()
 	const items = 8
@@ -572,8 +574,13 @@ func TestAStopWhileAgentsWaitForAColleague(t *testing.T) {
 	if took := time.Since(stopped); took > testutil.Scale(10*time.Second) {
 		t.Errorf("the run closed %s after the stop", took)
 	}
-	if got := len(sideTurns(l.fake)); got != 1 {
-		t.Errorf("the colleague had %d turns, want the one from before the stop", got)
+	if len(sideTurns(l.fake)) == 0 {
+		t.Error("the colleague had no turn before the stop")
+	}
+	for i := 1; i < len(l.fake.Opens()); i++ {
+		if got := l.fake.TaskState(fmt.Sprintf("task-%d", i)); got != "TASK_STATE_CANCELED" {
+			t.Errorf("task-%d is %s after the stop, want canceled", i, got)
+		}
 	}
 }
 

@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.39.0-alpha.8](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.7...v0.39.0-alpha.8) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chat:** let open ChatThread_v1 workflows end, or terminate them, before the upgrade. Open runs whose conversation.about reads two or more steps, started by a build of main that had about, can't replay. Let them finish or cancel them. No release has about yet.
+* **chat:** let open ChatThread_v1 workflows end, or terminate them, before the upgrade. Set waitEvent.asks only once every worker runs this release. Remove it and let those runs end before a rollback.
+* a template whose value is null gives an empty text, and no longer <nil>. A waitEvent whose correlation.value is null now fails the run. Before, it waited for an event with the value <nil>.
+* **chat:** a chat thread that is open during the upgrade can fail to replay, because its messages have other texts. Finish or cancel the runs with open threads first, or terminate those threads.
+* **chat:** a chat thread that is open during the upgrade can fail to replay, because its messages have other content. Finish or cancel the runs with open threads first, or terminate those threads.
+* **chat:** a chat thread that is open during the upgrade can fail to replay, because its messages have other texts. Finish or cancel the runs with open threads first, or terminate those threads.
+* **engine:** an open run whose agent got an answer of this form from another agent through askFirst can't replay. Let such runs finish or cancel them before the upgrade.
+* **engine:** an open run in a forEach whose early waits have long correlation values, over about 380 KiB in all, can fail to replay after the upgrade. Let it finish or cancel it before.
+* **engine:** a waitEvent step whose correlation value is over 8 KiB fails with InputTooLarge.
+* **expr:** a Workflow, WorkflowTrigger or EventSource with an unclosed ${{, or with a wrong expression that has a line break, no longer compiles. Run kworkflow compile on yours before the upgrade.
+* **engine:** an open run whose step renders more than 8 KiB can fail to replay after the upgrade. Let it finish or cancel it before.
+
+### Features
+
+* **chat:** say what happened and what people can do ([47f24ca](https://github.com/kworkflow-dev/kworkflow/commit/47f24cadf67a635353cee3124e97751bc1c11bb2))
+* **chat:** show how a step stands with an emoji ([c790402](https://github.com/kworkflow-dev/kworkflow/commit/c79040211634c2eb9b01ad43f4e06d1c52341c94))
+* **chat:** speak as one teammate in a thread ([6ff7e07](https://github.com/kworkflow-dev/kworkflow/commit/6ff7e078f77cc5d9c90e63d9d0532dc6acd8b4fa))
+* say in a run's thread what the run is about ([9a61ca8](https://github.com/kworkflow-dev/kworkflow/commit/9a61ca89a95ea1e6d06920a5c22d9dda4183c664))
+* show an approval's body under its title ([5cf9513](https://github.com/kworkflow-dev/kworkflow/commit/5cf9513836ef1188473c65f40cb75141734a0b30))
+
+
+### Bug Fixes
+
+* **chat:** keep the checklist when the first message is too long ([591365b](https://github.com/kworkflow-dev/kworkflow/commit/591365bae673cb7991803d19ddcda5f1db547919))
+* **chat:** never leave a thread on "I'm looking into it" ([83d30ae](https://github.com/kworkflow-dev/kworkflow/commit/83d30aefdb6736f5752ed7ae38d85d991976c2ad))
+* **chat:** say only what is true in every state ([8f6a007](https://github.com/kworkflow-dev/kworkflow/commit/8f6a007f3fc6c069de5859aa2255a33c9c32c30a))
+* **cmd:** wait 15 seconds for a slow Temporal at the start ([5fad347](https://github.com/kworkflow-dev/kworkflow/commit/5fad3474552108815b6ffba9908470a4f13e061e))
+* **cmd:** wait 15 seconds for Temporal, and only when a process dials ([09f5fd4](https://github.com/kworkflow-dev/kworkflow/commit/09f5fd44d7fb1e0d29ac6ddacfc272e5e3596d70))
+* **controller:** cut a compile error that the API server would refuse ([78a1ab5](https://github.com/kworkflow-dev/kworkflow/commit/78a1ab50db8fcb11b1ae9ba5016d427578cbb36c))
+* **engine:** count a render in the workflow task that sends it ([0a0ef29](https://github.com/kworkflow-dev/kworkflow/commit/0a0ef29dc3f3955cffe9795b863bc7861ada1fc9))
+* **engine:** count the values of early waits before they are sent ([a543bd2](https://github.com/kworkflow-dev/kworkflow/commit/a543bd2f0ed60798ca62a00dc74be0cc476744e9))
+* **engine:** keep what came out of a round that nobody read in time ([d2a9e9a](https://github.com/kworkflow-dev/kworkflow/commit/d2a9e9a1ae2ffc4cab8bd220d00f3668c18ad003))
+* **engine:** make the retry test prove its premise, and keep one size test serial ([7564bc2](https://github.com/kworkflow-dev/kworkflow/commit/7564bc2f4846cc565e7871fbfd6295d42eceb084))
+* **engine:** meter all that a run sends in one workflow task ([0e0c2b9](https://github.com/kworkflow-dev/kworkflow/commit/0e0c2b9ab41ab7060a7085419c8874081366521b))
+* **engine:** read a JSON object that follows prose ([61e3c86](https://github.com/kworkflow-dev/kworkflow/commit/61e3c86ebcfe19c6f0bb539b5cc4e3e99a7561b9))
+* **expr:** evaluate an expression that has a line break ([01f8106](https://github.com/kworkflow-dev/kworkflow/commit/01f8106fd2d8f79d137f8801320b144b460bdd99))
+* **expr:** evaluate an expression that has a line break ([768c0f9](https://github.com/kworkflow-dev/kworkflow/commit/768c0f984e3e2204a4a6d890540c6aa1ec4e030a)), refs [#355](https://github.com/kworkflow-dev/kworkflow/issues/355)
+* **expr:** print nothing for null in a template ([8935404](https://github.com/kworkflow-dev/kworkflow/commit/89354049a03c915a2e9d7dd165f7e6804827896e))
+* say when a body is cut, and show no raw JSON as a plan ([a705cf9](https://github.com/kworkflow-dev/kworkflow/commit/a705cf94955807879fb6d7cb71c270c58d0465f9))
+* **slackbridge:** show an emoji's code in others' words as text ([ce87abd](https://github.com/kworkflow-dev/kworkflow/commit/ce87abdef2429f3da63ea011de9e9197bfd12aac))
+
+
+### Performance Improvements
+
+* **slackbridge:** find the codes of emojis without a regexp ([c599b1e](https://github.com/kworkflow-dev/kworkflow/commit/c599b1edada5eaff9412e7bf533722a1fd1856bb))
+
+
+### Tests
+
+* fail a wait whose correlation value is null ([a01b018](https://github.com/kworkflow-dev/kworkflow/commit/a01b018ae35fdf424a0fe3190dc98acdec27b7cc))
+
 ## [0.39.0-alpha.7](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.6...v0.39.0-alpha.7) (2026-12-27)
 
 

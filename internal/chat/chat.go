@@ -250,7 +250,8 @@ type StatusCall struct {
 	Text  string `json:"text,omitempty"`
 }
 
-// MarkCall shows the writer of Message, a person's, that the bot has it, or with On false no longer. A repeat is Done.
+// MarkCall shows the writer of Message, a person's, that the bot has it, or with On false no longer. A repeat is Done
+// (TestARefusedMark).
 type MarkCall struct {
 	Place   Place  `json:"place"`
 	Message string `json:"message"`

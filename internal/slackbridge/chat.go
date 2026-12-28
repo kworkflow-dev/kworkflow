@@ -103,7 +103,8 @@ var slackResults = func() map[string]chat.Result {
 	put(chat.Result{Outcome: chat.Refused, Reason: chat.Content}, metadataTooLarge, "invalid_metadata_format", "invalid_metadata_schema", "no_text",
 		"slack_connect_canvas_sharing_blocked", "slack_connect_file_link_sharing_blocked", "slack_connect_lists_sharing_blocked")
 	put(chat.Result{Outcome: chat.Refused, Reason: chat.Gone}, "message_not_found", "thread_not_found")
-	put(chat.Result{Outcome: chat.Refused, Reason: chat.Other}, "cannot_reply_to_message", "user_not_in_channel")
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Other}, "bad_timestamp", "cannot_reply_to_message", "invalid_name",
+		"not_reactable", "too_many_emoji", "too_many_reactions", "user_not_in_channel")
 	put(chat.Result{Outcome: chat.Later, Reason: chat.Limited}, "message_limit_exceeded", "rate_limited", "ratelimited")
 	// Slack answers these while it moves a workspace or a channel, or when a call reached it in part. The first
 	// table has one of them.

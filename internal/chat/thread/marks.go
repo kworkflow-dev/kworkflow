@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"slices"
+	"time"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -16,10 +17,13 @@ type Mark struct {
 	ID     string
 	Number int `json:",omitempty"`
 	Turn   int `json:",omitempty"`
-	// On says that the chat service may show it, and Settled that a post ended it.
-	On      bool   `json:",omitempty"`
-	Settled bool   `json:",omitempty"`
-	Cause   string `json:",omitempty"`
+	// Tried says that the chat service may show it, On that it does or refused to, and Settled that a post ended it.
+	Tried   bool `json:",omitempty"`
+	On      bool `json:",omitempty"`
+	Settled bool `json:",omitempty"`
+	// Failing is since when the chat service doesn't take the change, or zero.
+	Failing time.Time `json:",omitzero"`
+	Cause   string    `json:",omitempty"`
 }
 
 // marks says whether m belongs on its message now.
@@ -49,29 +53,60 @@ func (t *thread) nextMark() int {
 	return slices.IndexFunc(t.Marks, func(m Mark) bool { return !m.On || !t.marks(m) })
 }
 
-// keepMarks puts the marks on and takes them off. One loop does both, so a late call can't put back a mark that is over
-// (TestAStartThatIsTriedAfterTheFirstMessage).
+// keepMarks puts the marks on and takes them off. It isn't busy while it waits for its next try, so nothing else waits
+// for that (TestAStuckMarkHoldsUpNothing).
 func (t *thread) keepMarks(ctx workflow.Context) {
-	var a *Activities
+	fails := 0
 	for t.begin(ctx, func() bool { return t.nextMark() >= 0 }) {
+		// The others only add to the list meanwhile, so i stays the mark's.
 		i := t.nextMark()
-		m, on := t.Marks[i], t.marks(t.Marks[i])
-		if t.Marks[i].On = true; !on {
-			t.Marks = slices.Delete(t.Marks, i, i+1)
-		}
-		if on || m.On {
-			call := chat.MarkCall{Place: t.in.Place, Message: m.ID, On: on}
-			_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.MarkMessage, Call[chat.MarkCall]{Place: t.in.Place, Call: call, Cause: m.Cause}).Get(ctx, nil)
+		on, out := t.marks(t.Marks[i]), chat.Result{Outcome: chat.Done}
+		if on || t.Marks[i].Tried {
+			out = t.mark(ctx, i, on)
 		}
 		t.busy--
+		m := t.Marks[i]
+		if out.Outcome == chat.Done || out.Outcome == chat.Refused {
+			fails = 0
+			if m.On, m.Failing = on, (time.Time{}); on {
+				t.Marks[i] = m
+			} else {
+				t.Marks = slices.Delete(t.Marks, i, i+1)
+			}
+			continue
+		}
+		fails++
+		if m.Failing.IsZero() {
+			m.Failing = workflow.Now(ctx)
+		}
+		t.Marks = slices.Delete(t.Marks, i, i+1)
+		if (t.Run == "" || !t.Closed.IsZero()) && !workflow.Now(ctx).Before(m.Failing.Add(keepFor)) {
+			workflow.GetLogger(ctx).Warn("a mark is given up", "message", m.ID, "on", on, "reason", out.Reason, traceKey, spanContext(m.Cause).TraceID())
+			continue
+		}
+		// Last in the list, it doesn't hold up the others.
+		t.Marks = append(t.Marks, m)
+		if _, err := workflow.AwaitWithTimeout(ctx, max(out.Wait, min(time.Duration(fails)*5*time.Second, time.Minute)), func() bool { return t.stopping }); err != nil {
+			return
+		}
 	}
 }
 
-// MarkMessage can come again, because a message has one mark.
-func (a *Activities) MarkMessage(ctx context.Context, c Call[chat.MarkCall]) error {
+func (t *thread) mark(ctx workflow.Context, i int, on bool) (out chat.Result) {
+	var a *Activities
+	m := &t.Marks[i]
+	m.Tried = true
+	call := chat.MarkCall{Place: t.in.Place, Message: m.ID, On: on}
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.MarkMessage, Call[chat.MarkCall]{Place: t.in.Place, Call: call, Cause: m.Cause}).Get(ctx, &out); err != nil {
+		return lostAnswer
+	}
+	return out
+}
+
+func (a *Activities) MarkMessage(ctx context.Context, c Call[chat.MarkCall]) (chat.Result, error) {
 	out, ok := do(ctx, a, "mark", c, (*chat.Client).Mark)
 	if !ok {
 		out = noBridge
 	}
-	return retry(out)
+	return out, nil
 }

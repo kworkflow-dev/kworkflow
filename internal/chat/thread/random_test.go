@@ -105,7 +105,7 @@ func (r *randomThread) step() {
 		r.notef("%s %s comes again", e.Kind, e.Message.ID)
 		r.deliver(e)
 	default:
-		method := []string{"ReadThread", "ReadThread", "Post", "Tell", "Change", "ReadRun"}[r.IntN(6)]
+		method := []string{"ReadThread", "Mark", "Post", "Tell", "Change", "ReadRun", "Mark"}[r.IntN(7)]
 		faults := make([]chattest.Fault, 1+r.IntN(2))
 		for i := range faults {
 			faults[i] = []chattest.Fault{chattest.Unreadable, chattest.Limited(3 * time.Second)}[r.IntN(2)]
@@ -225,6 +225,7 @@ func TestRandomThreads(t *testing.T) {
 			var last State
 			require.NoError(t, r.env.GetWorkflowResult(&last))
 			require.Empty(t, last.Marks)
+			require.Empty(t, r.AllMarked())
 			if wrong := r.wrong(); len(wrong) > 0 {
 				t.Errorf("%s\nwhat happened with seed %d:\n%s", strings.Join(wrong, "\n"), seed, strings.Join(r.log, "\n"))
 			}

@@ -97,10 +97,6 @@ func TestNoMarkOutlivesTheRun(t *testing.T) {
 			func(w *world) { w.Always("Post", chattest.Refused) },
 			func(w *world) { w.reply(1, "CI is green."); w.after(time.Hour, w.close) },
 		},
-		"the chat service is away for a while": {
-			func(w *world) { w.Fail("Mark", chattest.Unreadable, chattest.Unreadable, chattest.Unreadable) },
-			func(w *world) { w.Fail("Mark", chattest.Unreadable, chattest.Unreadable); w.close() },
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, takesMessages())
@@ -123,4 +119,70 @@ func TestAMarkGoesOffOnce(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, 2, w.Calls("Mark"))
+}
+
+// TestAMarkAfterAnOutage has the chat service take no mark for longer than an hour, when a message comes and when its
+// answer is there.
+func TestAMarkAfterAnOutage(t *testing.T) {
+	w := newWorld(t, takesMessages())
+	w.begins()
+	var e chat.Event
+	away := func() { w.Always("Mark", chattest.Unreadable) }
+	back := func() { w.Always("Mark", chattest.Fault{}) }
+	w.then(func() { away(); e = w.say(alice, "is CI green?") })
+	w.after(time.Hour, func() { require.False(t, w.Marked(e.Message.ID)); back() })
+	w.after(2*time.Minute, func() { require.True(t, w.Marked(e.Message.ID)); away(); w.reply(1, "CI is green.") })
+	w.then(w.close)
+	w.after(time.Hour, func() { require.True(t, w.Marked(e.Message.ID)); require.False(t, w.env.IsWorkflowCompleted()); back() })
+	require.Empty(t, w.lives().Marks)
+	require.False(t, w.Marked(e.Message.ID))
+}
+
+// TestAThreadGivesUpAMark a day after the first try that failed, once its run is over.
+func TestAThreadGivesUpAMark(t *testing.T) {
+	w := newWorld(t, takesMessages())
+	w.begins()
+	w.then(func() { w.Always("Mark", chattest.Unreadable); w.say(alice, "is CI green?") })
+	w.then(w.close)
+	w.after(keepFor-time.Hour, func() { require.False(t, w.env.IsWorkflowCompleted()) })
+	w.after(2*time.Hour, func() { t.Error("the thread still waits") })
+	require.Empty(t, w.lives().Marks)
+}
+
+// TestAStuckMarkHoldsUpNothing has a thread post an answer and continue as new while the chat service takes no mark. The
+// next execution puts it right.
+func TestAStuckMarkHoldsUpNothing(t *testing.T) {
+	w := newWorld(t, takesMessages())
+	w.begins()
+	var e chat.Event
+	w.then(func() { e = w.say(alice, "is CI green?") })
+	w.then(func() { w.Always("Mark", chattest.Unreadable); w.reply(1, "CI is green.") })
+	var asked time.Time
+	w.after(10*time.Minute, func() {
+		require.Contains(t, w.shown()[len(w.shown())-1], "CI is green.")
+		asked = w.env.Now()
+		w.env.SetCurrentHistoryLength(continueAfter)
+		w.show(w.Run(stubRun))
+	})
+	state := w.continues()
+	require.Less(t, w.env.Now().Sub(asked), 30*time.Second)
+	require.Len(t, state.Marks, 1)
+	w.again(*state, time.Second)
+	w.after(0, func() { w.Always("Mark", chattest.Fault{}) })
+	w.then(func() { require.False(t, w.Marked(e.Message.ID)); w.close() })
+	w.lives()
+}
+
+// TestTheMarkInAConversation is on a message while the channel's agent has it, and goes also when nobody can post the
+// answer.
+func TestTheMarkInAConversation(t *testing.T) {
+	for name, post := range map[string]chattest.Fault{"an answer": {}, "a refused answer": chattest.Refused} {
+		t.Run(name, func(t *testing.T) {
+			w, e := newTalk(t, bot+"why is it red?")
+			w.after(0, func() { w.deliver(e) })
+			w.after(5*time.Second, func() { require.True(t, w.Marked(e.Message.ID)); w.Always("Post", post); w.answers(1, "Which one?") })
+			require.Empty(t, w.lives().Marks)
+			require.False(t, w.Marked(e.Message.ID))
+		})
+	}
 }

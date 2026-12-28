@@ -419,6 +419,18 @@ func (f *Fake) Marked(id string) bool {
 	return f.marked[id]
 }
 
+// AllMarked are the IDs of the messages with the bot's mark.
+func (f *Fake) AllMarked() (out []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, on := range f.marked {
+		if on {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func (f *Fake) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 	fault, r, stop := f.begin(ctx, "Change")
 	if stop {

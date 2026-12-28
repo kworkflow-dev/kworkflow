@@ -209,10 +209,16 @@ does the same for the replies written in between.
 the reply waits in the run. It goes with the first post after an agent took the reply, with the answer of
 [an agent that answers](#an-agent-that-answers) or once the thread has told how the run ended, whichever comes first. A
 message that starts a run has :eyes: until the run's first message is there. None goes on a reply that the run refuses, on
-`status`, on a request to stop, or on a request for work that is already under way. When Slack doesn't answer, the thread
-tries for up to 5 minutes. A reaction that Slack refuses holds up nothing else. Tests:
+`status`, on a request to stop, or on a request for work that is already under way.
+
+While Slack doesn't answer, the thread tries the reaction again after 5 seconds, then ever less often, up to a minute
+apart, or as late as Slack asks. Nothing else in the thread waits for that (`TestAStuckMarkHoldsUpNothing`). So the
+reaction is right again about a minute after an outage, however long it was (`TestAMarkAfterAnOutage`). A thread whose run
+is over, or that has none, gives up a day after the first try that failed (`TestAThreadGivesUpAMark`). It doesn't repeat a
+reaction that Slack refuses. Other tests:
 `TestAMarkStaysUntilTheRunReadsTheMessage`, `TestAnAnswerTakesTheMark`, `TestTheFirstMessageTakesTheMarkOfTheRequest`,
-`TestAStartThatIsTriedAfterTheFirstMessage`, `TestNoMarkOutlivesTheRun` and `TestARefusedMark`.
+`TestAStartThatIsTriedAfterTheFirstMessage`, `TestNoMarkOutlivesTheRun`, `TestTheMarkInAConversation` and
+`TestARefusedMark`.
 
 **The word `status`.** It gets where the run is at once, in a note that only the person who wrote
 it sees. The run doesn't get the word. When Slack refuses the note, the bridge answers in the

@@ -216,24 +216,25 @@ func TestWhatSlacksAnswersMean(t *testing.T) {
 		answer     func(http.ResponseWriter)
 		post, read chat.Result
 	}{
-		"an error of its own":         {says("internal_error"), uncertain, later},
-		"a pause":                     {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "7"); w.WriteHeader(429) }, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}},
-		"not in the channel":          {says("not_in_channel"), refused(chat.Access), refused(chat.Access)},
-		"a thread that is gone":       {says("thread_not_found"), refused(chat.Gone), refused(chat.Gone)},
-		"an error nobody listed":      {says("hologram"), chat.Result{Outcome: chat.Later, Reason: chat.Other}, chat.Result{Outcome: chat.Later, Reason: chat.Other}},
-		"a pause without its length":  {func(w http.ResponseWriter) { w.WriteHeader(429) }, limited, limited},
-		"a pause of a strange length": {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "soon"); w.WriteHeader(429) }, limited, limited},
-		"a pause in words":            {says("ratelimited"), limited, limited},
-		"too many messages":           {says("message_limit_exceeded"), limited, limited},
-		"a call that came in part":    {says("request_timeout"), later, later},
-		"a workspace that moves":      {says("team_added_to_org"), later, later},
-		"an organization that moves":  {says("org_login_required"), later, later},
-		"an archived channel":         {says("is_archived"), refused(chat.Access), refused(chat.Access)},
-		"a channel for others":        {says("restricted_action_read_only_channel"), refused(chat.Access), refused(chat.Access)},
-		"a post without words":        {says("no_text"), refused(chat.Content), refused(chat.Content)},
-		"a gateway's page":            {func(w http.ResponseWriter) { w.WriteHeader(502); _, _ = w.Write([]byte("<html>")) }, uncertain, later},
-		"a page that says all is OK":  {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>welcome")) }, uncertain, later},
-		"an answer that breaks off":   {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, uncertain, later},
+		"an error of its own":           {says("internal_error"), uncertain, later},
+		"a pause":                       {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "7"); w.WriteHeader(429) }, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}},
+		"not in the channel":            {says("not_in_channel"), refused(chat.Access), refused(chat.Access)},
+		"a thread that is gone":         {says("thread_not_found"), refused(chat.Gone), refused(chat.Gone)},
+		"an error nobody listed":        {says("hologram"), chat.Result{Outcome: chat.Later, Reason: chat.Other}, chat.Result{Outcome: chat.Later, Reason: chat.Other}},
+		"a pause without its length":    {func(w http.ResponseWriter) { w.WriteHeader(429) }, limited, limited},
+		"a pause of a strange length":   {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "soon"); w.WriteHeader(429) }, limited, limited},
+		"a pause in words":              {says("ratelimited"), limited, limited},
+		"too many messages":             {says("message_limit_exceeded"), limited, limited},
+		"a call that came in part":      {says("request_timeout"), later, later},
+		"a workspace that moves":        {says("team_added_to_org"), later, later},
+		"an organization that moves":    {says("org_login_required"), later, later},
+		"an archived channel":           {says("is_archived"), refused(chat.Access), refused(chat.Access)},
+		"a channel for others":          {says("restricted_action_read_only_channel"), refused(chat.Access), refused(chat.Access)},
+		"a message with many reactions": {says("too_many_reactions"), refused(chat.Other), refused(chat.Other)},
+		"a post without words":          {says("no_text"), refused(chat.Content), refused(chat.Content)},
+		"a gateway's page":              {func(w http.ResponseWriter) { w.WriteHeader(502); _, _ = w.Write([]byte("<html>")) }, uncertain, later},
+		"a page that says all is OK":    {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>welcome")) }, uncertain, later},
+		"an answer that breaks off":     {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, uncertain, later},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, c, place := chatting(t)
@@ -243,6 +244,7 @@ func TestWhatSlacksAnswersMean(t *testing.T) {
 			p := chat.Post{Key: "news/1", Parts: []chat.Part{lineOf("a")}}
 			require.Equal(t, chat.Posted{Result: tt.post}, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil))
 			require.Equal(t, tt.post, c.Change(t.Context(), chat.ChangeCall{Place: place, Message: place.Thread, Post: p}))
+			require.Equal(t, tt.post, c.Mark(t.Context(), chat.MarkCall{Place: place, Message: place.Thread, On: true}))
 			require.Equal(t, tt.post, c.Tell(t.Context(), chat.TellCall{Place: place, Person: "UALICE", Post: p}))
 			require.Equal(t, chat.Thread{Result: tt.read}, c.ReadThread(t.Context(), chat.ReadCall{Place: place}))
 		})

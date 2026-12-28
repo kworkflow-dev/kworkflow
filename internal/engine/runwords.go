@@ -66,6 +66,8 @@ type StepWords struct {
 	BackReport string `json:"backReport,omitempty"`
 	// Asks is what a person can do while the step waits.
 	Asks string `json:"asks,omitempty"`
+	// Now is what the step waits for now.
+	Now string `json:"now,omitempty"`
 }
 
 // readRunOptions leave most of RunTurnTimeout to the agent.
@@ -114,7 +116,7 @@ func (v RunView) words(at time.Time) RunWords {
 		out.Result = &ir.Result{Text: r.Text, Links: r.Links}
 	}
 	inWords := func(s StepState, state string) StepWords {
-		w := StepWords{Step: cmp.Or(v.Descriptions[s.Name], s.Name), State: state, Report: s.Report, Asks: s.Asks}
+		w := StepWords{Step: cmp.Or(v.Descriptions[s.Name], s.Name), State: state, Report: s.Report, Asks: s.Asks, Now: s.Now}
 		if s.Unlisted {
 			// The thread shows no row for it.
 			w.Report = ""

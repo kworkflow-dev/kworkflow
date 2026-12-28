@@ -172,7 +172,19 @@ spec:
         correlation:
           key: pullRequest
           value: ${{ input.repo + '#' + string(int(steps.opened.output.event.data.pull_request.number)) }}
-        # What people read as "Your turn: " in the thread while the run waits.
+        # What the thread says while a check has no green run on the newest commit. arrived has every event that
+        # came for the pull request. A push makes its commit the newest. A check that never reports stays in
+        # the text, and people can still comment or merge.
+        now: >-
+          ${{ cel.bind(newest, arrived.filter(e, e.type == 'pull_request.synchronize')
+          .map(e, e.data.pull_request.head.sha).last()
+          .orValue(steps.opened.output.event.data.pull_request.head.sha),
+          cel.bind(green, arrived.filter(e, e.type == 'workflow_run.completed' &&
+          e.data.workflow_run.head_sha == newest &&
+          e.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']).map(e, e.data.workflow_run.name),
+          cel.bind(open, ['CI', 'Lint'].filter(check, !(check in green)),
+          open.size() == 0 ? '' : 'Waiting for a green ' + open.join(' and ') + ' on the newest commit'))) }}
+        # What people read as "Your turn: " in the thread once now is empty.
         asks: >-
           Review pull request #${{ string(int(steps.opened.output.event.data.pull_request.number)) }} and merge it, or
           comment there if you want changes

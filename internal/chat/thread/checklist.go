@@ -108,6 +108,9 @@ func does(run inbox.RunDetail, step engine.StepState) string {
 	if step.Asks != "" && !run.Stopping {
 		return yourTurn + step.Asks
 	}
+	if step.Now != "" && !run.Stopping {
+		return step.Now
+	}
 	return named(run.Descriptions, step.Name)
 }
 

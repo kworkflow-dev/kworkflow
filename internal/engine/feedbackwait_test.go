@@ -757,9 +757,11 @@ func TestThePullRequestFeedbackExample(t *testing.T) {
 	}
 	mb.buffer["o/r:kw/issue-3"] = []map[string]any{event("opened", "pull_request.opened", "coder[bot]", map[string]any{
 		"repository":   map[string]any{"full_name": "o/r"},
-		"pull_request": map[string]any{"number": 7, "merged": false, "head": map[string]any{"repo": map[string]any{"full_name": "o/r"}}},
+		"pull_request": map[string]any{"number": 7, "merged": false, "head": map[string]any{"sha": "s1", "repo": map[string]any{"full_name": "o/r"}}},
 	})}
 	mb.buffer["o/r#7"] = []map[string]any{
+		checkRun("ci-green", "CI", "s1", "success"),
+		checkRun("lint-green", "Lint", "s1", "success"),
 		said("review", "pull_request_review.submitted", "bob", "review"),
 		said("line", "pull_request_review_comment.created", "bob", "comment"),
 		said("own", "issue_comment.created", "coder[bot]", "comment"),

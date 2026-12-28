@@ -768,13 +768,10 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil
 	}
 	if sc == r.top {
-		asks := ""
-		if step.WaitEvent != nil && step.WaitEvent.Asks != "" {
-			// Before the step begins, so that nobody reads of the wait without it.
-			asks = r.public(ctx, "step "+step.Name+": waitEvent.asks", publicInput{Template: step.WaitEvent.Asks, Limit: maxTurn, Vars: r.vars(sc)})
-		}
+		// Before the step begins, so that nobody reads of the wait without them.
+		asks, now := r.waitTexts(ctx, sc, step)
 		r.begin(ctx, step)
-		r.now.Asks = asks
+		r.now.Asks, r.now.Now = asks, now
 	}
 	var sr StepResult
 	switch step.Kind {

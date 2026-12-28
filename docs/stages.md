@@ -149,7 +149,8 @@ The checklist and the message for the wait then say "✋ Your turn: *Review pull
 
 - Write what to do, without "please" and without a full stop. The thread adds "Your turn: ".
 - It is a template over what `correlation.value` reads, so it can name the pull request that an earlier stage found.
-  The engine evaluates it each time the run comes to the wait.
+  The engine evaluates it each time the run comes to the wait. It can also read
+  [`arrived`](#say-what-the-run-waits-for-now).
 - It shows as plain text on one line of up to 120 characters. A link or Markdown in it stays text, so put a link in
   a `report` or in [`conversation.about`](runtime.md#what-a-run-is-about).
 - When it is empty or fails to evaluate, the thread shows the description and the run goes on.
@@ -160,6 +161,56 @@ The checklist and the message for the wait then say "✋ Your turn: *Review pull
 
 Tests: `TestAWaitSaysWhatAPersonCanDo`, `TestAWaitThatAsksAPerson`, `TestAWaitThatAsksAgain`, `TestAWaitThatAskedInVain`,
 `TestCompileAsks`.
+
+## Say what the run waits for now
+
+A wait for a review often waits for a machine first, such as the checks of the newest commit. "Your turn" is wrong
+until they pass, and the description can't say which check is still open. Give the wait `now`:
+
+```yaml
+feedback:
+  description: Wait for feedback or the merge
+  waitEvent:
+    sourceRef: {name: github}
+    correlation: {key: pullRequest, value: "${{ input.repo + '#' + string(input.pr) }}"}
+    now: >-
+      ${{ cel.bind(green, arrived.filter(e, e.type == 'workflow_run.completed' &&
+      e.data.workflow_run.conclusion == 'success').map(e, e.data.workflow_run.name),
+      cel.bind(open, ['CI', 'Lint'].filter(check, !(check in green)),
+      open.size() == 0 ? '' : 'Waiting for a green ' + open.join(' and '))) }}
+    asks: "Review pull request #${{ input.pr }}, or merge it"
+```
+
+The checklist and the line above it then say "Waiting for a green CI and Lint", then "Waiting for a green Lint", and
+once `now` is empty "✋ Your turn: *Review pull request #7, or merge it*."
+
+- While `now` has a text, the thread shows it in place of the description and of `asks`. Give it an empty text once
+  people can act.
+- `arrived` is a list of every event that has come for the wait's key value, oldest first. It has the events that the
+  `filter` refused and those that an earlier visit returned, so a comment that sends the run to an agent and back
+  doesn't use up a green result. Only `now` and `asks` read it.
+- The run evaluates a text that reads `arrived` when the wait begins, and again when events come. A text that reads
+  only `input` or `steps` changes at each visit, as `asks` does.
+- When `asks` gets its text while the run waits, the thread posts "✋ Your turn: …" once. A change of `now` changes
+  the first message and posts nothing.
+- A text never ends the wait and never keeps an event from it. The `filter` and `next` decide where the run goes, and
+  the `filter` reads one event, not `arrived`.
+- The run knows only what events told it. Write a text that stays true when an event never comes: "Waiting for a
+  green CI" and not "CI is running". People can comment or merge whatever the text says, so say in `asks` or in the
+  description what they can do, and don't make the text a gate.
+- Order the events by what they hold and not by when they came. A late result of an old commit comes after the
+  push of a new one. [`pull-request-feedback`](../examples/pull-request-feedback/) counts only the newest commit.
+- Send the key the events that the text needs, such as every finished run and not only the failed ones. Each
+  event that reaches the run is in its history, and GitHub's `workflow_run` is about 22 KB.
+- `arrived` has what the run's subscription got. It starts again when a visit's `correlation.value` differs from
+  the one before.
+- It shows as `asks` does, on one line of plain text of up to 120 characters, and only a top-level step or a stage
+  can have it. When it
+  fails to evaluate, it is empty, the worker logs `a report or a part of the result is left out` with a `field` that
+  ends in `waitEvent.now`, and the run goes on.
+
+Tests: `TestAWaitsTextsFollowWhatArrived`, `TestAMergeEndsAWaitWhoseChecksNeverReport`,
+`TestAWaitsTextThatFailsLosesNoEvent`, `TestAWaitThatSaysWhatItWaitsFor`, `TestAWaitThatBeginsToAsk`, `TestCompileNow`.
 
 ## Choose the checklist
 
@@ -482,6 +533,8 @@ feedback:
 - With `show`, the run's thread says [what people wrote](runtime.md#waiting-for-events), also while the coder works, and
   whether the coder gets it. Show a failed CI run too, so that people read why the run went back.
 - With `asks`, the thread says [what people can do](#say-what-a-person-can-do) while the run waits.
+- With `now`, it says [which checks have no green run yet](#say-what-the-run-waits-for-now), and asks for the
+  review only after them.
 - GitHub's payloads are large. Give the agent the fields it needs, as
   [`pull-request-feedback`](../examples/pull-request-feedback/) does. That example also finds the pull
   request's number without asking the coder.

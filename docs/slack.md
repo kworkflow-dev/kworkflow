@@ -454,6 +454,7 @@ A line above the checklist says what the run does when no row does:
 | Line | When |
 |---|---|
 | "Now: *Wait for the new commit*." or "*Your turn: Review pull request #7*." | The run is on a step that the checklist leaves out |
+| "Now: *Waiting for a green CI*." | The run is on a wait whose [`now`](stages.md#say-what-the-run-waits-for-now) has a text. The wait's row has the same words |
 | "Choosing what to do next." or "Starting." | The run is between two steps, or before its first |
 | "Stopping." | Someone asked the run to stop |
 | "Done, Jan 2, 2030 at 11:20 AM.", "Stopped at *Write the fix*, Jan 2, 2030 at 11:20 AM." or "Stopped, Jan 2, 2030 at 11:20 AM." | The run ended |
@@ -565,7 +566,9 @@ between two polls, the message also has what came out of the round before (`Test
   request #7, or merge it*. I'll wait up to 14 days." A
   decision gets no line, because it has a message of its own. Neither does the run's first step,
   which the first message has, or a wait without `asks` that the thread named in an earlier round. A wait that asks for
-  something says so in each round, also when the round has no report (`TestAWaitThatAsksAgain`).
+  something says so in each round, also when the round has no report (`TestAWaitThatAsksAgain`). A wait whose
+  [`now`](stages.md#say-what-the-run-waits-for-now) turns empty while the run waits says "✋ Your turn: …" then, once
+  (`TestAWaitThatBeginsToAsk`).
 - **A wait that asked in vain**, when the run goes on after its `timeout`: "Nothing came in time for *Wait for the
   review*, and I went on." Test: `TestAWaitThatAskedInVain`.
 - **What a decision set off**: "Approved. I'm on to the next step: *Write the fix*." When the run

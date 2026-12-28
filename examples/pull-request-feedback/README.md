@@ -35,6 +35,12 @@ flowchart LR
   in prose, or a plain sentence when neither is there (`TestWhatTheThreadSaysOfTheFix`). `opened` links to the pull
   request, which the first message then does too. While the run waits, `asks` says "Your turn: Review pull request #7 and
   merge it, or comment there if you want changes."
+- **The checks first.** Until the workflows `CI` and `Lint` each have a green run on the newest commit, `now` says
+  "Waiting for a green CI and Lint on the newest commit" in place of "Your turn". It reads `arrived`, every event
+  that came for the pull request, so a comment that needs no push leaves the checks green, and a push by anyone
+  starts the count again. A workflow counts as green once one of its runs on the commit passed, or skipped all its
+  jobs. The text decides nothing. A failed run goes to `coder` through the `filter`, and people can comment or merge
+  while a check has no result, also one that never reports. `TestAWaitsTextsFollowWhatArrived` runs the cases.
 - **What people write on GitHub.** `show` puts each review and comment in the run's thread, also while `coder` works, and
   each failed CI run, so that people read why `coder` starts again. The thread then says "I'm looking into it." A
   review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
@@ -55,6 +61,7 @@ a person sees the change. [Wait for feedback](../../docs/stages.md#wait-for-feed
 - The `coder` and `planner` agents. `coder` pushes to `kw/issue-<number>` and opens the pull request, and
   [GitHub access](../../docs/github-access.md) covers its credentials. `planner` reads the
   repository and comments on the issue.
+- In the `now` of `feedback`, the names of the GitHub Actions workflows that must pass, in place of `CI` and `Lint`.
 - In the filter of `feedback`, the GitHub logins whose words `coder` follows, in place of `alice` and `bob`.
   Leave out the account that `coder` writes as. Put that account's login in `show.filter`, in place of `coder`.
 - For a public repository, the same logins in the `pullRequest` key, so that comments of strangers reach no run and don't show in its thread. Each

@@ -175,6 +175,34 @@ func (r *runner) public(ctx workflow.Context, field string, in publicInput) stri
 	return out.Text
 }
 
+// waitTexts evaluates a wait's asks and now, with the events of its feed as arrived. While now has a text, the wait
+// asks nobody.
+func (r *runner) waitTexts(ctx workflow.Context, sc *scope, step ir.Step) (asks, now string) {
+	w := step.WaitEvent
+	if w == nil || w.Asks == "" && w.Now == "" {
+		return "", ""
+	}
+	vars := r.vars(sc)
+	if w.Live {
+		r.receive()
+		arrived := []map[string]any{}
+		if c, ok := r.subs[sc.site(step.Name)]; ok {
+			arrived, c.told = c.feed.events, len(c.feed.events)
+		}
+		vars[expr.Arrived] = arrived
+	}
+	if w.Now != "" {
+		now = r.public(ctx, "step "+step.Name+": waitEvent.now", publicInput{Template: w.Now, Limit: maxTurn, Vars: vars})
+	}
+	if w.Asks != "" {
+		asks = r.public(ctx, "step "+step.Name+": waitEvent.asks", publicInput{Template: w.Asks, Limit: maxTurn, Vars: vars})
+	}
+	if now != "" {
+		asks = ""
+	}
+	return asks, now
+}
+
 // report evaluates what a top-level step says came out of it, from its result in r.top.
 func (r *runner) report(ctx workflow.Context, step ir.Step) string {
 	if step.Report == "" {
@@ -244,7 +272,7 @@ func (s RunStatus) WithoutQuotes() RunStatus {
 }
 
 func (s StepState) withoutReports() StepState {
-	s.Report, s.Asks = "", ""
+	s.Report, s.Asks, s.Now, s.Asked = "", "", "", nil
 	if s.Back != nil {
 		back := *s.Back
 		back.Report = ""

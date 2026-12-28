@@ -665,6 +665,9 @@ func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEac
 		if s.WaitEvent != nil && s.WaitEvent.Asks != "" {
 			err = errors.Join(err, errors.New("asks is only for a top-level step or a stage, because the thread shows no row for a step inside another"))
 		}
+		if s.WaitEvent != nil && s.WaitEvent.Now != "" {
+			err = errors.Join(err, errors.New("now is only for a top-level step or a stage, because the thread shows no row for a step inside another"))
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
@@ -808,12 +811,16 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 	case reads["event"]:
 		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
 	}
-	asked, err := expr.TemplateReads(w.Asks, scope)
-	switch {
-	case err != nil:
-		errs = append(errs, fmt.Errorf("asks: %w", err))
-	case asked["event"]:
-		errs = append(errs, errors.New("asks cannot read event, because the run evaluates it before one comes"))
+	live := false
+	for _, text := range []struct{ field, template string }{{"asks", w.Asks}, {"now", w.Now}} {
+		read, err := expr.TemplateReads(text.template, expr.WaitTextScope(scope))
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", text.field, err))
+		case read["event"]:
+			errs = append(errs, fmt.Errorf("%s cannot read event, because the run evaluates it before one comes; arrived has the events that came", text.field))
+		}
+		live = live || read[expr.Arrived]
 	}
 	// From here on, event is the incoming one, which a run started through the inbox gets too.
 	scope.Hidden = nil
@@ -835,6 +842,8 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 
 		CollectFor: w.CollectFor.Duration,
 		Asks:       w.Asks,
+		Now:        w.Now,
+		Live:       live,
 	}
 	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
 	errs = append(errs, err)

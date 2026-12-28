@@ -341,6 +341,14 @@ stage, what doesn't fit comes at the next visits. In `steps` a wait has only one
 sees the rest. The worker logs `a wait returned as many events as it may`. Test:
 `TestABurstOfEventsComesInParts`.
 
+**Read all that came.** A wait's `now` and `asks` can read `arrived`, a list of every event that the run got for
+the wait's key value, oldest first, in the form of `output.events`. It also has the events that the `filter` refused
+and those that earlier visits returned. The run evaluates such a text before the wait begins and after each event or
+batch of events, and the thread shows [what the run waits for now](stages.md#say-what-the-run-waits-for-now). Each
+evaluation adds a text of up to 120 characters to the run's history, and `arrived` itself is never a step's output,
+so the 768 KiB above don't bound it. A text that fails is empty and changes nothing else
+(`TestAWaitsTextThatFailsLosesNoEvent`).
+
 **Show events in the run's thread.** With `show`, a run's chat thread says what people wrote on the pull request,
 also while an agent works and the run isn't at the wait:
 

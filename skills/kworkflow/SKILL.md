@@ -168,6 +168,7 @@ Each place may read these variables:
 | Step `if`, `message`, `title`, `body`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
 | `waitEvent` `correlation.value` | `input`, `run`, and `steps.<name>` of earlier steps only. Not `event`. |
 | `waitEvent` `filter` and `show` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
+| `waitEvent` `asks` and `now` | `input`, `run`, `steps.<name>` of earlier steps, and `arrived`. Not `event`. |
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
 | A step inside a `forEach` | The same, plus `item` and `index`. Earlier steps are the steps before the `forEach` and the earlier steps of its own item. |
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
@@ -183,6 +184,7 @@ The variables hold these values:
 | `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in the `filter` and `show` of a `waitEvent`, where it is the incoming event. A workflow that sets `allowedStarters` may read it only there. See [references/events.md](references/events.md). |
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name), `startedAt` (when the run started, a CEL timestamp) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
+| `arrived` | Only in the `asks` and `now` of a top-level `waitEvent`: every event that came for the wait's key value, oldest first, each with `id`, `source`, `type`, `subject` and `data` |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for a stage that a message ended or kept from starting, see `conversation.messagesTo` under [Loops](#loops). A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
 | `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, then one for each time the agent answered messages, and a blank one at the end when messages got no answer. A step inside a `forEach` has no `replies`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `events`, every matching event that had arrived, in order, each with `id`, `source`, `type`, `subject` and `data`, and `event`, the first of them. A wait that was skipped, failed, timed out or ended on a message has an empty `events` and no `event`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, or another step that was skipped or failed: `{}`. |
 
@@ -306,7 +308,7 @@ libraries' documentation describes each function: [Strings](https://pkg.go.dev/c
   `steps[?'name']`, `cel.bind(s, steps, ...)`, `[steps]` and `steps.all(...)`, because it
   must see which steps an expression reads.
 - Don't name a `cel.bind` or comprehension variable `input`, `steps`, `event`, `run`,
-  `item` or `index`. The compiler reads those names as the workflow's variables.
+  `item`, `index` or `arrived`. The compiler reads those names as the workflow's variables.
 
 ## Rules
 
@@ -934,6 +936,15 @@ spec:
   template over what `correlation.value` reads, shows up to 120 characters of plain text, and needs a top-level step or a
   stage. Write no "please", no link and no full stop. Leave it out when the run waits for a machine, such as CI. The thread says it
   again each time that the run comes back to the wait.
+- **Say what the run waits for with `now` when a machine comes first.** While `now` has a text, the thread shows it in
+  place of the description and of `asks`, so give it an empty text once people can act. `now` and `asks` can read
+  `arrived`, every event that came for the wait's key value, oldest first, also those that the `filter` refused and
+  those that an earlier visit returned. The run evaluates such a text again when events come.
+  `now: "${{ arrived.exists(e, e.type == 'workflow_run.completed' && e.data.workflow_run.conclusion == 'success') ? '' : 'Waiting for a green CI' }}"`
+  shows "Waiting for a green CI" until CI passes, and then the wait's `asks`. Write a text that stays true when the
+  event never comes, and count only the newest commit, as
+  [`pull-request-feedback`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/pull-request-feedback) does.
+  The text decides nothing. The `filter` can't read `arrived`, and people can act whatever the text says.
 - **Add `show` when people should see the events in the run's chat thread.** It shows them within seconds, also while
   an agent works, and says which ones an agent looks into and which the wait doesn't pass on. Show also what sends the run
   back without a person, such as a failed CI run, with an `author` that comes out empty and the run's address as `link`. Otherwise the

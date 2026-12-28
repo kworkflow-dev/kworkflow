@@ -151,6 +151,18 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 // something.
 func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (moved []happening, on *happening) {
 	now := run.Current()
+	// A wait that began to ask while it waited says so in a post of its own, unless the post for the visit says it
+	// (TestAWaitThatBeginsToAsk).
+	var asked string
+	var turn *happening
+	if now != nil && now.Since != nil && now.Asked != nil && now.Asks != "" && !run.Stopping {
+		if asked = isOn(now) + "@" + now.Asked.UTC().Format(time.RFC3339); !told[asked] && !now.Asked.Before(since) {
+			turn = &happening{at: *now.Asked, says: asked, line: dotted(line{{Mark: chat.Asks, Text: yourTurn}, strong(now.Asks)}), own: true}
+		}
+		if told[isOn(now)] || now.Since.Before(since) {
+			return nil, turn
+		}
+	}
 	if now == nil || now.Since == nil || now.Since.Before(since) || now.Back != nil && now.Asks == "" || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
 		return nil, nil
 	}
@@ -189,7 +201,7 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (mo
 		moved = append(moved, happening{at: *s.Ended, says: out, line: how})
 	}
 	if first || !follow {
-		return nil, nil
+		return nil, turn
 	}
 	if known {
 		return moved, nil
@@ -212,6 +224,8 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (mo
 	on = &happening{at: *now.Since, says: isOn(now), line: next, own: now.Asks != ""}
 	if wait && now.Asks == "" {
 		on.also = waitsFor(*now)
+	} else {
+		on.also = asked
 	}
 	return moved, on
 }

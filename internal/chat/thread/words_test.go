@@ -543,3 +543,39 @@ func TestATitleThatHasTheReport(t *testing.T) {
 	run := reports(issueToPR(), "plan", "**Wait** for the server.\n\n- Then test. …")
 	require.Equal(t, []string{cameOut("plan/0")}, titleSays(run, inbox.TaskItem{Title: "Go ahead? **Wait** for the server.\n- Then test. And more."}))
 }
+
+// TestAWaitThatSaysWhatItWaitsFor shows the wait's own words in the row, above the list and in the answer to a
+// reply, in place of the description.
+func TestAWaitThatSaysWhatItWaitsFor(t *testing.T) {
+	const waiting = "Waiting for a green CI on the newest commit"
+	run := with(moves(runs(issueToPR(), "implement", clock(8, 0)), "implement", "", "ci"), "ci", func(s *engine.StepState) { s.Now = waiting })
+	require.Equal(t, "▸ "+waiting, formatted(rowsOf(run)[3]))
+	require.Equal(t, "Now: {b:"+waiting+"}", formatted(now(run, *clock(9, 0))))
+	require.Equal(t, "Now: "+waiting+".", typed(standing(run, "")))
+	run.Stopping = true
+	require.Equal(t, "▸ Wait for the tests", formatted(rowsOf(run)[3]))
+}
+
+// TestAWaitThatBeginsToAsk says so once, in a post of its own, and that post stands for the visit's too.
+func TestAWaitThatBeginsToAsk(t *testing.T) {
+	const asks = "Review pull request #363, or merge it"
+	run := with(moves(runs(issueToPR(), "implement", clock(8, 0)), "implement", "", "ci"), "ci", func(s *engine.StepState) {
+		s.Asks, s.Asked = asks, clock(8, 30)
+	})
+	alone := with(runs(issueToPR(), "ci", clock(8, 0)), "ci", func(s *engine.StepState) { s.Asks, s.Asked = asks, clock(8, 30) })
+	require.Equal(t, "◷ Your turn: "+asks+".", plain(news(alone, time.Time{}, *clock(9, 0), nil)), "a run's first step")
+	for name, since := range map[string]time.Time{"read before the wait began": {}, "read while it waited": *clock(8, 20)} {
+		told := map[string]bool{}
+		posts := news(run, since, *clock(9, 0), told)
+		require.Contains(t, plain(posts), "◷ Your turn: "+asks+".", name)
+		require.Len(t, posts, 1, name)
+		for _, p := range posts {
+			for _, key := range p.says {
+				told[key] = true
+			}
+		}
+		require.Empty(t, news(run, since, *clock(9, 0), told), name)
+		again := with(run, "ci", func(s *engine.StepState) { s.Asked = clock(8, 50) })
+		require.Equal(t, "◷ Your turn: "+asks+".", plain(news(again, since, *clock(9, 0), told)), name)
+	}
+}

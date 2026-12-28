@@ -20,8 +20,8 @@ const (
 	maxFailures = 5
 )
 
-// firstKey is the key of a thread's first message, and maxFirst how many characters it has when some
-// step reported something. A chat service can refuse to change a longer message.
+// firstKey is the key of a thread's first message, and maxFirst how many characters it has when it
+// quotes what the run is about or some step reported something. A chat service can refuse to change a longer message.
 const (
 	firstKey = "open"
 	maxFirst = 4000
@@ -57,6 +57,10 @@ func firstMessage(run inbox.RunDetail, asked *chat.Link) chat.Post {
 		if i == 0 && run.About != "" {
 			p.Parts = append(p.Parts, chat.Part{Markdown: run.About, Quote: true})
 		}
+	}
+	if length(p.Parts) > maxFirst && run.About != "" {
+		run.About = ""
+		return firstMessage(run, asked)
 	}
 	if length(p.Parts) > maxFirst && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Report != "" }) {
 		run.Steps = slices.Clone(run.Steps)

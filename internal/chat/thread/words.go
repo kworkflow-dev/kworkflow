@@ -63,6 +63,10 @@ func typed(l line) string {
 // markSize is how many characters a chat service can store for a mark, such as :hourglass_flowing_sand: and a space.
 const markSize = 26
 
+// escaped is text as a chat service can store it.
+var escaped = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// length is how many characters a chat service can store for parts.
 func length(parts []chat.Part) int {
 	n := 0
 	for _, p := range parts {
@@ -71,7 +75,11 @@ func length(parts []chat.Part) int {
 				n += markSize
 			}
 		}
-		n += utf8.RuneCountInString(typed(p.Line)+p.Markdown+p.Typed) + 1
+		text := p.Markdown
+		if p.Quote {
+			text = "> " + strings.ReplaceAll(text, "\n", "\n> ")
+		}
+		n += utf8.RuneCountInString(escaped.Replace(typed(p.Line)+text+p.Typed)) + 1
 	}
 	return n
 }

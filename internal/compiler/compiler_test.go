@@ -116,6 +116,27 @@ func telling(about string) func(*v1alpha1.Workflow) {
 	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{About: about} }
 }
 
+// askingWait adds a wait that says what a person can do meanwhile.
+func askingWait(asks string) func(*v1alpha1.Workflow) {
+	return func(wf *v1alpha1.Workflow) {
+		wf.Spec.Steps = append(wf.Spec.Steps, v1alpha1.Step{Name: "ci", WaitEvent: &v1alpha1.WaitEventStep{
+			SourceRef: v1alpha1.LocalRef{Name: "github"}, Correlation: v1alpha1.WaitCorrelation{Key: "pr", Value: "7"}, Asks: asks}})
+	}
+}
+
+func TestCompileAsks(t *testing.T) {
+	const asks = "Review pull request #${{ input.pr }}, or merge it"
+	wf := valid()
+	askingWait(asks)(wf)
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := def.Steps[len(def.Steps)-1].WaitEvent.Asks; got != asks {
+		t.Errorf("asks = %q, want %q", got, asks)
+	}
+}
+
 func TestCompileAbout(t *testing.T) {
 	for about, reads := range map[string][]string{
 		"Issue ${{ input.issue }}": nil,
@@ -980,6 +1001,13 @@ func TestCompileErrors(t *testing.T) {
 		{"a quote of a step without a report", resulting(v1alpha1.ConversationResult{Quote: "analyze"}), `conversation.result.quote: "analyze" is not a top-level step or a stage with a report`},
 		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
 		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
+		{"asks doesn't parse", askingWait("${{ input. }}"), `step "ci": asks: `},
+		{"asks reads the event", askingWait("Look at ${{ event.data.pr }}"), `step "ci": asks cannot read event`},
+		{"asks in a parallel", func(wf *v1alpha1.Workflow) {
+			askingWait("Go.")(wf)
+			inner := wf.Spec.Steps[len(wf.Spec.Steps)-1].LeafStep
+			wf.Spec.Steps[len(wf.Spec.Steps)-1] = v1alpha1.Step{Name: "both", Parallel: &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{{Steps: []v1alpha1.LeafStep{inner}}}}}
+		}, "asks is only for a top-level step or a stage"},
 		{"about doesn't parse", telling("${{ input. }}"), "conversation.about: "},
 		{"about reads no step", telling("${{ steps.nope.output.text }}"), "conversation.about: "},
 		{"allowedStarters with an about that reads event", func(w *v1alpha1.Workflow) {

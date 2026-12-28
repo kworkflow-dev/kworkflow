@@ -40,10 +40,10 @@ const (
 	maxAddress = 1000
 )
 
-// span is text in one style. The text of a link is its address.
+// span is text in one style, or a link to the address to that shows text.
 type span struct {
 	text  string
-	link  bool
+	to    string
 	style slack.RichTextSectionTextStyle
 }
 
@@ -193,8 +193,10 @@ var (
 	tooDeep = regexp.MustCompile(`(?m)^[-*+>.)0-9 \t]{1000}`)
 	// language is all that the first line of a code block usually says. Slack has no place for
 	// it, so the bridge leaves it out.
-	language  = regexp.MustCompile(`^[\w+#.-]+$`)
-	lineBreak = regexp.MustCompile(`^(?i:<br\s*/?>)$`)
+	language = regexp.MustCompile(`^[\w+#.-]+$`)
+	// likeAnAddress finds a sign inside a word, as in "github.com" or "acme/shop#7".
+	likeAnAddress = regexp.MustCompile(`\S[^\pL\pN\pM\s'’-]\S`)
+	lineBreak     = regexp.MustCompile(`^(?i:<br\s*/?>)$`)
 	// visibly writes out the characters that change the direction of the text after them. They
 	// could make an address or a line of code read as another one.
 	visibly = strings.NewReplacer("\u202a", `\u202a`, "\u202b", `\u202b`, "\u202c", `\u202c`, "\u202d", `\u202d`, "\u202e", `\u202e`,
@@ -378,7 +380,8 @@ func (r *reader) spans(n ast.Node, style slack.RichTextSectionTextStyle) []span 
 	return merged(out)
 }
 
-// inline adds the text under n to out. Each link shows its address after its own text.
+// inline adds the text under n to out. Each link shows its host after its own text, and its whole address
+// after a text that could itself pass for one (TestLinksShowTheirAddress).
 func (r *reader) inline(out *[]span, n ast.Node, style slack.RichTextSectionTextStyle) {
 	say := func(text string) {
 		if text != "" {
@@ -402,6 +405,9 @@ func (r *reader) inline(out *[]span, n ast.Node, style slack.RichTextSectionText
 		if len(*out) == start {
 			*out = append(*out, target)
 			return
+		}
+		if !likeAnAddress.MatchString(plain((*out)[start:])) {
+			target.text = hostOf(target.to, target.text)
 		}
 		say("(")
 		*out = append(*out, target)
@@ -469,10 +475,23 @@ func linkTo(address string, style slack.RichTextSectionTextStyle) span {
 	if err == nil && len(escape(escaped)) <= maxAddress {
 		website := (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil
 		if website || u.Scheme == "mailto" && u.Opaque != "" {
-			return span{text: escaped, link: true, style: style}
+			return span{text: escaped, to: escaped, style: style}
 		}
 	}
 	return span{text: visibly.Replace(address), style: style}
+}
+
+// hostOf is the host in to as it stands there, or other when to isn't a website's address. It stays escaped, so no
+// letter in it passes for another.
+func hostOf(to, other string) string {
+	_, rest, found := strings.Cut(to, "://")
+	if !found {
+		return other
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return rest
 }
 
 // reads says whether spans together say text.
@@ -493,11 +512,11 @@ func merged(spans []span) []span {
 	for i := 0; i < len(spans); {
 		var text strings.Builder
 		j := i
-		for ; j < len(spans) && (j == i || !spans[i].link && !spans[j].link && spans[j].style == spans[i].style); j++ {
+		for ; j < len(spans) && (j == i || spans[i].to == "" && spans[j].to == "" && spans[j].style == spans[i].style); j++ {
 			text.WriteString(spans[j].text)
 		}
 		if text.Len() > 0 {
-			out = append(out, span{text.String(), spans[i].link, spans[i].style})
+			out = append(out, span{text.String(), spans[i].to, spans[i].style})
 		}
 		i = j
 	}
@@ -507,6 +526,9 @@ func merged(spans []span) []span {
 func plain(spans []span) string {
 	var out strings.Builder
 	for _, s := range spans {
+		if s.to != "" {
+			s.text = s.to
+		}
 		if s.style.Code {
 			out.WriteString("`" + s.text + "`")
 		} else {
@@ -592,7 +614,7 @@ func (p piece) cut(room int) (head, rest piece) {
 		at := 0
 		for _, s := range p.spans {
 			n := utf8.RuneCountInString(s.text)
-			if s.link && at < end && end < at+n {
+			if s.to != "" && at < end && end < at+n {
 				end, next = at, at
 			}
 			at += n
@@ -731,9 +753,13 @@ func elements(spans []span) []slack.RichTextSectionElement {
 		if s.style != (slack.RichTextSectionTextStyle{}) {
 			style = &s.style
 		}
-		if s.link {
+		if s.to != "" {
 			// Without a text of its own, a link shows its address.
-			out[i] = slack.NewRichTextSectionLinkElement(s.text, "", style)
+			text := s.text
+			if text == s.to {
+				text = ""
+			}
+			out[i] = slack.NewRichTextSectionLinkElement(s.to, text, style)
 		} else {
 			out[i] = slack.NewRichTextSectionTextElement(s.text, style)
 		}

@@ -55,6 +55,8 @@ type StepState struct {
 	// Report is what the step's Workflow says came out of its latest visit in this round, on one
 	// line. Return has the report of the step the run came back from.
 	Report string `json:"report,omitempty"`
+	// Asks is what a person can do while a waitEvent waits, from its Workflow, on one line.
+	Asks string `json:"asks,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
 	Unlisted bool `json:"unlisted,omitempty"`
 }
@@ -74,9 +76,10 @@ func (s *StepState) EndsOnMessage() bool {
 	return s != nil && s.MessagesTo != "" && (s.Kind == ir.KindApproval || s.Kind == ir.KindWaitEvent)
 }
 
-// AsksSomeone says whether s waits for a person: an approval, or an agent whose question is open.
+// AsksSomeone says whether s waits for a person: an approval, a waitEvent with asks, or an agent whose
+// question is open.
 func (s *StepState) AsksSomeone() bool {
-	return s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Ending == 0 && s.Retries == nil
+	return s.Asks != "" || s.Kind == ir.KindApproval || s.Kind == ir.KindAgent && s.Agents == 0 && s.Ending == 0 && s.Retries == nil
 }
 
 // EndsLast says whether s makes sure that its last agent has stopped.
@@ -103,7 +106,7 @@ func Ordinal(n int) string {
 
 // Return is the step that ended before a run returned to an earlier one, and how it ended. A
 // step that ended well counts only when it is listed. A waitEvent that gave up doesn't count,
-// unless its author reports on that. Visit, Failed and Of are as in StepState.
+// unless its author reports on that or it asked a person. Visit, Failed and Of are as in StepState.
 type Return struct {
 	From   string     `json:"from"`
 	Visit  string     `json:"visit"`
@@ -191,16 +194,25 @@ func (r *runner) row(step string) *StepState {
 func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	row, now := r.row(step.Name), workflow.Now(ctx)
 	next := StepState{Name: row.Name, Kind: row.Kind, Status: StatusRunning, Times: row.Times + 1, Since: &now, Unlisted: row.Unlisted}
+	r.takeEvents(step, next.Visit())
+	if i := slices.IndexFunc(r.ahead, func(s StepState) bool { return s.Name == step.Name }); i >= 0 {
+		r.passOver(r.ahead[:i])
+		r.ahead = r.ahead[i+1:]
+	}
 	if i := slices.Index(r.round, step.Name); i >= 0 {
 		since := r.round[i+1:]
+		var again []StepState
 		if r.last != nil && row.Times > 0 && slices.Contains(since, r.last.From) {
 			next.Back = r.last
 		}
+		r.keep(*row)
 		for _, name := range since {
 			later := r.row(name)
+			r.keep(*later)
+			again = append(again, *later)
 			*later = StepState{Name: later.Name, Kind: later.Kind, Status: StatusPending, Times: later.Times, Unlisted: later.Unlisted}
 		}
-		r.round = r.round[:i]
+		r.round, r.ahead = r.round[:i], append(again, r.ahead...)
 	}
 	r.round = append(r.round, step.Name)
 	switch step.Kind {
@@ -222,6 +234,28 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	r.changed(false)
 }
 
+// keep adds s, which the new round replaces, to RunStatus.Earlier if there is something to say about it. The new
+// round can begin before anyone has read s.
+func (r *runner) keep(s StepState) {
+	endedWell := s.Failed == 0 && (s.Status == StatusSucceeded || s.Status == StatusSkipped)
+	if endedWell && s.Report == "" && s.Back == nil || slices.ContainsFunc(r.earlier, func(e StepState) bool { return e.Visit() == s.Visit() }) {
+		return
+	}
+	r.earlier = latest(r.earlier, s, maxEarlier)
+}
+
+// passOver has the steps that the new round went past, or never came to, say again how they ended before. They
+// count as this round's, so that they are to do again when the run goes back before them
+// (TestARoundThatTakesAShorterWay).
+func (r *runner) passOver(steps []StepState) {
+	for _, s := range steps {
+		if row := r.row(s.Name); row.Status == StatusPending {
+			*row = s
+			r.round = append(r.round, s.Name)
+		}
+	}
+}
+
 // end marks a top-level step with how it ended.
 func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	if !slices.Contains(r.round, step) {
@@ -229,7 +263,7 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	}
 	row := r.row(step)
 	row.Status, row.Until, row.Ended, row.Agents, row.MessagesTo = status, nil, new(workflow.Now(ctx)), 0, ""
-	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
+	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == "" && row.Asks == ""
 	r.changed(false)
 	endedWell := status == StatusSucceeded && row.Failed == 0
 	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {

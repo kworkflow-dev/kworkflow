@@ -111,8 +111,8 @@ pushed:
   next: [{to: review}]
 ```
 
-The thread then says "Now: *Wait for the new commit*." Without the description it says
-"Waiting for *pushed*."
+After a report or a decision, the thread then says "I'm on to the next step: *Wait for the new commit*." Without the description it says
+"I'm waiting for *pushed*."
 
 - Write a short instruction, such as "Write the fix". The same text is a row of the checklist, and
   also stands in "I couldn't finish *Write the fix*".
@@ -131,6 +131,36 @@ A step in `steps`, or inside a `parallel` or a `forEach`, takes a `description` 
 step inside one when that step fails the run. The description of a `workflow` step shows in the
 calling run's thread. The called run's thread shows the descriptions in its own Workflow.
 
+## Say what a person can do
+
+When a run waits for people rather than for a machine, the description says what the run does and not what they can
+do. Give the wait `asks`:
+
+```yaml
+feedback:
+  description: Wait for the review
+  waitEvent:
+    sourceRef: {name: github}
+    correlation: {key: pullRequest, value: "${{ input.repo + '#' + string(input.pr) }}"}
+    asks: "Review pull request #${{ input.pr }}, or merge it"
+```
+
+The checklist and the message for the wait then say "✋ Your turn: *Review pull request #7, or merge it*."
+
+- Write what to do, without "please" and without a full stop. The thread adds "Your turn: ".
+- It is a template over what `correlation.value` reads, so it can name the pull request that an earlier stage found.
+  The engine evaluates it each time the run comes to the wait.
+- It shows as plain text on one line of up to 120 characters. A link or Markdown in it stays text, so put a link in
+  a `report` or in [`conversation.about`](runtime.md#what-a-run-is-about).
+- When it is empty or fails to evaluate, the thread shows the description and the run goes on.
+- The thread says it each time that the run comes back to the wait. When the wait times out and the run goes on, the
+  thread says that nothing came in time.
+- Only a top-level step or a stage can have it. The compiler refuses it inside a `parallel` or a `forEach`.
+- Everyone who can read the channel or the run sees it.
+
+Tests: `TestAWaitSaysWhatAPersonCanDo`, `TestAWaitThatAsksAPerson`, `TestAWaitThatAsksAgain`, `TestAWaitThatAskedInVain`,
+`TestCompileAsks`.
+
 ## Choose the checklist
 
 The first message of a run's Slack thread [lists the run's stages](slack.md#the-first-message).
@@ -145,7 +175,7 @@ conversation:
   stage, the stages that ran since are to do again, in any order of the list.
 - Leave out a stage that most runs never need, such as one that asks a person what to do next, or
   one that is a detail, such as a check for a newer commit. While the run is on it, the message
-  still says so in its second line, and its questions and failures are still posted.
+  still says so above the list, and its questions and failures are still posted.
 - Each name is a top-level step or a stage. The compiler refuses any other name, such as one inside
   a `parallel`. A checklist has 1 to 50 names, each once.
 
@@ -176,15 +206,15 @@ review:
 
 - A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
   `event` where the stage's other templates may.
-- Put the result first. The checklist shows about the first 60 characters. When the step ends, a message
-  in the thread shows the report with
-  [what comes next](slack.md#what-the-bridge-posts). A step that `conversation.checklist` leaves out
+- Write it for people, in one or two sentences. When the step ends, a message in the thread shows the report with
+  [what comes next](slack.md#what-the-bridge-posts), often without the step's name. The checklist doesn't show it. A step that `conversation.checklist` leaves out
   gets no such message.
 - A report can be Markdown, and keeps its line breaks. One of up to 500 characters shows in full. A longer
   one is cut to 350 characters or fewer, at the end of a paragraph, a sentence, a line or a word, and where
   it can not inside code. An address too long to keep whole shows as code, because a link that lost its end
   leads somewhere else. Test: `TestALongReportEndsWell`.
-- Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
+- Ask the agent for a short field to report, such as `summary`, rather than its whole reply. Say in the prompt that it
+  is for people who don't know the code, and ask for the details in another field.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
   thread shows none.
@@ -449,8 +479,9 @@ feedback:
 - A long burst comes [in parts](runtime.md#waiting-for-events), and the merge is in the last one. Each part is a visit, so give both stages
   enough `maxVisits`.
 - Keep the coder's own account out of the filter, or its answers start the next round.
-- With `show`, the run's thread says [what people wrote](runtime.md#waiting-for-events), also while the coder works and
-  when the coder doesn't get it.
+- With `show`, the run's thread says [what people wrote](runtime.md#waiting-for-events), also while the coder works, and
+  whether the coder gets it. Show a failed CI run too, so that people read why the run went back.
+- With `asks`, the thread says [what people can do](#say-what-a-person-can-do) while the run waits.
 - GitHub's payloads are large. Give the agent the fields it needs, as
   [`pull-request-feedback`](../examples/pull-request-feedback/) does. That example also finds the pull
   request's number without asking the coder.

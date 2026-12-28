@@ -54,7 +54,7 @@ func harm(blocks []slack.Block) string {
 				shows = shows || strings.TrimSpace(e.Text) != ""
 			case *slack.RichTextSectionLinkElement:
 				u, err := url.Parse(e.URL)
-				if err != nil || !slices.Contains([]string{"http", "https", "mailto"}, u.Scheme) || u.User != nil || e.Text != "" ||
+				if err != nil || !slices.Contains([]string{"http", "https", "mailto"}, u.Scheme) || u.User != nil || e.Text != hostOf(e.URL, "") && e.Text != "" ||
 					strings.ContainsFunc(e.URL, func(r rune) bool { return r <= ' ' || r > '~' }) {
 					return fmt.Sprintf("a link to %q that says %q", e.URL, e.Text)
 				}
@@ -285,25 +285,29 @@ func TestAQuoteHasItsBarEverywhere(t *testing.T) {
 
 func TestLinksShowTheirAddress(t *testing.T) {
 	for text, want := range map[string]string{
-		"[the docs](https://x.example/a_(b)?c=1&amp;lt=2)":                      "the docs (<https://x.example/a_(b)?c=1&lt=2>)",
+		"[the docs](https://x.example/a_(b)?c=1&amp;lt=2)":                      "the docs (<x.example: https://x.example/a_(b)?c=1&lt=2>)",
 		"[**the** docs](https://x.example 'Our \"docs\"')":                      `{b:the} docs "Our "docs"" (<https://x.example>)`,
 		"[https://bank.example](https://evil.example)":                          "https://bank.example (<https://evil.example>)",
 		"[https://x.example/a_b_c](https://x.example/a_b_c)":                    "<https://x.example/a_b_c>",
 		"[`https://x.example`](https://x.example)":                              "<https://x.example>",
-		"![a chart](https://x.example/i.png)":                                   "a chart (<https://x.example/i.png>)",
-		"[![a chart](https://x.example/i.png)](https://y.example)":              "a chart (<https://x.example/i.png>) (<https://y.example>)",
+		"![a chart](https://x.example/i.png)":                                   "a chart (<x.example: https://x.example/i.png>)",
+		"[![a chart](https://x.example/i.png)](https://y.example)":              "a chart (<x.example: https://x.example/i.png>) (<https://y.example>)",
 		"[](https://x.example)":                                                 "<https://x.example>",
 		"See https://x.example/?a=1&lt=2, <http://y.example> or www.z.example.": "See <https://x.example/?a=1&lt=2>, <http://y.example> or <http://www.z.example>.",
 		"[write](mailto:bob@x.example) or bob@x.example":                        "write (<mailto:bob@x.example>) or bob@x.example",
 		"[code](src/a.go) [x](javascript:x) [y](https://a@b.example)":           "code (src/a.go) x (javascript:x) y (https://a@b.example)",
-		"[p](https://p\u0430ypal.example/\u202e)":                               "p (<https://p%D0%B0ypal.example/%E2%80%AE>)",
-		"\u202etxt [a](https://x.example)":                                      `\u202etxt a (<https://x.example>)`,
-		"[a][1] ![b][1]\n\n[1]: https://x.example":                              "a (<https://x.example>) b (<https://x.example>)",
-		"[a][1] ![b](https://y.example) [c](https://z.example)\n\n[2]: https://y.example\n[3]: https://z.example\n[1]: https://x.example": "a (<https://x.example>) b (<https://y.example>) c (<https://z.example>)\n/\ntext [2]: https://y.example\n/\ntext [3]: https://z.example",
-		"[a](<https://x.example/b c>)":                             "a (<https://x.example/b%20c>)",
-		"[a](https:///x.example)":                                  "a (https:///x.example)",
-		"[a](https://x.example/?" + strings.Repeat("&", 300) + ")": "a (https://x.example/?" + strings.Repeat("&", 300) + ")",
-		"**[a](https://x.example)**":                               "{b:a (}<https://x.example>{b:)}",
+		"[p](https://p\u0430ypal.example/\u202e)":                               "p (<p%D0%B0ypal.example: https://p%D0%B0ypal.example/%E2%80%AE>)",
+		"\u202etxt [a](https://x.example)":                                      `\u202etxt a (<x.example: https://x.example>)`,
+		"[a][1] ![b][1]\n\n[1]: https://x.example":                              "a (<x.example: https://x.example>) b (<x.example: https://x.example>)",
+		"[a][1] ![b](https://y.example) [c](https://z.example)\n\n[2]: https://y.example\n[3]: https://z.example\n[1]: https://x.example": "a (<x.example: https://x.example>) b (<y.example: https://y.example>) c (<z.example: https://z.example>)\n/\ntext [2]: https://y.example\n/\ntext [3]: https://z.example",
+		"[Pull request #7](https://github.example/o/r/pull/7?x#y)":                                                                        "Pull request #7 (<github.example: https://github.example/o/r/pull/7?x#y>)",
+		"[Don't re-run](https://x.example:8080)":                                                                                          "Don't re-run (<x.example:8080: https://x.example:8080>)",
+		"[o/r#7](https://github.example/evil/r/pull/7)":                                                                                   "o/r#7 (<https://github.example/evil/r/pull/7>)",
+		"[github.example/o](https://github.example/evil)":                                                                                 "github.example/o (<https://github.example/evil>)",
+		"[a](<https://x.example/b c>)":                                                                                                    "a (<x.example: https://x.example/b%20c>)",
+		"[a](https:///x.example)":                                                                                                         "a (https:///x.example)",
+		"[a](https://x.example/?" + strings.Repeat("&", 300) + ")":                                                                        "a (https://x.example/?" + strings.Repeat("&", 300) + ")",
+		"**[a](https://x.example)**":                                                                                                      "{b:a (}<x.example: https://x.example>{b:)}",
 	} {
 		posts := checkPosts(t, text)
 		require.Len(t, posts, 1)
@@ -621,7 +625,7 @@ func TestAReplyRendersMarkdown(t *testing.T) {
 	settle(t, b)
 	posts := replies(fs, root)
 	require.Len(t, posts, 1)
-	require.Equal(t, "text {b:Plan}\n/\ntext {b:Do} it (<https://x.example>) & <go>\n/\ncode make\n/\nhint", drawn(posts[0].blocks.BlockSet), "the hint isn't in the code that the agent left open")
+	require.Equal(t, "text {b:Plan}\n/\ntext {b:Do} it (<x.example: https://x.example>) & <go>\n/\ncode make\n/\nhint", drawn(posts[0].blocks.BlockSet), "the hint isn't in the code that the agent left open")
 	require.Equal(t, "Plan\n\nDo it (https://x.example) &amp; &lt;go&gt;\n\n```\nmake\n```"+channelHint, posts[0].text)
 }
 

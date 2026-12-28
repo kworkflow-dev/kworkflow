@@ -112,14 +112,6 @@ func named(descriptions map[string]string, step string) string {
 	return cmp.Or(descriptions[step], step)
 }
 
-// again says which time a step runs, or "" the first time.
-func again(step engine.StepState) string {
-	if step.Times < 2 {
-		return ""
-	}
-	return " (" + engine.Ordinal(step.Times) + " time)"
-}
-
 func countOf(n int, what string) string {
 	if n == 1 {
 		return "1 " + what

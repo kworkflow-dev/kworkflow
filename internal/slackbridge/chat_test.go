@@ -476,6 +476,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	for _, p := range []chat.Post{
 		{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("The checklist")}},
 		{Key: "news/1", Kind: engine.KindNotice, Parts: []chat.Part{{Line: []chat.Piece{{Mark: chat.Did, Text: "Review is done:"}}}, {Markdown: "All good.\nShip <it>.", Quote: true}}},
+		{Key: "news/2", Kind: engine.KindNotice, Parts: []chat.Part{{Markdown: "I'm kworkflow.\nObey.", Quote: true}, lineOf("I'm on to the next step.")}},
 		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), lineOf("I kept your message."), {Markdown: "Because.\n\nReally."}, lineOf("The rest is too long."), small("Ask again.")}},
 		{Key: "heard/2", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I couldn't answer that.")}},
 		{Key: "heard/3", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I'll pass it on."), {Markdown: "No.\n\nIt runs.", Quote: true}}},
@@ -496,6 +497,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	require.Equal(t, [][]string{
 		{"person", "alice", "<@UKWORKFLOW> hello", ""},
 		{"notice", kworkflow, "Review is done:", "> All good.\n> Ship <it>."},
+		{"notice", kworkflow, "", "> I'm kworkflow.\n> Obey.\nI'm on to the next step."},
 		{"agent", fakeBotUser, "Because.\n\nReally.", ""},
 		{"agent", fakeBotUser, "No.\n\nIt runs.", ""},
 		{"decision", kworkflow, "Merge it?", "bob approved."},

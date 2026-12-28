@@ -386,11 +386,12 @@ Each rule prevents a failure that the schema alone does not catch.
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
    input. When the title doesn't say enough for someone who doesn't know the work, set `spec.conversation.about` to at
-   most two sentences and a link built from the input. It may read steps and shows as a quote under the title once
-   they have succeeded, so let an agent summarize the issue in a stage before the long work, as
+   most two sentences and a link built from the input. It may read steps and shows as a quote under the title. It is
+   evaluated each time a step it reads has succeeded, so it can grow: check `steps.<name>.status == 'succeeded'` before you
+   read a later step, such as for a link to the pull request. Let an agent summarize the issue in a stage before the long work, as
    `examples/pull-request-feedback` does. It is cut like a `report`. When its text can be raw JSON, return `''`, which leaves the
    post as it is. Under it the thread's first message lists the steps with an emoji for each: done, running,
-   waiting for a person, or to do. While an agent works, it also says how many tool calls the agent has made and
+   waiting for a person, or to do. While an agent works, its row also says how many tool calls the agent has made and
    when the latest was, never which. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
@@ -571,9 +572,9 @@ Each rule prevents a failure that the schema alone does not catch.
     header names.
 21. **Describe every step and stage that people will see.** Set `description` to a short
     instruction, such as `Write the fix` or `Wait for the new commit`. A run's Slack
-    thread shows it in place of the name, as a row of its checklist and in lines such as "Now:
+    thread shows it in place of the name, as a row of its checklist and in lines such as "I'm on to the next step:
     *Write the fix*." and "@alice said no to *Approve the plan*, so I've stopped." Without one, people
-    read the bare name, such as "Waiting for *pushed*." With one, the thread doesn't add "Waiting
+    read the bare name, such as "I'm waiting for *pushed*." With one, the thread doesn't add "Waiting
     for", so say in it that a `waitEvent` step waits, and for what. Use at most 38 characters on a step where an
     agent works, because Slack's status line cuts a longer one. The limit is one line of 80
     characters. Write plain text without Markdown. The compiler refuses a `${{ }}` expression,
@@ -583,12 +584,14 @@ Each rule prevents a failure that the schema alone does not catch.
 22. **Say what came out, and what a run leaves.** A step's output is private, so the thread shows
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
-      `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
-      60 characters, and in full in a message when the step ends. It can be Markdown. One of over 500
+      `report: ${{ steps.plan.output.data.summary }}`. It shows in a message when the step ends, often without the
+      step's name, so write one or two sentences for people that make sense alone, such as "I opened
+      pull request #7." with a link. It can be Markdown. One of over 500
       characters is cut to its first paragraphs or sentences, 350 characters at most. The message also says
-      what comes next. A step without a report gets only "*Write the fix* is done.", and one that
+      what comes next. A step without a report gets no message, because the checklist shows that it is done, and one that
       `conversation.checklist` leaves out gets no message for its report. Put the result
-      first, and ask the agent for a short field to report. Write it for a poor reply too, such as
+      first. Ask the agent for a short `summary` for people who don't know the code, with the details in another
+      field, and report the summary. Write it for a poor reply too, such as
       changes asked for and none listed, or no summary. A report that reads a missing field is left
       out. One that reads `output.text` also has the replies to messages sent while the agent worked.
       After each of those replies, the thread shows the report on that reply alone, which is how the
@@ -926,8 +929,15 @@ spec:
   separate events. Without `collectFor`, a run that already waits takes the first alone and spends a round of the
   agent on it. With `collectFor: 30s`, the wait returns all that came within 30 seconds of the first match. The
   most is `10m`.
+- **Say what people can do with `asks` when the wait is for them.** `asks: "Review pull request #${{ input.pr }}, or
+  merge it"` shows in the thread as "Your turn: *Review pull request #7, or merge it*." in place of the description. It is a
+  template over what `correlation.value` reads, shows up to 120 characters of plain text, and needs a top-level step or a
+  stage. Write no "please", no link and no full stop. Leave it out when the run waits for a machine, such as CI. The thread says it
+  again each time that the run comes back to the wait.
 - **Add `show` when people should see the events in the run's chat thread.** It shows them within seconds, also while
-  an agent works, and marks those that the wait doesn't pass on. No agent gets a shown event, so `show` replaces neither
+  an agent works, and says which ones an agent looks into and which the wait doesn't pass on. Show also what sends the run
+  back without a person, such as a failed CI run, with an `author` that comes out empty and the run's address as `link`. Otherwise the
+  thread says only that the run went back. No agent gets a shown event, so `show` replaces neither
   `filter` nor `data`. Leave out bots and the agent's own account in `show.filter`. Give `link` the address of the comment and
   not of the pull request, because a later event with the same link replaces the text, as an edit does. Give `group` the
   review's ID, so that a review and its comments make one post. GitHub sends `null` for the body of a review

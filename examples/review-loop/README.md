@@ -49,9 +49,9 @@ its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagen
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
 without `run/kagent/`. `conversation.title` names the issue in that answer and in the first
 line of the run's Slack thread. `conversation.checklist` is the list of stages under it, and each
-stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
-`implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
-the address of a failed CI run. The thread gets it in full in a message when the stage ends. `approve` has none, because a reason
+stage's `description` is its row there and in lines such as "I'm on to the next step: *Write the fix*." The `report` of
+`implement`, `ci` and `review` is a message in the thread when the stage ends, such as the reviewer's findings or
+the address of a failed CI run. `approve` has none, because a reason
 typed in the inbox is private. A maintainer who writes in the thread while `coder` or `reviewer` works
 sees there what the agent said back, because the thread shows the `report` on that reply.
 The reports never show JSON, also when a reply is broken JSON (`TestReviewLoopReportsShowNoJSON`).

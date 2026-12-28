@@ -662,6 +662,9 @@ func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEac
 	var errs []error
 	for _, s := range steps {
 		step, err := l.leaf(s, l.hide(scope(seen)), body)
+		if s.WaitEvent != nil && s.WaitEvent.Asks != "" {
+			err = errors.Join(err, errors.New("asks is only for a top-level step or a stage, because the thread shows no row for a step inside another"))
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
@@ -805,6 +808,13 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 	case reads["event"]:
 		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
 	}
+	asked, err := expr.TemplateReads(w.Asks, scope)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("asks: %w", err))
+	case asked["event"]:
+		errs = append(errs, errors.New("asks cannot read event, because the run evaluates it before one comes"))
+	}
 	// From here on, event is the incoming one, which a run started through the inbox gets too.
 	scope.Hidden = nil
 	if w.Filter != "" {
@@ -824,6 +834,7 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 		Early:  early,
 
 		CollectFor: w.CollectFor.Duration,
+		Asks:       w.Asks,
 	}
 	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
 	errs = append(errs, err)

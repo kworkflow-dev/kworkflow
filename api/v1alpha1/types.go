@@ -206,6 +206,16 @@ type WaitEventStep struct {
 	// step's timeout. A message that ends the wait ends it at once. Defaults to 0s.
 	// +optional
 	CollectFor metav1.Duration `json:"collectFor,omitzero"`
+	// Asks says what a person can do while the run waits, such as Review pull request
+	// #${{ steps.opened.output.event.data.pull_request.number }}, or merge it. The run's chat thread
+	// then says "Your turn: " and this text, and shows it in the checklist instead of the
+	// description. It is a template that reads what correlation.value reads, evaluated each time
+	// the wait begins. It shows on one line, as plain text, up to 120 characters. When it is empty
+	// or fails to evaluate, the thread shows the description and the run goes on. Everyone who can
+	// read the thread or the run sees it. Only a top-level step or a stage can have it.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Asks string `json:"asks,omitempty"`
 	// OnTimeout decides whether a timeout fails the step or lets the run continue.
 	// +optional
 	OnTimeout OnTimeout `json:"onTimeout,omitempty"`
@@ -224,7 +234,9 @@ type ShowEvent struct {
 	// your agents' own accounts and other bots here. Unset shows every event.
 	// +optional
 	Filter string `json:"filter,omitempty"`
-	// Author is a template for who caused the event. At most 40 characters show.
+	// Author is a template for who caused the event. At most 40 characters show. It can come
+	// out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+	// The thread then names only the site.
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	Author string `json:"author"`
@@ -375,8 +387,8 @@ type Step struct {
 	// contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
 	// when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
 	// invisible format characters, and cuts a report of over 500 characters to its first paragraphs
-	// or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
-	// and all of it in a message when the step ends, if conversation.checklist has the step. When
+	// or sentences, 350 characters at most. The run's Slack thread shows
+	// it in a message when the step ends, if conversation.checklist has the step. When
 	// people send messages while the step's agent works, the thread also shows the report on each of
 	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
 	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
@@ -427,8 +439,8 @@ type Stage struct {
 	// contain ${{ }} expressions over input, run and steps, evaluated each time the step ends, except
 	// when it was skipped or its failure ends the run. The report can be Markdown. The engine drops
 	// invisible format characters, and cuts a report of over 500 characters to its first paragraphs
-	// or sentences, 350 characters at most. The run's Slack thread shows its start in the checklist,
-	// and all of it in a message when the step ends, if conversation.checklist has the step. When
+	// or sentences, 350 characters at most. The run's Slack thread shows
+	// it in a message when the step ends, if conversation.checklist has the step. When
 	// people send messages while the step's agent works, the thread also shows the report on each of
 	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
 	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
@@ -518,10 +530,11 @@ type Conversation struct {
 	// About says in a sentence or two what the run is about, such as a summary of the issue it works
 	// on. It is Markdown, and the first message of the run's Slack thread quotes it under the title.
 	// May contain ${{ }} expressions over input, run, event and any step. The engine evaluates it
-	// each time that a top-level step it reads has succeeded, once all the steps it reads have, and
-	// at the start when it reads none. Until then, and when it fails to evaluate or comes out empty,
-	// the thread shows what it had before, and the run goes on. A text over 500 characters is cut to
-	// 350 or fewer. Everyone who may read the run and everyone in its Slack channel sees it.
+	// each time that a top-level step it reads has succeeded, and at the start when it reads none. A
+	// step that hasn't run yet has the status pending, so check steps.<name>.status before you read
+	// the output of a later one. When the text fails to evaluate or comes out empty, the thread shows
+	// what it had before, and the run goes on. A text over 500 characters is cut to 350 or fewer.
+	// Everyone who may read the run and everyone in its Slack channel sees it.
 	// +optional
 	About string `json:"about,omitempty"`
 	// Checklist names the top-level steps or stages that the checklist in the run's Slack thread

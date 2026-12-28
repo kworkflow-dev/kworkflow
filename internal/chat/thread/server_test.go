@@ -148,7 +148,7 @@ func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
 
 	s.say(place, "thanks")
 	s.ends(place)
-	require.Equal(t, "This is over. "+noMore, drawn(s.Posts()[posts].Post))
+	require.Equal(t, "This is over. "+noReader, drawn(s.Posts()[posts].Post))
 }
 
 // TestAContinuedThreadKnowsItsMessages continues as new every few events, with a post that waits for the
@@ -260,7 +260,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	next(about(writing, 1, []engine.ShownEvent{remark("alice", "Split this.", "1")}), 4)
 	writing = about(writing, 1, []engine.ShownEvent{remark("alice", "Split them.", "1")})
 	next(writing, 4)
-	s.eventually(func() bool { return drawn(s.Posts()[3].Post) == wrote("alice", "Split them.") })
+	s.eventually(func() bool { return drawn(s.Posts()[4].Post) == wrote("alice", "Split them.") })
 	for i, text := range []string{"how far are you?", "and the tests?"} {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
@@ -404,7 +404,7 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 	place := s.begin(fixing())
 	hold := make(chan struct{})
 	s.Fail("Change", chattest.Fault{Hold: hold})
-	s.show(place, moves(fixing(), "implement", "", "review"))
+	s.show(place, moves(fixing(), "implement", fixed, "review"))
 	s.eventually(func() bool { return s.Calls("Change") == 1 })
 	s.close(place)
 	s.eventually(func() bool {
@@ -473,7 +473,7 @@ func TestAReplyThatNobodyCanPlace(t *testing.T) {
 	run.ID = s.id
 	s.SetRun(run)
 	place := s.channel
-	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil)}, nil).Messages[0]
+	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil, time.Time{})}, nil).Messages[0]
 	t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), place.ThreadID(), "", "the test is over") })
 	s.Always("ReadThread", chattest.Refused)
 	e := s.say(place, "yes, go on, the token is hunter2")

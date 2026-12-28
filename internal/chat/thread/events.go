@@ -6,6 +6,7 @@ import (
 	"html"
 	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +23,8 @@ import (
 const (
 	eventKey  = "event/"
 	unseenKey = "unseen/"
+	// lookKey starts the key of the visit of a step for which a post about an event says that I'm looking into it.
+	lookKey = "look/"
 )
 
 // maxEvents is how many characters the events of a post can have, with a mark such as < as the four or five that chats
@@ -31,32 +34,45 @@ const maxEvents = 3200
 // maxHost is how many characters of a link's host a post says.
 const maxHost = 40
 
-// eventPost is what the thread shows of p. It has no Kind, because the texts can come from strangers, and an agent
-// that reads the thread would get them next to what people wrote there (TestAReviewShowsInTheRunsThread, in the bridge).
-func eventPost(p engine.ShownPost) chat.Post {
+// eventPost is what a thread with told as State.Told shows of p. It has no Kind, because the texts can come from
+// strangers, and an agent that reads the thread would get them next to what people wrote there
+// (TestAReviewShowsInTheRunsThread, in the bridge).
+func eventPost(p engine.ShownPost, told map[string]bool) chat.Post {
 	post := chat.Post{Key: eventKey + strconv.Itoa(p.Number)}
-	author, size, more := "", 0, p.More
-	for i, e := range p.Events {
-		size += len(e.Link) + utf8.RuneCountInString(html.EscapeString(e.Author+e.Text)) + 150
-		if i > 0 && size > maxEvents {
-			more += len(p.Events) - i
-			break
+	events, more := visible(p)
+	all := more == 0 && !slices.ContainsFunc(events, func(e engine.ShownEvent) bool { return !told[lookKey+e.Took] })
+	author := ""
+	for i, e := range events {
+		note := ""
+		switch {
+		case e.Fate == engine.ShownRefused:
+			note = " (I'm not acting on this)"
+		case e.Fate == engine.ShownChanged:
+			note = " (changed, and I have the text from before)"
+		case !all && told[lookKey+e.Took]:
+			note = " (I'm looking into this)"
 		}
-		lead := line{raw("And")}
-		if e.Author != author {
+		host := hostOf(e.Link)
+		source := chat.Piece{Text: host, URL: e.Link}
+		if e.Author == "" && host != "" {
+			post.Parts = append(post.Parts, chat.Part{Typed: e.Text}, chat.Part{Line: line{raw("From "), source, raw(note)}})
+			author = ""
+			continue
+		}
+		var lead line
+		switch {
+		case i > 0 && e.Author == author:
+			lead = words("And")
+		case e.Author != "":
 			lead = line{strong(e.Author), raw(" wrote")}
+		default:
+			lead = words("Something happened")
 		}
 		author = e.Author
-		if host := hostOf(e.Link); host != "" {
-			lead = append(lead, raw(" on "), chat.Piece{Text: host, URL: e.Link})
+		if host != "" {
+			lead = append(lead, raw(" on "), source)
 		}
-		switch e.Fate {
-		case engine.ShownRefused:
-			lead = append(lead, raw(" (I'm not acting on this)"))
-		case engine.ShownChanged:
-			lead = append(lead, raw(" (changed, and I have the text from before)"))
-		}
-		post.Parts = append(post.Parts, chat.Part{Line: append(lead, raw(":"))}, chat.Part{Typed: e.Text})
+		post.Parts = append(post.Parts, chat.Part{Line: append(lead, raw(note+":"))}, chat.Part{Typed: e.Text})
 	}
 	switch {
 	case len(p.Events) == 0:
@@ -64,7 +80,35 @@ func eventPost(p engine.ShownPost) chat.Post {
 	case more > 0:
 		post.Parts = append(post.Parts, chat.Part{Line: words(fmt.Sprintf("And %d more.", more))})
 	}
+	if all && len(events) > 0 {
+		post.Parts = append(post.Parts, chat.Part{Line: words("I'm looking into it.")})
+	}
 	return post
+}
+
+// visible are the events that p has room for, and how many more there were.
+func visible(p engine.ShownPost) ([]engine.ShownEvent, int) {
+	size := 0
+	for i, e := range p.Events {
+		size += len(e.Link) + utf8.RuneCountInString(html.EscapeString(e.Author+e.Text)) + 150
+		if i > 0 && size > maxEvents {
+			return p.Events[:i], p.More + len(p.Events) - i
+		}
+	}
+	return p.Events, p.More
+}
+
+// tookEvents notes the steps for which the posts about events say why the run is on them, so that no other post
+// does. When another post said it first, those don't (TestOnePostSaysWhyTheRunWentBack).
+func (t *thread) tookEvents(run inbox.RunDetail) {
+	for _, p := range run.Shown {
+		events, _ := visible(p)
+		for _, e := range events {
+			if e.Took != "" && !t.Told["on/"+e.Took] {
+				t.Told["on/"+e.Took], t.Told[lookKey+e.Took] = true, true
+			}
+		}
+	}
 }
 
 // hostOf is the host of link. A long one loses its start, because its end says whose it is.
@@ -90,7 +134,7 @@ func (t *thread) tellEvents(ctx workflow.Context, run inbox.RunDetail) {
 			t.queue(ctx, post{Key: unseenKey + strconv.Itoa(p.Number-1), Parts: []chat.Part{{Line: words(fmt.Sprintf("At least %d more came while I couldn't read the run or post here.", unseen))}}}, t.cause)
 		}
 		t.Showed = p.Number
-		t.queue(ctx, post{Post: eventPost(p)}, causeOfPost(p, t.cause))
+		t.queue(ctx, post{Post: eventPost(p, t.Told)}, causeOfPost(p, t.cause))
 	}
 }
 
@@ -109,7 +153,7 @@ func (t *thread) reviseEvents(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	for _, p := range run.Shown {
 		if message := t.EventPosts[p.Number]; message != "" {
-			now := eventPost(p)
+			now := eventPost(p, t.Told)
 			now.Run = t.Run
 			t.want(ctx, message, now, causeOfPost(p, t.cause))
 		}

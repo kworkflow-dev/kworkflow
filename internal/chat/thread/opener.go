@@ -203,7 +203,7 @@ func (o *opener) begin(ctx workflow.Context) error {
 			}
 			continue
 		}
-		if s.Post = firstMessage(*run, nil); s.Unsure.IsZero() {
+		if s.Post = firstMessage(*run, nil, workflow.Now(ctx)); s.Unsure.IsZero() {
 			o.in.Began = reads
 		}
 		call := chat.PostCall{Attempt: s.attempt(ctx), Place: o.in.Place, Post: s.Post}

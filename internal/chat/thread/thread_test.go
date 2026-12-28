@@ -50,7 +50,7 @@ func newWorldIn(t *testing.T, suite *testsuite.WorkflowTestSuite, run inbox.RunD
 	w.Fake, w.activities = fake, &Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Retention: 24 * time.Hour}
 	w.starts(suite, time.Date(2030, 1, 2, 8, 0, 0, 0, time.UTC))
 	fake.SetRun(run)
-	out := fake.Post(t.Context(), chat.PostCall{Place: channel, Post: firstMessage(run, nil)}, nil)
+	out := fake.Post(t.Context(), chat.PostCall{Place: channel, Post: firstMessage(run, nil, time.Time{})}, nil)
 	w.place = channel
 	w.place.Thread = out.Messages[0]
 	return w
@@ -151,7 +151,7 @@ func (w *world) begins() {
 }
 
 func (w *world) hearsOfItsRun() {
-	w.opened(Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
+	w.opened(Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil, time.Time{}))})
 }
 
 // opened has an opener tell the thread of a run.
@@ -206,63 +206,29 @@ func atWork() inbox.RunDetail {
 	return run
 }
 
-// TestALongWaitThatTheChecklistHides goes from one step that people don't follow to another. The thread says what
-// it waits for after a minute, with the time that is left then.
-func TestALongWaitThatTheChecklistHides(t *testing.T) {
-	for name, tt := range map[string]struct {
-		gone, lasts time.Duration
-		want        []string
-	}{
-		"most are short":      {0, 30 * time.Second, []string{"✓ I'm done."}},
-		"nobody saw it begin": {31 * time.Minute, 30 * time.Second, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 2½ hours.", "✓ I'm done."}},
-		"a long one":          {0, 5 * time.Minute, []string{"I'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.", "✓ I'm done."}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			run := pushing()
-			run.Steps[2].Unlisted = true
-			w := newWorld(t, runs(run, "implement", clock(8, 0)))
-			w.begins()
+// TestAStepThatNobodyNeeds makes no post when it is done, and neither does the wait after it. The checklist shows both.
+func TestAStepThatNobodyNeeds(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		run := pushing()
+		run.Steps[2].Unlisted = hidden
+		w := newWorld(t, runs(run, "implement", clock(8, 0)))
+		w.begins()
+		for i := range 3 {
 			w.then(func() {
-				since := w.env.Now().Add(-tt.gone)
-				run := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &since)
-				run.Current().Until = new(since.Add(3 * time.Hour))
+				now := w.env.Now()
+				run := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now)
+				run.Current().Times = i + 1
 				w.show(run)
 			})
-			w.after(tt.lasts, w.close)
-			w.lives()
-			require.Equal(t, tt.want, w.shown())
-		})
+			w.after(5*time.Minute, func() {
+				now := w.env.Now()
+				w.show(runs(ends(w.Run(stubRun), "pushed", engine.StatusSucceeded), "implement", &now))
+			})
+		}
+		w.then(w.close)
+		w.lives()
+		require.Equal(t, []string{"✓ I'm done."}, w.shown())
 	}
-}
-
-// TestAHiddenWaitInALoop is told in the first round that takes over a minute, and not again. However often the thread
-// decides meanwhile, one timer waits for that minute.
-func TestAHiddenWaitInALoop(t *testing.T) {
-	run := pushing()
-	run.Steps[2].Unlisted = true
-	w := newWorld(t, runs(run, "implement", clock(8, 0)))
-	const signaled = 13 * time.Second
-	var timers []time.Duration
-	w.env.SetOnTimerScheduledListener(func(_ string, d time.Duration) { timers = append(timers, d) })
-	w.begins()
-	for i, lasts := range []time.Duration{30 * time.Second, 2 * time.Minute, 2 * time.Minute} {
-		w.then(func() {
-			now := w.env.Now()
-			run := runs(ends(w.Run(stubRun), "implement", engine.StatusSucceeded), "pushed", &now)
-			run.Current().Times = i + 1
-			w.show(run)
-		})
-		w.after(signaled, func() { w.env.SignalWorkflow(engine.RunChangedSignal, "") })
-		w.after(lasts-signaled, func() {
-			require.Len(t, w.shown(), min(i, 1))
-			now := w.env.Now()
-			w.show(runs(ends(w.Run(stubRun), "pushed", engine.StatusSucceeded), "implement", &now))
-		})
-	}
-	w.then(w.close)
-	w.lives()
-	require.NotContains(t, timers, time.Minute-signaled)
-	require.Equal(t, []string{"I'm on to {b:Wait for the new commit} (2nd time). I'll wait at most 3 hours.", "✓ I'm done."}, w.shown())
 }
 
 // TestTheThreadOfAnIssueToPRRun is a run's whole thread, as people read it.
@@ -280,13 +246,12 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 	done := leaves(reports(ends(reviewing, "review", engine.StatusSucceeded), "review", "Nothing to change."), clock(8, 30), statusCompleted,
 		ir.Result{Text: "Read the pull request and merge it on GitHub.", Links: pullRequest, Quote: "implement"})
 	want := []string{
-		"✓ {b:Write a plan} is done:\n> " + planned,
+		"> " + planned,
 		"{b:Shall I go ahead?}\n~ <@UALICE> approved.",
 		"✓ Approved. I'm on to the next step: {b:Write the fix}.",
-		"✓ {b:Write the fix} is done:\n> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.",
-		"I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
-		"✓ {b:Wait for the tests} is done:\n> " + passed + "\nI'm on to the next step: {b:Review the fix}.",
-		"✓ {b:Review the fix} is done:\n> Nothing to change.",
+		"> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait up to 3 hours.",
+		"> " + passed + "\nI'm on to the next step: {b:Review the fix}.",
+		"> Nothing to change.",
 		"✓ I'm done.\nRead the pull request and merge it on GitHub.\n[View the pull request · github.com]",
 	}
 	lost, late := chattest.Fault{Lost: true}, chattest.Fault{Late: 20 * time.Second}
@@ -309,7 +274,7 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 			w.then(func() { require.Empty(t, w.posts(), "the decision isn't open yet, and may have the plan") })
 			w.then(func() { w.show(asked) })
 			w.after(20*time.Minute, func() {
-				require.Contains(t, w.first(), "Waiting for a decision: {b:Approve the plan}, since Jan 2 09:01 UTC. <Answer here: "+w.post(taskKey+gateTask(1)).ID+">")
+				require.Contains(t, w.first(), "\n◷ Approve the plan <Answer here: "+w.post(taskKey+gateTask(1)).ID+">")
 				w.click(w.post(taskKey+gateTask(1)), alice, "Approve")
 				w.show(ends(approved, "approve_plan", engine.StatusSucceeded))
 			})
@@ -318,8 +283,8 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 			}
 			w.lives()
 			require.Equal(t, want, w.shown())
-			require.Equal(t, "{b:issue #12: Fix the flaky test}\nDone, Jan 2 08:30 UTC.\n\n✓ Write a plan · “I'll replace the fixed sleep with a wait for the server.”\n✓ Approve the plan\n"+
-				"✓ Write the fix · “The test now waits for the server to answer, up to 10…”\n✓ Wait for the tests · “The tests passed (commit 4f2a91c).”\n✓ Review the fix · “Nothing to change.”\n\nRun ID: {c:"+stubRun+"}", w.first())
+			require.Equal(t, "{b:issue #12: Fix the flaky test}\nDone, Jan 2 08:30 UTC.\n\n✓ Write a plan\n✓ Approve the plan\n"+
+				"✓ Write the fix\n✓ Wait for the tests\n✓ Review the fix\n~ Run ID: {c:"+stubRun+"}", w.first())
 		})
 	}
 }
@@ -328,7 +293,7 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 func TestWhatHappensMeanwhileMakesOnePost(t *testing.T) {
 	planning := runs(pushing(), "plan", clock(9, 0))
 	fixing := moves(planning, "plan", planned, "implement")
-	pushed := moves(fixing, "implement", "", "pushed")
+	pushed := moves(fixing, "implement", fixed, "pushed")
 	w := newWorld(t, planning)
 	w.begins()
 	w.then(func() { w.Fail("Post", chattest.Refused); w.show(fixing) })
@@ -337,8 +302,8 @@ func TestWhatHappensMeanwhileMakesOnePost(t *testing.T) {
 	w.after(20*time.Minute, w.close)
 	w.lives()
 	require.Equal(t, []string{
-		"✓ {b:Write a plan} is done:\n> " + planned + "\nI'm on to the next step: {b:Write the fix}.",
-		"✓ {b:Write the fix} is done. I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
+		"> " + planned + "\nI'm on to the next step: {b:Write the fix}.",
+		"> " + fixed + "\nI'm on to the next step: {b:Wait for the tests}. I'll wait up to 3 hours.",
 		"✓ I'm done.",
 	}, w.shown())
 }
@@ -413,7 +378,6 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		told.MessageReports = []engine.MessageReport{{Step: "implement", Number: 1, At: *clock(9, 1), Report: fixed}}
 		require.Equal(t, []string{
 			"My answer from {b:Write the fix}:\n> " + fixed,
-			"✓ {b:Write the fix} is done. I'm on to the next step: {b:Review the fix}.",
 		}, follow(t, fixing, told, moves(told, "implement", fixed, "review")))
 	})
 	t.Run("a stage runs again on its own after the run came back", func(t *testing.T) {
@@ -429,10 +393,7 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		}
 		second := moves(moves(fixing, "implement", "", "ci"), "ci", "", "review")
 		require.Equal(t, []string{
-			"✓ {b:Wait for the tests} is done. I'm on to the next step: {b:Review the fix}.",
-			"✓ {b:Review the fix} is done:\n> " + planned + "\nAfter {b:Review the fix}, I've gone back to {b:Write the fix} (2nd time).",
-			"✓ {b:Write the fix} is done. {b:Wait for the tests} is done. I'm on to {b:Review the fix} (2nd time).",
-			"I'm on to {b:Review the fix} (3rd time).",
+			"> " + planned + "\nAfter {b:Review the fix}, I've gone back to {b:Write the fix}.",
 		}, follow(t, reviewing, fixing, second, runs(second, "review", clock(9, 20))))
 	})
 	t.Run("the end quotes it", func(t *testing.T) {
@@ -480,21 +441,23 @@ func TestWhichStepsMakeNews(t *testing.T) {
 	declined = with(declined, "approve_plan", func(s *engine.StepState) { s.Status = engine.StatusRejected })
 	late := declined
 	late.Decisions = []engine.TaskDecision{{Step: "approve_plan", Outcome: engine.OutcomeTimedOut}}
-	unnamed := moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", "", "ci")
+	unnamed := moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", "3 files changed.", "ci")
 	unnamed.Descriptions = nil
+	two := moves(moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", fixed, "ci"), "ci", passed, "review")
 	for name, tt := range map[string]struct {
 		run  inbox.RunDetail
 		want string
 	}{
+		"two reports":                         {two, fixed + "\n" + passed + "\nI'm on to the next step: Review the fix."},
 		"the first step":                      {runs(issueToPR(), "plan", clock(9, 0)), ""},
 		"the first step after a skipped one":  {runs(skipped(issueToPR(), "plan"), "implement", clock(9, 1)), ""},
-		"a skipped step":                      {runs(skipped(ends(runs(issueToPR(), "plan", clock(8, 0)), "plan", engine.StatusSucceeded), "approve_plan"), "implement", clock(9, 1)), "✓ Write a plan is done. I'm on to the next step: Write the fix."},
-		"a step again":                        {with(runs(issueToPR(), "review", clock(9, 0)), "review", func(s *engine.StepState) { s.Times = 2 }), "I'm on to Review the fix (2nd time)."},
+		"a skipped step":                      {runs(skipped(ends(runs(issueToPR(), "plan", clock(8, 0)), "plan", engine.StatusSucceeded), "approve_plan"), "implement", clock(9, 1)), ""},
+		"a step again":                        {with(runs(issueToPR(), "review", clock(9, 0)), "review", func(s *engine.StepState) { s.Times = 2 }), ""},
 		"a fan-out":                           {fanOut, "✓ Write the fix is done:\n3 files changed.\nI'm on to the next step: Review the fix."},
-		"a run that stops":                    {stopping, "✓ Write the fix is done:\n" + fixed},
+		"a run that stops":                    {stopping, fixed},
 		"a no that the run goes on from":      {declined, "– The answer to Approve the plan was no. I'm on to the next step: Write the fix."},
 		"no answer that the run goes on from": {late, "✗ Nobody answered Approve the plan. I'm on to the next step: Write the fix."},
-		"a wait without a description":        {unnamed, "✓ implement is done. I'm waiting for ci. I'll wait at most 3 hours."},
+		"a wait without a description":        {unnamed, "3 files changed.\nI'm waiting for ci. I'll wait up to 3 hours."},
 	} {
 		require.Equal(t, tt.want, plain(news(tt.run, time.Time{}, time.Time{}, nil)), name)
 	}
@@ -529,7 +492,7 @@ func TestSetbacks(t *testing.T) {
 		require.Equal(t, want, plain(news(run, time.Time{}, time.Time{}, nil)))
 	}
 	failed := runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30))
-	require.Equal(t, "✗ Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait at most 3 hours.", plain(news(failed, time.Time{}, time.Time{}, nil)))
+	require.Equal(t, "✗ Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait up to 3 hours.", plain(news(failed, time.Time{}, time.Time{}, nil)))
 }
 
 // TestTheLastMessage has the ways to say what a run leaves.

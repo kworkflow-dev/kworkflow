@@ -48,6 +48,8 @@ type RunStatus struct {
 	Workflow string `json:"workflow,omitempty"`
 	// Title says what the run is about, from its Workflow's conversation.title.
 	Title string `json:"title,omitempty"`
+	// About is Markdown that says more of it, from conversation.about, or "" until the steps it reads succeeded.
+	About string `json:"about,omitempty"`
 	// Place says when the run gets a thread, from its Workflow's conversation.place. A called run
 	// lacks it, and Steps, until it has loaded its Workflow.
 	Place ir.Place `json:"place,omitempty"`
@@ -133,7 +135,7 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
 			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Shown: r.shownPosts(), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
@@ -189,7 +191,7 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
 // RunView is a run's RunStatus with when it ran, and how it failed. It holds no step input or
-// output, except what the Workflow's author puts in Title or has the thread show. A closed run whose worker can't
+// output, except what the Workflow's author puts in Title or About, or has the thread show. A closed run whose worker can't
 // replay it has no RunStatus.
 type RunView struct {
 	ID     string     `json:"id"`

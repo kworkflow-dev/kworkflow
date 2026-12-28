@@ -31,6 +31,8 @@ func TestFormatValue(t *testing.T) {
 		{"fractional number", "${{ input.ratio }}", "0.5"},
 		{"map value is JSON", "${{ input.m }}", `{"a":"x"}`},
 		{"list value is JSON", "${{ input.tags }}", `["a","b"]`},
+		{"null", "${{ json.parse('null').value() }}", ""},
+		{"null inside text", "a${{ json.parse('null').value() }}b", "ab"},
 		{"map inside text is JSON", "m=${{ input.m }}", `m={"a":"x"}`},
 	}
 	for _, tt := range tests {

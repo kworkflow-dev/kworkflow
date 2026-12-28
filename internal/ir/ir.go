@@ -41,6 +41,8 @@ type Definition struct {
 	Stages []Stage `json:",omitempty"`
 	// Title is a template that says what a run is about, or "".
 	Title string `json:",omitempty"`
+	// About says more of what a run is about, or is nil.
+	About *About `json:",omitempty"`
 	// Place says when a run gets a thread. "" and any value without a constant here mean at its start.
 	Place Place `json:",omitempty"`
 	// Checklist names the steps or stages a run's checklist shows, in its order. Nil means all of
@@ -62,6 +64,12 @@ type Definition struct {
 	// kworkflow.dev/approval-gated annotation, so it can't call a Workflow or be called
 	// (TestWhoMayCall).
 	AgentWritten bool `json:",omitempty"`
+}
+
+// About is a Workflow's conversation.about. Reads names the steps that Text reads, sorted.
+type About struct {
+	Text  string
+	Reads []string `json:",omitempty"`
 }
 
 // Place is a Workflow's conversation.place.

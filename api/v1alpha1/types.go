@@ -515,6 +515,15 @@ type Conversation struct {
 	// fails to evaluate, the run goes on without a title.
 	// +optional
 	Title string `json:"title,omitempty"`
+	// About says in a sentence or two what the run is about, such as a summary of the issue it works
+	// on. It is Markdown, and the first message of the run's Slack thread quotes it under the title.
+	// May contain ${{ }} expressions over input, run, event and any step. The engine evaluates it
+	// each time that a top-level step it reads has succeeded, once all the steps it reads have, and
+	// at the start when it reads none. Until then, and when it fails to evaluate or comes out empty,
+	// the thread shows what it had before, and the run goes on. A text over 500 characters is cut to
+	// 350 or fewer. Everyone who may read the run and everyone in its Slack channel sees it.
+	// +optional
+	About string `json:"about,omitempty"`
 	// Checklist names the top-level steps or stages that the checklist in the run's Slack thread
 	// shows, in the order it shows them. Put a stage after the stages that lead to it, because
 	// when the run returns to a stage, the ones listed after it are to do again. A step left out
@@ -528,7 +537,7 @@ type Conversation struct {
 	Checklist []string `json:"checklist,omitempty"`
 	// Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
 	// Everyone who may send the run a message may talk to it. With each message it gets where the
-	// run is: its title, what each step does, did and waits for, the steps' reports and the run's
+	// run is: its title, what it is about, what each step does, did and waits for, the steps' reports and the run's
 	// result. It also gets what the thread shows, such as the title of each approval, and nothing
 	// else of what a step produced.
 	// The message still goes to the run. When it ends an approval or a waitEvent, as messagesTo says,

@@ -442,6 +442,50 @@ func TestCuts(t *testing.T) {
 	require.Equal(t, strings.Repeat("a", 80), firstLine(strings.Repeat("a", 80)))
 }
 
+// TestTheFirstMessageSaysWhatTheRunIsAbout once the run knows it, in the message that is there already.
+func TestTheFirstMessageSaysWhatTheRunIsAbout(t *testing.T) {
+	const about = "✓ **Approved** by <@UALICE>.\n\n[View the issue](https://github.com/o/r/issues/12)"
+	run := runs(issueToPR(), "plan", clock(8, 0))
+	w := newWorld(t, run)
+	before := w.first()
+	w.begins()
+	w.then(func() {
+		run.About = about
+		w.show(run)
+	})
+	w.then(func() {
+		title, rest, _ := strings.Cut(before, "\n")
+		require.Equal(t, title+"\n> "+about+"\n"+rest, w.first(), "a quote under the title, so nobody takes it for a line of kworkflow's")
+		require.Empty(t, w.shown(), "no post of its own")
+	})
+	w.then(w.close)
+	w.lives()
+	require.Contains(t, w.first(), about)
+}
+
+// TestALongChecklistMattersMore has quotes that take more characters in a chat service than here.
+func TestALongChecklistMattersMore(t *testing.T) {
+	var run inbox.RunDetail
+	run.ID, run.Status, run.Descriptions = stubRun, string(engine.ExecutionRunning), map[string]string{}
+	for i := range maxSteps + maxFailures {
+		name := fmt.Sprint("s", i)
+		run.Descriptions[name] = strings.Repeat("d", 80)
+		run.Steps = append(run.Steps, engine.StepState{Name: name, Kind: ir.KindAgent, Status: engine.StatusFailed, Times: 1})
+	}
+	run = with(run, "s24", func(s *engine.StepState) { s.Status, s.Report = engine.StatusSucceeded, "Ready." })
+	alone := drawn(firstMessage(run, nil))
+	for about, shows := range map[string]bool{strings.Repeat("a", 500): true, strings.Repeat("&", 500): false, strings.Repeat(":x", 250): true, strings.Repeat("a\n", 250): false} {
+		run.About = about
+		p := firstMessage(run, nil)
+		require.LessOrEqual(t, length(p.Parts), maxFirst)
+		require.Equal(t, shows, strings.Contains(drawn(p), about))
+		if !shows {
+			require.Equal(t, alone, drawn(p), "the quote goes, and the checklist and its reports stay")
+		}
+	}
+	require.Contains(t, alone, "“Ready.”")
+}
+
 func TestHowLongARunWaits(t *testing.T) {
 	for want, d := range map[string]time.Duration{
 		"1 minute":   time.Second,

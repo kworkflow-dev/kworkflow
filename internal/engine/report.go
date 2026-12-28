@@ -160,6 +160,8 @@ func address(text string) (string, error) {
 // (TestABadReportDoesNotFailTheRun).
 func (r *runner) public(ctx workflow.Context, field string, in publicInput) string {
 	out, err := evaluate(ctx, evalPublic, in)
+	r.meter(ctx)
+	r.sent += r.stored(encodedSize(out))
 	switch {
 	case err != nil:
 		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out", "field", field, "error", err)
@@ -175,6 +177,28 @@ func (r *runner) report(ctx workflow.Context, step ir.Step) string {
 		return ""
 	}
 	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
+}
+
+// setAbout evaluates what the run is about when ended is a step that the text reads, and all that it
+// reads have succeeded. ended is nil at the run's start, for a text that reads none. An empty text leaves
+// the one before (TestWhatARunIsAboutFollowsTheRounds).
+func (r *runner) setAbout(ctx workflow.Context, ended *ir.Step) {
+	about := r.in.Definition.About
+	if about == nil || (ended == nil) != (len(about.Reads) == 0) {
+		return
+	}
+	read := func(name string) bool { return slices.Contains(about.Reads, name) }
+	if ended != nil && !read(ended.Name) && !slices.ContainsFunc(slices.Collect(ir.Leaves([]ir.Step{*ended})), func(s ir.Step) bool { return read(s.Name) }) {
+		return
+	}
+	for _, name := range about.Reads {
+		if r.top.steps[name].Status != StatusSucceeded {
+			return
+		}
+	}
+	if text := r.public(ctx, "conversation.about", publicInput{Template: about.Text, Markdown: true, Vars: r.vars(r.top)}); text != "" {
+		r.about = text
+	}
 }
 
 // conclude evaluates the definition's Result, also for a run that failed or was cancelled
@@ -205,7 +229,7 @@ func (r *runner) conclude(ctx workflow.Context) {
 
 // WithoutQuotes is s without the texts that can quote a run's input or output.
 func (s RunStatus) WithoutQuotes() RunStatus {
-	s.Title, s.Result, s.MessageReports, s.Shown, s.Steps = "", nil, nil, nil, slices.Clone(s.Steps)
+	s.Title, s.About, s.Result, s.MessageReports, s.Shown, s.Steps = "", "", nil, nil, nil, slices.Clone(s.Steps)
 	for i := range s.Steps {
 		s.Steps[i] = s.Steps[i].withoutReports()
 	}

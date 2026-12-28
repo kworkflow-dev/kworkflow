@@ -1290,6 +1290,13 @@ answered in that form can't replay, so it stays `Running` with `[TMPRL1100]`. Le
 first. The same release adds `body` to an approval. An older worker ignores the field, so set it in a Workflow
 only once every worker runs the new release.
 
+The same release adds `conversation.about`. An older worker ignores the field, and a new one can't
+replay what that worker did, so the run stays `Running` with `[TMPRL1100]`. Set the field in a Workflow only once
+every worker runs the new release. Remove it, and let those runs finish or cancel them, before you roll back.
+
+In the same release, a null value prints nothing in a template, where it printed `<nil>`. A `waitEvent` whose
+`correlation.value` is null now fails the run, as an empty one does.
+
 The first release with `conversation.messagesTo` removes `approval.discussWith`. Let every open run whose Workflow
 sets `discussWith` finish, or cancel it, before the upgrade, because it stays `Running` with
 `[TMPRL1100]` or no longer takes messages at its approval. Then replace the field with

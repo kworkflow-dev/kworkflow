@@ -532,7 +532,7 @@ func TestALinksAddress(t *testing.T) {
 // A called agent may read a run's status, and not what its texts quote.
 func TestAStatusWithoutQuotes(t *testing.T) {
 	const secret = "secret"
-	s := engine.RunStatus{Title: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
+	s := engine.RunStatus{Title: secret, About: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
 		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}, MessageReports: []engine.MessageReport{{Step: "a", Number: 1, Report: secret}},
 		Shown: []engine.ShownPost{{Number: 1, Events: []engine.ShownEvent{{Text: secret}}}}}
 	require.Equal(t, engine.RunStatus{Workflow: "w", Steps: []engine.StepState{{Name: "a", Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2}}, {Name: "b"}}}, s.WithoutQuotes())

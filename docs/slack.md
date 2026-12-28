@@ -205,6 +205,22 @@ restart, the bridge takes and answers the replies written while it was down
 (`TestRepliesWhileNoBridgeRan`). After it [loses its connection to Slack](#limits) and gets a new one, it
 does the same for the replies written in between.
 
+**The :eyes: on a message.** The bot reacts with :eyes: to each reply that the run takes, and the reaction stays while
+the reply waits in the run. It goes with the first post after an agent took the reply, with the answer of
+[an agent that answers](#an-agent-that-answers) or once the thread has told how the run ended, whichever comes first. A
+message that starts a run has :eyes: until the run's first message is there. None goes on a reply that the run refuses, on
+`status`, on a request to stop, or on a request for work that is already under way.
+
+While Slack doesn't answer, the thread tries the reaction again after 5 seconds, then ever less often, up to a minute
+apart, or as late as Slack asks. The thread's other reactions wait for that, but its posts
+don't (`TestAStuckMarkHoldsUpNothing`). So the
+reaction is right again about a minute after an outage, however long it was (`TestAMarkAfterAnOutage`). A thread whose run
+is over, or that has none, gives up a day after the first try that failed (`TestAThreadGivesUpAMark`). It doesn't repeat a
+reaction that Slack refuses. Other tests:
+`TestAMarkStaysUntilTheRunReadsTheMessage`, `TestAnAnswerTakesTheMark`, `TestTheFirstMessageTakesTheMarkOfTheRequest`,
+`TestAStartThatIsTriedAfterTheFirstMessage`, `TestNoMarkOutlivesTheRun`, `TestTheMarkInAConversation` and
+`TestARefusedMark`.
+
 **The word `status`.** It gets where the run is at once, in a note that only the person who wrote
 it sees. The run doesn't get the word. When Slack refuses the note, the bridge answers in the
 thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
@@ -431,7 +447,7 @@ issue #12: Fix the login page
 
 ✅ Write a plan
 ✅ Approve the plan
-⏳ Write the fix · 17 tool calls, the latest Jan 2, 2030 at 10:41 AM
+⏳ Write the fix · started at 10:24 AM · 17 tool calls, the latest at 10:41 AM
 ⚪ Wait for the tests
 ⚪ Review the fix
 
@@ -453,8 +469,10 @@ A line above the checklist says what the run does when no row does:
 
 | Line | When |
 |---|---|
-| "Now: *Wait for the new commit*." or "*Your turn: Review pull request #7*." | The run is on a step that the checklist leaves out |
-| "Choosing what to do next." or "Starting." | The run is between two steps, or before its first |
+| "⏳ Now: *Read the issue* · started at 10:24 AM · 4 tool calls, the latest at 10:26 AM." | The run works on a step that the checklist leaves out. The line has the emoji and the words of a row |
+| "✋ *Your turn: Review pull request #7*." or "✋ Now: *Approve the plan*." | A step that the checklist leaves out waits for a person |
+| "Now: *Wait for the new commit*." | A step that the checklist leaves out waits for an event. The line has no emoji, because nobody works |
+| "⏳ Choosing what to do next." or "⏳ Starting." | The run is between two steps, or before its first |
 | "Stopping." | Someone asked the run to stop |
 | "Done, Jan 2, 2030 at 11:20 AM.", "Stopped at *Write the fix*, Jan 2, 2030 at 11:20 AM." or "Stopped, Jan 2, 2030 at 11:20 AM." | The run ended |
 
@@ -478,9 +496,10 @@ The row of the step that runs says more when there is more to know:
 
 | After the name | When |
 |---|---|
-| "17 tool calls, the latest Jan 2, 2030 at 10:41 AM" | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
+| "started at 10:24 AM" | The step is at work, and doesn't wait for a person, an event or its next try (`TestALongWaitSaysSinceWhen`) |
+| "17 tool calls, the latest at 10:41 AM" | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
 | "3 of 5 done, 1 failed" | A `parallel` or a `forEach` runs |
-| "3 parts in progress, 23 tool calls, the latest Jan 2, 2030 at 10:41 AM" | The agents of a `parallel` or a `forEach` work. The row counts the calls only of those that work now, so the number can go down when one ends |
+| "3 parts in progress, 23 tool calls, the latest at 10:41 AM" | The agents of a `parallel` or a `forEach` work. The row counts the calls only of those that work now, so the number can go down when one ends |
 | "I'll try again on Jan 2, 2030 at 10:17 AM" | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
 | "I'll try 2 parts again from Jan 2, 2030 at 10:17 AM" | Agents of a `parallel` or a `forEach` failed. The first of them starts again at that time |
 | "wrapping up my last try" | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
@@ -495,9 +514,11 @@ person, or when the agent's runtime saves no tool calls. When kworkflow can't re
 while kagent doesn't answer, it stays for up to two minutes. A long time
 since the latest call doesn't prove a hang, because one tool or the model can take that long.
 
-The bridge never posts about tool calls. The count is at most 5 minutes old
-(`TestToolCallsWithoutASignal`). The row gives a clock time, because "40 seconds ago" would be wrong before the next
-change. The channel sees the number and the time. It never sees a tool's name, its arguments or
+The bridge never posts about tool calls. While an agent works, the thread reads the run once a minute and changes the
+message when the count did (`TestToolCallsWithoutASignal`). The row has clock times, because
+Slack doesn't keep an "ago" up to date in a message that stays on the screen. From 12 hours on, a time has its date, as in
+"started Jan 2, 2030 at 10:24 AM" (`TestATimeOfTodayHasNoDate`). The message changes once for each time that gets one
+(`TestATimeGetsItsDateOnce`). The channel sees the number and the time. It never sees a tool's name, its arguments or
 result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
 `TestToolCallsChangeTheFirstMessageOnceAMinute`, `TestTheThreadCountsToolCalls` and
 `TestAwaitTaskTellsOnlyTheCountAndTheTime`.
@@ -1220,6 +1241,7 @@ timestamp.
 | No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
 | Why the thread did or didn't say something of a run | `{ span.kworkflow.run = "<run ID>" && span.slack.says != nil }`. [Traces](operations.md#traces) says how to read `slack.says` |
 | A run's first message is out of date, or its thread lacks a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
+| No :eyes: on a message that a run took, or one that stayed | `{ name = "chat mark" && status = error && span.chat.thread = "<timestamp>" }`. `chat.message` is the message's timestamp. The bridge's log has the cause, under `a thread's call` with the call `mark` |
 | No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it. A later try that failed is `{ name = "chat thread status" && status = error }` |
 | Why a comment on a pull request did or didn't [show in the thread](runtime.md#waiting-for-events) | `{ name = "show event" && span.kworkflow.run = "<run ID>" }`. `kworkflow.shown.outcome` says why |
 | A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
@@ -1442,13 +1464,13 @@ arrive either.
   HTTP mode that verifies Slack's signing secret could feed the same handlers. It isn't built.
 - **Changing a message.** The bridge changes its own messages with
   [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
-  `chat:write` scope the app has. Slack allows at least 50 changes a minute. The bridge
-  makes one for each task that ends. The changes to first messages, and to answers whose
-  [button](#an-agent-that-answers) goes, are at least 2 seconds apart in all its threads together, so
-  with many busy runs they can be some seconds late. A change of nothing but
-  [tool calls](#the-first-message) goes only when no other change is due (`TestToolCallsGiveWay`).
-  - A first message changes only when its text does, and at most once a minute for
-    [tool calls](#the-first-message) alone. No post, answer or poll waits for that
+  `chat:write` scope the app has. Slack allows at least 50 changes a minute for the whole app. The bridge
+  makes one for each task that ends, and one for a first message when its text changes. For
+  [tool calls](#the-first-message) that is about once a minute for each run whose agent makes some. So 20 busy runs take
+  up to 20 changes a minute, and from about 50 on Slack can answer 429. The threads don't share a pace. After a 429, a
+  thread changes nothing for as long as Slack asks, and then shows the newest text, so a task that ended can keep its
+  buttons for that long (`TestALimitedChangeWaits`).
+  - No post, answer or poll waits for that
     change (`TestAStuckUpdateHoldsUpNothing`). When Slack refuses only the blocks, the message
     changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses that too, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts

@@ -244,6 +244,7 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 		return r, "already_open"
 	}
 	t.shows(ctx, Shows{Run: r.Run.ID})
+	t.Marks = append(t.Marks, Mark{ID: message, Cause: q.Cause})
 	// When this fails, a bridge that lists the run opens it (TestAnAskedRunHasOneThread).
 	_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.OpenRun, Call[string]{Place: t.in.Place, Call: r.Run.ID}).Get(ctx, nil)
 	return r, "started"

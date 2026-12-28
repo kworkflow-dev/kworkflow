@@ -1357,6 +1357,11 @@ If it was `false` or unset:
 To roll back, run `helm upgrade` with the older chart and `slack.serveWorker: true`, so that Temporal goes on keeping
 the threads. `helm rollback` alone restores your old values, so it's enough only if they already set that.
 
+The first release after 0.39.0-alpha.8 reads a run once a minute while its agent works, so that the thread's first message
+keeps up. It can't replay the open threads of an older release, and an older release can't replay its threads. Before the upgrade or a rollback, let
+each open `ChatThread_v1` workflow end, or terminate it with the command above. Open runs replay and go on. To bring back the
+thread of an open run, mention the bot in it.
+
 The first release that evaluates an expression with a line break also refuses a `${{` without its own `}}`. Older
 releases passed both on as text. A Workflow, trigger or correlation key with either can stop compiling after the
 upgrade, so run the new release's `kworkflow compile -f` on yours first. For the text `${{`, write `${{ '$' }}{{`.

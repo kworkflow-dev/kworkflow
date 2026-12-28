@@ -196,6 +196,10 @@ func (r *slackRoom) Pings(person string) []string {
 
 func (r *slackRoom) Mention() string { return strings.TrimSpace(mention) }
 
+func (r *slackRoom) Marked(id string) bool {
+	return len(reactions(r.fs, "reactions.add", id)) > len(reactions(r.fs, "reactions.remove", id))
+}
+
 func (r *slackRoom) Notes(person string) (out []string) {
 	for _, p := range toldTo(r.fs, person) {
 		out = append(out, p.text)

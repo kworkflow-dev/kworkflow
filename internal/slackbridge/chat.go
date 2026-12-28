@@ -28,8 +28,6 @@ const (
 	slackSettles = time.Minute
 	// pageRoom is what a page takes besides its messages.
 	pageRoom = 4 << 10
-	// unmarkFor is how long a post waits for Slack to take the mark off a message.
-	unmarkFor = 5 * time.Second
 )
 
 // Chat is Slack for the workflow of a thread, and what people do there for it. It remembers no thread.
@@ -105,7 +103,8 @@ var slackResults = func() map[string]chat.Result {
 	put(chat.Result{Outcome: chat.Refused, Reason: chat.Content}, metadataTooLarge, "invalid_metadata_format", "invalid_metadata_schema", "no_text",
 		"slack_connect_canvas_sharing_blocked", "slack_connect_file_link_sharing_blocked", "slack_connect_lists_sharing_blocked")
 	put(chat.Result{Outcome: chat.Refused, Reason: chat.Gone}, "message_not_found", "thread_not_found")
-	put(chat.Result{Outcome: chat.Refused, Reason: chat.Other}, "cannot_reply_to_message", "user_not_in_channel")
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Other}, "bad_timestamp", "cannot_reply_to_message", "invalid_name",
+		"not_reactable", "too_many_emoji", "too_many_reactions", "user_not_in_channel")
 	put(chat.Result{Outcome: chat.Later, Reason: chat.Limited}, "message_limit_exceeded", "rate_limited", "ratelimited")
 	// Slack answers these while it moves a workspace or a channel, or when a call reached it in part. The first
 	// table has one of them.
@@ -208,25 +207,24 @@ func (c *Chat) Post(ctx context.Context, call chat.PostCall, have []string) (out
 		}
 		out.Messages = append(out.Messages, id)
 	}
-	c.unmark(ctx, call)
 	out.Result = chat.Result{Outcome: chat.Done}
 	return out
 }
 
-// unmark takes the mark that MessageAgent made off the messages that call answers.
-// shortcut: a message whose thread got a run before the agent's answer keeps its mark, because Slack
-// answers no_reaction for the many others in a run's thread. Give chat.Post a field if people mind.
-func (c *Chat) unmark(ctx context.Context, call chat.PostCall) {
-	if call.Post.Run != "" {
-		return
+func (c *Chat) Mark(ctx context.Context, call chat.MarkCall) chat.Result {
+	at := spotOf(call.Place, "")
+	if r, ok := c.serves(ctx, "mark", at, call.Place); !ok {
+		return r
 	}
-	ctx, cancel := context.WithTimeout(ctx, unmarkFor)
-	defer cancel()
-	for _, id := range call.Post.Answers {
-		if err := c.slack.RemoveReactionContext(ctx, working, slack.NewRefToMessage(call.Place.Channel, id)); err != nil {
-			c.logger.WarnContext(ctx, "take back a reaction", "channel", call.Place.Channel, "error", causeOf(err))
-		}
+	react, there := c.slack.RemoveReactionContext, "no_reaction"
+	if call.On {
+		react, there = c.slack.AddReactionContext, "already_reacted"
 	}
+	err := react(ctx, working, slack.NewRefToMessage(at.channel, call.Message))
+	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok && e.Err == there {
+		err = nil
+	}
+	return c.ended(ctx, "mark", at, err, true)
 }
 
 func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
@@ -503,11 +501,6 @@ func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (ou
 	var sent struct{ Turn int }
 	err := c.inbox.call(ctx, http.MethodPost, agent.talk(at)+"/messages", person, body, &sent)
 	out.Turn, out.Result = sent.Turn, c.ended(ctx, "message_agent", at, err, true)
-	if err == nil {
-		if err := c.slack.AddReactionContext(ctx, working, slack.NewRefToMessage(at.channel, call.Message)); err != nil {
-			c.logger.WarnContext(ctx, "react to a message", "channel", at.channel, "error", causeOf(err))
-		}
-	}
 	return out
 }
 

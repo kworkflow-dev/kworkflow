@@ -31,10 +31,13 @@ const (
 
 const (
 	// slowRead is how soon a thread reads its run without a signal, for one that got lost
-	// (TestALostSignal). While nothing changes and no agent works, each wait is twice the one before, up to
+	// (TestALostSignal). While nothing changes, each wait is twice the one before, up to
 	// slowestRead (TestAnIdleThreadReadsLessOften).
 	slowRead    = 5 * time.Minute
 	slowestRead = 30 * time.Minute
+	// workRead is how soon a thread reads its run without a signal while an agent works, because nobody signals the
+	// tool calls that the first message counts (TestToolCallsWithoutASignal).
+	workRead = time.Minute
 	// holdFor is how long a message waits for a thread that can't be read, to come after those before it.
 	holdFor = 5 * time.Minute
 	// clickWait is how long the thread waits to hear who answered a task or stopped its run in the chat,
@@ -151,6 +154,8 @@ type State struct {
 	Answers []Answer `json:",omitempty"`
 	// Offers are the messages whose writers may still get the button that interrupts the agent.
 	Offers []Offer `json:",omitempty"`
+	// Marks are on the messages that the bot has and hasn't answered.
+	Marks []Mark `json:",omitempty"`
 	// Starting is the start that may have worked, until its answer says so.
 	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
@@ -240,7 +245,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.tick, t.noteDirect} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.keepMarks, t.tick, t.noteDirect} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -286,7 +291,7 @@ func (t *thread) full() bool {
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.busy == 0 && !t.status && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && !t.status && len(t.Queue) == 0 && t.Behind == nil && t.Missed.IsZero() && len(t.Posts) == 0 && len(t.Changes) == 0 && t.nextMark() < 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 
@@ -327,19 +332,29 @@ func (t *thread) noteDirect(ctx workflow.Context) {
 	}
 }
 
+// runWorks says that the run is at work, as far as the thread can read.
+func (t *thread) runWorks() bool {
+	working, _ := t.atWork()
+	return t.Run != "" && working != ""
+}
+
 // tick asks for the slow reads.
 func (t *thread) tick(ctx workflow.Context) {
 	for every := slowRead; ; {
-		sooner, err := workflow.AwaitWithTimeout(ctx, every, func() bool { return t.stirred && every > slowRead })
+		sooner, err := workflow.AwaitWithTimeout(ctx, every, func() bool {
+			return t.stirred && every > slowRead || every > workRead && t.runWorks()
+		})
 		if err != nil {
 			return
 		}
-		// Nobody signals an agent's tool calls, which the first message counts (TestToolCallsWithoutASignal).
 		// A read that is refused stays so for long, and a failed one doesn't (TestARefusedRead).
 		failing := t.unread && t.refusedAt.IsZero()
-		if working, _ := t.atWork(); t.stirred || failing || t.Run != "" && working != "" {
+		switch {
+		case t.runWorks():
+			every = workRead
+		case t.stirred || failing || every < slowRead:
 			every = slowRead
-		} else {
+		default:
 			every = min(2*every, slowestRead)
 		}
 		t.stirred = false

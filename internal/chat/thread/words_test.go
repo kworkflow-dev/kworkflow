@@ -147,7 +147,7 @@ func TestARunThatStopsAsksForNothing(t *testing.T) {
 	require.NotContains(t, says(run), "Your turn")
 	for what, want := range map[string]string{"Review #7": "Review #7}.", "Review #7.": "Review #7.}", "Is #7 right?": "Is #7 right?}", "Hurry!": "Hurry!}"} {
 		run := asks(what, true)
-		require.Contains(t, says(run), "\n{b:Your turn: "+want+"\n")
+		require.Contains(t, says(run), "\n◷ {b:Your turn: "+want+"\n")
 		require.Equal(t, "It's your turn: {b:"+want, formatted(standing(run, "")))
 	}
 }
@@ -166,8 +166,8 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 	}{
 		"an agent step":               {agent, "▸ x · I'll try again on Jan 2 09:30 UTC"},
 		"it ends its last agent":      {ending, "▸ x · wrapping up my last try"},
-		"parts end their last agents": {parts, "▸ x · 2 of 5 done · waiting for 2 earlier tries to stop"},
-		"several parts":               {fanOut, "▸ x · 2 of 5 done · I'll try 2 parts again from Jan 2 09:30 UTC"},
+		"parts end their last agents": {parts, "▸ x · 2 of 5 done · waiting for 2 earlier tries to stop · started at 09:00 UTC"},
+		"several parts":               {fanOut, "▸ x · 2 of 5 done · I'll try 2 parts again from Jan 2 09:30 UTC · started at 09:00 UTC"},
 	} {
 		require.Equal(t, tt.want, formatted(rowsOf(inbox.RunDetail{Steps: []engine.StepState{tt.step}})[0]), name)
 	}
@@ -175,7 +175,7 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 
 // TestTheToolCallsOfTheAgentsAtWork stand on the row of the step.
 func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
-	const latest = ", the latest Jan 2 09:30 UTC"
+	const latest = ", the latest at 09:30 UTC"
 	calls := func(n int) *engine.ToolCalls { return &engine.ToolCalls{Count: n, Latest: *clock(9, 30)} }
 	agent := engine.StepState{Kind: ir.KindAgent, Agents: 1}
 	fanOut := engine.StepState{Kind: ir.KindForEach, Agents: 3, Of: 5}
@@ -201,21 +201,42 @@ func TestTheLineOverTheChecklist(t *testing.T) {
 	hidden := runs(pushing(), "pushed", clock(8, 0))
 	stopping := runs(issueToPR(), "implement", clock(8, 0))
 	stopping.Stopping = true
+	looking := with(runs(issueToPR(), "implement", clock(8, 0)), "implement", func(s *engine.StepState) {
+		s.Unlisted, s.ToolCalls = true, &engine.ToolCalls{Count: 4, Latest: *clock(8, 2)}
+	})
+	deciding := with(runs(issueToPR(), "approve_plan", clock(8, 0)), "approve_plan", func(s *engine.StepState) { s.Unlisted = true })
 	between := ends(runs(issueToPR(), "implement", clock(8, 0)), "implement", engine.StatusSucceeded)
 	for name, tt := range map[string]struct {
 		run  inbox.RunDetail
 		want string
 	}{
 		"a listed step":     {runs(issueToPR(), "implement", clock(8, 0)), ""},
-		"an unlisted step":  {hidden, "Now: {b:Wait for the new commit}."},
+		"an unlisted step":  {looking, "▸ Now: {b:Write the fix} · started at 08:00 UTC · 4 tool calls, the latest at 08:02 UTC."},
+		"an unlisted wait":  {hidden, "Now: {b:Wait for the new commit}."},
+		"a person":          {deciding, "◷ Now: {b:Approve the plan}."},
 		"stopping":          {stopping, "Stopping."},
-		"between two steps": {between, "Choosing what to do next."},
-		"at the start":      {issueToPR(), "Starting."},
+		"between two steps": {between, "▸ Choosing what to do next."},
+		"at the start":      {issueToPR(), "▸ Starting."},
 	} {
 		first := drawn(firstMessage(tt.run, nil, time.Time{}))
 		_, rest, _ := strings.Cut(first, "\n")
 		got, _, _ := strings.Cut(rest, "\n")
 		require.Equal(t, tt.want, got, name)
+	}
+}
+
+// TestATimeOfTodayHasNoDate leaves out the date for twelve hours, in the row and in the line above the list.
+func TestATimeOfTodayHasNoDate(t *testing.T) {
+	run := with(runs(issueToPR(), "implement", clock(8, 0)), "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: 4, Latest: *clock(9, 0)} })
+	above := with(run, "implement", func(s *engine.StepState) { s.Unlisted = true })
+	for after, want := range map[time.Duration]string{
+		clockFor - time.Second: " · started at 08:00 UTC · 4 tool calls, the latest at 09:00 UTC",
+		clockFor:               " · started Jan 2 08:00 UTC · 4 tool calls, the latest at 09:00 UTC",
+		clockFor + time.Hour:   " · started Jan 2 08:00 UTC · 4 tool calls, the latest Jan 2 09:00 UTC",
+	} {
+		at := clock(8, 0).Add(after)
+		require.Contains(t, drawn(firstMessage(run, nil, at)), "▸ Write the fix"+want+"\n")
+		require.Contains(t, drawn(firstMessage(above, nil, at)), "▸ Now: {b:Write the fix}"+want+".\n")
 	}
 }
 
@@ -230,6 +251,7 @@ func TestALongWaitSaysSinceWhen(t *testing.T) {
 		}
 		short := row(clock(8, 0).Add(longWait - time.Second))
 		require.NotContains(t, short, "since", name)
+		require.Equal(t, name == "implement", strings.Contains(short, " · started Jan 2 08:00 UTC"), "only work says when it began")
 		require.Equal(t, short+want, row(clock(8, 0).Add(longWait)), name)
 	}
 }

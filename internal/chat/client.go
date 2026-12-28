@@ -66,6 +66,11 @@ func (c *Client) Status(ctx context.Context, call StatusCall) (out Result) {
 	return out
 }
 
+func (c *Client) Mark(ctx context.Context, call MarkCall) (out Result) {
+	c.act(ctx, "mark", call, &out)
+	return out
+}
+
 func (c *Client) StartRun(ctx context.Context, call StartCall) (out Started) {
 	c.act(ctx, "start_run", call, &out)
 	return out

@@ -53,6 +53,7 @@ func (h *Handler) Routes() http.Handler {
 	route(h, mux, "change", h.change)
 	route(h, mux, "tell", h.Bridge.Tell)
 	route(h, mux, "status", h.Bridge.Status)
+	route(h, mux, "mark", h.Bridge.Mark)
 	route(h, mux, "read_thread", h.Bridge.ReadThread)
 	route(h, mux, "read_run", h.Bridge.ReadRun)
 	route(h, mux, "requests", h.Bridge.Requests)

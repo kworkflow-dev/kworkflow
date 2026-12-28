@@ -2187,7 +2187,7 @@ kagent      the agent's spans
 - `RunWorkflow:WorkflowRun_v1` links to each event that a `waitEvent` step returned. An event that the step's
   filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
   `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`). A report, a part of the result or a wait's `asks` or
-  `now` that failed to evaluate is the span event `a text failed to evaluate and is left out`, with the field in
+  `now` that begins to fail is the span event `a text failed to evaluate and is left out`, once, with the field in
   `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).

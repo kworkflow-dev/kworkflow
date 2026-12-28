@@ -458,7 +458,9 @@ type runner struct {
 	// last is the listed step that ended last.
 	rows []StepState
 	now  *StepState
-	last *Return
+	// failing has the fields whose text failed at its last evaluation.
+	failing map[string]bool
+	last    *Return
 	// round has the steps that started or were skipped in the current round, in that order.
 	round []string
 	// ahead are the steps of the round before that the current one hasn't reached, in the order they ran, as

@@ -173,9 +173,10 @@ spec:
           key: pullRequest
           value: ${{ input.repo + '#' + string(int(steps.opened.output.event.data.pull_request.number)) }}
         # What the thread says until each check is green on the newest commit, which is the commit of the push
-        # that GitHub dated last. Of each run it counts the last attempt, and no cancelled one. A check is green
-        # when it has such a run and none of them failed. arrived has every event that came for the pull request.
-        # A check that never reports stays in the text, and people can still comment or merge.
+        # that GitHub dated last. It counts no cancelled run, only the last attempt of a run, and no run that a later
+        # one of the same workflow and trigger replaced. A check is green when it has such a run and none of them
+        # failed. arrived has every event that came for the pull request. A check that never reports stays in the
+        # text, and people can still comment or merge.
         now: >-
           ${{ cel.bind(pushes, arrived.map(e, e.type == 'pull_request.synchronize',
           {'at': e.data.pull_request.updated_at, 'sha': e.data.pull_request.head.sha}),
@@ -183,10 +184,13 @@ spec:
           .orValue(steps.opened.output.event.data.pull_request.head.sha),
           cel.bind(runs, arrived.map(e, e.type == 'workflow_run.completed' &&
           e.data.workflow_run.head_sha == newest, e.data.workflow_run),
-          cel.bind(counted, runs.filter(run, run.conclusion != 'cancelled' &&
-          !runs.exists(later, later.id == run.id && later.run_attempt > run.run_attempt)),
-          cel.bind(red, counted.filter(run, !(run.conclusion in ['success', 'skipped', 'neutral'])).map(run, run.name),
-          cel.bind(open, ['CI', 'Lint'].filter(check, check in red || !counted.exists(run, run.name == check)),
+          cel.bind(counted, runs.filter(result, result.conclusion != 'cancelled' && !runs.exists(later,
+          later.id == result.id ? later.run_attempt > result.run_attempt :
+          later.name == result.name && later.event == result.event && later.conclusion != 'cancelled' &&
+          later.run_number > result.run_number)),
+          cel.bind(red, counted.filter(result, !(result.conclusion in ['success', 'skipped', 'neutral']))
+          .map(result, result.name),
+          cel.bind(open, ['CI', 'Lint'].filter(check, check in red || !counted.exists(result, result.name == check)),
           open.size() == 0 ? '' : 'Waiting for a green ' + open.join(' and ') + ' on the newest commit')))))) }}
         # What people read as "Your turn: " in the thread once now is empty.
         asks: >-

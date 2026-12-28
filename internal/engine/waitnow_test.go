@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +43,8 @@ func checkRun(id, name, sha, conclusion string) map[string]any {
 
 func attempt(run string, n int, name, sha, conclusion string) map[string]any {
 	return pullRequestEvent(fmt.Sprint(run, "/", n), "workflow_run.completed", map[string]any{"workflow_run": map[string]any{
-		"id": run, "run_attempt": n, "name": name, "head_sha": sha, "conclusion": conclusion, "html_url": "https://github.com/" + run,
+		"id": run, "run_attempt": n, "run_number": 1, "event": "pull_request", "name": name, "head_sha": sha, "conclusion": conclusion,
+		"html_url": "https://github.com/" + run,
 	}})
 }
 
@@ -166,6 +167,12 @@ func TestTheExamplesChecksAreGreen(t *testing.T) {
 	run := func(id string, n int, conclusion string) map[string]any {
 		return attempt(id, n, "CI", "s1", conclusion)
 	}
+	// later is a run that GitHub started after the others, for trigger.
+	later := func(id, trigger, conclusion string) map[string]any {
+		ev := run(id, 1, conclusion)
+		maps.Copy(ev["data"].(map[string]any)["workflow_run"].(map[string]any), map[string]any{"run_number": 2, "event": trigger})
+		return ev
+	}
 	for name, tt := range map[string]struct {
 		events []map[string]any
 		now    string
@@ -176,6 +183,11 @@ func TestTheExamplesChecksAreGreen(t *testing.T) {
 		"the attempts come in the other order":    {[]map[string]any{run("a", 2, "success"), run("a", 1, "failure")}, ""},
 		"two runs, one red and one green":         {[]map[string]any{run("a", 1, "success"), run("b", 1, "failure")}, ci},
 		"a run that a newer green one cancelled":  {[]map[string]any{run("a", 1, "cancelled"), run("b", 1, "success")}, ""},
+		"red, then a new run is green":            {[]map[string]any{run("a", 1, "failure"), later("b", "pull_request", "success")}, ""},
+		"the new run comes first":                 {[]map[string]any{later("b", "pull_request", "success"), run("a", 1, "failure")}, ""},
+		"green, then a new run is red":            {[]map[string]any{run("a", 1, "success"), later("b", "pull_request", "failure")}, ci},
+		"green, then a new run is cancelled":      {[]map[string]any{run("a", 1, "success"), later("b", "pull_request", "cancelled")}, ""},
+		"red, and green for another trigger":      {[]map[string]any{run("a", 1, "failure"), later("b", "push", "success")}, ci},
 		"a conclusion that is neither":            {[]map[string]any{run("a", 1, "success"), run("b", 1, "timed_out")}, ci},
 		"a green run of another commit":           {[]map[string]any{attempt("a", 1, "CI", "s0", "success")}, ci},
 		"the older push comes last, and is green": {[]map[string]any{pushed("p3", "s3", 3), pushed("p1", "s1", 1), run("a", 1, "success")}, greenOpen},
@@ -247,7 +259,8 @@ func TestAWaitsTextsReadOnlyTheirOwnKeysEvents(t *testing.T) {
 	}
 }
 
-// TestAWaitsTextThatFailsIsInTheRunsTrace as an event of the run's span that names the field.
+// TestAWaitsTextThatFailsIsInTheRunsTrace as an event of the run's span that names the field, once for the three
+// evaluations that fail and once more when it fails again.
 func TestAWaitsTextThatFailsIsInTheRunsTrace(t *testing.T) {
 	spans := tracetest.NewSpanRecorder()
 	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
@@ -257,7 +270,10 @@ func TestAWaitsTextThatFailsIsInTheRunsTrace(t *testing.T) {
 	mb := newMailbox(env)
 	def := feedback("event.id == 'merged'", 5)
 	w := def.Stages[0].WaitEvent
-	w.Now, w.Live = "${{ arrived[5].id }}", true
+	w.Now, w.Live = "${{ arrived.size() == 2 ? 'Waiting' : arrived[5].id }}", true
+	mb.arrive(10*time.Minute, "7", comment("e1"))
+	mb.arrive(20*time.Minute, "7", comment("e2"))
+	mb.arrive(30*time.Minute, "7", comment("e3"))
 	mb.arrive(time.Hour, "7", comment("merged"))
 	_, err = run(t, env, def, nil)
 	require.NoError(t, err)
@@ -269,8 +285,8 @@ func TestAWaitsTextThatFailsIsInTheRunsTrace(t *testing.T) {
 			}
 		}
 	}
-	require.NotEmpty(t, fields)
-	require.Equal(t, []string{"RunWorkflow:" + engine.RunWorkflowName + " kworkflow.field=step feedback: waitEvent.now"}, slices.Compact(fields))
+	failed := "RunWorkflow:" + engine.RunWorkflowName + " kworkflow.field=step feedback: waitEvent.now"
+	require.Equal(t, []string{failed, failed}, fields)
 }
 
 // TestTheExamplesNowReadsMoreEventsThanARunHolds. 3,000 events of 20 KB are more than a run's history holds, and 100

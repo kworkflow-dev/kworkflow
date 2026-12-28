@@ -167,8 +167,8 @@ func (r *runner) public(ctx workflow.Context, field string, in publicInput) stri
 	return text
 }
 
-// publicText is public, and says whether the template evaluated. The run's span names the field of one that didn't
-// (TestAWaitsTextThatFailsIsInTheRunsTrace).
+// publicText is public, and says whether the template evaluated. The run's span names the field of one that begins
+// to fail, once (TestAWaitsTextThatFailsIsInTheRunsTrace).
 func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) (string, bool) {
 	out, err := evaluate(ctx, evalPublic, in)
 	r.meter(ctx)
@@ -179,9 +179,16 @@ func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) 
 	case out.Failed != "":
 		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out, and the evalPublic activity's result says why", "field", field)
 	default:
+		delete(r.failing, field)
 		return out.Text, true
 	}
-	traceLeftOut(ctx, field)
+	if !r.failing[field] {
+		traceLeftOut(ctx, field)
+		if r.failing == nil {
+			r.failing = map[string]bool{}
+		}
+		r.failing[field] = true
+	}
 	return "", false
 }
 

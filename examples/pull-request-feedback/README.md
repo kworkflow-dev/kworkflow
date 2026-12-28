@@ -40,7 +40,8 @@ flowchart LR
   that came for the pull request, so a comment that needs no push leaves the checks green, and a push by anyone
   starts the count again. The newest commit is the one of the push with the latest `pull_request.updated_at`, and not
   of the push that came last. Of each workflow run, `now` counts the attempt with the highest `run_attempt`, and no
-  cancelled one. A workflow is green when it has such a run and each of them passed, or skipped all its jobs. So a
+  cancelled one. A later run of the same workflow for the same trigger, with a higher `run_number`, replaces a run
+  unless it was cancelled. A workflow is green when it has such a run and each of them passed, or skipped all its jobs. So a
   run that fails when someone runs it again takes the green away, and a run that a newer one cancelled doesn't. The
   text decides nothing. A failed run goes to `coder` through the `filter`, and people can comment or merge while a
   check has no result, also one that never reports. `TestAWaitsTextsFollowWhatArrived` and

@@ -137,6 +137,36 @@ func TestCompileAsks(t *testing.T) {
 	}
 }
 
+func waitingFor(now string) func(*v1alpha1.Workflow) {
+	return func(wf *v1alpha1.Workflow) {
+		askingWait("Go.")(wf)
+		wf.Spec.Steps[len(wf.Spec.Steps)-1].WaitEvent.Now = now
+	}
+}
+
+// TestCompileNow marks a wait live when one of its texts reads arrived.
+func TestCompileNow(t *testing.T) {
+	for name, tt := range map[string]struct {
+		now, asks string
+		live      bool
+	}{
+		"now reads arrived":  {"${{ arrived.size() }} came", "Go.", true},
+		"asks reads arrived": {"Waiting", "Look at ${{ arrived[0].id }}", true},
+		"neither does":       {"Waiting for ${{ input.pr }}", "Go.", false},
+	} {
+		wf := valid()
+		waitingFor(tt.now)(wf)
+		wf.Spec.Steps[len(wf.Spec.Steps)-1].WaitEvent.Asks = tt.asks
+		def, err := Compile(wf, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if w := def.Steps[len(def.Steps)-1].WaitEvent; w.Now != tt.now || w.Live != tt.live {
+			t.Errorf("%s: now = %q and live = %v, want %q and %v", name, w.Now, w.Live, tt.now, tt.live)
+		}
+	}
+}
+
 func TestCompileAbout(t *testing.T) {
 	for about, reads := range map[string][]string{
 		"Issue ${{ input.issue }}": nil,
@@ -1008,6 +1038,22 @@ func TestCompileErrors(t *testing.T) {
 			inner := wf.Spec.Steps[len(wf.Spec.Steps)-1].LeafStep
 			wf.Spec.Steps[len(wf.Spec.Steps)-1] = v1alpha1.Step{Name: "both", Parallel: &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{{Steps: []v1alpha1.LeafStep{inner}}}}}
 		}, "asks is only for a top-level step or a stage"},
+		{"now doesn't parse", waitingFor("${{ input. }}"), `step "ci": now: `},
+		{"now reads the event", waitingFor("Look at ${{ event.data.pr }}"), `step "ci": now cannot read event`},
+		{"now in a parallel", func(wf *v1alpha1.Workflow) {
+			waitingFor("Waiting.")(wf)
+			inner := wf.Spec.Steps[len(wf.Spec.Steps)-1].LeafStep
+			wf.Spec.Steps[len(wf.Spec.Steps)-1] = v1alpha1.Step{Name: "both", Parallel: &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{{Steps: []v1alpha1.LeafStep{inner}}}}}
+		}, "now is only for a top-level step or a stage"},
+		{"a filter reads arrived", func(wf *v1alpha1.Workflow) {
+			askingWait("Go.")(wf)
+			wf.Spec.Steps[len(wf.Spec.Steps)-1].WaitEvent.Filter = "arrived.size() > 1"
+		}, `step "ci": filter: arrived is not available here: only the asks and the now of a top-level waitEvent read it`},
+		{"a message reads arrived", func(wf *v1alpha1.Workflow) { wf.Spec.Steps[0].Agent.Message = "${{ arrived }}" }, "arrived is not available here: only the asks and the now"},
+		{"a forEach reads arrived", func(wf *v1alpha1.Workflow) {
+			wf.Spec.Steps = append(wf.Spec.Steps, v1alpha1.Step{Name: "each", ForEach: &v1alpha1.ForEachStep{Items: "${{ [1] }}", Steps: []v1alpha1.LeafStep{
+				{Name: "one", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "a"}, Message: "${{ string(item) + string(arrived.size()) }}"}}}}})
+		}, "arrived is not available here: only the asks and the now"},
 		{"about doesn't parse", telling("${{ input. }}"), "conversation.about: "},
 		{"about reads no step", telling("${{ steps.nope.output.text }}"), "conversation.about: "},
 		{"allowedStarters with an about that reads event", func(w *v1alpha1.Workflow) {

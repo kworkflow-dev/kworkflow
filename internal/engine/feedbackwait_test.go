@@ -298,6 +298,7 @@ func TestAWaitReturnsAFirstEventOfAnySize(t *testing.T) {
 // Only the history bounds what the visits of a wait return in all. An event is in it once, and twice more when an
 // agent gets it. The run has room for 20 full shares, and ends itself when it has none for the next.
 func TestTheHistoryHoldsTwentyFullShares(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct {
 		data   string
 		rounds int
@@ -308,6 +309,7 @@ func TestTheHistoryHoldsTwentyFullShares(t *testing.T) {
 		"the agent gets them too often": {"${{ steps.feedback.output.events }}", 25, engine.ErrRunTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := dialWaits(t)
 			queue := testutil.Queue(t)
 			fake := crew()

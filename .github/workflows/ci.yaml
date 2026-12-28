@@ -183,14 +183,15 @@ jobs:
         with:
           name: test-engine
       # Includes TestReplayRecordedHistories, which catches changes that would break open runs.
-      # -short skips the slowest tests on the dev server.
+      # -short skips the slowest tests on the dev server. Many parallel tests mostly wait for
+      # the dev server, so -parallel 16 lets them wait together on 4 CPUs.
       - name: Test
         env:
           TEMPORAL_ADDRESS: localhost:7233
           SHORT: ${{ needs.scope.outputs.short == 'true' && '-short' || '-short=false' }}
         run: |
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
-          go test ./internal/engine -race "$SHORT" -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
+          go test ./internal/engine -race "$SHORT" -parallel 16 -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
       # The step above skips the dispatch test, whose largest cases take minutes under -race.
       - name: Test the dispatches without the race detector
         if: needs.scope.outputs.short != 'true'

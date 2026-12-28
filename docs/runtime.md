@@ -1475,8 +1475,10 @@ with its title too, and put that in bold before the summary.
 The engine evaluates it when a top-level step it reads has succeeded, as soon as all the steps it reads have,
 and again when one of them succeeds on a later visit. A text that reads no step is evaluated before the first
 step. Until then the thread shows the title alone. A step that was skipped or failed, and a text that is empty or fails
-to evaluate, change nothing in the thread. None of this fails the run or makes it wait (tests
-`TestWhatARunIsAbout` and `TestWhatARunIsAboutFollowsTheRounds`).
+to evaluate, change nothing in the thread and don't fail the run (tests
+`TestWhatARunIsAbout` and `TestWhatARunIsAboutFollowsTheRounds`). As with a report, the run goes on once the
+evaluation ends. That takes milliseconds, or about 13 seconds when each of its [three
+attempts](cel-functions.md) runs out of time.
 
 The text is Markdown, cleaned and cut as a [report](#reports-and-a-runs-result) is, and the same people see it. A
 long text loses its end, so cut an agent's words in the expression when a link comes after them. The

@@ -51,12 +51,10 @@ spec:
   start: read
   stages:
     # Apart from plan, because a stage has its result only when it ends, and the thread should say what the issue is
-    # about before the plan is there. When both attempts fail, the run fails, as it does without a plan.
+    # about before the plan is there.
     read:
       description: Read the issue
       timeout: 10m
-      retry:
-        maxAttempts: 2
       agent:
         agentRef:
           name: planner

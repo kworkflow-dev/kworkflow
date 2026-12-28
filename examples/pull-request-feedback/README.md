@@ -16,8 +16,8 @@ flowchart LR
 - **What the issue is about.** Not everyone in the channel knows the issue, so the thread's first message shows its
   title, a summary and a link, through `conversation.about`. `read` is a stage of its own because a step has its
   result only when it ends, and `plan` ends with the whole plan. It costs one more turn of `planner`. `plan` goes on
-  in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails twice, the
-  run fails. `TestWhatTheThreadSaysOfTheIssue` has the replies.
+  in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails or takes over 10
+  minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
 - **A short question.** The approval's `title` asks, and its `body` shows two sentences that `planner` wrote for
   people, with a link to the issue, where `planner` posts the whole plan. The Workflow builds that link itself. A
   weak model can leave out the summary, and then the body shows the plan, or what `planner` said in prose, or

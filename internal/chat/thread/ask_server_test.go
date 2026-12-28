@@ -97,7 +97,7 @@ func TestAnAskedRunHasOneThread(t *testing.T) {
 	shown := s.shown(e.Place)
 	require.Len(t, shown, 3)
 	require.Contains(t, shown[0], "{b:map[issue:78 repo:a/b]}\nDone, ")
-	require.Equal(t, "I'm done. 1 message still waited for an agent.", shown[2])
+	require.Equal(t, "✓ I'm done. 1 message still waited for me.", shown[2])
 	require.Equal(t, []string{"use a channel"}, s.Sent(run))
 	require.Len(t, s.Posts(), 3, "and nothing in the channel, for alice or for bob")
 	s.record(e.Place.ThreadID(), "chat_asked_thread_v1")

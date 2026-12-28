@@ -36,7 +36,7 @@ func TestAPersonStopsARun(t *testing.T) {
 		w.show(run)
 	})
 	w.lives()
-	require.Equal(t, "I've stopped, as <@UALICE> asked.", w.shown()[1])
+	require.Equal(t, "– I've stopped, as <@UALICE> asked.", w.shown()[1])
 }
 
 // TestAStopAfterTheRunIsRead has the thread hear of the stop before a read shows it.
@@ -69,7 +69,7 @@ func TestTheRunShowsAClickFirst(t *testing.T) {
 		w.env.RegisterDelayedCallback(func() { w.deliver(e) }, 4*time.Second)
 	})
 	w.lives()
-	require.Equal(t, []string{"{b:Shall I go ahead?}\n~ <@UALICE> rejected.", "<@UALICE> said no to {b:Approve the plan}, so I've stopped."}, w.shown())
+	require.Equal(t, []string{"{b:Shall I go ahead?}\n~ <@UALICE> rejected.", "– <@UALICE> said no to {b:Approve the plan}, so I've stopped."}, w.shown())
 }
 
 // TestALateClickNamesWhoDecided when the task's post already shows how it ended. The inbox took the click,

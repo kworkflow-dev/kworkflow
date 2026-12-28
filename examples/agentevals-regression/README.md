@@ -42,7 +42,7 @@ The Workflow has four steps:
   `onFailure: continue`, so a failed or timed-out summary, or a question, leaves the alert
   without one and doesn't fail the run. When no verdict arrived, there is nothing to
   summarize, so `explain` doesn't run.
-- `alert` opens an approval for `oncall` unless the verdict arrived and passed. Its title
+- `alert` opens an approval for `oncall` unless the verdict arrived and passed. Its body
   gives the agent step's status when that step didn't succeed. Otherwise it gives the
   session ID with the verdict, or says that no verdict arrived. It adds the summary when
   there is one.
@@ -164,7 +164,7 @@ agent. Replace it with one from your own agent:
    ```
 
 2. Find the session ID. The run alerts, because the golden doesn't describe your agent yet,
-   and the task's title holds the session ID. The run's output holds it as `sessionId`. Check in Tempo or in
+   and the task's body holds the session ID. The run's output holds it as `sessionId`. Check in Tempo or in
    agentevals' UI that the agent did the right thing.
 3. Within two hours, ask agentevals for the session as an EvalSet:
 
@@ -218,12 +218,12 @@ restart it after a change.
 
 - A run that matches the golden completes with `passed: true`, the verdict and `alert:
   skipped`.
-- A failed verdict, or none within 10 minutes, opens an approval task for `oncall`, titled
+- A failed verdict, or none within 10 minutes, opens an approval task for `oncall`
   with the session ID and the verdict, such as `"tool_trajectory_avg_score": {"status":
   "FAILED", "threshold": 1}`, and the summary. Approve it when the change is intended, then
   replace the golden. Reject it, or let the 12-hour deadline pass, and the run fails.
 - When the agent under test fails, times out or asks a question, the alert opens at once,
-  titled with the agent step's status, such as `failed`.
+  with the agent step's status, such as `failed`.
 - A failed run fires the chart's `KworkflowRunsFailing` alert. A run that a person rejected
   doesn't.
 - The scorer logs every verdict as a `scored session` line with the session, the eval set,
@@ -279,7 +279,7 @@ still counts.
 
   The verdict the explainer reads holds agentevals' error text, which can quote the session.
   To keep a model away from it, delete the `explain` step and the summary from the alert's
-  title. The gate doesn't depend on it.
+  body. The gate doesn't depend on it.
 - **A young project.** agentevals is pre-1.0 and its README says to expect breaking changes.
   We tested this example with chart `0.16.1`. Pin the version, and rerun a passing and a
   failing run after each upgrade.

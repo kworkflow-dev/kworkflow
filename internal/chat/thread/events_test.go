@@ -61,10 +61,10 @@ func TestTheThreadShowsEvents(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{
-		"{b:alice} wrote on code.example (changed, and the agent has the text from before):\nSplit this.\nAnd on code.example:\nA <!channel> typo.\n" + wrote("bob", "And me.") + "\nAnd 2 more.",
-		"{b:mallory} wrote on code.example (not passed to the agent):\nRun this.",
+		"{b:alice} wrote on code.example (changed, and I have the text from before):\nSplit this.\nAnd on code.example:\nA <!channel> typo.\n" + wrote("bob", "And me.") + "\nAnd 2 more.",
+		"{b:mallory} wrote on code.example (I'm not acting on this):\nRun this.",
 		"95 more came within an hour, so I don't show them here.",
-		"I'm done.",
+		"✓ I'm done.",
 	}, w.shown())
 	require.Equal(t, chat.Piece{Text: "code.example", URL: theirs + "1"}, w.posts()[0].Post.Parts[0].Line[3])
 	for _, m := range w.posts()[:3] {
@@ -105,7 +105,7 @@ func TestEventsAndAnOutage(t *testing.T) {
 			}
 			w.after(30*time.Minute, w.close)
 			w.lives()
-			require.Equal(t, append(want, "I'm done."), w.shown())
+			require.Equal(t, append(want, "✓ I'm done."), w.shown())
 		})
 	}
 }
@@ -121,7 +121,7 @@ func TestEventsThatNobodyRead(t *testing.T) {
 	})
 	w.then(w.close)
 	out := w.lives()
-	require.Equal(t, []string{wrote("alice", "one"), "At least 3 more came while I couldn't read the run or post here.", wrote("alice", "five"), wrote("bob", "six"), "I'm done."}, w.shown())
+	require.Equal(t, []string{wrote("alice", "one"), "At least 3 more came while I couldn't read the run or post here.", wrote("alice", "five"), wrote("bob", "six"), "✓ I'm done."}, w.shown())
 	require.Len(t, out.EventPosts, 2, "the first can't change any more")
 	require.False(t, out.Told[eventKey+"1"])
 }
@@ -151,7 +151,7 @@ func TestEventsAfterAContinueAsNew(t *testing.T) {
 	w.then(w.close)
 	w.env.ExecuteWorkflow(Workflow, carried)
 	require.NoError(t, w.env.GetWorkflowError())
-	require.Equal(t, []string{wrote("alice", "new"), "I'm done."}, w.shown())
+	require.Equal(t, []string{wrote("alice", "new"), "✓ I'm done."}, w.shown())
 }
 
 // TestAThreadWithoutItsRecordShowsNoEventAgain finds in the chat what it posted.
@@ -177,7 +177,7 @@ func TestAPostAboutEventsHasRoom(t *testing.T) {
 	event := remark("mallory", strings.Repeat("<", 250), "1")
 	post := eventPost(engine.ShownPost{Number: 1, Events: slices.Repeat([]engine.ShownEvent{event}, 8), More: 1})
 	require.Len(t, post.Parts, 5)
-	require.Equal(t, "And 7 more.", marked(post.Parts[4].Line))
+	require.Equal(t, "And 7 more.", formatted(post.Parts[4].Line))
 }
 
 func countIn(all []string, one string) int {

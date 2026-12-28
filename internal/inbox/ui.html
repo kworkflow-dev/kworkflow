@@ -10,6 +10,7 @@
   h1 { font-size: 20px; } h2 { font-size: 15px; margin-top: 28px; color: var(--muted); }
   .card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 10px 0; }
   .meta, .empty { color: var(--muted); font-size: 13px; } .title { font-weight: 600; }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
   label { display: block; margin: 4px 0; } button { font: inherit; padding: 6px 14px; margin: 8px 8px 0 0; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); } input[type=password], input[type=text] { font: inherit; padding: 6px; width: 100%; box-sizing: border-box; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: 13px; } .error { color: var(--bad); } td, th { padding: 2px 10px 2px 0; text-align: left; font-size: 13px; word-break: break-all; }
@@ -97,6 +98,7 @@ function renderTask(task) {
   const form = el('form');
   const card = el('div', { className: 'card' },
     el('div', { className: 'title', textContent: task.title }),
+    ...(task.body ? [el('div', { className: 'body', textContent: visible(task.body) })] : []),
     el('div', { className: 'meta', textContent:
       `${task.namespace}/${task.workflow} · step ${task.step}` +
       (task.item !== undefined ? ` · item ${task.item}` : '') +

@@ -54,7 +54,8 @@ func TestAlertmanagerNotificationStartsARunThroughTheBinaries(t *testing.T) {
 			Profile: "alertmanager", SecretRef: &v1alpha1.SecretRef{Name: "alertmanager-shared", Keys: []string{"current"}},
 		}}},
 		&v1alpha1.Workflow{ObjectMeta: meta("triage"), Spec: v1alpha1.WorkflowSpec{
-			Steps: []v1alpha1.Step{{Name: "triage", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "incident-manager"}, Message: "Triage alert group ${{ input.group }}."}}},
+			Output: map[string]string{"text": "${{ steps.triage.output.text }}"},
+			Steps:  []v1alpha1.Step{{Name: "triage", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "incident-manager"}, Message: "Triage alert group ${{ input.group }}."}}},
 		}},
 		&v1alpha1.WorkflowTrigger{ObjectMeta: meta("triage"), Spec: v1alpha1.WorkflowTriggerSpec{
 			WorkflowRef: v1alpha1.LocalRef{Name: "triage"},
@@ -124,8 +125,8 @@ func TestAlertmanagerNotificationStartsARunThroughTheBinaries(t *testing.T) {
 	if err := tc.GetWorkflow(ctx, run, "").Get(ctx, &result); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := result.Steps["triage"].Output["text"].(string); text != "triaged" {
-		t.Errorf("the run's triage step is %+v", result.Steps["triage"])
+	if text, _ := result.Output["text"].(string); text != "triaged" {
+		t.Errorf("the run's triage result is %+v", result)
 	}
 	in := runInput(t, ctx, tc, run)
 	if in.Initiator != "" || in.Event["type"] != "alertmanager.firing" || in.Event["source"] != testNS+"/alertmanager" || in.Input["group"] != group {

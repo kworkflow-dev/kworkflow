@@ -13,16 +13,16 @@ import (
 )
 
 const (
-	canInterrupt = "The agent reads your message when it finishes what it's doing, which can take a while. If you interrupt it, " +
-		"it reads your message now and then goes on with its work."
-	interrupting   = "I'm interrupting the agent. It gets your message next, and then goes on with its work."
+	canInterrupt = "I'll read your message when I finish what I'm doing, which can take a while. If you interrupt me, " +
+		"I'll read it now and then go on with my work."
+	interrupting   = "OK, I'll read your message next, and then go on with my work."
 	notInterrupted = "I didn't interrupt anything."
-	mayNotCutIn    = "I can't interrupt the agent for you. Only people who may send messages here can."
-	nobodyToCutIn  = "I couldn't interrupt the agent: this is long over, or you don't have access to it."
-	wontInterrupt  = "I couldn't interrupt the agent."
-	stillWorks     = "The agent hasn't stopped yet. It gets your message when it does, if there's time."
-	alreadyHas     = "The agent already has your message."
-	cantInterrupt  = "I couldn't interrupt the agent right now. Try again in a minute."
+	mayNotCutIn    = "You can't interrupt me. Only people who may send messages here can."
+	nobodyToCutIn  = "You can't interrupt me: this is long over, or you don't have access to it."
+	wontInterrupt  = "I couldn't interrupt my work."
+	stillWorks     = "I'm still in the middle of something. I'll read your message when I can stop, if there's time."
+	alreadyHas     = "I already have your message."
+	cantInterrupt  = "I couldn't interrupt my work right now. Try again in a minute."
 )
 
 // stopsWithin is how long an interrupted agent has to stop before the thread goes by what is so meanwhile.

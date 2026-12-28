@@ -300,6 +300,7 @@ type AskFirst struct {
 type ApprovalStep struct {
 	Policy           Policy
 	Title            string
+	Body             string `json:",omitempty"`
 	ContinueOnReject bool
 }
 

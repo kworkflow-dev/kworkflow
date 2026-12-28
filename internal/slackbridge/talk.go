@@ -997,7 +997,7 @@ const (
 	// hintGoOn and hintGoOnPartway follow hintNear, which says enough already.
 	hintGoOn        = "\n\n_Reply in this thread to go on._"
 	hintGoOnPartway = "\n\n_Mention me again in this thread to go on._"
-	cutShort        = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
+	cutShort        = "\n\n_The rest of this reply is too long for Slack. Ask me for a shorter one._"
 )
 
 // withoutHints is a reply the bridge posted without what the bridge added.

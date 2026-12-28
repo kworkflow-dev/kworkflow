@@ -112,12 +112,12 @@ runs:
         export TOKEN && export -f api
         run=$(timeout 30 bash -c 'until api localhost:8080/v1/runs | jq -er ".runs[0].id // empty"; do sleep 1; done')
         task=$(next_task "$run")
-        jq -e '.title | startswith("platform-agent replied: default, kagent, kworkflow")' <<<"$task"
+        jq -e '.body | startswith("platform-agent replied: default, kagent, kworkflow")' <<<"$task"
         api -d "$(jq -c '{id, approved: true}' <<<"$task")" localhost:8080/v1/tasks/respond
         timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
         run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart | jq -r .id)
         task=$(next_task "$run")
-        jq -e '.title | startswith("The agent step was skipped.")' <<<"$task"
+        jq -e '.body | startswith("The agent step was skipped.")' <<<"$task"
         api -d "$(jq -c '{id, approved: true}' <<<"$task")" localhost:8080/v1/tasks/respond
         timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
     - name: Show the cluster and the mock's log

@@ -57,16 +57,12 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		went = "."
 	}
 	for _, m := range run.MessageReports {
-		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{strong(named(run.Descriptions, m.Step)), raw(" answered:")}, m.Report)
+		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{raw("My answer from "), strong(named(run.Descriptions, m.Step)), raw(":")}, m.Report)
 	}
 	for _, a := range run.AgentAnswers {
 		// The count can still grow while the step runs.
 		if now == nil || now.Visit() != a.Visit {
-			questions := " answered a question from "
-			if a.Count > 1 {
-				questions = fmt.Sprintf(" answered %d questions from ", a.Count)
-			}
-			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{strong(named(run.Descriptions, a.By)), raw(questions), strong(named(run.Descriptions, a.Step)), raw(".")}, "")
+			add(&a.At, "asked/"+a.Visit+"/"+a.Step, line{raw("In "), strong(named(run.Descriptions, a.Step)), raw(", I checked what I did in "), strong(named(run.Descriptions, a.By)), raw(".")}, "")
 		}
 	}
 	for _, s := range run.Steps {
@@ -81,14 +77,14 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		out := cameOut(s.Visit())
 		mark, note := state(run, s)
 		switch {
-		case mark == wentWrong && s.Status != engine.StatusRejected:
+		case mark == chat.Failed && s.Status != engine.StatusRejected:
 			// The run went on when it is on another step, or ended well. Otherwise its end says why.
 			if now != nil && now.Name != s.Name || run.Close != nil && run.Status == statusCompleted {
 				failed := line{name, raw(" " + note)}
 				if s.Failed > 0 {
 					failed = partly(s.Failed, s.Of, name)
 				}
-				add(s.Ended, "failed/"+s.Visit(), append(failed, raw(went)), "")
+				add(s.Ended, "failed/"+s.Visit(), append(marked(chat.Failed, failed), raw(went)), "")
 				if s.Report != "" {
 					add(s.Ended, out, reported(run, s.Name, false), s.Report)
 				}
@@ -140,17 +136,17 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) []h
 		var how line
 		switch {
 		case s.Status == engine.StatusRejected && unanswered(run, s.Name):
-			how = line{raw("Nobody answered "), name, raw(".")}
+			how = marked(chat.Failed, line{raw("Nobody answered "), name, raw(".")})
 		case s.Status == engine.StatusRejected:
-			how = line{raw("The answer to "), name, raw(" was no.")}
+			how = marked(chat.Passed, line{raw("The answer to "), name, raw(" was no.")})
 		case s.Status != engine.StatusSucceeded || s.Failed > 0:
 			continue
 		case s.Kind == ir.KindApproval:
-			how = line{raw("Approved.")}
+			how = marked(chat.Did, words("Approved."))
 		case s.Report != "" && !repeats(run, s):
 			continue
 		default:
-			how = line{name, raw(" is done.")}
+			how = marked(chat.Did, line{name, raw(" is done.")})
 		}
 		moved = append(moved, happening{at: *s.Ended, says: out, line: how})
 	}
@@ -201,9 +197,9 @@ func repeats(run inbox.RunDetail, s engine.StepState) bool {
 	})
 }
 
-// titleSays are the keys of the reports that the title of task has.
+// titleSays are the keys of the reports that the title or the body of task has.
 func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
-	title := strings.Join(strings.Fields(task.Title), " ")
+	title := strings.Join(strings.Fields(task.Title+"\n"+engine.Excerpt(task.Body, maxBody, maxStart)), " ")
 	var out []string
 	for _, s := range run.Steps {
 		if len(s.Report) >= minRepeat && strings.Contains(title, strings.Join(strings.Fields(strings.TrimSuffix(s.Report, "…")), " ")) {
@@ -213,15 +209,24 @@ func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
 	return out
 }
 
-// newsPost is all in one post. It has no key when nothing in all goes without another.
+// newsPost is all in one post, which has the mark of its first line unless a later one has another
+// (TestTheMarkOfAPost). It has no key when nothing in all goes without another.
 func newsPost(all []happening) post {
+	var mark chat.Mark
 	var says []string
 	var parts []chat.Part
 	var section line
-	for _, h := range all {
+	for i, h := range all {
 		if h.says != "" && !slices.Contains(says, h.says) {
 			says = append(says, h.says)
 		}
+		switch now := h.line[0].Mark; {
+		case i == 0:
+			mark = now
+		case now != "" && now != mark:
+			mark = ""
+		}
+		h.line = marked("", h.line)
 		if section = sentences(section, h.line); h.quote != "" {
 			parts, section = append(parts, quoted(section, h.quote)...), nil
 		}
@@ -232,13 +237,14 @@ func newsPost(all []happening) post {
 	if len(section) > 0 {
 		parts = append(parts, chat.Part{Line: section})
 	}
+	parts[0].Line = marked(mark, parts[0].Line)
 	return post{Key: newsKey + says[0], Kind: engine.KindNotice, Parts: parts, says: says}
 }
 
 // reported is the line over the report of a step.
 func reported(run inbox.RunDetail, step string, well bool) line {
 	if well {
-		return line{strong(named(run.Descriptions, step)), raw(" is done:")}
+		return marked(chat.Did, line{strong(named(run.Descriptions, step)), raw(" is done:")})
 	}
 	return from(run.Descriptions, step)
 }
@@ -252,17 +258,20 @@ func partly(failed, of int, name chat.Piece) line {
 // ended, and not what its author made of the output.
 func because(run inbox.RunDetail, back engine.Return) line {
 	name := strong(named(run.Descriptions, back.From))
+	var how line
 	switch {
 	case back.Failed > 0:
-		return append(partly(back.Failed, back.Of, name), raw(", so"))
+		how = append(partly(back.Failed, back.Of, name), raw(", so"))
 	case back.Status == engine.StatusTimedOut:
-		return line{name, raw(" ran out of time, so")}
+		how = line{name, raw(" ran out of time, so")}
 	case back.Status == engine.StatusFailed:
-		return line{name, raw(" failed, so")}
+		how = line{name, raw(" failed, so")}
 	case back.Status == engine.StatusRejected && unanswered(run, back.From):
-		return line{raw("Nobody answered "), name, raw(", so")}
+		how = line{raw("Nobody answered "), name, raw(", so")}
 	case back.Status == engine.StatusRejected:
-		return line{raw("The answer to "), name, raw(" was no, so")}
+		return marked(chat.Passed, line{raw("The answer to "), name, raw(" was no, so")})
+	default:
+		return line{raw("After "), name, raw(",")}
 	}
-	return line{raw("After "), name, raw(",")}
+	return marked(chat.Failed, how)
 }

@@ -58,7 +58,7 @@ func TestTheStatusAfterAnInterrupt(t *testing.T) {
 	w.then(func() { w.say(alice, "is CI green?") })
 	w.after(10*time.Second, func() { w.showsStatus(statusReply)(); w.cutIn(alice) })
 	w.after(5*time.Second, func() {
-		require.Equal(t, []string{"The agent has your message."}, w.shown())
+		require.Equal(t, []string{"Got your message."}, w.shown())
 		w.showsStatus(fix)()
 	})
 	w.then(func() { w.Say(w.place, alice, "and lint?"); w.env.SignalWorkflow(missedSignal, nil) })
@@ -205,7 +205,7 @@ func TestAStuckStatus(t *testing.T) {
 	s.say(place, "use a channel")
 	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
 	s.close(place)
-	s.eventually(func() bool { return strings.Contains(strings.Join(s.shown(place), "\n"), "I'm done.") })
+	s.eventually(func() bool { return strings.Contains(strings.Join(s.shown(place), "\n"), "✓ I'm done.") })
 	var open []*workflowpb.PendingActivityInfo
 	s.eventually(func() bool {
 		d, err := s.Client.DescribeWorkflow(t.Context(), place.ThreadID(), "")

@@ -134,13 +134,13 @@ next: [{to: feedback}]
 		"text {b:alice} wrote on " + link + "2>:\n/\nquote Asked for changes.\n/\n" +
 			"text And on " + link + "3>:\n/\nquote Use a *map* here.\n/\ntext And on " + link + "4>:\n/\nquote And <here>.",
 	}, posts("alice wrote on github"))
-	require.Equal(t, []string{"text {b:mallory} wrote on " + link + "7> (not passed to the agent):\n/\nquote " + strings.ReplaceAll(hostile, "\n", " ")}, posts("mallory"))
+	require.Equal(t, []string{"text {b:mallory} wrote on " + link + "7> (I'm not acting on this):\n/\nquote " + strings.ReplaceAll(hostile, "\n", " ")}, posts("mallory"))
 	require.NotContains(t, p.in(first.ts, "mallory")[0].text, "<!channel>")
 
 	// The agent has the first comment, so what alice makes of it now is news to people alone.
 	send("issue_comment", githubSaid("edited", "comment", 1, "alice", map[string]any{"body": "Please don't rebase."}))
 	p.soon("the change", func() bool { return len(posts("Please don't")) == 1 })
-	require.Equal(t, []string{"text {b:alice} wrote on " + link + "1> (changed, and the agent has the text from before):\n/\nquote Please don't rebase."}, posts("#1"))
+	require.Equal(t, []string{"text {b:alice} wrote on " + link + "1> (changed, and I have the text from before):\n/\nquote Please don't rebase."}, posts("#1"))
 
 	// A long post is one message, which can change.
 	for id := range 10 {

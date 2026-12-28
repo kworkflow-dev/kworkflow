@@ -70,10 +70,13 @@ spec:
       approval:
         policy: oncall
         title: >-
-          cluster-check failed its regression eval against ${{ input.evalSet }}.
+          cluster-check failed its regression eval against ${{ input.evalSet }}. Is the change intended?
+        body: |-
           ${{ steps.run.output.items[0].status != 'succeeded' ? 'The agent under test ended ' + steps.run.output.items[0].steps.agent.status + ', so there is no session to score.' : steps.verdict.status != 'succeeded' ? 'No verdict arrived from the scorer in 10 minutes for session ' + steps.run.output.items[0].steps.agent.output.contextId + '.' : 'Session ' + steps.run.output.items[0].steps.agent.output.contextId + '. Verdict: ' + json.encode(steps.verdict.output.event.data) }}
-          ${{ steps.explain.status == 'succeeded' && steps.explain.output.items[0].status == 'succeeded' ? 'Summary: ' + steps.explain.output.items[0].steps.summary.output.text + ' ' : '' }}Approve
-          if the change is intended and update the golden. Reject to fail the run.
+
+          ${{ steps.explain.status == 'succeeded' && steps.explain.output.items[0].status == 'succeeded' ? 'Summary: ' + steps.explain.output.items[0].steps.summary.output.text : '' }}
+
+          If it is, approve and update the golden. Reject to fail the run.
   output:
     passed: "${{ steps.verdict.status == 'succeeded' && steps.verdict.output.event.data.passed == true }}"
     verdict: "${{ steps.verdict.status == 'succeeded' ? steps.verdict.output.event.data : {} }}"

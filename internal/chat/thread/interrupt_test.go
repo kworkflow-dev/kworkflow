@@ -15,7 +15,7 @@ import (
 
 const (
 	interruptNow = "\n[Interrupt now]"
-	turnsEnd     = "The agent gets your message when it finishes what it's doing, if there's time."
+	turnsEnd     = "I'll read your message when I finish what I'm doing, if there's time."
 )
 
 // takesMessages is a run whose agent gets a message when its turn ends.
@@ -64,7 +64,7 @@ func TestAPersonInterruptsTheAgent(t *testing.T) {
 // TestAnInterruptedAgentHasTheMessage has the writer press while the agent that answers people is at work. What
 // that one says later is about the time before, so it doesn't show. Otherwise an answer stays.
 func TestAnInterruptedAgentHasTheMessage(t *testing.T) {
-	const has = "The agent has your message."
+	const has = "Got your message."
 	taken := func(w *world) {
 		run := w.Run(stubRun)
 		run.Waiting = nil
@@ -106,7 +106,7 @@ func TestAnAgentThatDoesNotStop(t *testing.T) {
 		told []string
 	}{
 		"it works on":           {func(*inbox.RunDetail) {}, turnsEnd + "\n> CI is green.", []string{interrupting, stillWorks}},
-		"it stops in time":      {func(d *inbox.RunDetail) { d.Waiting = nil }, "The agent has your message.", []string{interrupting}},
+		"it stops in time":      {func(d *inbox.RunDetail) { d.Waiting = nil }, "Got your message.", []string{interrupting}},
 		"its step ends instead": {func(d *inbox.RunDetail) { d.Current().TakesMessages = false }, passedOn + "\n> CI is green.", []string{interrupting}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -293,7 +293,7 @@ func TestAPressThatInterruptsNothing(t *testing.T) {
 	}{
 		"the agent finished":    {run: func(d *inbox.RunDetail) { d.Waiting = nil }, want: alreadyHas},
 		"no agent takes it now": {run: func(d *inbox.RunDetail) { d.Current().TakesMessages = false }, want: notInterrupted + " " + passedOn},
-		"the run stops":         {run: func(d *inbox.RunDetail) { d.Stopping = true }, want: notInterrupted + " I start no more agents, so none will read your message."},
+		"the run stops":         {run: func(d *inbox.RunDetail) { d.Stopping = true }, want: notInterrupted + " I'm stopping, so I won't read your message."},
 		"not allowed":           {fault: refused(chat.Forbidden), want: mayNotCutIn},
 		"no such run":           {fault: refused(chat.Gone), want: nobodyToCutIn},
 		"no login":              {fault: refused(chat.Access), want: wontInterrupt},

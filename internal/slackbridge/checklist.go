@@ -52,10 +52,29 @@ func slackUser(id string) string { return id[strings.LastIndexByte(id, '/')+1:] 
 
 func mentionOf(id string) string { return "<@" + slackUser(id) + ">" }
 
+// emojis are Slack's names of the emojis that show how a step stands.
+var emojis = map[chat.Mark]string{
+	chat.ToDo:    "white_circle",
+	chat.Working: "hourglass_flowing_sand",
+	chat.Asks:    "raised_hand",
+	chat.Did:     "white_check_mark",
+	chat.Passed:  "heavy_minus_sign",
+	chat.Failed:  "x",
+}
+
+// emojiCode is how Slack's text has the emoji of m, with a space after it, or "" without a mark.
+func emojiCode(m chat.Mark) string {
+	if name := emojis[m]; name != "" {
+		return ":" + name + ": "
+	}
+	return ""
+}
+
 // mrkdwn is the line as a post's text.
 func (l bits) mrkdwn() string {
 	var out strings.Builder
 	for _, s := range l {
+		out.WriteString(emojiCode(s.Mark))
 		switch {
 		case !s.At.IsZero():
 			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), dateFormat, fallback(s.At))
@@ -76,6 +95,7 @@ func (l bits) mrkdwn() string {
 func (l bits) typed() string {
 	var out strings.Builder
 	for _, s := range l {
+		out.WriteString(emojiCode(s.Mark))
 		switch {
 		case !s.At.IsZero():
 			out.WriteString(fallback(s.At))
@@ -93,6 +113,9 @@ func (l bits) typed() string {
 func (l bits) elements() []slack.RichTextSectionElement {
 	var out []slack.RichTextSectionElement
 	for _, s := range l {
+		if name := emojis[s.Mark]; name != "" {
+			out = append(out, slack.NewRichTextSectionEmojiElement(name, 0, nil), slack.NewRichTextSectionTextElement(" ", nil))
+		}
 		switch {
 		case !s.At.IsZero():
 			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), dateFormat, nil, new(fallback(s.At))))

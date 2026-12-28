@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/slack-go/slack"
@@ -2074,11 +2075,39 @@ func (b *apis) tellWith(ctx context.Context, channel, thread, user string, opts 
 // runPath is the inbox path of run, whose ID starts with run/.
 func runPath(run string) string { return "/v1/runs/" + strings.TrimPrefix(run, "run/") }
 
-// escape keeps text from a run, such as a title an agent wrote, from mentioning anyone or
-// linking anywhere in Slack's mrkdwn.
-var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+// notCode stands after the first colon of what would be the code of an emoji. It has no width.
+const notCode = "\u200b"
 
-var unescape = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">").Replace
+// emojiName says whether Slack can have an emoji with name. Between the numbers of a time it has none.
+func emojiName(name string) bool {
+	other := func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_+'-", r)
+	}
+	return strings.Trim(name, "0123456789") != "" && !strings.ContainsFunc(name, other) || name == "100" || name == "1234"
+}
+
+var entities = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// escape keeps text from a run, such as a title an agent wrote, from mentioning anyone or
+// linking anywhere in Slack's mrkdwn, and from showing an emoji that looks like a mark
+// (TestNobodyElseShowsAMark). It leaves URLs whole.
+func escape(text string) string {
+	parts := strings.Split(text, ":")
+	inURL := false
+	for i := 1; i < len(parts); i++ {
+		switch p := parts[i]; {
+		case strings.ContainsAny(p, " \t\n"):
+			inURL = false
+		case strings.HasPrefix(p, "//") && (strings.HasSuffix(parts[i-1], "http") || strings.HasSuffix(parts[i-1], "https")):
+			inURL = true
+		case !inURL && i < len(parts)-1 && emojiName(p):
+			parts[i] = notCode + p
+		}
+	}
+	return entities.Replace(strings.Join(parts, ":"))
+}
+
+var unescape = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">", ":"+notCode, ":").Replace
 
 func truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {

@@ -433,7 +433,7 @@ spec:
 	first := p.threadOf(run.GetID())
 	p.soon("the wait", func() bool { return len(p.in(first.ts, "Wait for the tests")) > 0 })
 	p.untilAcked(p.say(first.ts, "UALICE", "please change the row"))
-	const passedOn = "I'll read your message when I start on the next part."
+	const passedOn = "I'll read your message later, if I get to it."
 	p.soon("the first answer", func() bool { return len(p.in(first.ts, refusal)) > 0 })
 	p.untilAcked(p.say(first.ts, "UALICE", "thanks"))
 	p.soon("the second answer", func() bool { return len(p.in(first.ts, passedOn)) > 1 })

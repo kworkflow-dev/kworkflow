@@ -492,7 +492,7 @@ func TestWhichStepsMakeNews(t *testing.T) {
 		"a step again":                        {with(runs(issueToPR(), "review", clock(9, 0)), "review", func(s *engine.StepState) { s.Times = 2 }), "I'm on to Review the fix (2nd time)."},
 		"a fan-out":                           {fanOut, "✓ Write the fix is done:\n3 files changed.\nI'm on to the next step: Review the fix."},
 		"a run that stops":                    {stopping, "✓ Write the fix is done:\n" + fixed},
-		"a no that the run goes on from":      {declined, "✗ The answer to Approve the plan was no. I'm on to the next step: Write the fix."},
+		"a no that the run goes on from":      {declined, "– The answer to Approve the plan was no. I'm on to the next step: Write the fix."},
 		"no answer that the run goes on from": {late, "✗ Nobody answered Approve the plan. I'm on to the next step: Write the fix."},
 		"a wait without a description":        {unnamed, "✓ implement is done. I'm waiting for ci. I'll wait at most 3 hours."},
 	} {
@@ -522,7 +522,7 @@ func TestSetbacks(t *testing.T) {
 		"✗ Review the fix failed, so I've gone back to Write the fix.":                 {From: "review", Status: engine.StatusFailed},
 		"✗ Review the fix ran out of time, so I've gone back to Write the fix.":        {From: "review", Status: engine.StatusTimedOut},
 		"✗ 1 of 2 failed in Review the fix, so I've gone back to Write the fix.":       {From: "review", Status: engine.StatusSucceeded, Failed: 1, Of: 2},
-		"✗ The answer to Approve the plan was no, so I've gone back to Write the fix.": {From: "approve_plan", Status: engine.StatusRejected},
+		"– The answer to Approve the plan was no, so I've gone back to Write the fix.": {From: "approve_plan", Status: engine.StatusRejected},
 		"": {From: "approve_plan", Status: engine.StatusReplied},
 	} {
 		run := with(runs(issueToPR(), "implement", clock(9, 0)), "implement", func(s *engine.StepState) { s.Back = &back })

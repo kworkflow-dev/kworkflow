@@ -20,7 +20,7 @@ const (
 	heardKey = "heard/"
 
 	noText   = "I can only read text, so I didn't get your file."
-	noMore   = "I can't take messages any more."
+	noMore   = "I've stopped taking messages."
 	noStatus = "I can't see where this run is right now. Try again in a minute."
 	noNote   = "I couldn't answer you in private."
 	noAsk    = "I couldn't ask you in private whether to stop, so I'm going on. Write "
@@ -213,7 +213,11 @@ func became(run inbox.RunDetail, replies []Reply) line {
 		}
 		return fmt.Sprintf("your %d messages", n)
 	}
-	step := cmp.Or(run.Current(), &engine.StepState{})
+	step, it := cmp.Or(run.Current(), &engine.StepState{}), "it"
+	if waiting > 1 {
+		it = "them"
+	}
+	later := "I'll read " + yours(waiting) + " later, if I get to " + it + "."
 	var had, next, over line
 	if read > 0 {
 		said := "Got " + yours(read) + "."
@@ -224,9 +228,9 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	}
 	switch {
 	case waits == engine.FateNoAgent && run.Close != nil:
-		next = words("I may have stopped before I read " + yours(waiting) + ".")
+		next = words("I may have finished before I read " + yours(waiting) + ".")
 	case waits == engine.FateNoAgent:
-		next = words("I won't get to " + yours(waiting) + " before this ends.")
+		next = words("I'm stopping, so I won't read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
 		said := " with " + yours(waiting) + "."
 		if step.Kind == ir.KindApproval {
@@ -236,15 +240,13 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateStepEnd:
 		next = line{raw("I'll read " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
 	case waits == engine.FateUsedUp:
-		next = words("I can't go back to an earlier step for messages any more, so I'll keep " + yours(waiting) + " for the next step that takes messages.")
+		next = words("I can't go back to an earlier step for messages any more, so " + later)
 	case waits == engine.FateTurnEnd:
 		next = words("I'll read " + yours(waiting) + " when I finish what I'm doing, if there's time.")
-	case waits == engine.FateNextAgent && run.MessagesTo != nil:
-		next = words("I'll keep " + yours(waiting) + " for the next step that takes messages.")
 	case waits == engine.FateNextAgent:
-		next = words("I'll read " + yours(waiting) + " when I start on the next part.")
+		next = words(later)
 	case waits == engine.FateUnanswered:
-		next = words("I couldn't answer " + yours(waiting) + ". I'll try again in the next step that takes messages.")
+		next = words("I couldn't answer " + yours(waiting) + ". I'll try again later, if I get to " + it + ".")
 	}
 	if late {
 		over = words(noMore)
@@ -291,12 +293,15 @@ func lost(run inbox.RunDetail, replies []Reply) line {
 	var out []line
 	what := "message"
 	if unread > 0 {
-		said := "I didn't get to read " + countOf(unread, what)
+		said := countOf(unread, what) + " still waited for me"
 		switch {
+		case both == 0:
+		case unread == 1:
+			said += ", and I didn't get to answer it"
 		case both == unread:
-			said = "I didn't get to read or answer " + countOf(unread, what)
-		case both > 0:
-			said += fmt.Sprintf(", or to answer %d of them", both)
+			said += ", and I didn't get to answer them"
+		default:
+			said += fmt.Sprintf(", and I didn't get to answer %d of them", both)
 		}
 		out, what = append(out, words(said+".")), "other message"
 	}

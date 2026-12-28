@@ -226,7 +226,7 @@ func TestAReplyComesBeforeTheOpener(t *testing.T) {
 			w.after(3*time.Minute, w.close)
 			w.lives()
 			require.Equal(t, []string{"use a channel"}, w.Sent(stubRun))
-			require.Equal(t, "✓ I'm done. I didn't get to read 1 message.", w.shown()[1])
+			require.Equal(t, "✓ I'm done. 1 message still waited for me.", w.shown()[1])
 		})
 	}
 }

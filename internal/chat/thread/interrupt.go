@@ -16,7 +16,7 @@ const (
 	canInterrupt = "I'll read your message when I finish what I'm doing, which can take a while. If you interrupt me, " +
 		"I'll read it now and then go on with my work."
 	interrupting   = "OK, I'll read your message next, and then go on with my work."
-	notInterrupted = "There was nothing to interrupt."
+	notInterrupted = "I didn't interrupt anything."
 	mayNotCutIn    = "You can't interrupt me. Only people who may send messages here can."
 	nobodyToCutIn  = "You can't interrupt me: this is long over, or you don't have access to it."
 	wontInterrupt  = "I couldn't interrupt my work."

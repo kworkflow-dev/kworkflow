@@ -21,6 +21,7 @@ const (
 
 	noText   = "I can only read text, so I didn't get your file."
 	noMore   = "I've stopped taking messages."
+	noReader = "I'm not reading here any more. Mention me outside this thread if you need something new."
 	noStatus = "I can't see where this run is right now. Try again in a minute."
 	noNote   = "I couldn't answer you in private."
 	noAsk    = "I couldn't ask you in private whether to stop, so I'm going on. Write "
@@ -170,7 +171,7 @@ func standing(run inbox.RunDetail, stopper string) line {
 	case step.Kind == ir.KindApproval:
 		return about("I'm waiting for a decision: ", ". A reply here doesn't decide it.")
 	case step.Asks != "":
-		return line{raw("It's your turn: "), strong(step.Asks), raw(".")}
+		return dotted(line{raw("It's your turn: "), strong(step.Asks)})
 	case step.Kind == ir.KindWaitEvent:
 		return about("I'm waiting for an event: ", ".")
 	case step.EndsLast():
@@ -249,7 +250,10 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateUnanswered:
 		next = words("I couldn't answer " + yours(waiting) + ". I'll try again later, if I get to " + it + ".")
 	}
-	if late {
+	switch {
+	case late && run.Close != nil:
+		over = words(noReader)
+	case late:
 		over = words(noMore)
 	}
 	return sentences(append([]line{had, next, over}, refusals...)...)

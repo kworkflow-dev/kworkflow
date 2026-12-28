@@ -36,7 +36,7 @@ flowchart LR
   request, which the first message then does too. While the run waits, `asks` says "Your turn: Review pull request #7 and
   merge it, or comment there if you want changes."
 - **What people write on GitHub.** `show` puts each review and comment in the run's thread, also while `coder` works, and
-  each failed CI run, so that people read why `coder` starts again. The thread says "I'm looking into it." once it did. A
+  each failed CI run, so that people read why `coder` starts again. The thread then says "I'm looking into it." A
   review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
   on the list shows as "(I'm not acting on this)". It needs the [Slack bridge](../../docs/slack.md).
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until

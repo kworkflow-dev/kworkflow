@@ -607,9 +607,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	// Nothing waits between the last look at the messages and this line.
 	r.ending = true
 	r.endShows(ctx)
-	if err == nil {
-		r.passOver(r.ahead)
-	}
+	r.passOver(r.ahead)
 	r.conclude(ctx)
 	if err != nil {
 		return nil, err
@@ -1214,7 +1212,6 @@ func (r *runner) turn(ctx workflow.Context, id string, in *AgentStepInput) (Agen
 			return AgentStepResult{}, nil, err
 		}
 		r.now.Agents++
-		r.workOnEvents()
 		r.working, r.messages.pressed = working, false
 		var res AgentStepResult
 		err = r.working.Get(ctx, &res)

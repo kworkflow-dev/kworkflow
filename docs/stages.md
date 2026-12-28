@@ -153,11 +153,13 @@ The checklist and the message for the wait then say "✋ Your turn: *Review pull
 - It shows as plain text on one line of up to 120 characters. A link or Markdown in it stays text, so put a link in
   a `report` or in [`conversation.about`](runtime.md#what-a-run-is-about).
 - When it is empty or fails to evaluate, the thread shows the description and the run goes on.
-- When the run comes back to the wait and it asks for the same, the thread doesn't say so again. The checklist does.
+- The thread says it each time that the run comes back to the wait. When the wait times out and the run goes on, the
+  thread says that nothing came in time.
 - Only a top-level step or a stage can have it. The compiler refuses it inside a `parallel` or a `forEach`.
 - Everyone who can read the channel or the run sees it.
 
-Tests: `TestAWaitSaysWhatAPersonCanDo`, `TestAWaitThatAsksAPerson`, `TestAWaitThatAsksAgain`, `TestCompileAsks`.
+Tests: `TestAWaitSaysWhatAPersonCanDo`, `TestAWaitThatAsksAPerson`, `TestAWaitThatAsksAgain`, `TestAWaitThatAskedInVain`,
+`TestCompileAsks`.
 
 ## Choose the checklist
 

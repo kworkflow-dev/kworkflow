@@ -148,6 +148,7 @@ func (t *thread) say(ctx workflow.Context) {
 		// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
 		run.Stopping = run.Close == nil && (run.Stopping || t.Stopper != "")
 		t.revise(ctx, run)
+		t.tookEvents(run)
 		t.reviseEvents(ctx, run)
 		t.endTasks(ctx, run)
 		t.showEnded(ctx)
@@ -268,8 +269,6 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	var posts []post
 	if !over {
-		t.tellEvents(ctx, run)
-		t.tookEvents(run)
 		posts = askedElsewhere(run)
 	}
 	size := 0
@@ -311,7 +310,14 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 		})
 		posts = append(posts, t.answers(run, did, together)...)
 	}
-	for _, p := range append(did, posts...) {
+	for _, p := range did {
+		t.queue(ctx, p, t.cause)
+	}
+	if !over {
+		// After "Your turn", because an event that the run got since then takes it back (TestAnEventComesAfterYourTurn).
+		t.tellEvents(ctx, run)
+	}
+	for _, p := range posts {
 		t.queue(ctx, p, cmp.Or(causeAmong(replies, p.Answers), t.cause))
 	}
 	for _, r := range own {

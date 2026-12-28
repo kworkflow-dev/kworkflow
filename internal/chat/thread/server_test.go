@@ -147,7 +147,7 @@ func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
 
 	s.say(place, "thanks")
 	s.ends(place)
-	require.Equal(t, "This is over. "+noMore, drawn(s.Posts()[posts].Post))
+	require.Equal(t, "This is over. "+noReader, drawn(s.Posts()[posts].Post))
 }
 
 // TestAContinuedThreadKnowsItsMessages continues as new every few events, with a post that waits for the
@@ -255,7 +255,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	next(about(writing, 1, []engine.ShownEvent{remark("alice", "Split this.", "1")}), 4)
 	writing = about(writing, 1, []engine.ShownEvent{remark("alice", "Split them.", "1")})
 	next(writing, 4)
-	s.eventually(func() bool { return drawn(s.Posts()[3].Post) == wrote("alice", "Split them.") })
+	s.eventually(func() bool { return drawn(s.Posts()[4].Post) == wrote("alice", "Split them.") })
 	for i, text := range []string{"how far are you?", "and the tests?"} {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })

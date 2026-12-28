@@ -42,7 +42,7 @@ func TestAWaitSaysWhatAPersonCanDo(t *testing.T) {
 }
 
 // TestARoundThatTakesAShorterWay goes past steps of the round before. They stay as they were, and aren't still to
-// do, however the list is ordered. The third round takes the long way again.
+// do, however the list is ordered. In the third round they are to do again.
 func TestARoundThatTakesAShorterWay(t *testing.T) {
 	checks := parallelStep(true, []ir.Step{agentStep("lint", "Lint.")}, []ir.Step{agentStep("test", "Test.")})
 	skipped := agentStep("note", "Note.")
@@ -65,19 +65,48 @@ func TestARoundThatTakesAShorterWay(t *testing.T) {
 	at := func(want ...string) { require.Contains(t, seen, want) }
 	at("review pending x1", "note pending", "checks pending x1", "open pending x1", "fix running x2 after review succeeded")
 	at("review running x2", "note skipped", "checks succeeded x1 2+0/2", "open succeeded x1", "fix succeeded x2 after review succeeded")
-	at("review pending x2", "note skipped", "checks succeeded x1 2+0/2", "open succeeded x1", "fix running x3 after review succeeded")
-	at("review pending x2", "note skipped", "checks succeeded x1 2+0/2", "open running x2", "fix succeeded x3 after review succeeded")
+	at("review pending x2", "note pending", "checks pending x1", "open pending x1", "fix running x3 after review succeeded")
+	at("review pending x2", "note pending", "checks pending x1", "open running x2", "fix succeeded x3 after review succeeded")
 	at("review running x3", "note skipped", "checks succeeded x2 2+0/2", "open succeeded x2", "fix succeeded x3 after review succeeded")
 }
 
-// TestARunThatEndsBeforeItsLaterSteps ran them in an earlier round.
+// TestARunThatEndsBeforeItsLaterSteps ran them in an earlier round. It says how they ended there, however it ends,
+// and also when its last round took another way.
 func TestARunThatEndsBeforeItsLaterSteps(t *testing.T) {
-	def := graph("fix",
-		stage(agentStep("fix", "Fix."), 9, when("steps.fix.visits == 2", ir.End), to("review")),
-		stage(agentStep("review", "Review."), 9, to("fix")),
-	)
-	env := newEnv(t, okAgent())
-	_, err := run(t, env, def, map[string]any{})
-	require.NoError(t, err)
-	wantRows(t, queryStatus(t, env), "fix succeeded x2 after review succeeded", "review succeeded x1")
+	fails := feedback("", 5).Stages[0]
+	fails.Name, fails.Next = "other", []ir.Transition{to(ir.End)}
+	for name, tt := range map[string]struct {
+		next   string
+		failed bool
+		want   []string
+	}{
+		"it ends well":       {ir.End, false, []string{"fix succeeded x2 after review succeeded", "review succeeded x1", "other pending"}},
+		"a new branch fails": {"other", true, []string{"fix succeeded x2 after review succeeded", "other timed_out x1", "review succeeded x1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			def := graph("fix",
+				stage(agentStep("fix", "Fix."), 9, when("steps.fix.visits == 2", tt.next), to("review")),
+				stage(agentStep("review", "Review."), 9, to("fix")),
+				fails,
+			)
+			env := newEnv(t, okAgent())
+			newMailbox(env)
+			_, err := run(t, env, def, map[string]any{})
+			require.Equal(t, tt.failed, err != nil, err)
+			wantRows(t, queryStatus(t, env), tt.want...)
+		})
+	}
+}
+
+// TestAWaitThatAskedAndGaveUp counts as the reason why the run went back. One that asked nobody doesn't.
+func TestAWaitThatAskedAndGaveUp(t *testing.T) {
+	for asks, want := range map[string]string{"Review it": "code succeeded x2 after feedback timed_out", "": "code succeeded x2"} {
+		env := newEnv(t, crew())
+		newMailbox(env)
+		def := graph("code", stage(agentStep("code", "Go."), 9, when("steps.code.visits == 2", ir.End), to("feedback")), feedback("", 5).Stages[0])
+		def.Stages[1].WaitEvent.Asks, def.Stages[1].WaitEvent.ContinueOnTimeout, def.Stages[1].Next = asks, true, []ir.Transition{to("code")}
+		_, err := run(t, env, def, map[string]any{})
+		require.NoError(t, err)
+		require.Equal(t, want, rows(queryStatus(t, env))[0])
+	}
 }

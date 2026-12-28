@@ -278,7 +278,7 @@ func TestAReplyAfterTheEnd(t *testing.T) {
 			w.after(0, func() { w.say(alice, "thanks!") })
 			w.env.ExecuteWorkflow(Workflow, Input{Place: w.place, Carried: &State{Run: stubRun, First: w.place.Thread, Rooted: true, Closed: *clock(8, 0), Told: map[string]bool{firstKey: true, closedKey: true}}})
 			require.NoError(t, w.env.GetWorkflowError())
-			want := "This is over. " + noMore
+			want := "This is over. " + noReader
 			if gone {
 				want = "This is over. <@UALICE>, I couldn't take your message: this is long over, or you don't have access to it."
 			}

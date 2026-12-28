@@ -234,8 +234,9 @@ type ShowEvent struct {
 	// your agents' own accounts and other bots here. Unset shows every event.
 	// +optional
 	Filter string `json:"filter,omitempty"`
-	// Author is a template for who caused the event. At most 40 characters show. Give an empty one
-	// for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+	// Author is a template for who caused the event. At most 40 characters show. It can come
+	// out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+	// The thread then names only the site.
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	Author string `json:"author"`

@@ -151,7 +151,7 @@ next: [{to: feedback}]
 	send("workflow_run", map[string]any{"action": "completed", "sender": map[string]any{"login": "coder"}, "workflow_run": map[string]any{
 		"conclusion": "failure", "run_attempt": 2, "html_url": "https://github.example/o/r/actions/runs/8", "pull_requests": []any{map[string]any{"number": 7}}}})
 	p.soon("the failed CI run", func() bool { return len(posts("CI failed")) == 1 })
-	require.Equal(t, []string{"text From <github.example: https://github.example/o/r/actions/runs/8/attempts/2>:\n/\nquote CI failed on pull request #7."}, posts("CI failed"))
+	require.Equal(t, []string{"quote CI failed on pull request #7.\n/\ntext From <github.example: https://github.example/o/r/actions/runs/8/attempts/2>"}, posts("CI failed"))
 
 	// A long post is one message, which can change.
 	for id := range 10 {

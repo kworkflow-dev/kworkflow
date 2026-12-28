@@ -722,8 +722,9 @@ spec:
                                     properties:
                                       author:
                                         description: |-
-                                          Author is a template for who caused the event. At most 40 characters show. Give an empty one
-                                          for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+                                          Author is a template for who caused the event. At most 40 characters show. It can come
+                                          out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                          The thread then names only the site.
                                         minLength: 1
                                         type: string
                                       filter:
@@ -1073,8 +1074,9 @@ spec:
                                           properties:
                                             author:
                                               description: |-
-                                                Author is a template for who caused the event. At most 40 characters show. Give an empty one
-                                                for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+                                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                                The thread then names only the site.
                                               minLength: 1
                                               type: string
                                             filter:
@@ -1274,8 +1276,9 @@ spec:
                           properties:
                             author:
                               description: |-
-                                Author is a template for who caused the event. At most 40 characters show. Give an empty one
-                                for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                The thread then names only the site.
                               minLength: 1
                               type: string
                             filter:
@@ -1719,8 +1722,9 @@ spec:
                                     properties:
                                       author:
                                         description: |-
-                                          Author is a template for who caused the event. At most 40 characters show. Give an empty one
-                                          for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+                                          Author is a template for who caused the event. At most 40 characters show. It can come
+                                          out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                          The thread then names only the site.
                                         minLength: 1
                                         type: string
                                       filter:
@@ -2040,8 +2044,9 @@ spec:
                                           properties:
                                             author:
                                               description: |-
-                                                Author is a template for who caused the event. At most 40 characters show. Give an empty one
-                                                for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+                                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                                The thread then names only the site.
                                               minLength: 1
                                               type: string
                                             filter:
@@ -2241,8 +2246,9 @@ spec:
                           properties:
                             author:
                               description: |-
-                                Author is a template for who caused the event. At most 40 characters show. Give an empty one
-                                for an event that no person wrote, such as a failed CI run, and the thread names only the site.
+                                Author is a template for who caused the event. At most 40 characters show. It can come
+                                out empty, as with ${{ '' }}, for an event that no person wrote, such as a failed CI run.
+                                The thread then names only the site.
                               minLength: 1
                               type: string
                             filter:

@@ -358,17 +358,18 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 - Events with the same `group` make one post. A post shows at most 8, and fewer when they are long, and says how many
   more there are.
 - A later event with the same `link` replaces the text of the one before it. So an edited comment changes its post.
-- A post says "I'm looking into it." once an agent has started on the round that one of its events began. The run then
-  doesn't say a second time that it went back.
+- A post says "I'm looking into it." once its event has sent the run to an agent's step. The run then
+  doesn't say a second time that it went back. An event that came before the run got to the wait has no such
+  line, and the thread says that something came in for the wait.
 - A post says "(I'm not acting on this)" for an event that the wait refused or that no visit returned before the run ended.
-  It says "(changed, and the agent has the text from before)" when the wait refused a change to an event that it
+  It says "(changed, and I have the text from before)" when the wait refused a change to an event that it
   returned, before or after the change came.
 - Events show in the order in which they reach the run. Those that a source sends at the same moment, such as a
   review and its comments, can come in any order. When an edit or a deletion comes before its original, the thread
   keeps its text and not the original's, because the gateway accepted it later.
 - A run that ends waits up to 30 seconds until it knows its last posts.
-- `author` shows up to 40 characters. Give an empty one for an event that no person wrote, such as a failed CI run, and
-  the post names only the site of the `link`.
+- `author` shows up to 40 characters. Have it come out empty for an event that no person wrote, such as a failed CI run, and
+  the post names only the site of the `link`. The API server refuses a plain `""`, so write `${{ '' }}`.
 - `text` shows up to 250 characters. Both are one line of plain text. An empty `text` doesn't show.
 - In an hour, a run makes at most 20 posts, and 5 that begin with a refused event. One more post counts the others.
   Strangers can't use up the room of the people whom the wait listens to.
@@ -378,7 +379,7 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 
 `show` needs a run with a [Slack thread](slack.md). Without one, the run evaluates none of it. Everyone who can
 read the channel or the run sees what `show` gives. A run subscribes when it first reaches a stage's wait, so events from before that show then, if the
-mailbox still has them. Tests: `TestAnEventShowsWhileTheAgentWorks`, `TestStrangersDoNotFloodTheThread`,
+mailbox still has them. Tests: `TestAnEventThatWaitsForTheAgent`, `TestStrangersDoNotFloodTheThread`,
 `TestAChangedEventTakesItsPlace`, `TestAnEditCanComeBeforeTheRound`,
 `TestADeletionOvertakesItsComment`, `TestARunEndsAlthoughItsShowsHang`, `TestAReviewShowsInTheRunsThread`.
 
@@ -1331,8 +1332,8 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     that failed (test `TestTheRecordOfAgentsAnswers`).
   - `shown` has the latest 30 posts, and at most 64 KiB, that a wait's [`show`](#waiting-for-events) made for the run's
     thread, oldest first. Each has its `number`, its `events` with `author`, `text`, `link` and `fate`, and how many `more`
-    it doesn't list. `fate` is `refused` or `changed`, as the thread says it, `taken` once the wait returned the event and the run went on
-    to a step with it, and absent otherwise. `took` is that visit, when it is an agent's. An agent that calls
+    it doesn't list. `fate` is `refused` or `changed`, as the thread says it, and absent otherwise. `took` is the visit of the agent's
+    step that the event sent the run to, as in "I'm looking into it." An agent that calls
     `runStatus` doesn't get it (tests `TestAStatusKeepsTheLatestPosts`, `TestAStatusWithoutQuotes`).
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
   and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET

@@ -439,7 +439,7 @@ spec:
 	p.soon("the second answer", func() bool { return len(p.in(first.ts, passedOn)) > 1 })
 	require.Equal(t, []string{
 		"quote Done. Here's what I did.\n\n{b:Read the plan first} (comment 12). It asks for one row in {c:docs/operations.md} and drops the earlier " +
-			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
+			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait up to 3 hours.",
 		"text " + passedOn + "\n/\nquote " + refusal,
 		"text " + passedOn,
 	}, p.blocksIn(first.ts))

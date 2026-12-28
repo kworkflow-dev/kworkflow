@@ -53,7 +53,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps[].waitEvent.asks` | template | Optional, only on a top-level step or a stage | What a person can do while the run waits, such as `Review pull request #7, or merge it`. The run's Slack thread says "Your turn: " and this text in place of the description. Reads what `correlation.value` reads. Up to 120 characters, one line of plain text. Empty or failing to evaluate, it shows the description, and the run goes on. |
 | `spec.steps[].waitEvent.show` | object | Optional | Shows events in the run's chat thread, also those that `filter` refuses and those that come while another step runs. Every field reads what `filter` reads. |
 | `spec.steps[].waitEvent.show.filter` | condition | Optional | Which events show. Unset shows all, so leave out bots and the agent's own account here |
-| `spec.steps[].waitEvent.show.author` | template | Required | Who caused the event, up to 40 characters. Empty for an event that no person wrote |
+| `spec.steps[].waitEvent.show.author` | template | Required | Who caused the event, up to 40 characters. Have it come out empty, as with `${{ '' }}`, for an event that no person wrote. A plain `""` is refused |
 | `spec.steps[].waitEvent.show.text` | template | Required | What they said, up to 250 characters on one line, as plain text. An empty one doesn't show |
 | `spec.steps[].waitEvent.show.link` | template | Optional | The http or https address of this one comment. A later event with the same link replaces the text |
 | `spec.steps[].waitEvent.show.group` | template | Optional | Events with the same group make one post. Empty is a post of its own |

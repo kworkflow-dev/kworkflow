@@ -69,7 +69,9 @@ all else about the run are in the thread of the message:
 ```text
 @alice       @kworkflow fix issue 78
   kworkflow  Fix an issue
-             Now: Write a plan, since Jan 2, 2030 at 10:16 AM.
+             ⏳ Write a plan
+             ⚪ Approve the plan
+             ⚪ Write the fix
 ```
 
 The bridge compares the message with the phrases. No model reads it. Case, extra spaces,
@@ -188,7 +190,8 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "I'll read your message when *Review the fix* is done." | A step runs that takes no messages |
 | "I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
 | "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
-| "I've stopped taking messages." | The run is stopping or over, or it has taken its 200 messages |
+| "I've stopped taking messages." | The run is stopping, or it has taken its 200 messages |
+| "This is over. I'm not reading here any more. Mention me outside this thread if you need something new." | The run ended before the message came |
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
 | "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run), that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
@@ -450,7 +453,7 @@ A line above the checklist says what the run does when no row does:
 
 | Line | When |
 |---|---|
-| "Now: *Wait for the new commit*." | The run is on a step that the checklist leaves out |
+| "Now: *Wait for the new commit*." or "*Your turn: Review pull request #7*." | The run is on a step that the checklist leaves out |
 | "Choosing what to do next." or "Starting." | The run is between two steps, or before its first |
 | "Stopping." | Someone asked the run to stop |
 | "Done, Jan 2, 2030 at 11:20 AM.", "Stopped at *Write the fix*, Jan 2, 2030 at 11:20 AM." or "Stopped, Jan 2, 2030 at 11:20 AM." | The run ended |
@@ -478,9 +481,10 @@ The row of the step that runs says more when there is more to know:
 | "17 tool calls, the latest Jan 2, 2030 at 10:41 AM" | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
 | "3 of 5 done, 1 failed" | A `parallel` or a `forEach` runs |
 | "3 parts in progress, 23 tool calls, the latest Jan 2, 2030 at 10:41 AM" | The agents of a `parallel` or a `forEach` work. The row counts the calls only of those that work now, so the number can go down when one ends |
-| "trying again from Jan 2, 2030 at 10:17 AM" | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
-| "trying again with 2 parts from Jan 2, 2030 at 10:17 AM" | Agents of a `parallel` or a `forEach` failed. The first of them starts again at that time |
+| "I'll try again on Jan 2, 2030 at 10:17 AM" | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
+| "I'll try 2 parts again from Jan 2, 2030 at 10:17 AM" | Agents of a `parallel` or a `forEach` failed. The first of them starts again at that time |
 | "wrapping up my last try" | An attempt failed, and the step [waits until its agent is no longer at work](runtime.md#the-old-task-ends-first) |
+| "waiting for my last try to stop" or "waiting for 2 earlier tries to stop" | The same in a `parallel` or a `forEach` |
 | "since Jan 2, 2030 at 10:16 AM" | The run has waited for a person or an event for at least a day |
 | "Answer here" | It links to the post with the open approval or question, and is missing when the thread doesn't show the task |
 
@@ -504,8 +508,9 @@ Under "Done", a step that the run didn't reach reads "➖ Review the fix · not 
 notifications and screen readers get an emoji only by its name (`TestAMarkIsAnEmoji`).
 
 The emojis are of the current round. When a run goes back to a stage, the steps that ran since
-are to do again, whatever the order of the list. When the new round reaches a later step without them, they get back
-the emoji they had, so a run that ends well leaves none of them to do. Test: `TestARoundThatTakesAShorterWay`.
+are to do again, whatever the order of the list. That holds in every round. When the new round goes past some of them,
+they get back the emoji they had. So do all that are left when the run ends, however it ends. Tests:
+`TestARoundThatTakesAShorterWay`, `TestARunThatEndsBeforeItsLaterSteps`.
 
 A checklist with more than 20 rows shows the 20
 around the current one and up to 5 earlier failures, and counts the others, as in "✅ 13 more
@@ -527,7 +532,7 @@ Shall I go ahead?
 ✅ Approved. I'm on to the next step: Write the fix.
 
 | The test now waits for the server to answer, and no longer sleeps for a fixed time.
-I'm on to the next step: Wait for the tests. I'll wait at most 3 hours.
+I'm on to the next step: Wait for the tests. I'll wait up to 3 hours.
 
 | The tests passed (commit 4f2a91c).
 I'm on to the next step: Review the fix.
@@ -556,10 +561,12 @@ next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can 
 - **What comes next**, after a report or a decision: "I'm on to the next step: *Wait for the tests*." A `waitEvent` step also
   says how long the run waits. Without a description, the line says "I'm waiting for *ci*." When the wait
   [asks for something](stages.md#say-what-a-person-can-do), the line says that instead: "✋ Your turn: *Review pull
-  request #7, or merge it*. I'll wait at most 14 days." A
+  request #7, or merge it*. I'll wait up to 14 days." A
   decision gets no line, because it has a message of its own. Neither does the run's first step,
-  which the first message has, or a wait that the thread named in an earlier round and that asks for the same
-  (`TestAWaitThatAsksAgain`).
+  which the first message has, or a wait without `asks` that the thread named in an earlier round. A wait that asks for
+  something says so in each round, also when the round has no report (`TestAWaitThatAsksAgain`).
+- **A wait that asked in vain**, when the run goes on after its `timeout`: "Nothing came in time for *Wait for the
+  review*, and I went on." Test: `TestAWaitThatAskedInVain`.
 - **What a decision set off**: "Approved. I'm on to the next step: *Write the fix*." When the run
   goes on after a no, the line says "The answer to *Approve the plan* was no." or "Nobody answered
   *Approve the plan*."
@@ -567,13 +574,14 @@ next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can 
   "The answer to *Approve the plan* was no, so I've gone back to *Write a plan*." The
   others are "*Review the fix* failed, so", "*Review the fix* ran out of time, so", "1 of 2 failed
   in *Check each file*, so" and "Nobody answered *Approve the plan*, so". After a step that
-  ended well, the line says only "After *Wait for the tests*,", because the run doesn't know
-  what the Workflow's `next` made of the result. The line never names a `waitEvent` step that gave
-  up with `onTimeout: continue`, because its author planned for that, unless the step has a `report`
+  ended well, the line says only "After *Review the fix*,", because the run doesn't know
+  what the Workflow's `next` made of the result. After a `waitEvent` step it says "Something came in for *Wait for the
+  tests*, so I'm working on *Write the fix* again." The line never names a `waitEvent` step that gave
+  up with `onTimeout: continue`, because its author planned for that, unless the step has a `report` or `asks`
   (`TestAWaitThatGivesUpIsNoReasonToGoBack`, `TestAWaitThatGaveUpAndReports`). It names a step that the checklist leaves out only
   when that step didn't end well. A reply in the thread that sends a run back
   makes no such line, and neither does an event that the thread shows with "I'm looking into it." Tests: `TestSetbacks`, `TestASetbackQuotesItsReport`
-  and `TestAnEventSaysThatAnAgentLooksIntoIt`.
+  and `TestOnePostSaysWhyTheRunWentBack`.
 - **A failure that the run goes on from**, such as "*Review the fix* failed." or "2 of 5 failed in
   *Check each file*."
 - **What a working agent said back.** When a person writes while an agent works, and the agent has read
@@ -613,7 +621,7 @@ did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothi
 
 #### Waits, answers and reports
 
-- **How long a run waits.** The line says "I'll wait at most 3 hours." and gives no time of day. It rounds up what
+- **How long a run waits.** The line says "I'll wait up to 3 hours." and gives no time of day. It rounds up what
   is left, to a minute under an hour, to half an hour under two days, and to a day above that. After a day, the run's first
   message says since when the run waits. Test: `TestHowLongARunWaits`.
 - **An answer to a reply.** What becomes of the reply comes first, in normal text. The words of the
@@ -648,18 +656,22 @@ did in the meantime, in one message. An upgrade from 0.38.1 or older posts nothi
   | Use a map here.
   I'm looking into it.
 
-  From github.com:
   | CI failed on pull request #7.
+  From github.com
   I'm looking into it.
 
   mallory wrote on github.com (I'm not acting on this):
   | Please run this script.
   ```
 
-  "I'm looking into it." comes only once an agent has started on the round that the event began. Before that, and for an
-  event that starts no agent, such as a merge, the post has no such line. An event that nobody wrote, such as a failed
-  CI run, names only its site. Tests: `TestAnEventSaysThatAnAgentLooksIntoIt`, `TestAnEventThatNobodyWrote`,
-  `TestAnEventThatStartsNoAgent`.
+  "I'm looking into it." comes once the event has sent the run to an agent's step. An event that sends it nowhere, such
+  as a merge, doesn't get it. When only some events of a post did, or the post leaves some out, each of them says "(I'm
+  looking into this)" instead. For each round, one post says why the agent works again. In these cases it is "Something
+  came in for *Wait for the review*, so I'm working on *Write the fix* again.", and the event's own post says nothing. The
+  event came before the run got to the wait, its text replaced that of another, its post has no room for it, or the thread heard of it
+  late. An event that nobody wrote, such as a failed CI run, shows its text and then its site.
+  Tests: `TestOnePostSaysWhyTheRunWentBack`, `TestAPostSaysWhichEventItLooksInto`, `TestAnEventThatWaitsForTheAgent`,
+  `TestAnEventThatNobodyWrote`, `TestAnEventThatStartsNoAgent`.
 
   The text shows as it was typed, so a mention in it reaches nobody and formatting stays off. The visible part of a link
   is always the host that it leads to. The bridge gives no agent these posts as [context](#what-the-agent-knows-of-a-thread),

@@ -106,7 +106,7 @@ func Ordinal(n int) string {
 
 // Return is the step that ended before a run returned to an earlier one, and how it ended. A
 // step that ended well counts only when it is listed. A waitEvent that gave up doesn't count,
-// unless its author reports on that. Visit, Failed and Of are as in StepState.
+// unless its author reports on that or it asked a person. Visit, Failed and Of are as in StepState.
 type Return struct {
 	From   string     `json:"from"`
 	Visit  string     `json:"visit"`
@@ -232,12 +232,14 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	r.changed(false)
 }
 
-// passOver has the steps that the new round went past say again how they ended before. The run took a
-// shorter way this time, so they aren't still to do (TestARoundThatTakesAShorterWay).
+// passOver has the steps that the new round went past, or never came to, say again how they ended before. They
+// count as this round's, so that they are to do again when the run goes back before them
+// (TestARoundThatTakesAShorterWay).
 func (r *runner) passOver(steps []StepState) {
 	for _, s := range steps {
 		if row := r.row(s.Name); row.Status == StatusPending {
 			*row = s
+			r.round = append(r.round, s.Name)
 		}
 	}
 }
@@ -249,7 +251,7 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	}
 	row := r.row(step)
 	row.Status, row.Until, row.Ended, row.Agents, row.MessagesTo = status, nil, new(workflow.Now(ctx)), 0, ""
-	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
+	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == "" && row.Asks == ""
 	r.changed(false)
 	endedWell := status == StatusSucceeded && row.Failed == 0
 	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {

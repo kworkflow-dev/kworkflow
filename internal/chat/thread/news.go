@@ -42,8 +42,8 @@ type happening struct {
 func cameOut(visit string) string        { return "out/" + visit }
 func isOn(step *engine.StepState) string { return "on/" + step.Visit() }
 
-// waitsFor is the key of a wait for the event of a step, or for what the step asks a person, in any round.
-func waitsFor(step engine.StepState) string { return "wait/" + step.Name + "/" + step.Asks }
+// waitsFor is the key of a wait for the event of a step that asks nobody for anything, in any round.
+func waitsFor(step engine.StepState) string { return "wait/" + step.Name }
 
 // news are posts with all that run did from since to at and the thread hasn't told, oldest first. They are one
 // post up to maxNews characters (TestTheNewsOfALongRun).
@@ -76,17 +76,30 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		name := strong(named(run.Descriptions, s.Name))
 		// A message in the thread sent the run back, so its writer knows.
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
+			well := s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0
 			if s.Back.Report != "" {
-				report(s.Since, cameOut(s.Back.Visit), s.Back.From, s.Back.Of, s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0, s.Back.Report)
+				report(s.Since, cameOut(s.Back.Visit), s.Back.From, s.Back.Of, well, s.Back.Report)
 			}
-			add(s.Since, isOn(&s), append(because(run, *s.Back), raw(" I've gone back to "), name, raw(".")), "")
+			switch {
+			case well && s.Asks != "":
+				// What the step asks says enough (TestAWaitThatAsksAgain).
+			case well && waited(run, s.Back.From):
+				add(s.Since, isOn(&s), line{raw("Something came in for "), strong(named(run.Descriptions, s.Back.From)), raw(", so I'm working on "), name, raw(" again.")}, "")
+			default:
+				add(s.Since, isOn(&s), dotted(append(because(run, *s.Back), raw(" I've gone back to "), name)), "")
+			}
 		}
 		out := cameOut(s.Visit())
 		mark, note := state(run, s)
+		// The run went on when it is on another step, or ended well. Otherwise its end says why.
+		wentOn := now != nil && now.Name != s.Name || run.Close != nil && run.Status == statusCompleted
 		switch {
+		case s.Status == engine.StatusTimedOut && s.Asks != "" && s.Report == "":
+			if wentOn {
+				add(s.Ended, out, append(nothingCame(name), raw(went)), "")
+			}
 		case mark == chat.Failed && s.Status != engine.StatusRejected:
-			// The run went on when it is on another step, or ended well. Otherwise its end says why.
-			if now != nil && now.Name != s.Name || run.Close != nil && run.Status == statusCompleted {
+			if wentOn {
 				failed := line{name, raw(" " + note)}
 				if s.Failed > 0 {
 					failed = partly(s.Failed, s.Of, name)
@@ -127,10 +140,12 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 }
 
 // movedOn has the decisions that brought run where it is, and in on what it does now. Both are empty at a
-// step back or a decision, whose own posts say it, and at the first step, which the first message has. A step that the checklist leaves out counts only after one that people follow, or when it asks for something.
+// decision, or a step back that asks for nothing, whose own posts say it, and at the first step, which the first
+// message has. A step that the checklist leaves out counts only after one that people follow, or when it asks for
+// something.
 func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (moved []happening, on *happening) {
 	now := run.Current()
-	if now == nil || now.Since == nil || now.Since.Before(since) || now.Back != nil || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
+	if now == nil || now.Since == nil || now.Since.Before(since) || now.Back != nil && now.Asks == "" || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
 		return nil, nil
 	}
 	// What ended before the last step that the thread said the run was on isn't news.
@@ -139,7 +154,7 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (mo
 			since = *s.Since
 		}
 	}
-	wait, known := now.Kind == ir.KindWaitEvent, told[waitsFor(*now)]
+	wait, known := now.Kind == ir.KindWaitEvent, now.Asks == "" && told[waitsFor(*now)]
 	first, follow := now.Times < 2, !known && (!now.Unlisted || now.Asks != "")
 	for _, s := range run.Steps {
 		if s.Name == now.Name || s.Times == 0 {
@@ -180,18 +195,35 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (mo
 	case now.Times > 1:
 		lead = "I'm on to "
 	}
-	next := line{raw(lead), strong(named(run.Descriptions, now.Name)), raw(".")}
+	next := line{raw(lead), strong(named(run.Descriptions, now.Name))}
 	if now.Asks != "" {
-		next = line{{Mark: chat.Asks, Text: yourTurn}, strong(strings.TrimRight(now.Asks, ".")), raw(".")}
+		next = line{{Mark: chat.Asks, Text: yourTurn}, strong(now.Asks)}
 	}
+	next = dotted(next)
 	if wait && now.Until != nil {
-		next = append(next, raw(" I'll wait at most "+howLong(min(now.Until.Sub(at), now.Until.Sub(*now.Since)))+"."))
+		next = append(next, raw(" I'll wait up to "+howLong(min(now.Until.Sub(at), now.Until.Sub(*now.Since)))+"."))
 	}
 	on = &happening{at: *now.Since, says: isOn(now), line: next, own: now.Asks != ""}
-	if wait {
+	if wait && now.Asks == "" {
 		on.also = waitsFor(*now)
 	}
 	return moved, on
+}
+
+// waited says whether the step called name waits for events.
+func waited(run inbox.RunDetail, name string) bool {
+	return slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Name == name && s.Kind == ir.KindWaitEvent })
+}
+
+// nothingCame says that the time of the wait called name was up.
+func nothingCame(name chat.Piece) line { return line{raw("Nothing came in time for "), name} }
+
+// dotted is l with a dot, unless it ends a sentence already.
+func dotted(l line) line {
+	if text := l[len(l)-1].Text; text != "" && strings.ContainsAny(text[len(text)-1:], ".!?") {
+		return l
+	}
+	return append(l, raw("."))
 }
 
 // repeats says whether the report of s is what its agent answered to a message, which has a line of
@@ -287,6 +319,8 @@ func because(run inbox.RunDetail, back engine.Return) line {
 	switch {
 	case back.Failed > 0:
 		how = append(partly(back.Failed, back.Of, name), raw(", so"))
+	case back.Status == engine.StatusTimedOut && waited(run, back.From):
+		return append(nothingCame(name), raw(", so"))
 	case back.Status == engine.StatusTimedOut:
 		how = line{name, raw(" ran out of time, so")}
 	case back.Status == engine.StatusFailed:

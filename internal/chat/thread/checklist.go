@@ -47,7 +47,7 @@ func firstMessage(run inbox.RunDetail, asked *chat.Link, at time.Time) chat.Post
 	lines := []line{{strong(about)}}
 	switch {
 	case active < 0 || run.Stopping || run.Close != nil:
-		does := append(now(run, at), raw("."))
+		does := dotted(now(run, at))
 		if asked != nil {
 			does = append(does, answer...)
 		}
@@ -96,12 +96,16 @@ func now(run inbox.RunDetail, at time.Time) line {
 	case step == nil:
 		return words("Starting")
 	}
-	return append(line{raw("Now: "), strong(does(run, *step))}, progress(*step, at)...)
+	what := append(line{strong(does(run, *step))}, progress(*step, at)...)
+	if step.Asks != "" {
+		return what
+	}
+	return append(words("Now: "), what...)
 }
 
-// does is what people read for a running step: what they can do, or its name.
+// does is what people read for a running step: what they can do, or its name. A run that stops asks for nothing.
 func does(run inbox.RunDetail, step engine.StepState) string {
-	if step.Asks != "" {
+	if step.Asks != "" && !run.Stopping {
 		return yourTurn + step.Asks
 	}
 	return named(run.Descriptions, step.Name)
@@ -119,14 +123,16 @@ func progress(step engine.StepState, at time.Time) line {
 	switch {
 	case step.EndsLast():
 		all = append(all, words(chat.EndingLast))
-	case step.Ending > 0:
-		all = append(all, words("making sure "+countOf(step.Ending, "earlier attempt")+" stopped"))
+	case step.Ending == 1:
+		all = append(all, words("waiting for my last try to stop"))
+	case step.Ending > 1:
+		all = append(all, words(fmt.Sprintf("waiting for %d earlier tries to stop", step.Ending)))
 	}
 	switch {
 	case step.TriesAgain():
-		all = append(all, line{raw(chat.TryingAgain + " from "), when(step.Retries.Next)})
+		all = append(all, line{raw("I'll try again on "), when(step.Retries.Next)})
 	case step.Retries != nil:
-		all = append(all, line{raw(chat.TryingAgain + " with " + countOf(step.Retries.Count, "part") + " from "), when(step.Retries.Next)})
+		all = append(all, line{raw("I'll try " + countOf(step.Retries.Count, "part") + " again from "), when(step.Retries.Next)})
 	}
 	if calls := step.ToolCalls; step.Agents > 0 && calls != nil && calls.Count > 0 {
 		parts := ""
@@ -246,7 +252,7 @@ func left(run inbox.RunDetail) (mark chat.Mark, what string) {
 func state(run inbox.RunDetail, step engine.StepState) (mark chat.Mark, note string) {
 	switch step.Status {
 	case engine.StatusRunning:
-		if step.AsksSomeone() {
+		if step.AsksSomeone() && !run.Stopping {
 			return chat.Asks, ""
 		}
 		return chat.Working, ""

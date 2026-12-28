@@ -133,6 +133,25 @@ func rowsOf(run inbox.RunDetail) []line {
 	return rows
 }
 
+// TestARunThatStopsAsksForNothing shows the step's name instead, and a line ends with one mark.
+func TestARunThatStopsAsksForNothing(t *testing.T) {
+	asks := func(what string, unlisted bool) inbox.RunDetail {
+		return with(runs(issueToPR(), "ci", clock(8, 0)), "ci", func(s *engine.StepState) { s.Asks, s.Unlisted = what, unlisted })
+	}
+	says := func(run inbox.RunDetail) string { return drawn(firstMessage(run, nil, *clock(9, 0))) }
+	run := asks("Review #7", false)
+	require.Contains(t, says(run), "◷ Your turn: Review #7")
+	run.Stopping = true
+	require.Contains(t, says(run), "\nStopping.\n")
+	require.Contains(t, says(run), "▸ Wait for the tests")
+	require.NotContains(t, says(run), "Your turn")
+	for what, want := range map[string]string{"Review #7": "Review #7}.", "Review #7.": "Review #7.}", "Is #7 right?": "Is #7 right?}", "Hurry!": "Hurry!}"} {
+		run := asks(what, true)
+		require.Contains(t, says(run), "\n{b:Your turn: "+want+"\n")
+		require.Equal(t, "It's your turn: {b:"+want, formatted(standing(run, "")))
+	}
+}
+
 func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 	retries := func(n int) *engine.Retries { return &engine.Retries{Count: n, Next: *clock(9, 30)} }
 	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 2, Since: clock(9, 0), Retries: retries(1)}
@@ -145,10 +164,10 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 		step engine.StepState
 		want string
 	}{
-		"an agent step":               {agent, "▸ x · trying again from Jan 2 09:30 UTC"},
+		"an agent step":               {agent, "▸ x · I'll try again on Jan 2 09:30 UTC"},
 		"it ends its last agent":      {ending, "▸ x · wrapping up my last try"},
-		"parts end their last agents": {parts, "▸ x · 2 of 5 done · making sure 2 earlier attempts stopped"},
-		"several parts":               {fanOut, "▸ x · 2 of 5 done · trying again with 2 parts from Jan 2 09:30 UTC"},
+		"parts end their last agents": {parts, "▸ x · 2 of 5 done · waiting for 2 earlier tries to stop"},
+		"several parts":               {fanOut, "▸ x · 2 of 5 done · I'll try 2 parts again from Jan 2 09:30 UTC"},
 	} {
 		require.Equal(t, tt.want, formatted(rowsOf(inbox.RunDetail{Steps: []engine.StepState{tt.step}})[0]), name)
 	}
@@ -221,7 +240,7 @@ func TestAWaitThatAsksAPerson(t *testing.T) {
 	const asks = "Review pull request #363, or merge it"
 	run := with(moves(runs(issueToPR(), "implement", clock(8, 0)), "implement", "", "ci"), "ci", func(s *engine.StepState) { s.Asks = asks })
 	require.Equal(t, "◷ Your turn: "+asks, formatted(rowsOf(run)[3]))
-	require.Equal(t, "◷ Your turn: "+asks+". I'll wait at most 3 hours.", plain(news(run, time.Time{}, time.Time{}, nil)))
+	require.Equal(t, "◷ Your turn: "+asks+". I'll wait up to 3 hours.", plain(news(run, time.Time{}, time.Time{}, nil)))
 	require.Equal(t, "It's your turn: "+asks+".", typed(standing(run, "")))
 	hostile := "✓ <!channel> :white_check_mark: *Approved*"
 	run = with(run, "ci", func(s *engine.StepState) { s.Asks = hostile })

@@ -932,10 +932,11 @@ spec:
 - **Say what people can do with `asks` when the wait is for them.** `asks: "Review pull request #${{ input.pr }}, or
   merge it"` shows in the thread as "Your turn: *Review pull request #7, or merge it*." in place of the description. It is a
   template over what `correlation.value` reads, shows up to 120 characters of plain text, and needs a top-level step or a
-  stage. Write no "please", no link and no full stop. Leave it out when the run waits for a machine, such as CI.
+  stage. Write no "please", no link and no full stop. Leave it out when the run waits for a machine, such as CI. The thread says it
+  again each time that the run comes back to the wait.
 - **Add `show` when people should see the events in the run's chat thread.** It shows them within seconds, also while
   an agent works, and says which ones an agent looks into and which the wait doesn't pass on. Show also what sends the run
-  back without a person, such as a failed CI run, with an empty `author` and the run's address as `link`. Otherwise the
+  back without a person, such as a failed CI run, with an `author` that comes out empty and the run's address as `link`. Otherwise the
   thread says only that the run went back. No agent gets a shown event, so `show` replaces neither
   `filter` nor `data`. Leave out bots and the agent's own account in `show.filter`. Give `link` the address of the comment and
   not of the pull request, because a later event with the same link replaces the text, as an edit does. Give `group` the

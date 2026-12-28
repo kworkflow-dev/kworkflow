@@ -249,7 +249,7 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 		"> " + planned,
 		"{b:Shall I go ahead?}\n~ <@UALICE> approved.",
 		"✓ Approved. I'm on to the next step: {b:Write the fix}.",
-		"> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait at most 3 hours.",
+		"> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait up to 3 hours.",
 		"> " + passed + "\nI'm on to the next step: {b:Review the fix}.",
 		"> Nothing to change.",
 		"✓ I'm done.\nRead the pull request and merge it on GitHub.\n[View the pull request · github.com]",
@@ -303,7 +303,7 @@ func TestWhatHappensMeanwhileMakesOnePost(t *testing.T) {
 	w.lives()
 	require.Equal(t, []string{
 		"> " + planned + "\nI'm on to the next step: {b:Write the fix}.",
-		"> " + fixed + "\nI'm on to the next step: {b:Wait for the tests}. I'll wait at most 3 hours.",
+		"> " + fixed + "\nI'm on to the next step: {b:Wait for the tests}. I'll wait up to 3 hours.",
 		"✓ I'm done.",
 	}, w.shown())
 }
@@ -457,7 +457,7 @@ func TestWhichStepsMakeNews(t *testing.T) {
 		"a run that stops":                    {stopping, fixed},
 		"a no that the run goes on from":      {declined, "– The answer to Approve the plan was no. I'm on to the next step: Write the fix."},
 		"no answer that the run goes on from": {late, "✗ Nobody answered Approve the plan. I'm on to the next step: Write the fix."},
-		"a wait without a description":        {unnamed, "3 files changed.\nI'm waiting for ci. I'll wait at most 3 hours."},
+		"a wait without a description":        {unnamed, "3 files changed.\nI'm waiting for ci. I'll wait up to 3 hours."},
 	} {
 		require.Equal(t, tt.want, plain(news(tt.run, time.Time{}, time.Time{}, nil)), name)
 	}
@@ -492,7 +492,7 @@ func TestSetbacks(t *testing.T) {
 		require.Equal(t, want, plain(news(run, time.Time{}, time.Time{}, nil)))
 	}
 	failed := runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30))
-	require.Equal(t, "✗ Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait at most 3 hours.", plain(news(failed, time.Time{}, time.Time{}, nil)))
+	require.Equal(t, "✗ Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait up to 3 hours.", plain(news(failed, time.Time{}, time.Time{}, nil)))
 }
 
 // TestTheLastMessage has the ways to say what a run leaves.

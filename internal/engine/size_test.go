@@ -427,31 +427,28 @@ func (f *firstFails) attempts() (n int) {
 	return n
 }
 
-// The worker is down when the items' waits for the next attempt end, so all 20 start again at once,
-// with 3 MB of messages, more than the 1.9 MiB that a request holds. The first attempts take a few
-// seconds to start and fail, and the wait for the second is about 9.5 s, so the test fails when a
-// second attempt began before the worker stopped.
+// The worker is down when the items' waits for the next attempt end, so the items start again at
+// once, with 5 MB of messages. A request holds 1.9 MiB and ten messages take 2.5 MB, so ten items
+// are enough. On a slow machine up to ten start again before the worker stops, because the wait is
+// about 9.5 s.
 func TestRetriesOfLongMessagesFitInARequest(t *testing.T) {
 	t.Parallel()
-	const n = 20
+	const n, together = 20, 10
 	l := newCallLab(t, nil)
 	var tries firstFails
 	l.fake.PlanText = tries.plan
 	stop := l.worker()
 	in := prs(n)
-	in["pad"] = strings.Repeat("p", 150_000)
-	began := time.Now()
+	in["pad"] = strings.Repeat("p", 250_000)
 	run := l.start(definition(forEachStep(n, false, tried(2, agentStep("review", "PR ${{ item.number }} ${{ input.pad }}")))), in)
 	eventually(t, "every first attempt has failed", func() bool {
 		d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
 		return err == nil && tries.started() == n && len(d.RawResponse.PendingChildren) == 0
 	})
-	took := time.Since(began)
 	stop()
-	if got := tries.attempts(); got != n {
-		t.Fatalf("%d attempts started, and the %d first attempts took %s, so a second one began before the worker stopped", got, n, took)
+	if left := 2*n - tries.attempts(); left < together {
+		t.Fatalf("%d items had yet to start again when the worker stopped, want at least %d", left, together)
 	}
-	t.Logf("the first attempts took %s", took)
 	time.Sleep(10 * time.Second)
 	l.worker()
 	l.result(run)

@@ -51,6 +51,7 @@ func (s *service) replays(place chat.Place) (continued int) {
 // TestTwoWorkersOfOneTalk have a bridge each. One stops midway and another starts. The thread continues as new
 // every few messages, and each of its histories replays.
 func TestTwoWorkersOfOneTalk(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 40)
 	s.AgentAnswers()
 	stop := s.work()
@@ -62,6 +63,7 @@ func TestTwoWorkersOfOneTalk(t *testing.T) {
 // TestManyLongAnswers wait while the chat service takes no post, and the thread continues as new meanwhile. All of
 // them together are more than Temporal lets a workflow carry.
 func TestManyLongAnswers(t *testing.T) {
+	t.Parallel()
 	s := newService(t, 40)
 	s.AgentAnswers()
 	s.OneTurnARead()
@@ -114,6 +116,7 @@ func TestAWorkerProcess(t *testing.T) {
 // TestAKilledWorker dies at each step of a talk, once the bridge has done the step and before the worker hears
 // so. The next worker finishes the talk, and the agent and the chat get nothing twice.
 func TestAKilledWorker(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("Temporal takes 45 seconds to notice, and the thread a minute to look for a post")
 	}

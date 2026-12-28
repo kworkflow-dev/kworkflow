@@ -256,8 +256,7 @@ it. A wait starts waiting once its `Subscribe` succeeds. A wait that shares a ma
 with a wait whose `Subscribe` is still running waits for that one. When that `Subscribe`
 fails after its 24 hours of retries, the wait that sent it fails. The first wait that joined
 it sends one new `Subscribe` for every wait still on the mailbox, with the latest `Until` any
-of them needs, and the other joined waits wait for that one. The mailbox keeps only the last
-`Subscribe`'s `Until`, so one `Subscribe` per joined wait could shorten another's. A joined
+of them needs, and the other joined waits wait for that one. A joined
 wait whose parallel or forEach times out or is cancelled ends at once. The `Subscribe` it
 joined goes on for the other waits, and so does one it sent for them after a failure.
 `unsubscribe` is a plain `SignalExternalWorkflow` that the run sends when the step

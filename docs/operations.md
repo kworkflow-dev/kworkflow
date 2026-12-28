@@ -1323,6 +1323,10 @@ Do the same before a rollback. In each stage that a run comes back to, read `out
 `output.event`, because one visit now takes all the events that wait. The output of a wait that was
 skipped or timed out is `{events: []}` and not `{}`, so test its `status` or `has(output.event)`.
 
+The first release in which a mailbox keeps the later Until can't replay a mailbox that dropped a run
+too early and then got another event. It stays Running with [TMPRL1100]. Finish or cancel the runs that
+wait on it, then terminate it. That drops the events that it holds.
+
 The first release in which Temporal keeps every Slack thread has no `slack.serveWorker` and no
 `slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. With
 `helm upgrade --reuse-values`, add `--set slack.serveWorker=null,slack.pollInterval=null`. If `slack.serveWorker`

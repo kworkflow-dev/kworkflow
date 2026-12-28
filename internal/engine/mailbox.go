@@ -202,10 +202,8 @@ func (m *MailboxState) count(ctx workflow.Context, outcome string) {
 
 // subscribe adds a subscriber and forwards every buffered event to it in one signal, so its
 // wait sees them together (TestAFirstVisitTakesWhatTheMailboxHeldOnTheDevServer). One that
-// the mailbox has already got each of them, so a repeated subscribe only moves its Until
-// (TestMailboxSendsASubscriberItHasNothingAgain). A repeated subscribe keeps the later Until,
-// so a Subscribe that lands out of order with a shorter one doesn't drop the subscriber
-// before the last wait times out (TestMailboxKeepsTheLaterUntilOfTwoSubscribes).
+// the mailbox has already got each of them, so a repeated subscribe can only move its Until
+// later (TestMailboxSendsASubscriberItHasNothingAgain, TestMailboxKeepsTheLaterUntilOfTwoSubscribes).
 func (m *MailboxState) subscribe(ctx workflow.Context, s Subscriber) {
 	m.expire(workflow.Now(ctx))
 	known := slices.ContainsFunc(m.Subscribers, func(x Subscriber) bool { return s.same(x) && x.Execution == s.Execution })

@@ -151,7 +151,7 @@ func TestAgentevalsRegressionExample(t *testing.T) {
 					t.Errorf("a %s task opened for step %s; only the alert may ask a person", task.Kind, task.Step)
 					continue
 				}
-				titles = append(titles, task.Title)
+				titles = append(titles, task.Title+"\n"+task.Body)
 			}
 			wantAlert := tc.statuses["alert"] == "succeeded"
 			if wantAlert != (len(titles) == 1) || len(titles) > 1 {

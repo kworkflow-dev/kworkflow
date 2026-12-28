@@ -180,7 +180,7 @@ func TestAStepSaysWhenItTriesAgain(t *testing.T) {
 		now, line string
 	}{
 		"an agent step":               {agent, "Trying again after a failure: *x*, " + at, "◷ x · trying again"},
-		"it ends its last agent":      {ending, "Making sure the last agent has stopped: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>", "◷ x · making sure the last agent has stopped"},
+		"it ends its last agent":      {ending, "Wrapping up my last try: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>", "◷ x · wrapping up my last try"},
 		"on its second time":          {second, "Trying again after a failure: *x* (2nd time), " + at, "◷ x · 2nd time, trying again"},
 		"one part":                    {one, "Now: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>, trying 1 part again from " + at, "▸ x · 2 of 5 done"},
 		"parts end their last agents": {parts, "Now: *x*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>, making sure 2 agents stopped", "▸ x · 2 of 5 done"},

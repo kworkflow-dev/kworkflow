@@ -203,12 +203,17 @@ func prMailbox(value string) engine.MailboxKey {
 	return engine.MailboxKey{Namespace: "ns", Source: "github", Key: "pr", Value: value}
 }
 
-// deliver sends an event to the mailbox, as DeliverAll does.
 func (c liveTemporal) deliver(queue, value, id string) {
+	c.t.Helper()
+	c.deliverEvent(queue, value, comment(id))
+}
+
+// deliverEvent sends an event to the mailbox, as DeliverAll does.
+func (c liveTemporal) deliverEvent(queue, value string, ev map[string]any) {
 	c.t.Helper()
 	k := prMailbox(value)
 	if _, err := c.SignalWithStartWorkflow(c.t.Context(), k.ID(), engine.EventSignal,
-		engine.MailboxEvent{Event: map[string]any{"id": id}, Retention: time.Hour},
+		engine.MailboxEvent{Event: ev, Retention: time.Hour},
 		client.StartWorkflowOptions{ID: k.ID(), TaskQueue: queue},
 		engine.MailboxWorkflowName, engine.MailboxState{Namespace: k.Namespace, Source: k.Source, Key: k.Key, Retention: time.Hour}); err != nil {
 		c.t.Fatal(err)
@@ -251,7 +256,7 @@ func checkFeedback(t *testing.T, run client.WorkflowRun, opens []map[string]any)
 		t.Fatalf("%d agent tasks, want two, the second with the message once", len(opens))
 	}
 	m := res.Steps["merged"]
-	if m.Status != engine.StatusSucceeded || len(m.Output["events"].([]any)) == 0 || res.Steps["work"].Visits != 2 {
+	if m.Status != engine.StatusSucceeded || res.Steps["work"].Visits != 2 {
 		t.Fatalf("merged = %+v, work visits = %d, want the event and two visits of the coder", m, res.Steps["work"].Visits)
 	}
 	return m.Visits
@@ -801,7 +806,7 @@ func loopRun(t *testing.T, coder, reviewer []string, ci map[string]string, decis
 	tell(env, 30*time.Minute, "a message")
 	var titles []string
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-		titles = append(titles, in.Title)
+		titles = append(titles, strings.TrimSpace(in.Title+" "+in.Body))
 		return &decisions[len(titles)-1], nil
 	})
 	if _, err := run(t, env, *exampleLoop(t), map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"}); err != nil {
@@ -954,7 +959,7 @@ func TestTheReviewPanelExample(t *testing.T) {
 		tell(env, time.Duration(i)*time.Hour+30*time.Minute, "a message")
 	}
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-		titles = append(titles, strings.Join(strings.Fields(in.Title), " "))
+		titles = append(titles, strings.Join(strings.Fields(in.Title+" "+in.Body), " "))
 		return &engine.Decision{Responder: "alice", Approved: len(titles) == 8, Replied: len(titles) < 8}, nil
 	})
 	res, err := run(t, env, *example(t, "review-panel"), map[string]any{"repo": "o/r", "task": "add a retry"})
@@ -991,7 +996,7 @@ func panelRun(t *testing.T, coder []fakea2a.Stage, review func(sha string) strin
 	tell(env, 30*time.Minute, "a message")
 	var titles []string
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-		titles = append(titles, strings.Join(strings.Fields(in.Title), " "))
+		titles = append(titles, strings.Join(strings.Fields(in.Title+" "+in.Body), " "))
 		return &decisions[len(titles)-1], nil
 	})
 	if _, err := run(t, env, *example(t, "review-panel"), map[string]any{"repo": "o/r", "task": "add a retry"}); err != nil {

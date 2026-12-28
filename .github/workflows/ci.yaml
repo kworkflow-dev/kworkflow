@@ -143,35 +143,64 @@ jobs:
       - uses: azure/setup-helm@v5
       - name: Install the envtest API server
         uses: ./.github/actions/envtest
-      # Includes TestReplayRecordedHistories, which catches changes that would break open runs,
-      # and TestCRDValidation, which runs the CRDs' rules in a real API server. -short skips
-      # the slowest engine tests on the dev server.
+      # Includes TestCRDValidation, which runs the CRDs' rules in a real API server. -short skips
+      # the slowest tests on the dev server. internal/engine has its own job, so that its tests
+      # and the others don't share 4 CPUs, one Temporal server and 20 minutes.
       - name: Test
         env:
           TEMPORAL_ADDRESS: localhost:7233
           SHORT: ${{ needs.scope.outputs.short == 'true' && '-short' || '-short=false' }}
         run: |
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
-          go test ./... -race "$SHORT" -count=1 -timeout 20m -coverpkg=./... -coverprofile=coverage.out
+          all=$(go list ./...)
+          mapfile -t pkgs < <(grep -vx github.com/kworkflow-dev/kworkflow/internal/engine <<<"$all")
+          go test "${pkgs[@]}" -race "$SHORT" -count=1 -timeout 20m -coverpkg=./... -coverprofile=coverage.out
       # The step above skips internal/expr's size and cost-bound tests, which take minutes
       # under -race.
       - name: Test internal/expr without the race detector
         run: |
           go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out
           tail -n +2 expr.out >> coverage.out
-      # The Test step skips the dispatch test, whose largest cases take minutes under -race.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-test
+          path: coverage.out
+
+  test-engine:
+    needs: scope
+    if: needs.scope.outputs.checks == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The tests run workers against a real Temporal server. Started first, so it is up by the
+      # time the tests run.
+      - uses: ./.github/actions/temporal-dev-server
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          name: test-engine
+      # Includes TestReplayRecordedHistories, which catches changes that would break open runs.
+      # -short skips the slowest tests on the dev server.
+      - name: Test
+        env:
+          TEMPORAL_ADDRESS: localhost:7233
+          SHORT: ${{ needs.scope.outputs.short == 'true' && '-short' || '-short=false' }}
+        run: |
+          timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
+          go test ./internal/engine -race "$SHORT" -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
+      # The step above skips the dispatch test, whose largest cases take minutes under -race.
       - name: Test the dispatches without the race detector
         if: needs.scope.outputs.short != 'true'
         env:
           TEMPORAL_ADDRESS: localhost:7233
         run: go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
-      # The per-package table goes to the job summary. Raise COVERAGE_FLOOR when coverage rises.
-      - name: Check coverage
-        env:
-          COVERAGE_FLOOR: "85.0"
-        run: |
-          set -o pipefail
-          hack/coverage.sh coverage.out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-engine
+          path: engine.out
       # This server suggests continue-as-new after 24 history events, far sooner than the
       # default.
       - name: Test the lanes on a dev server that continues them as new early
@@ -183,6 +212,29 @@ jobs:
             --dynamic-config-value limit.historyCount.suggestContinueAsNew=24 > "$RUNNER_TEMP/temporal-can.log" 2>&1 &
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7234) 2>/dev/null; do sleep 1; done'
           go test ./internal/engine -race -count=1 -run 'TestLane.*OnTheDevServer'
+
+  coverage:
+    needs: [scope, test, test-engine]
+    if: needs.scope.outputs.checks == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: coverage
+      # The per-package table goes to the job summary. Raise COVERAGE_FLOOR when coverage rises.
+      - name: Check coverage
+        env:
+          COVERAGE_FLOOR: "85.0"
+        run: |
+          set -o pipefail
+          cp coverage/coverage-test/coverage.out coverage.out
+          tail -n +2 coverage/coverage-engine/engine.out >> coverage.out
+          hack/coverage.sh coverage.out | tee -a "$GITHUB_STEP_SUMMARY"
 
   e2e-temporal:
     needs: scope
@@ -516,7 +568,7 @@ jobs:
   # job runs even when others fail, and fails unless each did what scope asked for.
   ci-passed:
     if: always()
-    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
+    needs: [scope, static, test, test-engine, coverage, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -529,7 +581,7 @@ jobs:
 
   nightly-issue:
     if: always() && github.event_name == 'schedule'
-    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
+    needs: [scope, static, test, test-engine, coverage, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
     permissions:
       issues: write

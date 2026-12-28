@@ -24,7 +24,8 @@ spec:
     - name: approve
       approval:
         policy: admins
-        title: >-
+        title: Finish the run?
+        body: >-
           ${{ steps.agent.status == 'succeeded' ?
           'platform-agent replied: ' + steps.agent.output.text :
-          'The agent step was skipped.' }} Approve to finish the run.
+          'The agent step was skipped.' }}

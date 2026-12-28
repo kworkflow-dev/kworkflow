@@ -122,7 +122,6 @@ func (r *runner) resultOf(top *scope, step ir.Step) StepResult {
 func (r *runner) replace(top *scope, step ir.Step, sr StepResult) {
 	sr.Visits = top.steps[step.Name].Visits
 	top.steps[step.Name] = sr
-	r.keep(step.Name, keptSize(step.Kind, sr.Output))
 }
 
 // dropInner forgets the results of the steps in a stage.
@@ -130,7 +129,6 @@ func (r *runner) dropInner(top *scope, step ir.Step) {
 	for leaf := range ir.Leaves([]ir.Step{step}) {
 		if leaf.Name != step.Name {
 			delete(top.steps, leaf.Name)
-			r.keep(leaf.Name, 0)
 		}
 	}
 }

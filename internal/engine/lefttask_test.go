@@ -416,7 +416,7 @@ func TestARetryAfterATerminatedAttemptEndsItsTask(t *testing.T) {
 				})
 			}
 			l.worker()
-			def := definition(tried(2, agentStep("a", "go")))
+			def := showSteps(definition(tried(2, agentStep("a", "go"))))
 			run := l.start(def, nil)
 			eventually(t, "the attempt's last task", func() bool { return len(l.fake.Opens()) == tt.tasks })
 			terminated.Store(true)

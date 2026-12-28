@@ -160,6 +160,10 @@ type ApprovalStep struct {
 	// Title is shown to the approver. May contain ${{ }} expressions.
 	// +required
 	Title string `json:"title"`
+	// Body is Markdown shown under the title, such as the summary of a plan. May contain
+	// ${{ }} expressions. A chat thread shows the start of a long one, and the inbox all of it.
+	// +optional
+	Body string `json:"body,omitempty"`
 	// OnReject decides whether a rejection fails the run or lets it continue.
 	// +optional
 	OnReject OnReject `json:"onReject,omitempty"`

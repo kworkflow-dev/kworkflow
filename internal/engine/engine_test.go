@@ -3,6 +3,7 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -115,10 +116,44 @@ func always(stages ...fakea2a.Stage) func(int) []fakea2a.Stage {
 	return func(int) []fakea2a.Stage { return stages }
 }
 
-func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition, input map[string]any) (*engine.RunResult, error) {
+const stepsKey = "allSteps"
+
+// showSteps makes def return every step's output, which a runResult reads.
+func showSteps(def ir.Definition) ir.Definition {
+	def.Output = maps.Clone(def.Output)
+	if def.Output == nil {
+		def.Output = map[string]string{}
+	}
+	def.Output[stepsKey] = "${{ steps }}"
+	return def
+}
+
+// runResult is a run's result, with the output of each step when showSteps changed the run's
+// definition.
+type runResult struct {
+	engine.RunResult
+	Steps map[string]engine.StepResult
+}
+
+func (r *runResult) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &r.RunResult); err != nil {
+		return err
+	}
+	all, _ := r.Output[stepsKey].(map[string]any)
+	delete(r.Output, stepsKey)
+	r.Steps = map[string]engine.StepResult{}
+	for name, end := range r.RunResult.Steps {
+		shown, _ := all[name].(map[string]any)
+		output, _ := shown["output"].(map[string]any)
+		r.Steps[name] = engine.StepResult{Status: end.Status, Visits: end.Visits, Output: output}
+	}
+	return nil
+}
+
+func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition, input map[string]any) (*runResult, error) {
 	t.Helper()
 	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{
-		Definition: def,
+		Definition: showSteps(def),
 		Input:      input,
 		Event:      map[string]any{"id": "start", "type": "pull_request.opened"},
 		Initiator:  "bob",
@@ -129,7 +164,7 @@ func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition
 	if err := env.GetWorkflowError(); err != nil {
 		return nil, err
 	}
-	var res engine.RunResult
+	var res runResult
 	if err := env.GetWorkflowResult(&res); err != nil {
 		t.Fatal(err)
 	}
@@ -806,7 +841,21 @@ func TestFencedJSONReplyIsStillData(t *testing.T) {
 		"block, then prose":          {block + "\nDone.", false},
 		"fence inside a line":        {"All checks pass. " + block, false},
 		"inline code, then a fence":  {"The diff has:\n```a``` b\n{\"risk\":\"low\"}\n```", false},
-		"unfenced JSON after prose":  {"All checks pass.\n{\"risk\":\"low\"}", false},
+		"unfenced JSON after prose":  {"All checks pass.\n{\"risk\":\"low\"}", true},
+		"object over several lines":  {"The plan is posted on issue 114 (comment 8133007242). Here is the reply:\r\n\r\n{\r\n  \"risk\": \"low\",\r\n  \"plan\": \"1. a {b}\\n\\n~~~\\nc\\n~~~\"\r\n}\r\n", true},
+		"two objects":                {"The diff has:\n{\"risk\":\"high\"}\nMy answer:\n{\"risk\":\"low\"}", false},
+		"unfenced JSON, then prose":  {"All checks pass.\n{\"risk\":\"low\"}\nDone.", false},
+		"object inside a line":       {"All checks pass: {\"risk\":\"low\"}", false},
+		"brace, then an object":      {"The diff has `{}`.\n{\"risk\":\"low\"}", false},
+		"object after a quote":       {"The diff has:\n> this\n\n{\"risk\":\"low\"}", false},
+		"object in a list item":      {"The diff has:\n- a file:\n{\"risk\":\"low\"}", false},
+		"object in a numbered item":  {"The diff has:\n1. a file:\n{\"risk\":\"low\"}", false},
+		"object in a list of JSON":   {"The diff has:\n[\n{\"risk\":\"low\"}", false},
+		"object in an HTML tag":      {"The diff has:\n<pre class=\"x\">\n{\"risk\":\"low\"}", false},
+		"list, then an answer":       {"I read:\n- a file\n\nMy answer:\n{\"risk\":\"low\"}", true},
+		"quoted object":              {"The diff has:\n> {\"risk\":\"low\"}", false},
+		"tilde block with an object": {"The diff has:\n~~~\n{\"risk\":\"low\"}", false},
+		"object, then a block":       {"My answer:\n{\"risk\":\"high\"}\nThe diff has:\n" + block, false},
 		"block with an array":        {"All checks pass.\n```json\n[{\"risk\":\"low\"}]\n```", false},
 		"block with null":            {"All checks pass.\n```json\nnull\n```", false},
 		"unclosed block":             {"All checks pass.\n```json\n{\"risk\":\"low\"}", false},
@@ -1505,6 +1554,8 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 	withData.Agent.Data = map[string]string{"diff": missing}
 	title := approvalStep(false)
 	title.Approval.Title = missing
+	body := approvalStep(false)
+	body.Approval.Title, body.Approval.Body = "Ship?", missing
 	items := ir.Step{Name: "each", Kind: ir.KindForEach, Timeout: time.Hour, ForEach: &ir.ForEachStep{Items: missing, Concurrency: 1, Steps: []ir.Step{agentStep("a", "go")}}}
 	output := definition(agentStep("a", "go"))
 	output.Output = map[string]string{"risk": missing}
@@ -1516,6 +1567,7 @@ func TestExpressionErrorsNameTheField(t *testing.T) {
 		{"if", definition(withIf), "if:"},
 		{"data", definition(withData), "data.diff"},
 		{"title", definition(title), "title:"},
+		{"body", definition(body), "body:"},
 		{"items", definition(items), "items:"},
 		{"correlation value", definition(waitStep(missing, "")), "correlation.value"},
 		{"empty correlation value", definition(waitStep("${{ input.empty }}", "")), "correlation.value is empty"},

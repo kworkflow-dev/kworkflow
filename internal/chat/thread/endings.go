@@ -40,23 +40,23 @@ const unknownFailure = "something went wrong that I can't explain here"
 // failureReasons say why a run failed, by the failure's type. The failure's own text can quote
 // the run's data or the cluster, so the thread never has it (TestAFailedRunHidesItsError).
 var failureReasons = map[string]string{
-	engine.ErrAgentFailed:         "I didn't get the agent's full reply, and some of the work may already be done",
-	engine.ErrSessionLost:         "the agent's conversation was gone before I got its full reply, and some of the work may already be done",
-	engine.ErrConversationLost:    "the agent's earlier conversation is gone, so it couldn't go on from there",
-	engine.ErrSessionLocked:       "the agent couldn't take the answer it was waiting for",
-	engine.ErrSessionBusy:         "the agent seemed too busy to take my message, and some of the work may already be done",
+	engine.ErrAgentFailed:         "I broke off before the end, and some of the work may already be done",
+	engine.ErrSessionLost:         "I lost track of my work before the end, and some of the work may already be done",
+	engine.ErrConversationLost:    "I lost track of my earlier work, so I couldn't go on from there",
+	engine.ErrSessionLocked:       "the answer I was waiting for didn't get through to me",
+	engine.ErrSessionBusy:         "I seemed to be busy with something else, and some of the work may already be done",
 	engine.ErrTimedOut:            "I ran out of time, and some of the work may already be done",
-	engine.ErrNoPolicy:            "the agent needed an answer from a person, but the workflow doesn't say who may give it",
-	engine.ErrNested:              "the agent asked for something nobody can answer here",
-	engine.ErrUnanswerable:        "the agent asked for something nobody can answer here",
-	engine.ErrRequestChanged:      "what the agent asked for changed before the answer reached it",
-	engine.ErrTaskEnded:           "the agent stopped before the answer reached it",
-	engine.ErrOpeningRefused:      "the agent didn't take my message, and some of the work may already be done",
-	engine.ErrForwardsToken:       "it isn't safe for me to send the agent anything, the way it's set up",
+	engine.ErrNoPolicy:            "I needed an answer from a person, but the workflow doesn't say who may give it",
+	engine.ErrNested:              "I needed something that nobody can give me here",
+	engine.ErrUnanswerable:        "I needed something that nobody can give me here",
+	engine.ErrRequestChanged:      "what I asked for changed before the answer reached me",
+	engine.ErrTaskEnded:           "I had stopped before the answer reached me",
+	engine.ErrOpeningRefused:      "I couldn't start on it properly, and some of the work may already be done",
+	engine.ErrForwardsToken:       "I'm not set up safely for this",
 	engine.ErrTooManyItems:        "there were too many items to go through",
 	engine.ErrInitiatorUnmapped:   "whoever started this may not answer it, and I can't tell who that is",
-	engine.ErrOutputTooLarge:      "the agent's message was too long to keep",
-	engine.ErrInputTooLarge:       "there was more input than I can pass on",
+	engine.ErrOutputTooLarge:      "what I wrote was too long to keep",
+	engine.ErrInputTooLarge:       "there was more input than I can take in",
 	engine.ErrResultTooLarge:      "the results were too large to keep",
 	engine.ErrCallRefused:         "the workflow that started this isn't allowed to",
 	engine.ErrRunTooLarge:         "this has grown too big for me to go on, and the rest needs a fresh start",
@@ -122,10 +122,23 @@ func from(descriptions map[string]string, step string) line {
 
 const closedKey = "closed"
 
+// endMark is Passed for a run that people stopped, by a no or a cancel.
+func endMark(run inbox.RunDetail) chat.Mark {
+	switch last := len(run.Decisions) - 1; {
+	case finished(run):
+		return chat.Did
+	case run.Declined && last >= 0 && run.Decisions[last].Outcome == engine.OutcomeTimedOut:
+		return chat.Failed
+	case run.Declined, run.FailureType == engine.ErrRejected, engine.ExecutionStatus(run.Status) == statusCanceled:
+		return chat.Passed
+	}
+	return chat.Failed
+}
+
 // closingPost is how, which says how run ended, then what the Workflow says the run leaves. It quotes
 // no report that told has.
 func closingPost(run inbox.RunDetail, how line, told map[string]bool) post {
-	p := linePost(closedKey, how)
+	p := linePost(closedKey, marked(endMark(run), how))
 	if run.Result == nil {
 		return p
 	}

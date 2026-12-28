@@ -104,18 +104,20 @@ stage a `description`, so the thread says it in words that a reader knows:
 
 ```yaml
 pushed:
-  description: Wait for the coder's new commit
+  description: Wait for the new commit
   waitEvent:
     sourceRef: {name: github}
     correlation: {key: commit, value: "${{ input.repo + '@' + steps.implement.output.data.sha }}"}
   next: [{to: review}]
 ```
 
-The thread then says "Now: *Wait for the coder's new commit*." Without the description it says
+The thread then says "Now: *Wait for the new commit*." Without the description it says
 "Waiting for *pushed*."
 
 - Write a short instruction, such as "Write the fix". The same text is a row of the checklist, and
   also stands in "I couldn't finish *Write the fix*".
+- Name no agent. The thread speaks as one teammate, so write "Review the fix" and not "Ask the reviewer agent".
+  The same goes for a `title`, a `body`, a `report` and the `result`.
 - Say in a wait's description that it waits, and for what. The thread doesn't add "Waiting for".
 - Keep the description of a stage where an agent works to 38 characters, because
   [Slack's status line](slack.md#the-status-line) cuts a longer one.
@@ -457,8 +459,11 @@ feedback:
 
 An agent's JSON reply is in `steps.<stage>.output.data`. Ask for the JSON object alone. The
 object can also be in a code block fenced with three backticks. Prose may come before the
-block if it has no other fenced block and no `{`, and the reply must end with the block. Any
-other reply with prose leaves `data` empty. An agent with an output schema in kagent replies
+block, or before an object that starts on a line of its own, if that prose has no other fenced block
+and no `{`. The reply must end with the block or the object. An object without a fence is a quote, and no data, when the
+last line of prose before it starts with `>`, `[` or a list marker, or ends with an open HTML tag. Any other
+reply with prose leaves `data` empty. `data` never has the prose. `output.text` does, so show that where a
+person should read why an agent couldn't do its task. An agent with an output schema in kagent replies
 with JSON that matches the schema, so the reply has every key the schema requires. Ask for
 an explicit verdict, and give every verdict you expect a transition of its own:
 
@@ -484,7 +489,7 @@ count either (test `TestAnApprovalDoesNotOutliveAnUnansweredMessage`).
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
 the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
 first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
-with "You're welcome!". After a message at the merge approval, the run goes back there instead, and the title
+with "You're welcome!". After a message at the merge approval, the run goes back there instead, and the body
 shows what the reviewer said. The other visit also gives the reviewer the messages it left unanswered. Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
@@ -557,19 +562,21 @@ stages:
     agent:
       agentRef: {name: planner}
       message: >-
-        Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"plan": "<the plan, in under
-        2,000 characters>"}. When the data has messages, reply with {"answer": "<a short answer>"}.
-        When they change the plan, add the whole new "plan".
+        Plan a fix for issue ${{ input.issue }}. Reply with JSON: {"summary": "<what changes and why, in at most
+        two short sentences>", "plan": "<the whole plan>"}. When the data has messages, reply with
+        {"answer": "<a short answer>"}. When they change the plan, add the whole new "summary" and "plan".
       continueFrom: plan
     next: [{to: approvePlan}]
   approvePlan:
     approval:
       policy: maintainers
-      title: >-
-        ${{ steps.plan.output.data.?plan.orValue(steps.plan.output.text) }}
+      title: Go ahead with this plan for issue ${{ input.issue }}?
+      body: |-
         ${{ steps.plan.output.replies.size() < 2 ? '' :
         cel.bind(last, steps.plan.output.replies.last().value(),
         last.data == {} ? last.text : last.data.?answer.orValue('')) }}
+
+        ${{ steps.plan.output.data.?summary.or(steps.plan.output.data.?plan).orValue(steps.plan.output.text) }}
     next: [{to: implement}]
   implement:
     agent:
@@ -649,8 +656,8 @@ the coder starts. What a message does depends on the stage that runs:
 - **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was,
   except for an empty reply at the end of `output.replies`. So `replies.last()` names no commit, because the
   agent may have pushed one before it failed. Its `next` picks the way on. The message waits for the next listed
-  stage to start, and the thread says "The agent couldn't answer your message. The next agent that takes
-  messages gets it too." Tests: `TestAMessageKeepsTheCodersResult`,
+  stage to start, and the thread says "I couldn't answer your message. I'll try again in the next step that
+  takes messages." Tests: `TestAMessageKeepsTheCodersResult`,
   `TestAFailedAnswerAtADecisionKeepsThePlan`, `TestAnAnswerAfterASkipKeepsTheResult`.
   When a decision or another agent caused the visit, a failure ends the run as usual, also when the agent still
   owes an answer. Test: `TestAFailedRoundAfterAFailedAnswerEndsTheRun`.
@@ -683,17 +690,21 @@ the coder starts. What a message does depends on the stage that runs:
 - **Deadlines.** Each new approval has the whole `deadline`, and each new wait the stage's whole `timeout`, so
   messages can make a run wait longer. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
-The approver sees only the `title`, so show the plan and the answer there. Ask the planner for JSON, as
-above, because a new `plan` then replaces the old one. A title with `output.text` shows the plan first and
-then each reply, so a changed plan comes below the old one, and the title grows with each message. For a
+The approver sees only the approval's `title` and `body`. Make the title one short question. Put the answer and
+a summary of the plan in the body, and the whole plan where people can open it, such as in a comment on the
+issue. Build the link from the run's input, because an agent can repeat an address that somebody put in the issue. [`pull-request-feedback`](../examples/pull-request-feedback/) does this. The body is
+Markdown. [Slack](slack.md#the-slack-bridge) shows all of one up to 1,000 characters. Of a longer one it shows up
+to 700 and says that the inbox has the rest, so put a link before a text that can be long. Ask the planner for JSON, as
+above, because a new `summary` or `plan` then replaces the old one. A body with `output.text` shows the plan first and
+then each reply, so a changed plan comes below the old one, and the body grows with each message. For a
 planner that writes the whole plan as text each time, use
 `${{ steps.plan.output.replies.filter(r, r.text != '').last().value().text }}`. An agent can also answer
-only in prose, and then the `plan` key keeps its old value. The title above shows that prose too.
+only in prose, and then the `plan` key keeps its old value. The body above shows that prose too.
 Give the coder `replies: ${{ steps.plan.output.replies }}` in its `data` beside the plan, and tell it that a
 later reply counts over the plan. An entry's `data` is empty when the reply isn't one JSON object, and then
 its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
-`messagesTo` lists `review`, and the title of `approve` ends with the reviewer's answer.
+`messagesTo` lists `review`, and the body of `approve` is the reviewer's answer.
 
 ## Limits
 
@@ -720,10 +731,9 @@ its `text` has what the agent said.
   counts 40 events a visit, as other steps do, however much the called run does. So to run a
   list of repositories on each visit, put the `forEach` in a Workflow of its own and call that.
   [`examples/refactor`](../examples/refactor/) loops over its waves this way.
-- **Payload size.** A run's result holds each stage's latest output, so a loop doesn't grow
-  it. A revisit of a `parallel` stage counts only that visit's outputs against the limit. One round's outputs still count against Temporal's 2 MB payload limit. Without
-  external storage, a reply over 256 KiB fails its step with `OutputTooLarge`, and a run
-  whose outputs pass 1.5 MiB fails with `ResultTooLarge`
+- **Payload size.** Without external storage, a reply over 256 KiB fails its step with
+  `OutputTooLarge`, and every visit's outputs stay in the history. A step that
+  no longer fits in 45 MiB of history fails the run with `RunTooLarge`
   (see [Large payloads](operations.md#large-payloads)). A step that copies an
   earlier reply into its message or `data`, as the feedback above does, adds another copy
   to the history on each visit, and a message over 1.5 MiB fails with `InputTooLarge`.

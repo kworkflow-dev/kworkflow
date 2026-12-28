@@ -48,7 +48,8 @@ func TestGenericHMACWebhookSignsTheEventsIdentity(t *testing.T) {
 			Profile: "genericHMAC", SecretRef: &v1alpha1.SecretRef{Name: name, Keys: []string{"current"}},
 		}}},
 		&v1alpha1.Workflow{ObjectMeta: meta, Spec: v1alpha1.WorkflowSpec{
-			Steps: []v1alpha1.Step{{Name: "check", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "checker"}, Message: "Check the deploy of ${{ input.service }}."}}},
+			Output: map[string]string{"text": "${{ steps.check.output.text }}"},
+			Steps:  []v1alpha1.Step{{Name: "check", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "checker"}, Message: "Check the deploy of ${{ input.service }}."}}},
 		}},
 		&v1alpha1.WorkflowTrigger{ObjectMeta: meta, Spec: v1alpha1.WorkflowTriggerSpec{
 			WorkflowRef: v1alpha1.LocalRef{Name: name},
@@ -121,8 +122,8 @@ func TestGenericHMACWebhookSignsTheEventsIdentity(t *testing.T) {
 	if err := tc.GetWorkflow(ctx, run, "").Get(ctx, &result); err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := result.Steps["check"].Output["text"].(string); text != "checked" {
-		t.Errorf("the run's check step is %+v", result.Steps["check"])
+	if text, _ := result.Output["text"].(string); text != "checked" {
+		t.Errorf("the run's check result is %+v", result)
 	}
 	if in := runInput(t, ctx, tc, run); in.Initiator != "alice" || in.Event["type"] != "deploy.finished" || in.Input["service"] != "checkout" {
 		t.Errorf("the run started with initiator %q, event type %v and service %v", in.Initiator, in.Event["type"], in.Input["service"])

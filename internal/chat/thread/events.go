@@ -52,9 +52,9 @@ func eventPost(p engine.ShownPost) chat.Post {
 		}
 		switch e.Fate {
 		case engine.ShownRefused:
-			lead = append(lead, raw(" (not passed to the agent)"))
+			lead = append(lead, raw(" (I'm not acting on this)"))
 		case engine.ShownChanged:
-			lead = append(lead, raw(" (changed, and the agent has the text from before)"))
+			lead = append(lead, raw(" (changed, and I have the text from before)"))
 		}
 		post.Parts = append(post.Parts, chat.Part{Line: append(lead, raw(":"))}, chat.Part{Typed: e.Text})
 	}

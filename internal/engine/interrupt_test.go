@@ -666,7 +666,7 @@ func TestACrashDuringAnInterrupt(t *testing.T) {
 		return true
 	})
 	stop := l.worker()
-	run := l.start(definition(agentStep("a", "Fix the bug.")), nil)
+	run := l.start(showSteps(definition(agentStep("a", "Fix the bug."))), nil)
 	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
 	if err := l.message(run.GetID(), "m1", "use the helper"); err != nil {
 		t.Fatal(err)
@@ -744,7 +744,7 @@ func TestAMessageTurnOfARunWithAThread(t *testing.T) {
 		return until(&said)(i)
 	}
 	l.worker()
-	run := l.start(definition(agentStep("a", "go")), nil)
+	run := l.start(showSteps(definition(agentStep("a", "go"))), nil)
 	l.terminates(engine.OpenerID(run.GetID()))
 	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
 	if err := l.message(run.GetID(), "m1", "use the helper"); err != nil {

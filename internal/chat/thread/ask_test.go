@@ -126,7 +126,7 @@ func TestAStartWhoseAnswerIsLost(t *testing.T) {
 			shown := w.shown()
 			require.Len(t, shown, 4)
 			require.Contains(t, shown[1], "{c:"+w.Started()[0]+"}")
-			require.Equal(t, []string{joined, "I'm done."}, shown[2:])
+			require.Equal(t, []string{joined, "✓ I'm done."}, shown[2:])
 		})
 	}
 }

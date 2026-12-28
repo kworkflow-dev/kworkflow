@@ -33,6 +33,9 @@ func TestEventDispatchStartsEveryRunOnTheDevServer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
+	if raceEnabled {
+		t.Skip("CI runs it without the race detector, which makes the largest histories take minutes")
+	}
 	devClient(t)
 	for name, tc := range map[string]struct {
 		in      func(id string) engine.DispatchInput
@@ -40,28 +43,23 @@ func TestEventDispatchStartsEveryRunOnTheDevServer(t *testing.T) {
 		// stub counts the run starts and deliveries instead of sending them, so a case
 		// whose runs each carry an event near the payload limit tests only its dispatch.
 		stub bool
-		// slow skips a case under the race detector, which makes its history take minutes in CI.
-		slow bool
 	}{
 		"1000 triggers of one Workflow":                       {in: func(id string) engine.DispatchInput { return fanOut(id, 1000, false) }},
 		"449 triggers of one Workflow, with a 700 KB event":   {in: func(id string) engine.DispatchInput { return bigEvent(id, 449, 700<<10, 0) }},
 		"449 triggers and 10 mailboxes, with a 700 KB event":  {in: func(id string) engine.DispatchInput { return bigEvent(id, 449, 700<<10, 10) }},
-		"1000 triggers and 40 mailboxes, with a 950 KB event": {in: func(id string) engine.DispatchInput { return bigEvent(id, 1000, 950<<10, 40) }, stub: true, slow: true},
+		"1000 triggers and 40 mailboxes, with a 950 KB event": {in: func(id string) engine.DispatchInput { return bigEvent(id, 1000, 950<<10, 40) }, stub: true},
 		"500 triggers and 60 mailboxes, with a 900 KB event":  {in: func(id string) engine.DispatchInput { return bigEvent(id, 500, 900<<10, 60) }, stub: true},
 		"1025 triggers in 16 batches and 60 mailboxes, with a start just under the payload limit": {in: func(id string) engine.DispatchInput {
 			in := bigEvent(id, 1025, 0, 60)
 			in.Event["data"] = map[string]any{"body": strings.Repeat("x", blobLimit-startSize(in)-4<<10)}
 			return in
-		}, stub: true, slow: true},
+		}, stub: true},
 		"512 triggers of 64 Workflows of 20 KB": {in: func(id string) engine.DispatchInput { return bigWorkflows(id, 512, 64) }},
 		"2500 triggers of their own Workflows, with external storage": {in: func(id string) engine.DispatchInput { return fanOut(id, 2500, true) }, storage: converter.ExternalStorage{
 			Drivers: []converter.StorageDriver{&memoryStorage{payloads: map[string]*commonpb.Payload{}}}, PayloadSizeThreshold: 256 * 1024,
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if tc.slow && raceEnabled {
-				t.Skip("slow under the race detector")
-			}
 			c := testutil.Temporal(t, client.Options{Namespace: devNamespace, ExternalStorage: tc.storage, DataConverter: engine.DataConverter()})
 			ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 			w := worker.New(c, ns, worker.Options{

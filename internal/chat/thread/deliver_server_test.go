@@ -23,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // deliverTwice has the bridge deliver each of events, and all of them again.
@@ -39,6 +40,7 @@ func (s *service) deliverTwice(events ...chat.Event) {
 // no worker. No read of the thread brings them, so the next worker has them from Temporal. They come once more after
 // the thread ended, and in one case each few of them have it continue as new.
 func TestEventsWithoutAWorker(t *testing.T) {
+	t.Parallel()
 	for name, continueAfter := range map[string]int{"the thread ends": 0, "it continues as new": 20} {
 		t.Run(name, func(t *testing.T) {
 			s := newIdleService(t, continueAfter)
@@ -85,6 +87,7 @@ func TestEventsWithoutAWorker(t *testing.T) {
 
 // TestABurstWithoutAWorker reaches the run once and in order.
 func TestABurstWithoutAWorker(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	place := s.begin(fixing())
@@ -99,7 +102,8 @@ func TestABurstWithoutAWorker(t *testing.T) {
 	}
 	s.deliverTwice(events...)
 	t.Cleanup(s.work())
-	s.eventually(func() bool { return s.answered() == len(events) })
+	// 200 answers take 18 s with one CPU, the race detector and the other tests around, so the bound is longer than the usual 30.
+	require.Eventually(t, func() bool { return s.answered() == len(events) }, testutil.Scale(2*time.Minute), 20*time.Millisecond)
 	s.deliverTwice(events[0], events[len(events)-1])
 	s.close(place)
 	s.ends(place)
@@ -110,6 +114,7 @@ func TestABurstWithoutAWorker(t *testing.T) {
 // TestMoreThanAThreadCarries to its next execution waits while no worker runs, until the bridge hears that the thread is
 // full. Then the thread acts on all of it, and takes more.
 func TestMoreThanAThreadCarries(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	place := s.begin(fixing())
@@ -151,6 +156,7 @@ func (s *service) fill(place chat.Place, text string) (took []string) {
 
 // TestManySmallEvents fill a thread long before Temporal would terminate it. The next execution has room.
 func TestManySmallEvents(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	e := s.write(s.channel, alice, bot+"why is it red?")
 	require.InDelta(t, maxHistory/2, len(s.fill(e.Place, "a")), 10)
@@ -182,6 +188,7 @@ func (l *lastLook) ExecuteWorkflow(ctx workflow.Context, in *interceptor.Execute
 // TestAnEventAfterTheLastLook comes while the workflow task that ends the thread, or continues it as new, is on its way.
 // Temporal refuses that, and the same execution takes the event.
 func TestAnEventAfterTheLastLook(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct {
 		continueAfter int
 		as            func(error) bool
@@ -239,6 +246,7 @@ func TestAnEventAfterTheLastLook(t *testing.T) {
 // TestASignalAfterTheOpenersLastLook comes while the workflow task that ends the opener is on its way. The opener ends
 // all the same, and the thread has told how the run ended once.
 func TestASignalAfterTheOpenersLastLook(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	var once sync.Once
 	looked := make(chan struct{})
@@ -271,6 +279,7 @@ func (hangs) HandleSignal(workflow.Context, *interceptor.HandleSignalInput) erro
 
 // TestAWorkerKilledBeforeItTakesAnEvent had the event and told Temporal nothing. The next worker takes it once.
 func TestAWorkerKilledBeforeItTakesAnEvent(t *testing.T) {
+	t.Parallel()
 	s := newIdleService(t, 0)
 	s.AgentAnswers()
 	doomed := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestAWorkerProcess$")
@@ -296,6 +305,7 @@ func TestAWorkerKilledBeforeItTakesAnEvent(t *testing.T) {
 // The thread takes it, and nothing again of what the execution before took, though Temporal has deleted that one's
 // record meanwhile.
 func TestAnEventOlderThanTheRetention(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("Temporal takes about 20 seconds to delete a record")
 	}

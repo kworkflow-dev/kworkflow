@@ -171,13 +171,15 @@ Without them, those tests skip. To run them all, start the Temporal CLI's dev se
 export KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use 1.37.0 -p path)"
 TEMPORAL_ADDRESS=localhost:7233 go test ./... -race -count=1 -timeout 20m -coverpkg=./... -coverprofile=coverage.out
 go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out && tail -n +2 expr.out >> coverage.out
+TEMPORAL_ADDRESS=localhost:7233 go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 hack/coverage.sh coverage.out
 go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 python3 -B -m unittest discover -s hack
 ```
 
 `internal/expr` skips its size and cost-limit tests under `-race`, so the `./internal/expr`
-command runs them without it and adds its coverage to `coverage.out`. `-short` skips the
+command runs them without it and adds its coverage to `coverage.out`. The engine's dispatch test
+skips under `-race`, so the `./internal/engine` command runs it without. `-short` skips the
 slowest engine tests on the dev server. CI passes it on a pull request that doesn't change `internal/engine/`, `go.mod` or `go.sum`
 and doesn't run all the end-to-end tests, as [CONTRIBUTING.md](CONTRIBUTING.md#how-much-of-the-end-to-end-suite-runs)
 describes.

@@ -131,12 +131,10 @@ func TestCancellingARunDuringAFanOutIsNotATimeout(t *testing.T) {
 				if !temporal.IsCanceledError(err) || status != enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED {
 					t.Errorf("the run ended %s with %v, want canceled", status, err)
 				}
-				if failed() != 0 || canceled() != 1 {
-					t.Errorf("kw_runs_total: failed %v, canceled %v, want 0 and 1", failed(), canceled())
-				}
-				if stepTimedOut() != 0 || stepCanceled() != 1 {
-					t.Errorf("kw_steps_total: timed_out %v, canceled %v, want 0 and 1", stepTimedOut(), stepCanceled())
-				}
+				wantCount(t, "canceled runs", canceled, 1)
+				wantCount(t, "failed runs", failed, 0)
+				wantCount(t, "canceled steps", stepCanceled, 1)
+				wantCount(t, "timed out steps", stepTimedOut, 0)
 				if want := (sdktrace.Status{Code: codes.Error, Description: "canceled"}); span != want {
 					t.Errorf("the run's span = %+v, want %+v", span, want)
 				}
@@ -145,9 +143,8 @@ func TestCancellingARunDuringAFanOutIsNotATimeout(t *testing.T) {
 			if engine.ErrorType(err) != engine.ErrTimedOut || status != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
 				t.Errorf("the run ended %s with %v, want %s", status, err, engine.ErrTimedOut)
 			}
-			if failed() != 1 || stepTimedOut() != 1 {
-				t.Errorf("failed runs %v, timed out steps %v, want 1 and 1", failed(), stepTimedOut())
-			}
+			wantCount(t, "failed runs", failed, 1)
+			wantCount(t, "timed out steps", stepTimedOut, 1)
 		})
 	}
 }

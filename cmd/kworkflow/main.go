@@ -40,6 +40,7 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -330,6 +331,7 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 		return opts, fmt.Errorf("temporal connection: %w", err)
 	}
 	opts.ConnectionOptions, opts.Credentials = conn.ConnectionOptions, conn.Credentials
+	opts.ConnectionOptions.DialOptions = append(opts.ConnectionOptions.DialOptions, grpc.WithChainUnaryInterceptor(metrics.HoldUntilAccepted))
 	if cert, key := c.tls.ClientCertPath, c.tls.ClientKeyPath; cert != "" {
 		opts.ConnectionOptions.TLS.Certificates = nil
 		opts.ConnectionOptions.TLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {

@@ -98,12 +98,72 @@ forever, because the budget keeps the last pod until another one runs elsewhere.
 | Kafka | Three brokers. Each topic with a replication factor of 3 and `min.insync.replicas` 2, and producers with `acks=all` | [`min.insync.replicas`](https://kafka.apache.org/42/configuration/topic-configs/) |
 | kagent | `controller.replicas` of 2 or more in kagent's chart, and an external PostgreSQL with a standby. kagent's development database is one pod, and more controllers don't help when it is gone | [Operational considerations](https://kagent.dev/docs/kagent/latest/operations/run-and-maintain/operational-considerations/) |
 | The way in | Two pods of your ingress controller, behind the address that GitHub and people use | Your ingress controller |
-| GitHub's webhooks | GitHub sends each one once. While nothing answers, they fail, so run GitHub's script that asks for them again. Two servers don't cover a Temporal outage | [Redeliver failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-github-app-webhook) |
+| GitHub's webhooks | GitHub sends each one once. While nothing answers, they fail, so run GitHub's script that asks for them again. Two servers don't cover a Temporal outage | [Get lost webhooks back](#get-lost-webhooks-back) |
 
 An alert says when a whole process is gone. While another pod still answers,
 [`KworkflowTargetDown`](#alerts) fires only for a pod that Prometheus finds and can't scrape. A pod that
 can't start, such as one that is `Pending`, needs an alert on the Deployment from
 `kube-state-metrics`.
+
+### Get lost webhooks back
+
+No event starts a run while no server runs, or while the servers can't reach Temporal or the Kubernetes
+API. While your ingress is down, the events that come through it fail too. The sender decides what
+happens to such an event:
+
+| Sender | An event from that time |
+|---|---|
+| GitHub | Is lost until someone asks GitHub to send it again |
+| NATS or Kafka | Waits in the broker while no server runs, for as long as the broker keeps it. Servers that run but can't reach Temporal or Kubernetes give a message up after about an hour, or [earlier](runtime.md#jetstream-sources) when a stream has a `MaxAge`. Then they dead-letter it, or drop it when the source has no place for dead letters |
+| Slack | Comes again for about 6 minutes. [Webhook mode](slack.md#webhook-mode) says what is lost after that |
+| Any other sender | Is lost unless the sender tries again. With the same event ID, that is safe |
+
+GitHub [doesn't send a failed delivery again by itself](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries).
+You can ask it to
+[for 3 days](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks).
+GitHub publishes a script for this that runs in GitHub Actions, so it doesn't stop with your cluster.
+To set it up:
+
+1. Pick a private repository that few people can write to, because its Actions secrets hold the
+   credentials below. In a public repository, GitHub
+   [turns a schedule off](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+   after 60 days without activity.
+2. Follow GitHub's page for the kind of webhook you have. Each script needs a token. The table names the
+   [permissions of a fine-grained token](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens):
+
+   | Webhook | What the script needs |
+   |---|---|
+   | [GitHub App](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-github-app-webhook) | The App's ID and private key, which redeliver. A token with write access to the repository permission "Variables", for the repository that runs the script |
+   | [Repository](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-repository-webhook) | A token with write access to the repository permissions "Webhooks" and "Variables", for the repository of the webhook and the one that runs the script |
+   | [Organization](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-an-organization-webhook) | A token of the organization with write access to the organization permission "Webhooks", and to the repository permission "Variables" for the repository that runs the script |
+
+3. Start the workflow by hand once, and check its log.
+4. Keep closed workflows in Temporal for more than 3 days, such as with
+   `temporal operator namespace update --namespace <namespace> --retention 96h`. With less, **Redeliver**
+   can start a second run, as described below.
+
+The script runs every 6 hours. It looks at the deliveries since its last run, and asks GitHub to send
+again each one that never succeeded. Its first run looks back 24 hours. After an outage, start it by hand
+to get the events sooner. For older events, use **Redeliver** in the webhook's settings.
+
+**Redeliver** also works on an event that did arrive. The gateway answers such an event as a `duplicate`,
+and it starts no second run (`TestGitHubWebhookStartsARunThroughTheBinaries`). But the gateway knows the
+event only while Temporal keeps its dispatch or its run. When the retention is shorter than GitHub's 3
+days, **Redeliver** can start a second run. The script can do so only for an event whose answer
+got lost, because GitHub then lists the delivery as failed.
+
+A redelivery can come hours after the event, and nothing in kworkflow looks at an event's age. For a
+trigger with a [concurrency key](runtime.md#concurrency-keys), a late event counts as the newest one.
+While a run with the same key is open, this happens:
+
+| Policy | What the late event does |
+|---|---|
+| `queue`, the default | It takes the place of a newer event that waits, which the lane drops (`TestLaneRunsEventsOneAtATime`) |
+| `skip` | The lane drops it, so it is lost again. The gateway answered 202 before that, so GitHub lists it as delivered (`TestLaneSkipsAnEventWhileItsRunIsRunning`) |
+| `replace` | It cancels the open run, also one that a newer event started (`TestLaneReplacesTheRunningRun`) |
+
+A delivery that keeps failing comes again after each run of the script. `event refused` in the server's
+log says why it fails.
 
 ## Quickstart
 
@@ -1004,7 +1064,11 @@ and after 10 seconds when Temporal doesn't. An operator sees this:
 
 Temporal can still hand a task to a worker at the moment it stops. The worker drops that task,
 and the run waits out the task's time. That is 10 seconds for a workflow task and up to 3
-minutes for a call to an agent. In one load run of 40 stops and about 2,700 runs on Temporal
+minutes for a call to an agent. A post to Slack comes about 90 seconds late, neither lost nor
+doubled. The thread can't tell a dropped post from one that is late, so it waits that long, and looks
+for the post before it sends it again. Tests: `TestTwoWorkersOfOneTalk`, `TestALostAnswerToAPost`.
+
+In one load run of 40 stops and about 2,700 runs on Temporal
 1.32.3, the workers lost 2 calls this way. The Temporal server can cancel a stopping worker's
 polls, and one such load of about 2,900 runs lost none. To turn that on, set this in the
 dynamic config file of the Temporal server, not in this chart:
@@ -1841,8 +1905,8 @@ sender gets a 503, even for the triggers the gateway already matched. When the 8
 run out after the expressions used up their 4, the server logs `event refused: it ran past
 the accept deadline before the start` at ERROR. An event makes one durable start, so the
 gateway starts all of its runs or none. A sender that retries a 503 delivers the whole
-event again. GitHub doesn't retry, so the event is lost until someone redelivers it from
-the webhook's settings.
+event again. GitHub doesn't retry, so the event is lost until someone
+[gets it back](#get-lost-webhooks-back).
 
 The durable start holds the event, its initiator and each matched Workflow once, and each
 matched trigger's name, run ID and inputs. Temporal refuses a start over 2 MB, so the
@@ -2013,7 +2077,7 @@ When events start no runs:
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
 | `KworkflowWatchFailing` | The server acts on its copy of the [people](auth.md#people-and-their-records) or the triggers and misses each change since. A person who is suspended still acts, or a new trigger does nothing. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the server's log, which has the cause. Most often the server's Role is missing | 5 minutes after the last failed list or watch |
-| `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Read `source not consumed` in each server's log, which says which pod it is and why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
+| `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Query `kw_consumer_up == 0`, whose `pod` label names the server. Then read `source not consumed` in that pod's log, which says why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
 | `KworkflowDispatchDelayed` | Runs start late. Fires after 15 minutes of failed tries | Read `Activity error.` under `WorkflowID=evt/...` in the worker's log. The worker tries for a day | Up to 10 minutes after the last failed try. The dispatch `evt/...` is `Completed` in Temporal |

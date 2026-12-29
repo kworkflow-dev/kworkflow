@@ -78,10 +78,14 @@ search. Postgres would then replace the records in Kubernetes.
 
 ## 5. Two copies by default, and one Slack bridge in Socket Mode
 
-2026-12-28. Being built.
+2026-12-28. Two copies by default ([#385](https://github.com/kworkflow-dev/kworkflow/pull/385)), a
+worker that finishes its calls when it stops ([#391](https://github.com/kworkflow-dev/kworkflow/pull/391))
+and webhook mode for Slack ([#392](https://github.com/kworkflow-dev/kworkflow/pull/392),
+[#398](https://github.com/kworkflow-dev/kworkflow/pull/398)) are merged. Two parts are still open: a test
+that kills a server and a worker during a run, and removing the bridge's old polling mode.
 
 One pod that dies must not stop kworkflow. GitHub doesn't send a webhook again, so with one
-server, events are lost while it is down. The server, the worker and the controller will run
+server, events are lost while it is down. The server, the worker and the controller run
 as two copies by default, and every new process must be able to.
 
 The Slack bridge stays at one copy in Socket Mode, where it opens a connection to Slack and
@@ -92,6 +96,7 @@ HTTP requests and the chart runs two bridges by default
 ([#127](https://github.com/kworkflow-dev/kworkflow/issues/127)).
 
 We turned down a message broker in front of the server. It would keep events while both
-servers are down, but it is one more service that must not fail.
+servers are down, but it is one more service that must not fail. GitHub's own script
+[gets lost webhooks back](operations.md#get-lost-webhooks-back) instead.
 
 We would look again if installs that can't have a public address need two bridges.

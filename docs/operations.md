@@ -991,7 +991,7 @@ and after 10 seconds when Temporal doesn't. An operator sees this:
   says.
 - The old pod answers its probes and `/metrics` until it is gone.
 - `kubectl drain` waits for the pod that long too.
-- The worker logs `stopping: waiting for the calls that are out` with `"atMost":"3m10s"` at the
+- The worker logs `stopping: waiting for the calls that are out` with `"at_most":"3m10s"` at the
   signal. A second signal ends the process at once.
 
 Temporal can still hand a task to a worker at the moment it stops. The worker drops that task,

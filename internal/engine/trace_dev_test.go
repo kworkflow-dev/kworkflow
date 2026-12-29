@@ -177,9 +177,8 @@ func TestAFailedStepIsInTheTraceWithItsReason(t *testing.T) {
 	if err := l.GetWorkflow(t.Context(), id, "").Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrAgentFailed {
 		t.Fatalf("err = %v, want %s", err, engine.ErrAgentFailed)
 	}
-	if r, f := retried(), ended(); r != 1 || f != 1 {
-		t.Errorf("counted %v retried attempts and %v failed steps, want one of each", r, f)
-	}
+	wantCount(t, "retried attempts", retried, 1)
+	wantCount(t, "failed steps", ended, 1)
 	run := map[string]string{"kworkflow.namespace": "ns", "kworkflow.workflow": def.Name, "kworkflow.run": id, "kworkflow.failure.type": engine.ErrAgentFailed}
 	with := func(more ...string) map[string]string {
 		out := maps.Clone(run)

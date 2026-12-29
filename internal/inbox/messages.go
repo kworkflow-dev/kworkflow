@@ -29,6 +29,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
 // impersonation says whether a caller may act as a user and groups.
@@ -181,8 +182,8 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		if len(name) > maxImpersonatedName {
 			return Identity{}, "", httpx.Error(http.StatusBadRequest, fmt.Sprintf("an Impersonate-User or Impersonate-Group name is over %d bytes", maxImpersonatedName))
 		}
-		if name == "" || strings.HasPrefix(name, "system:") {
-			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty or system: name")
+		if name == "" || people.Reserved(name) {
+			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty name or one that starts with system:, kworkflow: or machine:")
 		}
 	}
 	if b.Impersonation == nil {
@@ -195,6 +196,9 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	}
 	if !ok {
 		return Identity{}, "", httpx.Error(http.StatusForbidden, "not allowed to impersonate "+user)
+	}
+	if err := b.Admit(r.Context(), user); err != nil {
+		return Identity{}, "", err
 	}
 	return Identity{User: user, Groups: groups}, caller.User, nil
 }

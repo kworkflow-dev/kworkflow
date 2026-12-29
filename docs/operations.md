@@ -25,7 +25,14 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   install. See [Response signing](#response-signing).
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
-  Without Flux, apply them yourself, as [Upgrading](#upgrading) shows.
+  Without Flux, apply them yourself before each upgrade, as [Upgrading](#upgrading) shows.
+  The chart doesn't check that they are there. The server does: when the API server
+  doesn't serve the `Person` kind, the server logs "apply the new CRDs" and exits.
+- **People.** The server reads the [`Person` records](auth.md#people-and-their-records) in
+  the release namespace, and the inbox answers 503 until it has listed them. So the server
+  needs the Kubernetes API server once after it starts, even with static tokens only.
+  `/readyz` fails until the records are listed. No
+  record is needed, and `people.records` in the values creates some.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
   question can't be delivered. The budget caps every human wait in an agent step, and the
@@ -977,6 +984,45 @@ sum across pods. Two pods that start at once on a new Temporal namespace both re
 search attributes. When Temporal refuses the second registration, the pod lists the
 attributes again and starts if they are all there.
 
+**When a worker pod stops.** At `SIGTERM`, a worker asks for no new task and waits for the
+calls that it has out, such as one to an agent, for up to 190 seconds. Each call's answer goes
+into the run, and another worker goes on with the run at once. Test:
+`TestAStoppingWorkerEndsItsCall`. A pod with no call out stops as soon as Temporal answers it,
+and after 10 seconds when Temporal doesn't. An operator sees this:
+
+- An old worker pod can stay in `Terminating` for up to 190 seconds, at a rollout or when the
+  Temporal Worker Controller deletes an old version. Its `terminationGracePeriodSeconds` is
+  210.
+- A new pod doesn't wait for the old one. With the plain Deployment, `kubectl rollout status`
+  returns when the new pods are ready, which can be before the old ones are gone. With
+  `worker.versioning.enabled`, each version has its own Deployment, as [Upgrading](#upgrading)
+  says.
+- The old pod answers its probes and `/metrics` until it is gone.
+- `kubectl drain` waits for the pod that long too.
+- The worker logs `stopping: waiting for the calls that are out` with `"at_most":"3m10s"` at the
+  signal. A second signal ends the process at once.
+
+Temporal can still hand a task to a worker at the moment it stops. The worker drops that task,
+and the run waits out the task's time. That is 10 seconds for a workflow task and up to 3
+minutes for a call to an agent. In one load run of 40 stops and about 2,700 runs on Temporal
+1.32.3, the workers lost 2 calls this way. The Temporal server can cancel a stopping worker's
+polls, and one such load of about 2,900 runs lost none. To turn that on, set this in the
+dynamic config file of the Temporal server, not in this chart:
+
+```yaml
+frontend.enableCancelWorkerPollsOnShutdown:
+  - value: true
+```
+
+Temporal 1.31.5 and later have the setting. It is off by default in 1.32.3 and on by default in
+the source of 1.33.
+
+To have a pod gone sooner, give the time yourself, such as `kubectl delete pod <pod>
+--grace-period=30` or `kubectl drain <node> --grace-period=30`. Kubernetes then kills the
+worker with its calls out, as it does a worker that crashes. Temporal counts each such call
+as timed out once the call's own time is over, which is 3 minutes for a call to an agent. The
+run goes on from there as after any timeout, so it is late.
+
 ## Releases and versions
 
 [release-please](https://github.com/googleapis/release-please) cuts releases from the
@@ -1443,6 +1489,46 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The same release shows an agent's prose for a report that fails or comes out empty on
+[a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
+report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
+until those runs have ended before you roll back.
+
+The first release with [Person records](auth.md#people-and-their-records) has the server tell a thread of a
+message whose writer a record refuses, and the thread notes it and does nothing else. An older worker doesn't know
+that signal and takes it for a message without a person. So the two can't replay each other's threads that got
+such a signal while they were at work:
+
+- After the upgrade, a thread breaks if a refused person wrote in it while a new server and an old worker ran
+  at the same time. One `helm upgrade` replaces both, so that is the time the rollout takes, and it needs a Person
+  record that refuses someone by then.
+- After a rollback, each open thread breaks in which a refused person wrote since the upgrade.
+
+Such a thread stays `Running` with `[TMPRL1100]`. It posts nothing more, a reply there reaches neither the run
+nor the agent, and its writer hears nothing. After the upgrade or a rollback, list the open threads, and terminate
+each one whose pending workflow task shows `[TMPRL1100]`:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType = 'ChatThread_v1' AND ExecutionStatus = 'Running'"
+temporal workflow describe --namespace <namespace> --workflow-id <id>
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade --workflow-id <id>
+```
+
+The run goes on. The next message in the thread starts the thread's workflow again. In a run's thread that is
+also a reply that doesn't mention the bot. A run's thread and an agent's thread that were stuck this way on a dev
+server, then terminated and written to again, did this:
+
+- The thread took what people wrote while it was stuck, once and in order. Nobody had to send it again. A person
+  who sent a message again had the run get it twice.
+- It didn't take again what it took before it stuck, and it started no run a second time.
+- It didn't take the refused person's message while the record still refused them. Once the record lets them in,
+  the first read takes that message, like any that no event brought.
+- In one of two tries, the agent's answer to the message that it worked on when the thread stuck never showed up.
+  Ask again when an answer is missing.
+
+A thread that such a signal started replays on both.
+
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
 together, and may use up to 1280Mi. Set `server.replicas`, `worker.replicas` and `controller.replicas` to 1 to keep one
@@ -1466,6 +1552,20 @@ releases passed both on as text. A Workflow, trigger or correlation key with eit
 upgrade, so run the new release's `kworkflow compile -f` on yours first. For the text `${{`, write `${{ '$' }}{{`.
 An open run evaluates such an expression in the steps that it still has to start. The gateway logs `correlation key
 skipped` for a key that doesn't compile and delivers no events by it, as it did before for any wrong key.
+
+The first release after 0.39.0-alpha.10 adds the `Person` kind, and the server reads it.
+Open runs replay and go on. Do these before the upgrade:
+
+- Apply the new CRDs, as below. Without the `Person` kind the new server logs "apply the
+  new CRDs" and exits. The
+  chart can't check for the kind, because `helm template` and Argo CD see no cluster.
+- Check the inbox tokens file. The server no longer loads a file that names a user or a
+  group that starts with `system:`, `kworkflow:` or `machine:`.
+- Outside the chart, give the server `--people-namespace` and a Role to `get`, `list` and
+  `watch` `people` and `update` `people/status` there. The chart sets both.
+
+After the upgrade the inbox answers 503 until the server has listed the Person records.
+`/readyz` fails until then too.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -1599,6 +1699,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
+| `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
@@ -1611,7 +1712,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `group` is `<agent>/<group>` for an agent-authored trigger or Workflow. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
-| `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. A workflow task that counted a drop and then failed is retried, and the retry counts and logs the drop again, so the counter can read more than the drops. A retry never hides a drop. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
+| `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. [A count can come twice](#a-count-that-comes-twice), so the counter can read more than the drops. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_shown_events_total` | counter | `namespace`, `workflow`, `outcome` | Events that a wait with [`show`](runtime.md#waiting-for-events) got. `shown` is a new one in the run's thread, and `changed` a new text for one that is there. `counted` was over a limit, so the thread only counts it. The others don't show: `filtered` (`show.filter` refused it), `empty` (no text), `duplicate`, `old` (a change of one that left the run's last 30 posts, or an event that came after a later change of it) and `failed` (an expression failed, or the run ended before it was evaluated). |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
@@ -1622,14 +1723,14 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_agent_last_tasks_total` | counter | `namespace`, `agent`, `outcome` | Times a step [made sure](runtime.md#the-old-task-ends-first) that the agent of a failed attempt or turn has stopped. `outcome` is `ended`, `nothing` when the session is gone, `skipped` when the task can't be canceled but only waits for an answer, or `gave_up` when the agent may still be at work. The worker logs `checked that the last agent has stopped` with the same outcome and the task's ID. |
 | `kw_agent_interrupts_total` | counter | `namespace`, `agent`, `outcome` | Turns of agents that a person [interrupted](runtime.md#interrupt-an-agent). `outcome` is `interrupted`, or `too_late` when the turn ended by itself before kagent canceled it. The worker logs `a person interrupted an agent` with the same outcome. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway, the inbox, the [Slack bridge](auth.md#who-may-call-the-slack-bridge) and the [tools process](auth.md#who-may-have-a-tool-called). A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience`, `server.inboxTokenReview.audience`, `kworkflow-chat` or `kworkflow-tools`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
-| `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
+| `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `admitted`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_slack_conversation_messages_total` | counter | `outcome` | Slack messages people sent to an [agent](slack.md#talk-to-an-agent). `outcome` is `accepted`, `refused`, `unmapped` (the person isn't in `slack.people`) or `unconfirmed` (the inbox didn't confirm it in three tries). |
 | `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, `socket` for a Socket Mode connection that was lost, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `denied` (Slack refuses the call until someone [changes the app, a token or the channel](#slack-alerts)), `refused` (Slack answered with another error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered, or the answer was cut off) or `other`. For `socket` it is `ping_timeout`, `closed` or `connection`. The call's span has the code of an `other`. |
 | `kw_slack_inbox_calls_total` | counter | `acting_for`, `outcome`, `error` | The bridge's calls to the inbox, each try counted. `acting_for` is `reader` when the bridge reads runs as a channel's reader, `person` when it acts for someone in Slack, and `bridge` when it [hands over an event](auth.md#what-the-slack-bridge-may-tell-the-server). `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
 | `kw_slack_gave_up_total` | counter | `kind` | What the bridge stopped trying to do in Slack. [Slack alerts](#slack-alerts) lists the kinds. The bridge exports each at 0 from its start, and logs `gave up` at ERROR with the kind and the cause. |
-| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
+| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `suspended` when the person's [record](auth.md#people-and-their-records) refuses them, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
 | `kw_inbox_chat_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check which channels a bridge may speak for. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. |
 | `kw_chat_served_total` | counter | `call`, `outcome`, `reason` | [The worker's calls](auth.md#who-may-call-the-slack-bridge) that the Slack bridge answered. `outcome` is `done`, `refused`, `later` (it didn't happen, and can be tried again) or `uncertain` (Slack or the inbox gave no clear answer). `reason` is `caller` for a caller that isn't the worker. Each call has a span `chat serve <call>`. The bridge logs a call that Slack or the inbox refused or failed, and the username of a ServiceAccount that isn't the worker's. A caller without a good token shows only in the span and this counter. |
 | `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
@@ -1655,9 +1756,23 @@ a new series. So these start at 0: `unavailable` on each inbox route, and `refus
 The worker emits its series through Temporal's metrics handler, which adds the labels
 `workflow_type`, `task_queue`, `activity_type`, `worker_type` and `client_name`. On
 `kw_kagent_calls_total` and `kw_kagent_call_seconds`, `namespace` is Temporal's namespace, not the Kubernetes one.
-A replayed history counts nothing. Temporal can refuse a workflow task when a signal or a
-cancel arrives while the worker runs it. The worker then runs the task again, and what the task
-counted or logged appears twice.
+A replayed history counts nothing.
+
+#### A count that comes twice
+
+Temporal can refuse the result of a workflow task, for example when a signal or a cancel arrives
+while the worker runs it. The task then runs again. The worker counts what a workflow task did only
+once Temporal has its result, and drops the counts when Temporal refuses it. Tests:
+`TestARunWhoseLastTaskRunsAgainCountsOnce`, `TestATryThatPanicsCountsNothing`. These aren't exact:
+
+- When the worker can't tell whether Temporal has the result, for example because the connection
+  fails, it counts at once. If the task then runs again, the worker counts twice.
+- When a workflow task runs for longer than twice its timeout, which is 10 seconds by default, Temporal
+  refuses the results of the first two tries. The second try counts at once, so the counts can come twice.
+- A worker that stops loses the counts that Prometheus hasn't scraped yet. If it stops just after
+  Temporal got a result, it may never count what that task did.
+- What a refused try logged stays in the log, so a line such as `run failed` can appear twice, or
+  for a run that then ended `Canceled`. The same goes for spans that a workflow adds, such as `step failed`.
 
 #### Event outcomes
 
@@ -1897,6 +2012,7 @@ When events start no runs:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
+| `KworkflowWatchFailing` | The server acts on its copy of the [people](auth.md#people-and-their-records) or the triggers and misses each change since. A person who is suspended still acts, or a new trigger does nothing. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the server's log, which has the cause. Most often the server's Role is missing | 5 minutes after the last failed list or watch |
 | `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Read `source not consumed` in each server's log, which says which pod it is and why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
@@ -2198,6 +2314,8 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
+| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, and the person a private note. A read of a Slack thread that has messages of a refused person writes the line once for each read |
+| `look up person`, at ERROR, when the server hasn't listed the Person records yet | `error`. The caller gets a 503 |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
@@ -2282,7 +2400,8 @@ kagent      the agent's spans
   filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
   `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`). A report, a part of the result or a wait's `asks` or
   `now` that begins to fail is the span event `a text failed to evaluate and is left out`, once, with the field in
-  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`).
+  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`), also when a reply in prose shows in place of the
+  report (`TestAReplyThatStandsInDoesNotHideTheFailure`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`
@@ -3243,6 +3362,7 @@ generates the table from the code. After you change a flag, run
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
 | `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--people-namespace` | `PEOPLE_NAMESPACE` |  | server | Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |

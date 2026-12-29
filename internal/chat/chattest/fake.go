@@ -93,6 +93,8 @@ type Fake struct {
 	statuses map[chat.Place]string
 	marked   map[string]bool
 	shown    []string
+	// refused are the people whom the server refuses.
+	refused map[string]bool
 	// discussed are the messages that came while a stage was open that a message ends.
 	discussed map[string]bool
 	turns     map[string][]engine.Turn
@@ -103,7 +105,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{}, marked: map[string]bool{},
+		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{}, marked: map[string]bool{}, refused: map[string]bool{},
 		agent: agent{over: map[string]bool{}, tasks: map[string][]inbox.TaskItem{}, barred: map[string]bool{}}}
 }
 
@@ -166,6 +168,13 @@ func (f *Fake) Split(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.split = n
+}
+
+// Refuse has the server refuse person from now on, or take them again. A read of a thread says so.
+func (f *Fake) Refuse(person string, refused bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refused[person] = refused
 }
 
 // Offer has the inbox list these requests.
@@ -535,7 +544,9 @@ func (f *Fake) ReadThread(ctx context.Context, call chat.ReadCall) (out chat.Thr
 			out.Next = out.Messages[pageSize-1].ID
 			break
 		}
-		out.Messages = append(out.Messages, m.Message)
+		message := m.Message
+		message.Refused = message.Person != nil && f.refused[message.Person.ID]
+		out.Messages = append(out.Messages, message)
 	}
 	if !found && call.Place.Thread != "" {
 		out.Result = chat.Result{Outcome: chat.Refused, Reason: chat.Gone}

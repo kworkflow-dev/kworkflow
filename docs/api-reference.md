@@ -12,11 +12,48 @@ Package v1alpha1 holds the kworkflow CRD types.
 ### Resource Types
 - [EventSource](#eventsource)
 - [EventSourceList](#eventsourcelist)
+- [Person](#person)
+- [PersonList](#personlist)
 - [Workflow](#workflow)
 - [WorkflowList](#workflowlist)
 - [WorkflowTrigger](#workflowtrigger)
 - [WorkflowTriggerList](#workflowtriggerlist)
 
+
+
+#### Account
+
+
+
+Account is a person's account in another system.
+
+
+
+_Appears in:_
+- [PersonSpec](#personspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `system` _[AccountSystem](#accountsystem)_ | System is slack or github. |  | Enum: [slack github] <br />Required: \{\} <br /> |
+| `id` _string_ | ID is the account in that system. For slack it is the team and user as "T0123/U0456".<br />For github it is the numeric user ID, which stays when the person renames their login. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### AccountSystem
+
+_Underlying type:_ _string_
+
+AccountSystem is a system outside kworkflow in which a person has an account.
+
+_Validation:_
+- Enum: [slack github]
+
+_Appears in:_
+- [Account](#account)
+
+| Field | Description |
+| --- | --- |
+| `slack` |  |
+| `github` |  |
 
 
 #### AgentStep
@@ -568,6 +605,96 @@ _Appears in:_
 | `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other branches when one fails, and fails the step<br />when it times out. Set to continue, it lets the others finish, and a timeout ends the<br />step as timed_out with the results so far. Defaults to fail. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 
+#### Person
+
+
+
+Person is the record of one person: their name, groups and accounts in other systems.
+The server reads the Persons in its own namespace.
+
+
+
+_Appears in:_
+- [PersonList](#personlist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `Person` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[PersonSpec](#personspec)_ |  |  | Required: \{\} <br /> |
+| `status` _[PersonStatus](#personstatus)_ |  |  | Optional: \{\} <br /> |
+
+
+#### PersonList
+
+
+
+PersonList is a list of Persons.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `PersonList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[Person](#person) array_ |  |  |  |
+
+
+#### PersonSpec
+
+
+
+PersonSpec says who a person is.
+
+
+
+_Appears in:_
+- [Person](#person)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `user` _[PrincipalName](#principalname)_ | User is the person's name, as Workflows, policies and the audit log use it. It can't<br />change. The server matches it exactly, with no case folding, and it can't start or end<br />with white space. The object's name is this name when it is a valid object name, and u-<br />plus the first 32 hex digits of its SHA-256 otherwise. |  | MaxLength: 1024 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `groups` _[PrincipalName](#principalname) array_ | Groups are the person's groups, at most 32. |  | MaxItems: 32 <br />MaxLength: 1024 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `accounts` _[Account](#account) array_ | Accounts are the person's accounts in other systems. An account belongs to one person.<br />When two Persons list the same account, it stands for neither and both get the<br />Conflict condition. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `suspended` _boolean_ | Suspended refuses the person at every sign-in and for every bridge that acts for them. |  | Optional: \{\} <br /> |
+
+
+#### PersonStatus
+
+
+
+PersonStatus reports what the server found wrong with the record.
+
+
+
+_Appears in:_
+- [Person](#person)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions holds NameMismatch, True when the object's name isn't the one its user gives,<br />and Conflict, True when another Person lists one of its accounts. |  | Optional: \{\} <br /> |
+
+
+#### PrincipalName
+
+_Underlying type:_ _string_
+
+PrincipalName is the name of a person or a group, as policies and RBAC use it. The
+prefixes system:, kworkflow: and machine: are reserved.
+
+_Validation:_
+- MaxLength: 1024
+- MinLength: 1
+
+_Appears in:_
+- [PersonSpec](#personspec)
+
+
+
 #### Remind
 
 
@@ -786,7 +913,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
-| `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows<br />it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it<br />fails to evaluate, the run goes on without it. |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows<br />it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a<br />report fails to evaluate or comes out empty, the run goes on without it. But when the agent<br />answered a person's message, the prose in its reply shows in place of the report. So a<br />typo here can show the agent's words. To prevent that, set conversation.checklist and leave the<br />step out of it. Without a checklist, every step counts as listed. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 | `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
@@ -859,7 +986,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
-| `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows<br />it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it<br />fails to evaluate, the run goes on without it. |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows<br />it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a<br />report fails to evaluate or comes out empty, the run goes on without it. But when the agent<br />answered a person's message, the prose in its reply shows in place of the report. So a<br />typo here can show the agent's words. To prevent that, set conversation.checklist and leave the<br />step out of it. Without a checklist, every step counts as listed. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 

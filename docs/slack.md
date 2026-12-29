@@ -93,6 +93,14 @@ The bridge compares the message with the phrases. No model reads it. Case, extra
 
 Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
 
+A person whose [record](auth.md#people-and-their-records) is suspended gets none of these.
+A private note says "I can't take messages from you right now. Ask an operator to check
+your kworkflow account." They get it at most once a minute from each bridge, for a message
+to the bot or a click, and not for a message to other people
+(`TestASuspendedPersonHearsItOnce`). The bot doesn't act on such a message
+later, except in the cases under
+[what a suspension doesn't stop](auth.md#people-and-their-records).
+
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`
   gets a card for issue 78 when the link's path begins with a text of the run's input, here
   `acme/shop`. It never starts a run by itself, because the Workflow doesn't say which site its issues
@@ -649,7 +657,7 @@ between two polls, the message also has what came out of the round before (`Test
   "My answer from *Write the fix*:", and then the report as a quote. A step without a `report` shows none, and neither does one that
   `conversation.checklist` leaves out, a blank reply, or a report that
   [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). The inbox API has it in `messageReports`. When the next agent to start
-  takes the message instead, its answer is part of that step's own result.
+  takes the message instead, that step's own report has its answer.
   Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
 - **An agent that answered another.** When a step's [`askFirst`](runtime.md#when-the-agent-asks-a-question) agent
   answered in place of a person, the thread says so once the step that asked has ended: "In *Change the package*,
@@ -1285,7 +1293,7 @@ The agent gets one line of JSON per turn, after a paragraph that explains it. He
 started the thread, and Alice asks partway:
 
 ```json
-{"from":"alice@example.com","via":"kworkflow:slack-bridge","text":"why?","context":{"omitted":0,"messages":[{"author":"B0ALERTS","kind":"bot","at":"2026-12-23T10:00:00.0001Z","text":"Disk full on n1"},{"author":"bob@example.com","kind":"person","at":"2026-12-23T10:01:00.0002Z","text":"I cleaned it yesterday"},{"author":"U0456EFGH","kind":"unmapped","at":"2026-12-23T10:02:00.0003Z","text":"same on n2","files":["graph.png"]}]}}
+{"from":"alice@example.com","via":"system:serviceaccount:kworkflow:kworkflow-slack","text":"why?","context":{"omitted":0,"messages":[{"author":"B0ALERTS","kind":"bot","at":"2026-12-23T10:00:00.0001Z","text":"Disk full on n1"},{"author":"bob@example.com","kind":"person","at":"2026-12-23T10:01:00.0002Z","text":"I cleaned it yesterday"},{"author":"U0456EFGH","kind":"unmapped","at":"2026-12-23T10:02:00.0003Z","text":"same on n2","files":["graph.png"]}]}}
 ```
 
 Only `text`, from `from`, asks the agent for something. The paragraph says that `context` is

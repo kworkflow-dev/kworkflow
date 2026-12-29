@@ -1,8 +1,11 @@
 package engine_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +13,12 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
+	"go.temporal.io/sdk/worker"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -19,6 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func reporting(step ir.Step, report string) ir.Step {
@@ -142,7 +150,9 @@ func TestTheReportOnAReplyToAMessage(t *testing.T) {
 		"a blank reply":            {"The coder said: ${{ steps.a.output.text }}", []string{first, "\n"}, nil},
 		"words without the reply":  {"Pull request ${{ run.id }}", []string{first, "You're welcome!", first}, nil},
 		"words for no JSON":        {"${{ has(steps.a.output.data.sha) ? 'I pushed ' + steps.a.output.data.sha : 'No commit.' }}", []string{`{"sha": "a"}`, "ok", `{"sha": "b"}`}, []string{"2 I pushed b"}},
-		"a report that fails":      {"${{ steps.a.output.data.summary }}", []string{first, "ok"}, nil},
+		"a report that fails":      {"${{ steps.a.output.data.summary }}", []string{first, "ok"}, []string{"1 ok"}},
+		"one that fails for JSON":  {"${{ steps.a.output.data.summary }}", []string{first, `{"verdict": "ok"}`}, nil},
+		"an empty report":          {"${{ steps.a.output.data.?answer.orValue('') }}", []string{first, "ok"}, []string{"1 ok"}},
 		"no report":                {"", []string{first, "a secret"}, nil},
 		"no message":               {"${{ steps.a.output.text }}", []string{first}, nil},
 	} {
@@ -156,6 +166,188 @@ func TestTheReportOnAReplyToAMessage(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// Each visit that a message caused reports on its own reply, though the step's result has the earlier ones too.
+func TestTheReportOfAVisitThatAMessageCaused(t *testing.T) {
+	const first = `{"summary": "I closed the inbox.", "sha": "c1"}`
+	for name, tt := range map[string]struct {
+		early   bool // A message comes while the coder works on its first round.
+		later   int  // How many come at the wait.
+		replies []string
+		want    []string
+	}{
+		"prose":                           {false, 1, []string{first, "Yes."}, []string{"I closed the inbox.", "Yes."}},
+		"prose after prose":               {false, 1, []string{"I closed the inbox.", "Yes."}, []string{"I closed the inbox.", "Yes."}},
+		"JSON":                            {false, 1, []string{first, `{"summary": "Yes."}`}, []string{"I closed the inbox.", "Yes."}},
+		"JSON without the key":            {false, 1, []string{first, `{"sha": "c2"}`}, []string{"I closed the inbox.", "I can't sum it up."}},
+		"broken JSON":                     {false, 1, []string{first, `{"summary": "Yes.`}, []string{"I closed the inbox.", "I can't sum it up."}},
+		"two in a row":                    {false, 2, []string{first, "Yes.", "I renamed it."}, []string{"I closed the inbox.", "Yes.", "I renamed it."}},
+		"the same again":                  {false, 2, []string{first, "Yes.", "Yes."}, []string{"I closed the inbox.", "Yes.", "Yes."}},
+		"empty":                           {false, 1, []string{first, ""}, []string{"I closed the inbox.", "I can't sum it up."}},
+		"no message":                      {false, 0, []string{first}, []string{"I closed the inbox."}},
+		"a message in the first round":    {true, 0, []string{first, "Yes."}, []string{"message: Yes.", "I closed the inbox."}},
+		"an empty answer in that round":   {true, 0, []string{first, "", "Yes."}, []string{"I closed the inbox.", "Yes."}},
+		"a message there and at the wait": {true, 1, []string{first, "Yes.", "I renamed it."}, []string{"message: Yes.", "I closed the inbox.", "I renamed it."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			watchMailboxes(env)
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if tt.early && i == 0 {
+					tell(env, 2*time.Second, "is it safe?")
+				}
+				return busy(reply(tt.replies[i]))
+			}
+			for i := range tt.later {
+				tell(env, time.Duration(i+1)*10*time.Minute, fmt.Sprint("message ", i))
+			}
+			forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
+			def := coded(waitStep("c1", ""))
+			def.Stages[0].Step = reporting(def.Stages[0].Step,
+				`${{ steps.code.output.data.?summary.orValue(steps.code.output.text.matches('^[^{]+$') ? steps.code.output.text : "I can't sum it up.") }}`)
+			_, err := run(t, env, def, nil)
+			require.NoError(t, err)
+			status := queryStatus(t, env)
+			var got []string
+			for _, m := range status.MessageReports {
+				got = append(got, "message: "+m.Report)
+			}
+			for _, s := range slices.Concat(status.Earlier, status.Steps) {
+				if s.Name == "code" {
+					got = append(got, s.Report)
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// The person who sent the run back sees an answer in prose, whatever the report reads, and no output for a program.
+func TestOnlyProseStandsInForAReport(t *testing.T) {
+	const pr = `${{ 'Pull request ' + string(steps.code.output.data.pr) + ': ' + steps.code.output.replies.last().value().text }}`
+	panel := example(t, "review-panel").Stages
+	answer := strings.ReplaceAll(panel[slices.IndexFunc(panel, func(s ir.Stage) bool { return s.Name == "implement" })].Report, "steps.implement.", "steps.code.")
+	long := strings.Repeat("It is safe. ", 60)
+	for name, tt := range map[string]struct{ report, reply, want string }{
+		"a report that fails":                   {pr, "Yes.", "Yes."},
+		"a report that fails, for JSON":         {pr, `{"answer": "Yes."}`, ""},
+		"the report works":                      {pr, `{"pr": 46}`, `Pull request 46: {"pr": 46}`},
+		"the report works, for prose with JSON": {answer, "Here it is:\n```json\n{\"answer\": \"Yes.\"}\n```", "Yes."},
+		"an empty report":                       {answer, "Yes.", "Yes."},
+		"JSON without the field":                {answer, `{"sha": "c2"}`, ""},
+		"JSON in a fence":                       {answer, "```json\n{\"sha\": \"c2\"}\n```", ""},
+		"an empty object in a fence":            {answer, "```json\n{}\n```", ""},
+		"broken JSON in a fence":                {answer, "Done:\n\n```json\n{\"answer\": \"One\ntwo\"}\n```", "Done:"},
+		"JSON after prose":                      {answer, "Done.\n\n{\"sha\": \"c2\"}", ""},
+		"broken JSON":                           {answer, "{\"answer\": \"One\ntwo\"}", ""},
+		"broken JSON with a fence":              {answer, "{\"answer\": \"One\n```\ntwo\n```\"}", ""},
+		"a list":                                {answer, `["Yes."]`, ""},
+		"a broken list":                         {answer, `["Yes.",`, ""},
+		"a list of numbers":                     {answer, "[1, 2]", ""},
+		"objects":                               {answer, `[{"answer": "Yes."}]`, ""},
+		"Python":                                {answer, "{'answer': 'Yes.'}", ""},
+		"blank":                                 {answer, "", ""},
+		"a number":                              {answer, "3", "3"},
+		"a link":                                {answer, "[See it](https://a.example/)", "[See it](https://a.example/)"},
+		"a checkbox":                            {answer, "[x] I bumped the docs [today]", "[x] I bumped the docs [today]"},
+		"a tag":                                 {answer, "[WIP] I pushed a draft.", "[WIP] I pushed a draft."},
+		"a Go type":                             {answer, "[]string is the type now.", "[]string is the type now."},
+		"a Helm value":                          {answer, "{{ .Values.image }} is set in the chart.", "{{ .Values.image }} is set in the chart."},
+		"JSON in a sentence":                    {answer, "I set the config to `{\"debug\": true}` as you asked.", "I set the config to `{\"debug\": true}` as you asked."},
+		"a call in a sentence":                  {answer, "The call is `run(['a', 'b'])` now.", "The call is `run(['a', 'b'])` now."},
+		"a list in a sentence":                  {answer, `The label is ["bug"] now.`, `The label is ["bug"] now.`},
+		"Go in a fence":                         {answer, "I added this:\n\n```go\nfunc a() {\n\treturn\n}\n```", "I added this:\n\n```go\nfunc a() {\n\treturn\n}\n```"},
+		"a long answer":                         {answer, long, strings.TrimSpace(strings.Repeat("It is safe. ", 28)) + " …"},
+		"a tag and a link":                      {answer, "[WIP] I pushed [a draft]", "[WIP] I pushed [a draft]"},
+		"a link to a quoted title":              {answer, `["Fix it" is open](https://a.example/)`, `["Fix it" is open](https://a.example/)`},
+		"a placeholder":                         {answer, "{name} is the run's name now.", "{name} is the run's name now."},
+		"an object without quotes":              {answer, "{answer: Yes.}", ""},
+		"prose after JSON in a fence":           {answer, "The config is now:\n\n```json\n{\"debug\": true}\n```\n\nThe tests pass.", "The config is now:\n\nThe tests pass."},
+		"prose after long JSON in a fence":      {answer, "```json\n{\"log\": \"" + long + "\"}\n```\nThe tests pass.", "The tests pass."},
+		"JSON in a tilde fence":                 {answer, "~~~json\n{\"sha\": \"c2\"}\n~~~", ""},
+		"JSON after a byte order mark":          {answer, "\ufeff{\"sha\": \"c2\"}", ""},
+		"null":                                  {answer, "null", ""},
+		"a shell test in a fence":               {answer, "Run this:\n\n```sh\n[[ -f go.mod ]] && go test\n```", "Run this:\n\n```sh\n[[ -f go.mod ]] && go test\n```"},
+		"a JavaScript object in a fence":        {answer, "It is now:\n\n```js\n{\"debug\": true}\n```", "It is now:\n\n```js\n{\"debug\": true}\n```"},
+		"thoughts":                              {answer, "<think>\nIs it safe?", ""},
+		"an answer after thoughts":              {answer, "<think>\nIs it safe?\n</think>\n\nYes.", "Yes."},
+		"JSON after thoughts":                   {answer, "<think>\nIs it safe?\n</think>\n{\"sha\": \"c2\"}", ""},
+		"a tool call":                           {answer, "<tool_call>\n{\"name\": \"bash\"}\n</tool_call>", ""},
+		"two fences":                            {answer, "Before:\n```json\n{\"a\": 1}\n```\nNow:\n```json\n{\"a\": 2}\n```", "Before:\nNow:"},
+		"a second think":                        {answer, "<think>a</think>\nMaybe.\n<think>b</think>\nYes.", "Yes."},
+		"a nested think":                        {answer, "<think>a <think>b</think> c</think>\nYes.", "Yes."},
+		"a think after a line":                  {answer, "Yes.\n<think>\nWas that right?", "Yes."},
+		"a think that opens again":              {answer, "<think>a</think>\nYes.\n<think>b", "Yes."},
+		"a think without its start":             {answer, "Is it safe?\n</think>\n\nYes.", "Yes."},
+		"a tool call after a line":              {answer, "I'll look.\n<tool_call>\n{\"name\": \"bash\"}\n</tool_call>", "I'll look."},
+		"an open tool call after a line":        {answer, "I'll look.\n<tool_call>\n{\"name\": \"bash\"}", "I'll look."},
+		"two tool calls":                        {answer, "<tool_call>{}</tool_call>\n<tool_call>{}</tool_call>\nDone.", "Done."},
+		"a tool call after JSON in a fence":     {answer, "```json\n{\"a\": 1}\n```\n<tool_call>\n{\"name\": \"bash\"}\n</tool_call>", ""},
+		"JSON after JSON in a fence":            {answer, "```json\n{\"a\": 1}\n```\n{\"sha\": \"c2\"}", ""},
+		"a jsonc fence":                         {answer, "Done.\n```jsonc\n// why\n{\"a\": 1}\n```", "Done."},
+		"a json5 fence":                         {answer, "Done.\n```JSON5\n{a: 1}\n```", "Done."},
+		"a space before the language":           {answer, "Done.\n``` json\n{\"a\": 1}\n```", "Done."},
+		"four backticks":                        {answer, "Done.\n````json\n{\"a\": \"\n```\n\"}\n````\nIt works.", "Done.\nIt works."},
+		"an indented fence":                     {answer, "1. Done.\n   ```json\n   {\"a\": 1}\n   ```\n2. It works.", "1. Done.\n2. It works."},
+		"a fence that never ends":               {answer, "Done.\n```json\n{\"a\": 1}", "Done."},
+		"an empty JSON fence":                   {answer, "Done.\n```json\n```\nIt works.", "Done.\nIt works."},
+		"a fence without a language":            {answer, "Done.\n```\n{\"a\": 1}\n```\nIt works.", "Done.\nIt works."},
+		"output in a fence without a language":  {answer, "Done.\n```\nok\n```\nIt works.", "Done.\n```\nok\n```\nIt works."},
+		"JSON between code":                     {answer, "```go\na()\n```\n```json\n{}\n```\n```sh\nls\n```", "```go\na()\n```\n```sh\nls\n```"},
+		"no report":                             {"", "a secret", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage {
+				return busy(reply([]string{`{"pr": 45, "answer": "The first."}`, tt.reply}[i]))
+			}))
+			watchMailboxes(env)
+			tell(env, 10*time.Minute, "is it safe?")
+			forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
+			def := coded(waitStep("c1", ""))
+			def.Stages[0].Step = reporting(def.Stages[0].Step, tt.report)
+			_, err := run(t, env, def, nil)
+			require.NoError(t, err)
+			for _, s := range queryStatus(t, env).Steps {
+				if s.Name == "code" {
+					require.Equal(t, tt.want, s.Report)
+				}
+			}
+		})
+	}
+}
+
+// An author still learns that a report fails when a reply stands in for it.
+func TestAReplyThatStandsInDoesNotHideTheFailure(t *testing.T) {
+	spans := tracetest.NewSpanRecorder()
+	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	suite := newSuite()
+	suite.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	env := envOf(t, suite, fakea2a.New(func(i int) []fakea2a.Stage {
+		return busy(reply([]string{`{"pr": 45}`, "Yes."}[i]))
+	}), 0)
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: testutil.DeadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
+	watchMailboxes(env)
+	tell(env, 10*time.Minute, "is it safe?")
+	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))
+	def := coded(waitStep("c1", ""))
+	def.Stages[0].Step = reporting(def.Stages[0].Step, "Pull request ${{ steps.code.output.data.pr }}")
+	_, err = run(t, env, def, nil)
+	require.NoError(t, err)
+	require.Equal(t, "Yes.", queryStatus(t, env).Steps[0].Report)
+	require.Equal(t, 1, strings.Count(logs.String(), `field="step code: report"`))
+	var fields []string
+	for _, s := range spans.Ended() {
+		for _, e := range s.Events() {
+			if e.Name == "a text failed to evaluate and is left out" {
+				fields = append(fields, e.Attributes[0].Value.AsString())
+			}
+		}
+	}
+	require.Equal(t, []string{"step code: report"}, fields)
 }
 
 // The agent has had its last turn when the step's report is evaluated.

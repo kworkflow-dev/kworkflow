@@ -27,7 +27,12 @@ func (c inboxClient) Tasks() []inbox.TaskItem {
 	c.t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, c.base+"/v1/tasks", nil)
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	status, body := do(c.t, req)
+	var status int
+	var body string
+	waitFor(c.t, 30*time.Second, "an answer to the task list other than 503", func() bool {
+		status, body = do(c.t, req)
+		return status != http.StatusServiceUnavailable
+	})
 	if status != http.StatusOK {
 		c.t.Fatalf("list tasks: %d %s", status, body)
 	}

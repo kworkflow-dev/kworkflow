@@ -72,6 +72,9 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Suspended is the Reason of an event for the bot from a person whose record refuses them.
+const Suspended = "suspended"
+
 // Missed names the workspace whose bridge had no connection for a while, and the channels that the bridge serves, of
 // which Direct is all direct messages. Threads are those that the answer to an earlier call left, or none for all.
 type Missed struct {
@@ -100,6 +103,8 @@ type Handler struct {
 // callers says which ServiceAccount calls. *inbox.Inbox does.
 type callers interface {
 	ServiceAccount(r *http.Request) (inbox.Identity, error)
+	// Admit refuses a person whose record is suspended or broken.
+	Admit(ctx context.Context, user string) error
 }
 
 // grants says what a bridge may do. *inbox.Impersonators does.
@@ -358,6 +363,23 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 			return "not_our_thread", nil
 		case stranger && (none || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) && !h.limitsOf(bridge).strangers.Allow():
 			return "too_many_strangers", nil
+		}
+	}
+	if !stranger {
+		err := h.Callers.Admit(ctx, who.User)
+		if refused, ok := errors.AsType[*httpx.StatusError](err); ok && refused.Status == http.StatusForbidden {
+			// A later read of the chat finds a message, so its thread has to know that it isn't one to take
+			// (TestARefusedMessageNeverReachesTheAgent).
+			if e.Kind == chat.Written || e.Kind == chat.Edited {
+				if err := h.Threads.Refuse(ctx, e); errors.Is(err, thread.ErrFull) {
+					return "", errFull
+				} else if err != nil {
+					return "", fmt.Errorf("tell a chat thread of a refused message: %w", err)
+				}
+			}
+			return Suspended, nil
+		} else if err != nil {
+			return "", err
 		}
 	}
 	switch err := h.Threads.Deliver(ctx, e); {

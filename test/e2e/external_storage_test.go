@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,9 +82,11 @@ func TestLargePayloadsStayOutOfHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	storage := []string{"TEMPORAL_NAMESPACE=" + ns, "EXTERNAL_STORAGE_BUCKET=" + bucket, "EXTERNAL_STORAGE_PATH_STYLE=true", "KUBECONFIG=" + noCluster(t)}
+	// The inbox lets nobody in until the server has listed the Person records.
+	_, kubeconfig := testCluster(t)
 	worker, server := startPair(t, bin, "storage",
 		procSpec{storage, []string{"--kagent-url", fake.URL}},
-		procSpec{storage, []string{"--inbox-tokens", tokensFile}})
+		procSpec{append(slices.Clone(storage), "KUBECONFIG="+kubeconfig), []string{"--inbox-tokens", tokensFile}})
 	// The worker is ready once it has registered the search attributes.
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")

@@ -164,6 +164,8 @@ func TestOIDCRefusesSystemIdentities(t *testing.T) {
 			&Identity{User: issuer + "#system:admin", Groups: []string{"oidc:team-a", "oidc:reviewers"}}},
 		{"system email", "email", "", "oidc:", systemEmail, nil},
 		{"system username prefix", "email", "system:", "oidc:", sign(standard(nil)), nil},
+		{"machine sub", "sub", "-", "oidc:", sign(standard(map[string]any{"sub": "machine:ci"})), nil},
+		{"kworkflow group", "email", "", "-", sign(standard(map[string]any{"groups": []string{"kworkflow:admins"}})), nil},
 	} {
 		o.UserClaim, o.UserPrefix, o.GroupsPrefix = c.claim, UsernamePrefix(c.flag, c.claim, issuer), GroupsPrefix(c.groupsPx)
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -349,7 +351,7 @@ func TestEachRoutesUnavailableCountStartsAtZero(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"tasks", "task", "respond", "runs", "run", "requests", "start", "message", "cancel", "interrupt", "none", "converse", "conversations", "conversation"}, routes)
+	require.ElementsMatch(t, []string{"tasks", "task", "respond", "admitted", "runs", "run", "requests", "start", "message", "cancel", "interrupt", "none", "converse", "conversations", "conversation"}, routes)
 }
 
 // Each request a person or a bridge isn't allowed names who asked, for what, and why not.

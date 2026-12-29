@@ -1,0 +1,33 @@
+# Person records live in the release namespace, where the server reads them.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: alice
+  namespace: kworkflow
+spec:
+  user: alice
+  groups: [dev, maintainers]
+  accounts:
+    - {system: slack, id: T0123/U0456}
+    - {system: github, id: "583231"}
+---
+# An email address is not a valid object name, so the record is named u- and the first
+# 32 hex digits of the address's SHA-256:
+#   printf '%s' 'carol@example.com' | shasum -a 256 | cut -c1-32
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: u-e0d47ca1bc1eb62e650fc1fd660a9bfb
+  namespace: kworkflow
+spec:
+  user: carol@example.com
+---
+# Bob is refused at every sign-in until an administrator sets suspended to false.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: bob
+  namespace: kworkflow
+spec:
+  user: bob
+  suspended: true

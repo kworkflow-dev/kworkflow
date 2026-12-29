@@ -129,6 +129,8 @@ type apis struct {
 	readMu sync.Mutex
 	// readWait is when the bridge may read a thread for a workflow or as context again, after Slack asked it to wait.
 	readWait time.Time
+	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote.
+	suspended sync.Map
 }
 
 // spot is a thread in Slack, or a channel when ts is "", and the run that a post there is about.

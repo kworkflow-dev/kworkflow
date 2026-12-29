@@ -213,6 +213,9 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.unreadable(ctx, first, began, reason)
 			return
 		}
+		for _, h := range seen.Refused {
+			t.refuse(h, false)
+		}
 		for _, m := range seen.New {
 			kind := chat.Written
 			if t.heard(m.ID) != nil {
@@ -224,7 +227,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.changed(ctx, Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
 		}
 		if seen.Root {
-			if root = true; !t.Rooted || t.Blind {
+			if root = true; (!t.Rooted || t.Blind) && !t.RootRefused {
 				t.Called = seen.Called
 			}
 		} else if seen.Rootless {
@@ -562,7 +565,7 @@ func (t *thread) changed(ctx workflow.Context, q Queued) string {
 		// said before it (TestAChangedFirstMessage).
 		if q.Kind != chat.Edited || !q.Message.Mention {
 			t.Called = time.Time{}
-		} else if t.Called.IsZero() {
+		} else if t.Called.IsZero() && !t.RootRefused {
 			t.Called = q.Message.Edited
 		}
 	}

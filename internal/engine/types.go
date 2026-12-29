@@ -289,6 +289,9 @@ type StepResult struct {
 	Output map[string]any `json:"output"`
 	// Visits is how many visits of a stage have started. It is 0 outside a graph run.
 	Visits int `json:"visits,omitempty"`
+	// said is the agent's own reply in a visit that a message caused, or nil in any other. Output also has the replies
+	// from before.
+	said *AgentStepResult
 }
 
 // StepEnd is how a step ended. The history has its output.

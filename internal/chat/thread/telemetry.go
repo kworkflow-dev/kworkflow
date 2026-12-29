@@ -70,16 +70,12 @@ func caused(ctx context.Context, name, cause string) (context.Context, trace.Spa
 	return otel.Tracer(scope).Start(ctx, name, opts...)
 }
 
-// count adds one to c, but not again when Temporal replays the workflow.
 func count(ctx workflow.Context, c metric.Int64Counter, labels ...string) {
-	if workflow.IsReplaying(ctx) {
-		return
-	}
 	var attrs []attribute.KeyValue
 	for pair := range slices.Chunk(labels, 2) {
 		attrs = append(attrs, attribute.String(pair[0], pair[1]))
 	}
-	c.Add(context.Background(), 1, metric.WithAttributes(attrs...))
+	metrics.InWorkflow(ctx, func() { c.Add(context.Background(), 1, metric.WithAttributes(attrs...)) })
 }
 
 // giveUp records that the thread at place stopped trying to do something, in the counter, the log and

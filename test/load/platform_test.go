@@ -133,7 +133,7 @@ func (p *platform) startProcesses(t *testing.T, cfg config, serverArgs ...string
 	p.metrics["server"] = freeAddr(t)
 	p.baseURL = "http://" + listen
 	p.startWorker(t, cfg, "worker")
-	p.start(t, cfg.Out, "server", append([]string{"server", "--listen", listen, "--inbox-tokens", p.tokensFile, "--metrics-addr", p.metrics["server"]}, serverArgs...)...)
+	p.start(t, cfg.Out, "server", append([]string{"server", "--listen", listen, "--inbox-tokens", p.tokensFile, "--metrics-addr", p.metrics["server"], "--people-namespace", p.ns}, serverArgs...)...)
 	waitOK(t, p.baseURL+"/healthz")
 	waitOK(t, "http://"+p.metrics["server"]+"/readyz")
 }

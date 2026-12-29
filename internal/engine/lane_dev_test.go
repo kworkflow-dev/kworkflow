@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/api/serviceerror"
@@ -683,11 +684,27 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	d.finish(e2.WorkflowID)
 }
 
+// slowDecoding takes two seconds for the first signal of a burst.
+type slowDecoding struct{ once sync.Once }
+
+func (*slowDecoding) Encode(payloads []*commonpb.Payload) ([]*commonpb.Payload, error) {
+	return payloads, nil
+}
+
+func (d *slowDecoding) Decode(payloads []*commonpb.Payload) ([]*commonpb.Payload, error) {
+	for _, p := range payloads {
+		if len(p.Data) > 500_000 {
+			d.once.Do(func() { time.Sleep(2 * time.Second) })
+		}
+	}
+	return payloads, nil
+}
+
 // Two events that each send a lane just under engine.LaneBurstBytes reach a busy lane while
 // its worker is away, so the lane's next workflow task decodes every signal of both. Their
-// JSON has many small fields, which decodes slowest. No workflow task fails in the worker,
-// no run of the lane is terminated, its history stays 10 MiB under Temporal's limit, and
-// one run runs at a time.
+// JSON has many small fields, which decodes slowest, and one takes longer than the worker's
+// deadlock detector allows. No workflow task fails in the worker, no run of the lane is
+// terminated, its history stays 10 MiB under Temporal's limit, and one run runs at a time.
 func TestALaneTakesTwoFullBursts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
@@ -695,8 +712,9 @@ func TestALaneTakesTwoFullBursts(t *testing.T) {
 	c := devClient(t)
 	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
+	slow := testutil.Temporal(t, client.Options{Namespace: devNamespace, DataConverter: engine.DataConverter(&slowDecoding{})})
 	startWorker := func() worker.Worker {
-		w := testutil.Worker(c, d.queue, worker.Options{})
+		w := testutil.Worker(slow, d.queue, worker.Options{DeadlockDetectionTimeout: 1500 * time.Millisecond})
 		w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 		registerLane(w, engine.ProductBounds())
 		w.RegisterActivity(&engine.Activities{Temporal: c})

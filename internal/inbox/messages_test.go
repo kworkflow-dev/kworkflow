@@ -229,6 +229,9 @@ func TestImpersonationRefusesSystemAndEmptyNames(t *testing.T) {
 	for name, w := range map[string]*httptest.ResponseRecorder{
 		"system:admin":             tasks("system:admin"),
 		"the group system:masters": tasks("alice", "system:masters"),
+		"kworkflow:admin":          tasks("kworkflow:admin"),
+		"machine:ci":               tasks("machine:ci"),
+		"the group machine:ci":     tasks("alice", "machine:ci"),
 		"an empty group":           tasks("alice", ""),
 		"an empty user":            tasks(""),
 		"a ServiceAccount":         tasks("system:serviceaccount:kw:other"),

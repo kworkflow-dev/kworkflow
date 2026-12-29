@@ -29,6 +29,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // feedbackExample is examples/pull-request-feedback.
@@ -301,7 +302,8 @@ stages:
 		p.eventually("the next round", func() bool { return len(p.agent.Opens()) == 2*n+3 })
 	}
 	p.broken.Store(nil)
-	p.eventually("both reports", func() bool { return len(p.in(first.TS, "Round 2.")) > 0 })
+	// The thread tries a failed read again after at most 30 seconds, and looks by itself after a minute.
+	require.Eventually(t, func() bool { return len(p.in(first.TS, "Round 2.")) > 0 }, testutil.Scale(45*time.Second), 20*time.Millisecond, "both reports")
 	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.TS, "Change 2.")) > 0 })
 	for _, q := range p.in(first.TS, "") {
 		all = append(all, drawn(q.Blocks.BlockSet))

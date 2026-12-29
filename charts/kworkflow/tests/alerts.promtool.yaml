@@ -1526,6 +1526,22 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, controller: workflowtrigger}
             exp_annotations: {summary: "The controller can't apply a workflowtrigger", description: "A new or changed resource does nothing, and a schedule can be missing. The controller's ERROR line \"Reconciler error\" names the object and the cause. See \"Alerts\" in docs/operations.md."}
+  # The server lost its Role on people after it listed them. One refused watch is no alert.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '1x210'
+      - series: 'kw_kube_watch_errors_total{watch="triggers",job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '_x10 1x100'
+      - series: 'kw_kube_watch_errors_total{watch="people",job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '_x30 1+1x60'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: KworkflowWatchFailing, exp_alerts: []}
+      - eval_time: 45m
+        alertname: KworkflowWatchFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, watch: people}
+            exp_annotations: {summary: "The server can't watch its people", description: "The server acts on the copy it has and misses each change since. With people, a person who is suspended still acts. With triggers, a new or changed trigger does nothing. The server's line \"Failed to watch\" has the cause, such as a missing Role. See \"Alerts\" in docs/operations.md."}
   # Temporal is gone. The server can't count, and the worker can't poll.
   - interval: 1m
     input_series:

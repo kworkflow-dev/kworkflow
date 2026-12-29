@@ -14,6 +14,11 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 | `EventSource` | One shared ingress: a `webhook` in a sender's own format, a `direct` CloudEvents endpoint, a `nats` JetStream stream, or a `kafka` topic. Its `correlation` keys route events to waiting runs. |
 | `WorkflowTrigger` | Which sources start which workflow, a filter over the event, the run's inputs, and a `concurrency` key that keeps runs about one thing from overlapping. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
+A fourth kind, `Person`, is the record of a person. An administrator writes it in the
+release namespace, and no Workflow refers to one. The names in `humanPolicies`,
+`allowedStarters` and `allowedSenders` work with no record. The inbox refuses a person
+whose record has `suspended: true`.
+
 [references/schema.md](references/schema.md) lists every field with its type and rules.
 [references/events.md](references/events.md) shows what each source delivers as `event`.
 
@@ -600,7 +605,13 @@ Each rule prevents a failure that the schema alone does not catch.
       out. One that reads `output.text` also has the replies to messages sent while the agent worked.
       After each of those replies, the thread shows the report on that reply alone, which is how the
       person who wrote sees an answer. It shows none for a blank reply, for a report that says the same
-      of a blank reply, and for a step that `conversation.checklist` leaves out. So give each agent step
+      of a blank reply, and for a step that `conversation.checklist` leaves out. When a message sends the
+      run back to a stage, that visit's report is on the agent's first reply in it alone, so `output.replies`
+      has one entry there. A blank reply, or an agent that fails, reads as an empty `output.text` and `output.data`.
+      When the report on a reply to a message comes out empty or fails, the thread shows the prose
+      in the reply. So a typo in a `report` shows the agent's words. To keep them out, set `conversation.checklist` and
+      leave the step out of it. Without a checklist, every step counts as listed. A report with a constant default shows the default and not the answer, and without a
+      `report` the person sees nothing. So give each agent step
       a `report` that also works for a reply in prose, such as
       `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
     - Never report an approval's `output.reason`. The inbox keeps it private.

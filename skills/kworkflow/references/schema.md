@@ -1,6 +1,6 @@
 # Schema reference
 
-All three kinds are namespaced and use `apiVersion: kworkflow.dev/v1alpha1`. "Template"
+All four kinds are namespaced and use `apiVersion: kworkflow.dev/v1alpha1`. "Template"
 means text with `${{ }}` holes, and "condition" means bare CEL. SKILL.md explains both.
 The tables list every CRD field, and a test fails when one is missing.
 
@@ -230,6 +230,23 @@ topic or stream. A source edited into a `webhook` or `direct` source loses `Read
 | `spec.correlation` | object | Optional, any source kind | Routes events to runs waiting in a `waitEvent` step |
 | `spec.correlation.keys` | map of key name to template over `event` | Required, 1 to 64 keys, names match `^[a-zA-Z][a-zA-Z0-9_]*$` | Each event gets one value per key. A list result gives one value per element, at most 10. An expression that fails, or an empty result, gives that event no value for the key. A key whose expression does not compile is skipped, and a Workflow that waits on it is `Compiled=False`. |
 | `spec.correlation.retention` | Go duration | Default and maximum `24h`, and `0s` means the default | How long an event is kept for a run that has not subscribed yet. A change applies to events that arrive after it. |
+
+## Person
+
+The record of one person, in the release namespace. An administrator writes it, and no
+Workflow refers to one. A person needs no record to sign in or to be named in a policy.
+Today a record only suspends a person. Its `groups` and `accounts` give them nothing yet,
+and nothing links Slack to it. `metadata.name` is `spec.user` when that is a valid object
+name, and `u-` plus the first 32 hex digits of the user's SHA-256 otherwise.
+
+| Field | Type | Rules | Meaning |
+|---|---|---|---|
+| `spec.user` | string | Required, 1 to 1,024 characters, can't change, no white space at its start or end, not starting with `system:`, `kworkflow:` or `machine:` | The person's name, as `humanPolicies`, `allowedStarters` and `allowedSenders` use it. The server matches it exactly, with no case folding |
+| `spec.groups` | list of strings | Optional, at most 32, each unique, none starting with `system:`, `kworkflow:` or `machine:` | The person's groups. Nothing reads them yet |
+| `spec.accounts` | list | Optional, at most 16, each `system` and `id` pair once | The person's accounts in other systems. When two Persons list the same account, both get the `Conflict` condition and the account stands for neither |
+| `spec.accounts[].system` | `slack` or `github` | Required | The system |
+| `spec.accounts[].id` | string | Required, 1 to 256 characters | For `slack` the team and user as `T0123/U0456`. For `github` the numeric user ID, as a string |
+| `spec.suspended` | boolean | Default `false` | `true` refuses the person at every sign-in, with a static token, and when a bridge acts for them |
 
 ## More examples
 

@@ -40,6 +40,7 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -60,6 +61,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/tools"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
@@ -243,6 +245,7 @@ var flagEnv = map[string]string{
 	"oidc-username-claim":         "OIDC_USERNAME_CLAIM",
 	"oidc-username-prefix":        "OIDC_USERNAME_PREFIX",
 	"payload-keys-dir":            "PAYLOAD_KEYS_DIR",
+	"people-namespace":            "PEOPLE_NAMESPACE",
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
@@ -332,6 +335,7 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 		return opts, fmt.Errorf("temporal connection: %w", err)
 	}
 	opts.ConnectionOptions, opts.Credentials = conn.ConnectionOptions, conn.Credentials
+	opts.ConnectionOptions.DialOptions = append(opts.ConnectionOptions.DialOptions, grpc.WithChainUnaryInterceptor(metrics.HoldUntilAccepted))
 	if cert, key := c.tls.ClientCertPath, c.tls.ClientKeyPath; cert != "" {
 		opts.ConnectionOptions.TLS.Certificates = nil
 		opts.ConnectionOptions.TLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -383,11 +387,12 @@ func idleBudgetFlag(fs *flag.FlagSet, budget *time.Duration) {
 }
 
 // runUntilDone runs a Temporal worker until ctx ends.
-func runUntilDone(ctx context.Context, w worker.Worker) error {
+func runUntilDone(ctx context.Context, logger *slog.Logger, w worker.Worker) error {
 	if err := w.Start(); err != nil {
 		return err
 	}
 	<-ctx.Done()
+	logger.InfoContext(ctx, "stopping: waiting for the calls that are out; a second signal ends the process at once", "at_most", engine.WorkerStopTimeout.String())
 	w.Stop()
 	return nil
 }
@@ -593,6 +598,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
 		DeadlockDetectionTimeout:           deadlockTimeout,
+		WorkerStopTimeout:                  engine.WorkerStopTimeout,
 	})
 	var threads *thread.Activities
 	if len(bridges) > 0 {
@@ -607,8 +613,14 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, connected(tc)) })
-	g.Go(func() error { return runUntilDone(ctx, w) })
+	// A stopping worker answers its probes and scrapes until its activities are over
+	// (TestAStoppingWorkerEndsItsCall).
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	g.Go(func() error { return metrics.Serve(serving, logger, f.metricsAddr, connected(tc)) })
+	g.Go(func() error {
+		defer stopServing()
+		return runUntilDone(ctx, logger, w)
+	})
 	return g.Wait()
 }
 
@@ -631,6 +643,7 @@ type serverFlags struct {
 	listen          string
 	tokensFile      string
 	eventNamespaces string
+	peopleNamespace string
 	oidcIssuer      string
 	oidcClientID    string
 	oidcCA          string
@@ -653,6 +666,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
 	fs.StringVar(&f.tokensFile, "inbox-tokens", "", "JSON file mapping inbox tokens to identities")
 	fs.StringVar(&f.eventNamespaces, "event-namespaces", "", "Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster")
+	fs.StringVar(&f.peopleNamespace, "people-namespace", "", "Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind")
 	fs.StringVar(&f.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens")
 	fs.StringVar(&f.oidcClientID, "oidc-client-id", "", "Audience the ID tokens must carry")
 	fs.StringVar(&f.oidcCA, "oidc-ca-file", "", "CA bundle the issuer's certificate chains to. Empty uses the system roots")
@@ -698,6 +712,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if len(claims) > 0 && f.oidcIssuer == "" {
 		return errors.New("--oidc-account-claims needs --oidc-issuer, whose ID tokens carry the claims")
+	}
+	if errs := validation.IsDNS1123Label(f.peopleNamespace); len(errs) > 0 {
+		return fmt.Errorf("--people-namespace is required, the namespace of the Person records: %q: %s", f.peopleNamespace, errs[0])
 	}
 	// Connect on first use, so a Temporal outage gives senders a retryable 503 instead of
 	// crashing the server that should be returning it. For the same reason /readyz does
@@ -753,6 +770,11 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.inboxAudience != "" {
 		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
 	}
+	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, kube.Status(), logger)
+	if err != nil {
+		return err
+	}
+	ib.People = persons
 	if f.tenancy {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}
 	}
@@ -769,7 +791,8 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	metrics.Registry.MustRegister(ib.Waiting())
 
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, triggersListed) })
+	ready := func(ctx context.Context) error { return cmp.Or(triggersListed(ctx), persons.Listed(ctx)) }
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, ready) })
 	g.Go(func() error {
 		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, otelhttp.NewHandler(mux, "server"))
 	})

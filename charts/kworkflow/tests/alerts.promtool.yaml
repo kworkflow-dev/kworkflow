@@ -1615,3 +1615,35 @@ tests:
         exp_alerts:
           - exp_labels: {method: SendOpening, severity: critical}
             exp_annotations: {summary: "kagent keeps refusing SendOpening because a session is locked", description: "A person's answer or a message doesn't reach the agent. It is safe in the workflow, which tries again each minute for 30 minutes. Find the session in the worker's WARN line \"session is locked\". See \"Locked sessions\" in docs/operations.md."}
+  # A bridge in webhook mode has no connection to lose. A wrong signing secret refuses all that Slack
+  # sends, and one request that someone else sent among Slack's own stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x90'
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+1x30 30x60'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="refused",reason="bad_signature",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 1x20 1+1x60'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - eval_time: 55m
+        alertname: KworkflowSlackRequestsRefused
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "The Slack bridge refuses every request it gets", description: "Messages, buttons and /kw do nothing in Slack if these requests are Slack's. Compare the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. In Tempo, search { name = \"slack request\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+  # The server is away, so the bridge answers 503. Two failures in a quiet hour stay silent.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x90'
+      - series: 'kw_slack_requests_total{kind="event",outcome="failed",reason="not_stored",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 2x30 2+2x50'
+    alert_rule_test:
+      - {eval_time: 35m, alertname: KworkflowSlackRequestsFailing, exp_alerts: []}
+      - eval_time: 55m
+        alertname: KworkflowSlackRequestsFailing
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "The Slack bridge answers most of Slack's requests with a 503", description: "Messages reach nobody until Slack sends them again, and Slack gives up after 6 minutes. Above 1,000 events an hour, Slack switches an app's events off when over 95 % fail. The reason label of kw_slack_requests_total says why: not_stored is a server that is away or slow, no_secret a signing secret that the bridge can't read. See \"Slack alerts\" in docs/operations.md."}

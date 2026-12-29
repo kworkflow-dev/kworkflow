@@ -98,7 +98,7 @@
           "range": false
         }
       ],
-      "description": "1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds.",
+      "description": "1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection.",
       "options": {
         "reduceOptions": {
           "calcs": [

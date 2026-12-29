@@ -400,8 +400,12 @@ groups:
       # ("Slack alerts") says what to do for each.
       - alert: KworkflowSlackDisconnected
         # A bridge whose app token Slack refuses exits before its first scrape, so this looks for
-        # the pod and not for a 0. The reconnects that Slack asks for take seconds.
-        expr: up{job="kworkflow", container="slack"} unless on (namespace, pod) (kw_slack_connected == 1)
+        # the pod and not for a 0. The reconnects that Slack asks for take seconds. A bridge in
+        # webhook mode has no connection, and has kw_slack_requests_total from its start.
+        expr: >-
+          up{job="kworkflow", container="slack"}
+          unless on (namespace, pod) (kw_slack_connected == 1)
+          unless on (namespace, pod) kw_slack_requests_total
         for: 5m
         labels:
           severity: critical
@@ -411,6 +415,40 @@ groups:
             Messages, buttons and /kw do nothing in Slack. Posts about runs may still arrive. In
             Tempo, search { name = "slack connect" && status = error }. A bridge that can't start
             says why in its log. See "Slack alerts" in docs/operations.md.
+
+      - alert: KworkflowSlackRequestsRefused
+        # Anyone can send a request with a wrong signature, so this waits until Slack's own don't pass
+        # either.
+        expr: >-
+          sum(increase(kw_slack_requests_total{outcome="refused", reason=~"bad_signature|stale"}[15m])) > 0
+          unless sum(increase(kw_slack_requests_total{outcome="taken"}[15m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The Slack bridge refuses every request it gets
+          description: >-
+            Messages, buttons and /kw do nothing in Slack if these requests are Slack's. Compare
+            the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. In
+            Tempo, search { name = "slack request" && status = error }. See "Slack alerts" in
+            docs/operations.md.
+
+      - alert: KworkflowSlackRequestsFailing
+        # More than 3, so that one event which fails twice in a quiet hour stays silent.
+        expr: >-
+          (sum(increase(kw_slack_requests_total{outcome="failed"}[15m])) > 3)
+          > sum(increase(kw_slack_requests_total{outcome="taken"}[15m]))
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The Slack bridge answers most of Slack's requests with a 503
+          description: >-
+            Messages reach nobody until Slack sends them again, and Slack gives up after 6 minutes.
+            Above 1,000 events an hour, Slack switches an app's events off when over 95 % fail. The
+            reason label of kw_slack_requests_total says why: not_stored is a server that is away
+            or slow, no_secret a signing secret that the bridge can't read. See "Slack alerts" in
+            docs/operations.md.
 
       - alert: KworkflowSlackConnectionUnstable
         # The bridge connects again within seconds, so kw_slack_connected is 1 at most scrapes. A

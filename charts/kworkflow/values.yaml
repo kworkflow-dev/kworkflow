@@ -464,8 +464,8 @@ authoring:
 
 slack:
   # -- Runs the Slack bridge, which posts each run to a thread in its channel and lets mapped
-  # people reply, answer tasks, talk to agents and use /kw as themselves. It connects to Slack over Socket
-  # Mode, so it needs no inbound route. It signs in to the inbox with a projected
+  # people reply, answer tasks, talk to agents and use /kw as themselves. With mode socket it connects
+  # to Slack and needs no inbound route. It signs in to the inbox with a projected
   # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
   # impersonate on the users and groups that people and channels name, and on no one else.
   # Temporal keeps the threads: the bridge hands the server what people do in Slack, and the worker
@@ -473,8 +473,20 @@ slack:
   # needs worker.enabled and server.enabled too. See docs/slack.md, and
   # docs/auth.md#who-may-call-the-slack-bridge for the grants.
   enabled: false
-  # -- The Secret holding the Slack app's bot token under botToken (xoxb-) and its app-level
-  # token with connections:write under appToken (xapp-).
+  # -- How Slack reaches the bridge. With socket, the bridge opens a Socket Mode connection to Slack,
+  # nothing needs a way in, and one bridge pod runs. Slack would take up to 10 connections and send
+  # each event to any of them. The chart runs one, because nobody has tried more in a real
+  # workspace. With webhook, Slack sends HTTPS requests to the bridge, and more than one pod can
+  # run. A Slack app uses one of the two. See "Webhook mode" in docs/slack.md.
+  mode: socket
+  webhook:
+    # -- Bridge pods in webhook mode. Any of them takes any request, and Slack sends an event again
+    # that one of them failed. Unused with mode socket.
+    replicas: 2
+  # -- The Secret holding the Slack app's bot token under botToken (xoxb-). With mode socket it also
+  # holds the app-level token with connections:write under appToken (xapp-). With mode webhook it
+  # holds the app's signing secret under signingSecret instead. The bridge reads the signing secret
+  # for each request, so a changed Secret needs no restart.
   tokensSecret: ""
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry

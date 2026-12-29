@@ -885,6 +885,8 @@ ServiceAccount alone:
   `TestTheBridgeServesOnlyTheWorker` (envtest).
 - A NetworkPolicy lets only pods with the worker's labels in the release namespace reach the port,
   where your CNI enforces it. The metrics port stays open, because Prometheus can run anywhere.
+  With `slack.mode: webhook`, the port for [Slack's requests](slack.md#webhook-mode) is open to
+  every pod too. The bridge takes there only what Slack signed.
 - The bridge posts and reads only in its own workspace, in the channels that `slack.channels` and
   `slack.agents` name, and in direct messages when `slack.agents.directMessages` is set. Test:
   `TestAPlaceThatTheConfigDoesNotName`.

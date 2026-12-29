@@ -347,3 +347,86 @@ tests:
       - lengthEqual:
           path: spec.template.spec.volumes
           count: 3
+
+  - it: runs one bridge over Socket Mode, whatever webhook.replicas says
+    set:
+      slack.enabled: true
+      slack.webhook.replicas: 3
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+        documentSelector: {path: kind, value: Deployment}
+      - equal: {path: spec.strategy.rollingUpdate.maxSurge, value: 0}
+        documentSelector: {path: kind, value: Deployment}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SLACK_APP_TOKEN_FILE, value: /etc/slack-tokens/appToken}
+        documentSelector: {path: kind, value: Deployment}
+      - notContains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: slack, containerPort: 8081}
+        documentSelector: {path: kind, value: Deployment}
+      - containsDocument: {kind: PodDisruptionBudget, apiVersion: policy/v1}
+        not: true
+      - containsDocument: {kind: Service, apiVersion: v1, name: kw-slack-requests}
+        not: true
+
+  - it: runs two bridges in webhook mode, which a drain leaves one of
+    set:
+      slack.enabled: true
+      slack.mode: webhook
+    asserts:
+      - equal: {path: spec.replicas, value: 2}
+        documentSelector: {path: kind, value: Deployment}
+      - notExists: {path: spec.strategy}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.labelSelector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: slack}
+        documentSelector: {path: kind, value: Deployment}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SLACK_SIGNING_SECRET_FILE, value: /etc/slack-tokens/signingSecret}
+        documentSelector: {path: kind, value: Deployment}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SLACK_APP_TOKEN_FILE, value: /etc/slack-tokens/appToken}
+        documentSelector: {path: kind, value: Deployment}
+      # A subPath would keep a changed signing secret out of the pod.
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[2]
+          value: {name: slack-tokens, mountPath: /etc/slack-tokens, readOnly: true}
+        documentSelector: {path: kind, value: Deployment}
+      - equal: {path: spec.minAvailable, value: 1}
+        documentSelector: {path: kind, value: PodDisruptionBudget}
+      - equal:
+          path: spec.ports
+          value: [{name: http, port: 80, targetPort: slack}]
+        documentSelector:
+          path: $[?(@.kind == "Service")].metadata.name
+          value: kw-slack-requests
+      # The other NetworkPolicy keeps port http for the worker.
+      - equal:
+          path: spec.ingress
+          value: [{ports: [{port: slack}]}]
+        documentSelector:
+          path: $[?(@.kind == "NetworkPolicy")].metadata.name
+          value: kw-slack-requests
+
+  - it: runs one bridge in webhook mode when asked
+    set:
+      slack.enabled: true
+      slack.mode: webhook
+      slack.webhook.replicas: 1
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+        documentSelector: {path: kind, value: Deployment}
+      - containsDocument: {kind: PodDisruptionBudget, apiVersion: policy/v1}
+        not: true
+
+  - it: refuses a mode it doesn't know
+    set:
+      slack.enabled: true
+      slack.mode: http
+    asserts:
+      - failedTemplate:
+          errorMessage: slack.mode must be socket or webhook

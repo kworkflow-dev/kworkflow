@@ -882,13 +882,53 @@ production. Use webhook mode to run more than one bridge. Any bridge can take an
 event that one bridge fails goes to another on Slack's next try. Webhook mode needs a public HTTPS
 address with a valid certificate. Socket Mode needs none, and is the simpler start.
 
-`kworkflow slack` runs in webhook mode when `--slack-signing-secret` names a file with the app's
-signing secret, and `--slack-app-token` is left out. It then listens on `--slack-requests-listen`,
-`:8081` by default, and takes all three kinds of request at `POST /slack/events`. Its port 8080 stays
-the worker's alone. Create the app from
-[slack-app-manifest-webhook.yaml](slack-app-manifest-webhook.yaml), with your host in the three
-URLs. The signing secret is under **Basic Information**, in **App Credentials**. Slack checks the
-URL when you save the manifest, so the bridge has to run first.
+To set it up, follow [Set it up](#set-it-up) with these changes:
+
+1. Create the app from [slack-app-manifest-webhook.yaml](slack-app-manifest-webhook.yaml), with
+   your host in the three URLs. For an app that used Socket Mode, paste the manifest under **App
+   Manifest**. Slack can't reach the URL yet and may say so.
+2. Put the app's signing secret in the Secret in place of the app-level token. It is under **Basic
+   Information**, in **App Credentials**:
+
+   ```sh
+   kubectl -n kworkflow create secret generic slack-tokens \
+     --from-literal=botToken=xoxb-... --from-literal=signingSecret=...
+   ```
+
+3. Set `slack.mode: webhook` and upgrade the release. The chart then runs two bridges, or as many as
+   `slack.webhook.replicas` says, spreads them over nodes and keeps one through a node drain.
+4. Route a public HTTPS host to the Service `<release>-slack-requests`, port 80. The chart has no
+   Ingress or HTTPRoute, as it has none for the server. Only the path `/slack/events` needs to be open:
+
+   ```yaml
+   apiVersion: gateway.networking.k8s.io/v1
+   kind: HTTPRoute
+   metadata:
+     name: kworkflow-slack
+     namespace: kworkflow
+   spec:
+     parentRefs: [{name: public, namespace: gateway}]
+     hostnames: [slack.example.com]
+     rules:
+       - matches: [{path: {type: Exact, value: /slack/events}}]
+         backendRefs: [{name: kworkflow-slack-requests, port: 80}]
+   ```
+
+5. In the app's settings, under **Event Subscriptions**, have Slack check the URL again. The bridge
+   answers the check once the signature is right, and Slack shows the URL as verified.
+
+The chart's NetworkPolicy lets every pod in the cluster reach the bridges' port for Slack's
+requests, because it can't know where your ingress controller runs. The bridge takes only what Slack
+signed. Its port 8080 stays the worker's alone.
+
+Over Socket Mode the chart runs one bridge. Slack would take up to 10 connections from one app and
+send each event to any of them, so more could work. Nobody has tried it in a real workspace, so
+the chart doesn't offer it.
+
+Without the chart, `kworkflow slack` runs in webhook mode when `--slack-signing-secret` names a file
+with the signing secret, and `--slack-app-token` is left out. It then listens on
+`--slack-requests-listen`, `:8081` by default, and takes all three kinds of request at
+`POST /slack/events`.
 
 What the bridge does with a request:
 
@@ -1548,10 +1588,8 @@ arrive either.
   which takes the `chat:write` scope the app has. The newer
   [`agents.sessions.setStatus`](https://docs.slack.dev/reference/methods/agents.sessions.setStatus)
   is only for apps with the setting, and can't say what the agent works on.
-- **One replica.** Two bridges would each open a thread for every run. The chart runs one,
-  and stops the old pod before it starts a new one.
-- **Webhook mode without the chart.** The binary has [webhook mode](#webhook-mode), and the chart
-  doesn't set it up yet.
+- **One bridge over Socket Mode.** The chart runs one, and stops the old pod before it starts a new
+  one. [Webhook mode](#webhook-mode) runs two or more.
 - **Changing a message.** The bridge changes its own messages with
   [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
   `chat:write` scope the app has. Slack allows at least 50 changes a minute for the whole app. The bridge

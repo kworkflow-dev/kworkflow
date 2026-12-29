@@ -343,7 +343,7 @@ GAVE_UP = '{__name__=~"kw_slack_gave_up_total|kw_chat_gave_up_total"}'
 BRIDGE = 'resource.service.name = "kworkflow-slack"'
 slack = dashboard("kw-slack", "kworkflow / Slack", [
     stat("Connected to Slack", 0, 0, "max(kw_slack_connected)",
-         desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds.",
+         desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection.",
          steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}),
     stat("Last progress", 6, 0, "max(time() - kw_slack_loop_progress_timestamp_seconds)", "s",
          "How long ago the slower of the bridge's loops got something done. Empty, because the bridge has no loops any more.",

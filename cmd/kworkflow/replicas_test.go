@@ -23,7 +23,6 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 	}
 	once := map[string]string{
 		"authoring": "it keeps an agent's applies in line in memory",
-		"slack":     "its two copies haven't run in a real workspace yet",
 		"temporal":  "the quickstart's Temporal keeps its state in memory",
 	}
 	// 3 is no default, so a number written in a template fails.
@@ -34,7 +33,7 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 	renders := [][]string{
 		{common, tools,
 			"temporal.proxy.enabled=true,temporal.proxy.replicas=3,temporal.tls.certManager.issuerRef.name=ca",
-			"slack.enabled=true,slack.tokensSecret=slack,server.inboxTokenReview.enabled=true",
+			"slack.enabled=true,slack.tokensSecret=slack,server.inboxTokenReview.enabled=true,slack.mode=webhook,slack.webhook.replicas=3",
 			"slack.people.slack:T1/U1.user=alice,slack.agents.directMessages.namespace=kagent,slack.agents.directMessages.name=a",
 			"authoring.gitops.enabled=true,authoring.gitops.replicas=3,authoring.gitops.repository=o/r,authoring.gitops.tokenSecret=gh"},
 		{common, "authoring.enabled=true,authoring.policy.enabled=true,authoring.approvers.users={alice}"},

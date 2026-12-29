@@ -200,11 +200,11 @@ func (a *arriving) signed(w http.ResponseWriter, r *http.Request, secretFile str
 	if err != nil {
 		return nil, unsigned(http.StatusUnauthorized, "no_signature")
 	}
-	// httpx starts a deadline of its own at the body's first read, which would undo a cut that came before it.
-	_, _ = r.Body.Read(nil)
 	s := &sender{body: r.Body, w: w}
 	// Slack gives up after three seconds, so a body that takes longer is of no use.
 	defer time.AfterFunc(readWithin, s.cut).Stop()
+	// httpx starts a deadline of its own at the body's first read, which would undo a cut that came before it.
+	_, _ = r.Body.Read(nil)
 	place, ok := a.small.take(r.Context(), s)
 	if !ok {
 		return nil, unsigned(http.StatusServiceUnavailable, "busy")

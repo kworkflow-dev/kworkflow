@@ -905,7 +905,7 @@ What the bridge does with a request:
   buffer of a size taken, one more body cuts off the oldest sender of that size and waits up to
   2 seconds. A body has 3 seconds to arrive, because Slack gives up then. Up to about 100 hostile
   connections leave Slack's requests alone, also when a body comes 100 ms after its headers. A
-  signed body over 64 KiB can fail while others fight for the 4 large buffers. Test:
+  signed body over 64 KiB can fail while unsigned senders hold the 4 large buffers. Test:
   `TestSlowBodiesDontKeepSlackOut`.
 - **256 connections at a time.** The listener for Slack's requests takes no more, and one more
   waits until another closes. That bounds what connections cost before a request is read, at up to

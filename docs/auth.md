@@ -528,6 +528,12 @@ then on. It doesn't undo or stop what is already there:
   record is asked. Take the person's rights away in Kubernetes too.
 - What the person writes in a thread still reaches an agent as background when someone
   else writes to the bot there, as a stranger's messages do.
+- A message that the server refused stays in Slack, and nothing notes the refusal. A thread
+  reads its Slack thread again with each new message there. It then finds the refused
+  message and passes it on like one that nobody delivered. While the person is suspended,
+  the inbox refuses the message, and a run's thread says in public that it couldn't take
+  it. After the suspension ends, the run or the agent gets the message. This is open. Next
+  is a change on the branch `feat/refused-messages`, which isn't part of this one.
 
 **How soon a suspension applies.** The server learns of a change through its watch. When
 the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.

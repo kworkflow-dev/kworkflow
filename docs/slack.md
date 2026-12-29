@@ -97,7 +97,9 @@ A person whose [record](auth.md#people-and-their-records) is suspended gets none
 A private note says "I can't take messages from you right now. Ask an operator to check
 your kworkflow account." They get it at most once a minute from each bridge, for a message
 to the bot or a click, and not for a message to other people
-(`TestASuspendedPersonHearsItOnce`).
+(`TestASuspendedPersonHearsItOnce`). The bot can still act on such a message
+later, when someone writes in the same thread. See
+[what a suspension doesn't stop](auth.md#people-and-their-records).
 
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`
   gets a card for issue 78 when the link's path begins with a text of the run's input, here

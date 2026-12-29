@@ -485,7 +485,7 @@ func (f *workerFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.audience, "kagent-token-audience", "kagent-invocation", "Audience of the tokens minted for the invoker ServiceAccount")
 	fs.StringVar(&f.notifyURL, "notify-webhook", "", "Slack-compatible webhook for new human tasks")
 	fs.StringVar(&f.inboxURL, "inbox-url", "", "Inbox link for notifications")
-	fs.IntVar(&f.maxActivities, "max-concurrent-activities", 0, "Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default")
+	fs.IntVar(&f.maxActivities, "max-concurrent-activities", 0, "Activities each worker pod runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default")
 	fs.IntVar(&f.stickyCache, "sticky-cache-size", 0, "Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000")
 	fs.StringVar(&f.keysDir, "response-keys-dir", "", "Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start")
 	fs.StringVar(&f.authoringNamespace, "namespace", "", "Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox")

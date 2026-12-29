@@ -140,7 +140,7 @@ metadata:
     app.kubernetes.io/component: worker
 spec:
   deployment:
-    replicas: {{ .Values.worker.replicas }}
+    replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" .Values.worker.replicas) }}
     template:
       {{- include "kworkflow.worker.pod" . | nindent 6 }}
   workerOptions:
@@ -160,13 +160,14 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
 spec:
-  replicas: {{ .Values.worker.replicas }}
+  replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" .Values.worker.replicas) }}
   selector:
     matchLabels:
       {{- include "kworkflow.selectorLabels" "worker" | nindent 6 }}
   template:
     {{- include "kworkflow.worker.pod" . | nindent 4 }}
 {{- end }}
+{{- include "kworkflow.disruptionBudget" (dict "root" $ "name" "worker" "replicas" .Values.worker.replicas) }}
 {{- end }}
 
 {{- define "kworkflow.worker.pod" -}}
@@ -183,6 +184,7 @@ spec:
   (TestTheWorkersPodOutlivesItsStop). */}}
   terminationGracePeriodSeconds: 210
   {{- include "kworkflow.podFields" . | nindent 2 }}
+  {{- include "kworkflow.spread" "worker" | nindent 2 }}
   containers:
     - name: worker
       {{- include "kworkflow.container" (dict "root" $ "name" "worker") | nindent 6 }}

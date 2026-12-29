@@ -94,6 +94,21 @@ func TestIdentify(t *testing.T) {
 	}
 }
 
+func TestATokensFileNamesAGitHubID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{
+		"number": {"user": "a", "accounts": {"github": "octocat", "githubID": 583231}},
+		"text":   {"user": "b", "accounts": {"githubID": "583231"}},
+		"login":  {"user": "c", "accounts": {"github": 583231, "githubID": "octocat"}}}`), 0o600))
+	tokens, err := LoadTokens(path)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"github": "octocat", "githubID": "583231"}, tokens["number"].Accounts)
+	require.Equal(t, "583231", tokens["text"].Accounts["githubID"])
+	require.Empty(t, tokens["login"].Accounts["github"]+tokens["login"].Accounts["githubID"], "a number is no login, and a login is no ID")
+	require.True(t, (&Inbox{Tokens: Tokens{"t": tokens["text"]}}).Maps("github"))
+	require.False(t, (&Inbox{Tokens: Tokens{"t": tokens["login"]}}).Maps("github"))
+}
+
 func TestLoadTokens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tokens.json")
 	if err := os.WriteFile(path, []byte(`{"t":{"user":"a","groups":["g"],"accounts":{"github":" octocat\n","kubernetes":" "}}}`), 0o600); err != nil {
@@ -486,8 +501,8 @@ func newMux(f *fakeTemporal) http.Handler {
 		Tokens: Tokens{
 			"alice-token": {User: "alice", Groups: []string{"eng"}, Accounts: map[string]string{"github": "alice-gh"}},
 			"bob-token":   {User: "bob", Accounts: map[string]string{"github": "octocat"}},
-			"carol-token": {User: "carol", Accounts: map[string]string{"github": "583231"}},
-			"dave-token":  {User: "dave", Accounts: map[string]string{"github": "42"}},
+			"carol-token": {User: "carol", Accounts: map[string]string{"githubID": "583231"}},
+			"dave-token":  {User: "dave", Accounts: map[string]string{"githubID": "42"}},
 			"odd-token":   {User: `o'brien\`, Groups: []string{"a') OR ('1' = '1"}},
 		},
 		SigningKey: inboxkey.Key,

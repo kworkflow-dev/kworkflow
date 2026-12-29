@@ -789,11 +789,19 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 		in.Initiator, in.InitiatorID, in.InitiatorSystem = "octocat-2", "583231", engine.SystemGitHub
 	})
 	deploy = leafRun(run)
-	if err := answer(deploy, "alice", map[string]string{"github": "583231"}); engine.ErrorType(err) != engine.ErrIneligible || !strings.Contains(err.Error(), "whoever started this") {
+	if err := answer(deploy, "alice", map[string]string{"githubID": "583231"}); engine.ErrorType(err) != engine.ErrIneligible || !strings.Contains(err.Error(), "whoever started this") {
 		t.Errorf("alice, whose GitHub ID started the root, approved: %v", err)
 	}
-	if err := answer(deploy, "bob", map[string]string{"github": "42"}); err != nil {
+	if err := answer(deploy, "bob", map[string]string{"githubID": "42"}); err != nil {
 		t.Fatalf("bob, with another GitHub ID: %v", err)
+	}
+	d, err := l.DescribeWorkflow(t.Context(), deploy+"/s/ok/h", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var memo engine.TaskMemo
+	if err := d.GetMemoValue(engine.TaskMemoField, &memo); err != nil || memo.InitiatorID != "583231" {
+		t.Errorf("the gate's memo has the initiator's ID %q (%v), want 583231", memo.InitiatorID, err)
 	}
 	l.result(run)
 

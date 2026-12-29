@@ -157,8 +157,8 @@ flowchart LR
 A GitHub login, a Kubernetes username, an OIDC username and a static-token user are
 different namespaces of names. The inbox maps a person to their GitHub and Kubernetes
 accounts only through `server.oidc.accountClaims` or a static token's `accounts`
-(`internal/inbox/oidc.go`, `inbox.go:LoadTokens`). A GitHub account there is the numeric
-user ID or the login. [Who counts as the initiator](#who-counts-as-the-initiator) says why
+(`internal/inbox/oidc.go`, `inbox.go:LoadTokens`). A GitHub account there is the login,
+the numeric user ID or both. [Who counts as the initiator](#who-counts-as-the-initiator) says why
 to use the ID. The event that a
 trigger's `filter` and `inputs` see has no `event.initiator` field
 (`internal/gateway/gateway.go:Event.data`). For the `github` and `genericHMAC` profiles the
@@ -442,7 +442,7 @@ record by the provider's subject and not by the name. Test: `TestLookupByUser`.
 - A user or a group that starts with `system:`, `kworkflow:` or `machine:`.
 - More than 32 groups.
 - An account in a system other than `slack` and `github`.
-- A `github` account whose `id` isn't a number, such as a login.
+- A `github` account whose `id` isn't a number of 1 to 19 digits, such as a login.
 
 **What the server marks.** The CRD can't compute a hash. So the server checks the hashed
 name, and sets the condition `NameMismatch` on a record whose name is wrong. When two
@@ -649,21 +649,30 @@ account in that system, because the inbox can't tell they didn't cause the run. 
 `TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem` and, end to end,
 `TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem`.
 
-A run that GitHub started records the sender's login and numeric user ID. The responder's
-`github` account is one or the other:
+A run that GitHub started records the sender's login and numeric user ID. A person's accounts,
+from claims or a static token, can hold the login as `github`, the ID as `githubID`, or both.
+The server compares an ID only with an ID and a login only with a login
+(`internal/engine/humantask.go:sameAccount`):
 
-| Account in the claim or token | Matches | After a rename |
+| The run has | The person has | Compared |
 |---|---|---|
-| The numeric ID, `583231` | The ID of the person who started the run | Still matches. Someone who takes the old login has another ID and doesn't match |
-| The login, `octocat` | The login at the time of the event, in any case | **The person can approve a run they started** when it has one login and the claim or token has the other. Someone who takes the old login counts as the person who had it |
+| Login and ID | An ID, with or without a login | The IDs. A rename changes nothing, and someone who takes the old login is someone else |
+| Login and ID | Only a login | The logins, in any case |
+| Only a login | A login, with or without an ID | The logins, in any case |
+| Only a login | Only an ID | Nothing. The approval refuses the person and says why, and they don't count as the `starter` |
 
-So give the ID. A claim may hold it as a number or as text, and `tokens.json` holds it as text.
-`gh api users/octocat --jq .id` prints it. A login can be all digits, so the server compares an
-account of digits with both the ID and the login.
+**A comparison of logins can be wrong after a rename.** When the run has one login and the claim
+has the other, the person can approve a run they started. That includes a run without an ID. Someone who takes the old login counts
+as the person who had it. So give every person a `githubID`. `gh api users/octocat --jq .id`
+prints it. A claim or `tokens.json` may hold it as a number or as text of 1 to 19 digits with no
+leading zero. The server takes anything else as no ID. Tests:
+`TestOIDCReadsAccountsInOtherSystemsFromTheirClaims` and `TestATokensFileNamesAGitHubID`.
 
-A run that an older server started has no ID. Its approvals take answers from people
-known by login and refuse everyone known by ID. [Upgrading](operations.md#upgrading) says when to
-change a claim from the login to the ID.
+A person who acts through the Slack bridge has neither, because `slack.people` names only a user
+and groups.
+
+Some runs have no ID, such as those that an older server started.
+[Upgrading](operations.md#upgrading) says what to do about them.
 
 A called run and an agent's question get the ID from their run. The ID also decides who the
 `starter` in `allowedSenders` is. Tests: `TestAnAgentsQuestionAndAnApprovalKnowTheInitiatorsGitHubID`,
@@ -737,9 +746,10 @@ run in this order. Test: `TestSendMessage`.
    policies, users and groups. Without it, the run's initiator and the users and groups of
    every policy a step uses may send. `starter` matches only an initiator that a system
    verified, such as a GitHub delivery, a Kubernetes token or the inbox. The sender's account
-   in that same system must equal the initiator's name, ignoring case only for GitHub. In the
+   in that same system must equal the initiator's name. For GitHub it is the ID or the login,
+   as [who counts as the initiator](#who-counts-as-the-initiator) says. In the
    `inbox` system the account is the sender's inbox user name
-   (`internal/engine/humantask.go:verifiedInitiator`). An initiator with no system is a
+   (`internal/engine/humantask.go:sameAccount`). An initiator with no system is a
    name from the event's body, so `starter` never matches it. Anyone else gets 403. Test:
    `TestAllowedSendersFollowTheRunsDefinition`. In a run with
    [`conversation.messagesTo`](stages.md#send-messages-to-one-agent), a message closes an open approval

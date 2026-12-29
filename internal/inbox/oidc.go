@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
@@ -29,7 +30,7 @@ type OIDC struct {
 	GroupsClaim  string
 	GroupsPrefix string
 	// AccountClaims names, by system, the claim that holds the person's account there, such
-	// as {"github": "github_id"}. Only the issuer may set these claims, or a person
+	// as {"githubID": "github_id"}. Only the issuer may set these claims, or a person
 	// could name someone else's account and approve their own run.
 	AccountClaims map[string]string
 }
@@ -79,6 +80,16 @@ func GroupsPrefix(flag string) string {
 // (TestOIDCIdentifiesFromTheConfiguredClaims).
 const maxOIDCToken = 16 << 10
 
+// accountFrom reads a person's account under key from decoded JSON, or returns "". An ID may
+// be a number or text, and any other account is text.
+func accountFrom(key string, v any) string {
+	if key == engine.GitHubIDAccount {
+		return engine.GitHubID(v)
+	}
+	name, _ := v.(string)
+	return strings.TrimSpace(name)
+}
+
 var errReservedName = errors.New("the token names a user or group that starts with system:, kworkflow: or machine:, which are reserved")
 
 // identify is the person whose ID token r carries, or why it carries none. An error quotes no part
@@ -111,7 +122,7 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 		return Identity{}, errReservedName
 	}
 	for system, claim := range o.AccountClaims {
-		if account := engine.AccountID(claims[claim]); account != "" {
+		if account := accountFrom(system, claims[claim]); account != "" {
 			if id.Accounts == nil {
 				id.Accounts = map[string]string{}
 			}

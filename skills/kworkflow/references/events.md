@@ -35,7 +35,7 @@ server checks `X-Hub-Signature-256` against each key in `secretRef.keys`.
 | `event.source` | `<namespace>/<source>` of the EventSource |
 | `event.type` | The `X-GitHub-Event` header, then `.` and the payload's `action` when it has one, such as `pull_request.opened` or `push` |
 | `event.data` | The payload, such as `event.data.number` and `event.data.pull_request.title` |
-| initiator | `event.data.sender.login`, available to steps as `run.initiator`, with `run.initiatorSystem` set to `github`. The run also keeps `event.data.sender.id`. `excludeInitiator` matches the ID or the login with each responder's `github` account |
+| initiator | `event.data.sender.login`, available to steps as `run.initiator`, with `run.initiatorSystem` set to `github`. The run also keeps `event.data.sender.id`. `excludeInitiator` compares it with each responder's `githubID`, or the login with their `github` account when one side has no ID |
 
 GitHub signs only the body, so the server checks the unsigned `X-GitHub-Event` header
 against the body's top-level fields. A delivery with no `X-GitHub-Event`, or one whose body

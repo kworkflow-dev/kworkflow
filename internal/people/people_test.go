@@ -210,6 +210,9 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		"a GitHub login as the ID": {person("bob", func(p *v1alpha1.Person) {
 			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "octocat"}}
 		}), "not the login"},
+		"a GitHub ID of 20 digits": {person("bob", func(p *v1alpha1.Person) {
+			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: strings.Repeat("9", 20)}}
+		}), "not the login"},
 		"no user": {person("", func(p *v1alpha1.Person) { p.Name = "nobody" }), "spec.user"},
 	} {
 		require.ErrorContains(t, create(c.person), c.want, name)

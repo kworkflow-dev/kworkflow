@@ -296,7 +296,8 @@ func (r *runner) maySend(s Sender) bool {
 	if s.Agent != "" {
 		return allowed.Starter && r.in.InitiatorSystem == SystemAgent && r.in.Initiator == s.Agent
 	}
-	return allowed.Starter && verifiedInitiator(r.in.Initiator, r.in.InitiatorID, r.in.InitiatorSystem, s.User, s.Accounts) ||
+	starter, _ := sameAccount(r.in.Initiator, r.in.InitiatorID, r.in.InitiatorSystem, s.User, s.Accounts)
+	return allowed.Starter && starter ||
 		slices.Contains(allowed.Users, s.User) ||
 		slices.ContainsFunc(s.Groups, func(g string) bool { return slices.Contains(allowed.Groups, g) })
 }

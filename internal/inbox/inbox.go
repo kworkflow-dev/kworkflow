@@ -57,8 +57,8 @@ var page []byte
 type Identity struct {
 	User   string   `json:"user"`
 	Groups []string `json:"groups"`
-	// Accounts names the person in other systems, by system, such as {"github": "583231"}. A
-	// GitHub account is the numeric user ID, or a login.
+	// Accounts names the person in other systems, by system, such as
+	// {"github": "octocat", "githubID": "583231"}.
 	Accounts map[string]string `json:"accounts,omitempty"`
 }
 
@@ -71,17 +71,24 @@ func LoadTokens(path string) (Tokens, error) {
 	if err != nil {
 		return nil, err
 	}
-	var tokens Tokens
-	if err := json.Unmarshal(data, &tokens); err != nil {
+	var entries map[string]struct {
+		Identity
+		Accounts map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	for _, id := range tokens {
+	tokens := Tokens{}
+	for token, entry := range entries {
+		id := entry.Identity
 		if slices.ContainsFunc(append([]string{id.User}, id.Groups...), people.Reserved) {
 			return nil, fmt.Errorf("%s: the user %q or one of its groups starts with system:, kworkflow: or machine:, which are reserved", path, id.User)
 		}
-		for system, account := range id.Accounts {
-			id.Accounts[system] = strings.TrimSpace(account)
+		id.Accounts = map[string]string{}
+		for system, account := range entry.Accounts {
+			id.Accounts[system] = accountFrom(system, account)
 		}
+		tokens[token] = id
 	}
 	return tokens, nil
 }
@@ -495,17 +502,19 @@ func (b *Inbox) serviceAccount(r *http.Request) (Identity, error) {
 // Maps says whether the inbox knows people's accounts in system: an OIDC claim holds them,
 // or a static token names one.
 func (b *Inbox) Maps(system string) bool {
-	if b.OIDC != nil && b.OIDC.AccountClaims[system] != "" {
-		return true
-	}
-	if b.Tokens != nil {
-		for _, id := range b.Tokens.current() {
-			if id.Accounts[system] != "" {
-				return true
+	return engine.Maps(system, func(key string) bool {
+		if b.OIDC != nil && b.OIDC.AccountClaims[key] != "" {
+			return true
+		}
+		if b.Tokens != nil {
+			for _, id := range b.Tokens.current() {
+				if id.Accounts[key] != "" {
+					return true
+				}
 			}
 		}
-	}
-	return false
+		return false
+	})
 }
 
 // Authorize returns the user calling r when the inbox accepts them and allow names them or

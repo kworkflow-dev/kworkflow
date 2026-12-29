@@ -63,8 +63,8 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokens, _ := json.Marshal(map[string]any{
-		aliceToken: map[string]any{"user": "alice", "accounts": map[string]string{"github": "1001"}},
-		bobToken:   map[string]any{"user": "bob", "accounts": map[string]string{"github": "583231"}},
+		aliceToken: map[string]any{"user": "alice", "accounts": map[string]string{"github": "alice-gh", "githubID": "1001"}},
+		bobToken:   map[string]any{"user": "bob", "accounts": map[string]any{"githubID": 583231}},
 	})
 	tokensFile := filepath.Join(dir, "tokens.json")
 	if err := os.WriteFile(tokensFile, tokens, 0o600); err != nil {

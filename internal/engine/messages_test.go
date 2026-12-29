@@ -252,18 +252,21 @@ func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
 }
 
 func TestAStarterIsKnownByTheirGitHubID(t *testing.T) {
-	dave := engine.Sender{User: "x", Accounts: map[string]string{engine.SystemGitHub: "583231"}}
 	for _, tt := range []struct {
 		name, login, id string
+		accounts        map[string]string
 		want            bool
 	}{
-		{"a login they renamed", "dave-2", "583231", true},
-		{"a login that someone else took", "dave", "42", false},
-		{"a run that has only a login", "dave", "", false},
+		{"a login they renamed", "dave-2", "583231", map[string]string{"github": "dave", "githubID": "583231"}, true},
+		{"a login that someone else took", "dave", "42", map[string]string{"github": "dave", "githubID": "583231"}, false},
+		{"a login equal to the starter's ID", "octocat", "583231", map[string]string{"github": "583231"}, false},
+		{"an ID equal to the starter's login", "583231", "999", map[string]string{"githubID": "583231"}, false},
+		{"an ID on a run that has only the same login", "583231", "", map[string]string{"githubID": "583231"}, false},
+		{"their login on a run without an ID", "dave", "", map[string]string{"github": "dave", "githubID": "583231"}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := engine.RunInput{Definition: definition(approvalStep(false)), Initiator: tt.login, InitiatorID: tt.id, InitiatorSystem: engine.SystemGitHub}
-			if got := allowed(t, in, dave); got != tt.want {
+			if got := allowed(t, in, engine.Sender{User: "x", Accounts: tt.accounts}); got != tt.want {
 				t.Errorf("may send = %v, want %v", got, tt.want)
 			}
 		})

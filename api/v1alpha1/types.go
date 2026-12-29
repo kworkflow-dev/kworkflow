@@ -62,7 +62,7 @@ type HumanPolicy struct {
 	Groups []string `json:"groups,omitempty"`
 	// SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The
 	// inbox matches the initiator by each responder's account in the initiator's system. For
-	// GitHub that is the numeric user ID or the login. A step whose run has an initiator the
+	// GitHub it compares the numeric user IDs, or the logins when one side has no ID. A step whose run has an initiator the
 	// inbox can't map fails when its task would open.
 	// +optional
 	SeparationOfDuties SeparationOfDuties `json:"separationOfDuties,omitempty"`
@@ -1174,7 +1174,7 @@ const (
 )
 
 // Account is a person's account in another system.
-// +kubebuilder:validation:XValidation:rule="self.system != 'github' || self.id.matches('^[1-9][0-9]*$')",message="a github id is the numeric user ID, not the login"
+// +kubebuilder:validation:XValidation:rule="self.system != 'github' || self.id.matches('^[1-9][0-9]{0,18}$')",message="a github id is the numeric user ID of at most 19 digits, not the login"
 type Account struct {
 	// System is slack or github.
 	// +required

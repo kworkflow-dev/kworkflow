@@ -416,7 +416,7 @@ type controllerFlags struct {
 func (f *controllerFlags) register(fs *flag.FlagSet) {
 	f.commonFlags.register(fs)
 	idleBudgetFlag(fs, &f.idleBudget)
-	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced")
+	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in, such as github. githubID counts as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced")
 	fs.StringVar(&f.leaseID, "leader-election-id", "kworkflow-controller", "Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own")
 	fs.StringVar(&f.leaseNS, "leader-election-namespace", "", "Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it")
 }
@@ -674,7 +674,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.userPrefix, "oidc-username-prefix", "", "Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none")
 	fs.StringVar(&f.groupsClaim, "oidc-groups-claim", "groups", "ID token claim that lists the person's groups")
 	fs.StringVar(&f.groupsPrefix, "oidc-groups-prefix", "", "Prefix added to each group, as the Kubernetes API server's --oidc-groups-prefix. Empty adds oidc:, and - adds none")
-	fs.StringVar(&f.accountClaims, "oidc-account-claims", "", "Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_id. For github, a claim with the numeric user ID still matches after a person renames their login, and one with the login doesn't. separationOfDuties: excludeInitiator needs the system a run's initiator is in")
+	fs.StringVar(&f.accountClaims, "oidc-account-claims", "", "Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login,githubID=github_id. githubID is the numeric GitHub user ID, which stays when a person renames their login. separationOfDuties: excludeInitiator needs the system a run's initiator is in")
 	fs.StringVar(&f.codecOrigin, "codec-cors-origin", "", "Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com")
 	fs.StringVar(&f.codecAccess, "codec-access", "", "Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")

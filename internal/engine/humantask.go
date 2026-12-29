@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,70 +43,70 @@ func canRespond(in TaskInput, r Response) error {
 
 // InitiatorRefusal says why user, with accounts in other systems, may not answer a task
 // that excludes the run's initiator, or returns "" when they may. id is the initiator's
-// GitHub user ID, or "". With a system, the user's account in it decides, and a user with
-// none is refused. So is one known by a GitHub ID on a run that recorded only a login. A
-// task with no system was opened before systems were recorded, and it refuses a user whose
-// username or any account matches the initiator in any case.
+// GitHub user ID, or "". With a system, a user whom nothing compares with the initiator is
+// refused. A task with no system was opened before systems were recorded, and it refuses a
+// user whose username or any account matches the initiator in any case.
 func InitiatorRefusal(initiator, id, system, user string, accounts map[string]string) string {
-	known := account(system, user, accounts)
-	switch {
-	case isInitiator(initiator, id, system, user, accounts):
-		return "whoever started this may not answer it"
-	case system != "" && known == "":
-		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
-	case system == SystemGitHub && id == "" && strings.Trim(known, "0123456789") == "":
-		return fmt.Sprintf("the inbox knows %s by a GitHub ID, and this run recorded only a login, so it can't tell they didn't start this", user)
-	}
-	return ""
-}
-
-// isInitiator says whether user, with accounts in other systems, is the run's initiator:
-// by their account in system, or with no system, by their username or any account.
-func isInitiator(initiator, id, system, user string, accounts map[string]string) bool {
-	if initiator == "" {
-		return false
-	}
+	same, known := sameAccount(initiator, id, system, user, accounts)
 	if system == "" {
 		names := append(slices.Collect(maps.Values(accounts)), user)
-		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
+		same = initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
+		known = true
 	}
-	return verifiedInitiator(initiator, id, system, user, accounts)
+	switch {
+	case same:
+		return "whoever started this may not answer it"
+	case known:
+		return ""
+	case system == SystemGitHub && accounts[SystemGitHub]+accounts[GitHubIDAccount] != "":
+		return fmt.Sprintf("the inbox can't tell that %s didn't start this: it has a GitHub login for one of the two people and only a GitHub ID for the other", user)
+	}
+	return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
 }
 
-// verifiedInitiator says whether user's account in system is the run's initiator, a name
-// that system verified. With no system, the initiator's name came from the event, so
-// nothing matches it. A GitHub account is the initiator's ID or their login in any case. It
-// is compared with both, because a login can be all digits too.
-func verifiedInitiator(initiator, id, system, user string, accounts map[string]string) bool {
-	name := account(system, user, accounts)
-	return system != "" && name != "" && (name == initiator || system == SystemGitHub && (name == id || strings.EqualFold(name, initiator)))
-}
+// GitHubIDAccount is the key of a person's numeric GitHub user ID in their accounts. Their
+// login is under SystemGitHub.
+const GitHubIDAccount = "githubID"
 
-// AccountID reads an account from decoded JSON, such as an ID token's claim or a webhook's
-// sender: a string without the space around it, or a whole number in digits. It is "" for
-// any other value, and for a number too large for JSON's float64 to hold exactly.
-func AccountID(v any) string {
-	switch v := v.(type) {
-	case string:
-		return strings.TrimSpace(v)
-	case float64:
-		if v == math.Trunc(v) && v > 0 && v < 1<<53 {
-			return strconv.FormatInt(int64(v), 10)
+// sameAccount says whether user's account in system is the run's initiator, a name that
+// system verified, and whether the two can be compared at all. On GitHub it compares the
+// IDs when both have one, and otherwise the logins in any case. In SystemInbox the account
+// is the user's inbox name, and nobody has one in SystemAgent or with no system.
+func sameAccount(initiator, id, system, user string, accounts map[string]string) (same, known bool) {
+	name := accounts[system]
+	switch system {
+	case SystemGitHub:
+		if userID := accounts[GitHubIDAccount]; id != "" && userID != "" {
+			return id == userID, true
 		}
+		known = initiator != "" && name != ""
+		return known && strings.EqualFold(initiator, name), known
+	case SystemInbox:
+		name = user
+	case SystemAgent, "":
+		return false, false
+	}
+	return name != "" && name == initiator, name != ""
+}
+
+// Maps says whether has holds for a key that names people's accounts in system.
+func Maps(system string, has func(key string) bool) bool {
+	return has(system) || system == SystemGitHub && has(GitHubIDAccount)
+}
+
+var githubID = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+
+// GitHubID reads a GitHub user ID from decoded JSON, as a number or as text, in the form
+// that the Person CRD takes. It is "" for anything else, and for a number too large for
+// JSON's float64 to hold exactly.
+func GitHubID(v any) string {
+	if n, ok := v.(float64); ok && n < 1<<53 {
+		v = strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	if s, ok := v.(string); ok && githubID.MatchString(s) {
+		return s
 	}
 	return ""
-}
-
-// account is user's name in system: their inbox user name in SystemInbox, none in
-// SystemAgent, and otherwise their account there, or "" when the inbox knows none.
-func account(system, user string, accounts map[string]string) string {
-	switch system {
-	case SystemInbox:
-		return user
-	case SystemAgent:
-		return ""
-	}
-	return accounts[system]
 }
 
 // initiatorUnmapped says the inbox can't tell whether a responder is the run's initiator.

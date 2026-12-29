@@ -360,6 +360,8 @@ func (b *Inbox) openRun(ctx context.Context, c Caller, ns, runID, may string, si
 // step, when openRun lets c. With a key, a retry with the same key sends nothing new. Without
 // one, every send is a new message.
 func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (SentMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	run, msg, err := b.admit(ctx, c, ns, runID, text, since)
 	if err != nil {
 		return SentMessage{}, err

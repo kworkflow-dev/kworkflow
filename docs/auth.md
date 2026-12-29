@@ -765,8 +765,10 @@ run in this order. Test: `TestSendMessage`.
    Temporal's own limit on a run's updates, the inbox answers 409 with "the run takes no
    more messages". A retry gets the same answer. 429 means that too many messages wait for an
    agent, and a retry works once one has taken them. 503 means a failure that a retry may
-   clear. The inbox gives up after 20 seconds, such as when no worker runs, and the run may still take the message,
-   so send it again with the same `id`. Tests: `TestTheRunRefusesMessagesItCantTake`, `TestAFloodCantEndTheRun`.
+   clear. When no worker runs, the inbox can't ask the run whether the sender may send. It answers 503 after 10 seconds
+   and sends nothing. When the worker dies after that question, the 503 comes after at most 20 seconds, and the run
+   may still take the message. The error then says so. Send the message again with the same `id`. Tests:
+   `TestAMessageAfterItsWorkerDied`, `TestTheRunRefusesMessagesItCantTake`, `TestAFloodCantEndTheRun`.
 
 With an `id`, the update ID is a hash of the caller, the sender and the `id`. Temporal
 applies an update ID once per run, so a retry with the same `id` is delivered once. Without

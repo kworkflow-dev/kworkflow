@@ -395,24 +395,9 @@ func (b *Inbox) Admit(ctx context.Context, user string) error {
 }
 
 // requestTimeout covers a whole request, its access reviews included. It is under the Slack bridge's
-// 30-second limit on a call to the inbox, and over engine.ReadTimeout and startWait, which bound parts of a request.
+// 30-second limit on a call to the inbox. An update waits that long for a worker. A query fails after the
+// Temporal SDK's own 10 seconds, so an update that follows a query waits only when the worker dies in between.
 const requestTimeout = 20 * time.Second
-
-// errUnanswered says no more than the inbox knows. Temporal keeps an update whose sender gave up, and a worker
-// that comes back applies it (TestAnAnswerWithoutAWorker).
-var errUnanswered = httpx.Error(http.StatusServiceUnavailable,
-	"kworkflow didn't answer in time. What you sent may still go through. The same answer again, or a request with the same id, counts once")
-
-// Within runs f, which may wait for a worker when none runs, for at most requestTimeout.
-func Within(ctx context.Context, f func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	err := f(ctx)
-	if httpx.Unavailable(err) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return errUnanswered
-	}
-	return err
-}
 
 // actingFor passes next the person the caller acts for, and via, the caller when that is
 // someone else. It counts each request, those it refuses included, under route.
@@ -422,22 +407,21 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 	}
 	count(context.Background(), 0, "unavailable") // so that increase() sees the first one
 	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
-		ctx := r.Context()
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
 		err := httpx.Recover(ctx, b.Logger, func() error {
-			return Within(ctx, func(ctx context.Context) error {
-				r := r.WithContext(ctx)
-				caller, err := b.identify(r)
-				if err != nil {
-					return err
-				}
-				person, via, err := b.actAs(r, caller)
-				if err != nil {
-					as := r.Header.Get("Impersonate-User")
-					b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
-					return err
-				}
-				return next(w, r, person, via)
-			})
+			caller, err := b.identify(r)
+			if err != nil {
+				return err
+			}
+			person, via, err := b.actAs(r, caller)
+			if err != nil {
+				as := r.Header.Get("Impersonate-User")
+				b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
+				return err
+			}
+			return next(w, r, person, via)
 		})
 		outcome := outcomeOf(err)
 		if outcome == "unavailable" && errors.Is(ctx.Err(), context.Canceled) {
@@ -751,6 +735,19 @@ func classify(err error) *httpx.StatusError {
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
 		return errNoTask
+	}
+	return unconfirmed(err)
+}
+
+// errUnanswered is for an update that the inbox sent and gave up on. A worker that comes back can still apply it
+// (TestAnAnswerWithoutAWorker), or it is lost (TestAnAnswerWhoseWorkerDies).
+var errUnanswered = httpx.Error(http.StatusServiceUnavailable,
+	"kworkflow didn't answer in time. What you sent may still go through. Exactly the same answer again, or a message with the same id, counts once")
+
+// unconfirmed is what the sender of an update that failed with err is told.
+func unconfirmed(err error) *httpx.StatusError {
+	if _, gaveUp := errors.AsType[*client.WorkflowUpdateServiceTimeoutOrCanceledError](err); gaveUp {
+		return errUnanswered
 	}
 	return errUnavailable
 }

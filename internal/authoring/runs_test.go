@@ -316,14 +316,6 @@ func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWork
 	return s.Client.ListWorkflow(ctx, r)
 }
 
-// noAnswers is a Temporal client whose queries wait for a worker that never comes.
-type noAnswers struct{ temporalclient.Client }
-
-func (noAnswers) QueryWorkflow(ctx context.Context, _, _, _ string, _ ...any) (converter.EncodedValue, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
 type oneRunPages struct{ testutil.OnQueue }
 
 func (c oneRunPages) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
@@ -483,14 +475,6 @@ spec:
 	resent, msg := send(factory, map[string]any{"run": id, "text": "use the staging cluster", "id": "m1"})
 	require.Empty(t, msg)
 	require.Equal(t, sent, resent, "a retry with the same id sends nothing new")
-
-	t.Run("a message while no worker answers fails the call", func(t *testing.T) {
-		slow := httptest.NewServer(authoring.NewDirect(kube, noAnswers{tc}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
-			Handler(authoring.Tokens{"factory-token": "factory"}.Verify))
-		t.Cleanup(slow.Close)
-		_, msg := send(connect(t, slow.URL, "factory-token"), map[string]any{"run": id, "text": "hi", "id": "m2"})
-		require.Contains(t, msg, "What you sent may still go through")
-	})
 
 	var wf v1alpha1.Workflow
 	require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &wf))

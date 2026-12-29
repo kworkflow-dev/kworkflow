@@ -163,7 +163,7 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 			}
 		}
 		b.Logger.ErrorContext(ctx, "send conversation message", "conversation", k.ID(), "sender", person.User, "via", via, "error", err)
-		return errUnavailable
+		return unconfirmed(err)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.turn", turn))
 	b.Logger.InfoContext(ctx, "conversation message", "conversation", k.ID(), "turn", turn, "sender", person.User, "via", via)

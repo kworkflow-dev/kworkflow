@@ -315,14 +315,10 @@ type sendInput struct {
 
 // sendToRun sends a message as the agent to a run that runStatus would read. The run takes it
 // only from the agent that started it, as testRunTools shows.
-func (s *Server) sendToRun(ctx context.Context, agent string, in sendInput) (sent inbox.SentMessage, err error) {
-	err = inbox.Within(ctx, func(ctx context.Context) error {
-		since, err := s.readable(ctx, agent, in.Run)
-		if err != nil {
-			return err
-		}
-		sent, err = s.starter.SendMessage(ctx, inbox.Agent(agent), s.namespace, in.Run, in.Text, in.ID, since)
-		return err
-	})
-	return sent, err
+func (s *Server) sendToRun(ctx context.Context, agent string, in sendInput) (inbox.SentMessage, error) {
+	since, err := s.readable(ctx, agent, in.Run)
+	if err != nil {
+		return inbox.SentMessage{}, err
+	}
+	return s.starter.SendMessage(ctx, inbox.Agent(agent), s.namespace, in.Run, in.Text, in.ID, since)
 }

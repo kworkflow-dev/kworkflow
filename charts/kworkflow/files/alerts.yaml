@@ -94,7 +94,8 @@ groups:
         annotations:
           summary: "The kworkflow {{ $labels.container }} has not answered a scrape for 5 minutes"
           description: >-
-            Without the worker, runs stand still. Without the server, events and answers are refused.
+            Another pod may still do the same work. Without any worker, runs stand still. Without any
+            server, events and answers are refused.
             Without the controller, changes to Workflows and triggers do nothing. Without authoring,
             agents can't add Workflows. Without slack, Slack shows nothing. Look at the pod, and at the
             Deployment when there is no pod. See "Alerts" in docs/operations.md.
@@ -269,10 +270,10 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The server doesn't consume the source {{ $labels.namespace }}/{{ $labels.source }}"
+          summary: "A server doesn't consume the source {{ $labels.namespace }}/{{ $labels.source }}"
           description: >-
-            Messages wait in the broker and start no runs. The server's line "source not consumed" has
-            the cause, such as a missing stream, a refused login or a broker that is away. See
+            When no server consumes it, messages wait in the broker and start no runs. The server's line
+            "source not consumed" has the cause, such as a missing stream, a refused login or a broker that is away. See
             "Alerts" in docs/operations.md.
 
       - alert: KworkflowWatchFailing

@@ -138,7 +138,8 @@ The server writes each `nats` and `kafka` source's `Ready` condition when it tri
 the source. It is `True` with reason `Consuming` once the source starts. It is `False` with
 reason `SecretNotShared` when the credentials Secret's annotation doesn't list the source,
 and `StartFailed` with the error otherwise. A source that fails to start is tried again on
-the next pass. When a source no longer needs a consumer, as when it is edited into a
+the next pass. Each server pod writes the condition from its own try. While one pod can start the
+source and another can't, the condition changes back and forth. When a source no longer needs a consumer, as when it is edited into a
 `webhook` source, the server stops the consumer and removes `Ready`.
 
 A `credentialsRef` Secret must list the source by name in its `kworkflow.dev/event-sources`
@@ -192,8 +193,11 @@ on delivery `maxDeliver`.
 
 Limits:
 
-- The server handles one message at a time per source. A change to the source's spec is
-  the exception. The server starts the new consumer at once, and it can take the next
+- Each server pod handles one message at a time per source. With two pods, which is the
+  default, two messages are handled at once, so a later one can start its run first. With
+  `server.replicas` at 1 this is rarer, but it still happens. A message that fails is delivered
+  again after later ones, and a rollout runs two pods for a moment. A change to the source's
+  spec is another exception. The server starts the new consumer at once, and it can take the next
   message while the old consumer still settles the message in hand.
 - The gateway identifies a message without a CloudEvent ID by stream and sequence. After
   you delete and recreate a stream, the gateway can take a new message for a duplicate of
@@ -267,7 +271,8 @@ password in clear text.
 
 Limits:
 
-- The server handles one message at a time per source, across all partitions.
+- Each server pod handles one message at a time per source, across the partitions that it has. The
+  pods share the partitions through the consumer group, so the order within a partition stays.
 - The consumer reads committed records only, so a record from an aborted transaction, such
   as one a Kafka Streams or Debezium producer rolled back, starts no run.
 - A source whose topic does not exist fails to start, and the server logs it on every pass.
@@ -895,8 +900,9 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
 (`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the
-activities it runs at once, and so the calls to kagent in flight. Unset, it keeps the
-Temporal SDK's default of 1000. It does not cap open kagent sessions, because an agent task
+activities that each worker pod runs at once, and so the calls to kagent in flight. With two
+pods, the default, up to twice as many are in flight. Unset, it keeps the Temporal SDK's
+default of 1000 per pod. It does not cap open kagent sessions, because an agent task
 holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md).
 
 ## Stages

@@ -122,7 +122,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: server
 spec:
-  replicas: 1
+  replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" .Values.server.replicas) }}
   selector:
     matchLabels:
       {{- include "kworkflow.selectorLabels" "server" | nindent 6 }}
@@ -138,6 +138,7 @@ spec:
     spec:
       serviceAccountName: {{ .Release.Name }}-server
       {{- include "kworkflow.podFields" . | nindent 6 }}
+      {{- include "kworkflow.spread" "server" | nindent 6 }}
       containers:
         - name: server
           {{- include "kworkflow.container" (dict "root" $ "name" "server") | nindent 10 }}
@@ -198,11 +199,7 @@ spec:
             {{- end }}
             - name: RESPONSE_SIGNING_KEY_FILE
               value: /etc/response-signing/key.pem
-          ports:
-            - name: http
-              containerPort: 8080
-            - name: metrics
-              containerPort: 9090
+          {{- include "kworkflow.serves" . | nindent 10 }}
           {{- $keys := .Values.payloadEncryption.keysSecret }}
           {{- $temporal := include "kworkflow.temporalMounts" (dict "root" $ "name" "server") | trim }}
           volumeMounts:
@@ -234,6 +231,7 @@ spec:
         {{- include "kworkflow.payloadKeysVolume" . | nindent 8 }}
         {{- end }}
         {{- with include "kworkflow.temporalVolumes" (dict "root" $ "name" "server") | trim }}{{ . | nindent 8 }}{{ end }}
+{{- include "kworkflow.disruptionBudget" (dict "root" $ "name" "server" "replicas" .Values.server.replicas) }}
 ---
 {{ include "kworkflow.service" (dict "root" $ "name" "server") }}
 {{- end }}

@@ -8,7 +8,7 @@ tests:
   - it: renders the controller by default
     asserts:
       - hasDocuments:
-          count: 6
+          count: 7
       - equal:
           path: spec.template.spec.serviceAccountName
           value: kw-controller

@@ -13,6 +13,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -23,7 +24,7 @@ func TestFailedRunLogsOneErrorLine(t *testing.T) {
 	var out bytes.Buffer
 	suite := newSuite()
 	suite.SetLogger(sdklog.NewStructuredLogger(slog.New(slog.NewJSONHandler(&out, nil))))
-	env := suite.NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(suite)
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if _, err := run(t, env, definition(agentStep("review", "go")), nil); err == nil {
 		t.Fatal("run succeeded")

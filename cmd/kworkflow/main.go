@@ -385,11 +385,12 @@ func idleBudgetFlag(fs *flag.FlagSet, budget *time.Duration) {
 }
 
 // runUntilDone runs a Temporal worker until ctx ends.
-func runUntilDone(ctx context.Context, w worker.Worker) error {
+func runUntilDone(ctx context.Context, logger *slog.Logger, w worker.Worker) error {
 	if err := w.Start(); err != nil {
 		return err
 	}
 	<-ctx.Done()
+	logger.InfoContext(ctx, "stopping: waiting for the calls that are out; a second signal ends the process at once", "at_most", engine.WorkerStopTimeout.String())
 	w.Stop()
 	return nil
 }
@@ -595,6 +596,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
 		DeadlockDetectionTimeout:           deadlockTimeout,
+		WorkerStopTimeout:                  engine.WorkerStopTimeout,
 	})
 	var threads *thread.Activities
 	if len(bridges) > 0 {
@@ -609,8 +611,14 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, connected(tc)) })
-	g.Go(func() error { return runUntilDone(ctx, w) })
+	// A stopping worker answers its probes and scrapes until its activities are over
+	// (TestAStoppingWorkerEndsItsCall).
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	g.Go(func() error { return metrics.Serve(serving, logger, f.metricsAddr, connected(tc)) })
+	g.Go(func() error {
+		defer stopServing()
+		return runUntilDone(ctx, logger, w)
+	})
 	return g.Wait()
 }
 

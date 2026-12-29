@@ -976,6 +976,45 @@ sum across pods. Two pods that start at once on a new Temporal namespace both re
 search attributes. When Temporal refuses the second registration, the pod lists the
 attributes again and starts if they are all there.
 
+**When a worker pod stops.** At `SIGTERM`, a worker asks for no new task and waits for the
+calls that it has out, such as one to an agent, for up to 190 seconds. Each call's answer goes
+into the run, and another worker goes on with the run at once. Test:
+`TestAStoppingWorkerEndsItsCall`. A pod with no call out stops as soon as Temporal answers it,
+and after 10 seconds when Temporal doesn't. An operator sees this:
+
+- An old worker pod can stay in `Terminating` for up to 190 seconds, at a rollout or when the
+  Temporal Worker Controller deletes an old version. Its `terminationGracePeriodSeconds` is
+  210.
+- A new pod doesn't wait for the old one. With the plain Deployment, `kubectl rollout status`
+  returns when the new pods are ready, which can be before the old ones are gone. With
+  `worker.versioning.enabled`, each version has its own Deployment, as [Upgrading](#upgrading)
+  says.
+- The old pod answers its probes and `/metrics` until it is gone.
+- `kubectl drain` waits for the pod that long too.
+- The worker logs `stopping: waiting for the calls that are out` with `"at_most":"3m10s"` at the
+  signal. A second signal ends the process at once.
+
+Temporal can still hand a task to a worker at the moment it stops. The worker drops that task,
+and the run waits out the task's time. That is 10 seconds for a workflow task and up to 3
+minutes for a call to an agent. In one load run of 40 stops and about 2,700 runs on Temporal
+1.32.3, the workers lost 2 calls this way. The Temporal server can cancel a stopping worker's
+polls, and one such load of about 2,900 runs lost none. To turn that on, set this in the
+dynamic config file of the Temporal server, not in this chart:
+
+```yaml
+frontend.enableCancelWorkerPollsOnShutdown:
+  - value: true
+```
+
+Temporal 1.31.5 and later have the setting. It is off by default in 1.32.3 and on by default in
+the source of 1.33.
+
+To have a pod gone sooner, give the time yourself, such as `kubectl delete pod <pod>
+--grace-period=30` or `kubectl drain <node> --grace-period=30`. Kubernetes then kills the
+worker with its calls out, as it does a worker that crashes. Temporal counts each such call
+as timed out once the call's own time is over, which is 3 minutes for a call to an agent. The
+run goes on from there as after any timeout, so it is late.
+
 ## Releases and versions
 
 [release-please](https://github.com/googleapis/release-please) cuts releases from the
@@ -1441,6 +1480,11 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 [mentions someone else and not the bot](slack.md#talk-to-each-other-in-a-runs-thread). It can't replay an open thread
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
+
+The same release shows an agent's prose for a report that fails or comes out empty on
+[a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
+report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
+until those runs have ended before you roll back.
 
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
@@ -2293,7 +2337,8 @@ kagent      the agent's spans
   filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
   `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`). A report, a part of the result or a wait's `asks` or
   `now` that begins to fail is the span event `a text failed to evaluate and is left out`, once, with the field in
-  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`).
+  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`), also when a reply in prose shows in place of the
+  report (`TestAReplyThatStandsInDoesNotHideTheFailure`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`

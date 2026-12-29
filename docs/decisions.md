@@ -1,0 +1,96 @@
+# Decision log
+
+This page says why kworkflow is built the way it is, and what we turned down. The other docs
+say how it works.
+
+Add a decision here when it is hard to undo, or when people will ask about it again. Put the
+newest one last. Don't rewrite an old decision. When we change our mind, add a new one, and
+write under the old one which decision replaces it.
+
+## 1. Temporal keeps the state, and kworkflow has no database
+
+2026-11-09. In use.
+
+A run waits days for a person, a CI result or an agent, and goes on after a crash or an
+upgrade. Temporal does that with workflows it replays, timers, signals and schedules. So
+Temporal holds every run, open question and answer. Workflows, triggers and settings are
+Kubernetes objects. kworkflow stores nothing anywhere else.
+
+The price is that you run Temporal and back up its database.
+
+We turned down [River](other-engines.md), a job queue on Postgres. It would need only a
+database, but we would have to write the part that Temporal already does: run state, waits
+and one answer that wins.
+
+We would look again if running Temporal turns out to be what stops people from using kworkflow.
+[If this comes back](other-engines.md#if-this-comes-back) names what to try first.
+
+## 2. Each Slack thread is a workflow in Temporal
+
+2026-12-25. In use.
+
+The Slack bridge used to keep in memory which run belongs to which thread and what it still
+had to post. When it restarted, it could lose messages or post them twice. Now one Temporal
+workflow keeps each thread, and the bridge only carries messages between Slack and the
+server.
+
+This is also what lets two bridges work side by side, and what another chat system could
+use.
+
+We turned down fixing the losses one at a time in the bridge, because each fix added state
+that a second bridge would not have.
+
+We would look again if threads made up most of Temporal's load.
+
+## 3. Rights come from Kubernetes and from the Workflow
+
+2026-12-28. In use.
+
+A Workflow names who may start its runs and who may answer. For the other questions, such as
+who may act for a person or talk to an agent, kworkflow asks Kubernetes RBAC. Admins know
+RBAC, and it comes with every cluster.
+
+We turned these down:
+
+- OpenFGA and SpiceDB are services with a database of their own.
+- Casbin needs a model file and a policy store, for what RBAC does already.
+- Cedar runs inside our process and needs no database. It is the one to try first if RBAC is
+  no longer enough.
+
+RBAC can only allow. We would look again when an admin needs a rule for the whole install
+that forbids something, such as "nobody approves outside office hours".
+
+## 4. Person records are Kubernetes objects
+
+2026-12-28. Being built in [#350](https://github.com/kworkflow-dev/kworkflow/issues/350).
+
+A `Person` record says which groups and which Slack and GitHub accounts belong to one
+person, and whether that person is suspended. The identity provider stays the place where an
+organization manages its people. kworkflow needs a small copy, and Kubernetes can hold it,
+control who reads it and tell every server about a change.
+
+We turned down Postgres. It would be one more service to run in two copies and to back up.
+If it held people beside Kubernetes, the two could disagree about who is suspended.
+
+We tested 10,000 records. We would look again at tens of thousands of people, if an identity
+provider writes changes all the time, or for a history of who did what that people can
+search. Postgres would then replace the records in Kubernetes.
+
+## 5. Two copies by default, and one Slack bridge in Socket Mode
+
+2026-12-28. Being built.
+
+One pod that dies must not stop kworkflow. GitHub doesn't send a webhook again, so with one
+server, events are lost while it is down. The server, the worker and the controller will run
+as two copies by default, and every new process must be able to.
+
+The Slack bridge stays at one copy in Socket Mode, where it opens a connection to Slack and
+needs no public address. Slack allows up to 10 such connections, but it
+[recommends HTTP for production](https://docs.slack.dev/apis/events-api/comparing-http-socket-mode).
+So we are building an HTTP mode for installs that need two bridges
+([#127](https://github.com/kworkflow-dev/kworkflow/issues/127)).
+
+We turned down a message broker in front of the server. It would keep events while both
+servers are down, but it is one more service that must not fail.
+
+We would look again if installs that can't have a public address need two bridges.

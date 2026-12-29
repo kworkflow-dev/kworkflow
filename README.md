@@ -162,6 +162,7 @@ Two alerts and some panels also need [Temporal's own metrics](docs/operations.md
 | Doc | Covers |
 |---|---|
 | [`docs/design.md`](docs/design.md) | The design, its components, the tests behind it, limits, and what kagent could provide. Start here |
+| [`docs/decisions.md`](docs/decisions.md) | Why it is built this way, what we turned down, and when we would look again |
 | [`docs/demo.md`](docs/demo.md) | The end-to-end demo, step by step |
 | [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, and the open security findings |

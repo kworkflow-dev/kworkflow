@@ -129,8 +129,10 @@ Otherwise the person who sent the event looks like someone else and may approve 
 ServiceAccount can't sign in to the inbox, so it never responds. The inbox refuses a
 responder with no `kubernetes` account, because it can't tell whether they sent the event.
 
-A GitHub run is matched the same way, through each responder's `github` account. GitHub
-ignores case in logins, so the inbox does too. Every other source gives an initiator that
+A GitHub run is matched the same way, through each responder's `github` account. The
+account can also be `githubID`, the numeric user ID, and
+[only the ID survives a rename](auth.md#who-counts-as-the-initiator). GitHub ignores case in
+logins, so the inbox does too. Every other source gives an initiator that
 its sender chose, or none: `genericHMAC`, shared tokens, NATS, Kafka and `alertmanager`. A
 step whose policy sets `excludeInitiator` fails with `InitiatorUnmapped` on runs from
 those sources, and on GitHub and Kubernetes runs when the inbox knows no accounts in that

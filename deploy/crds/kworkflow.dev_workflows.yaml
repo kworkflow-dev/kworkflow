@@ -358,8 +358,9 @@ spec:
                     separationOfDuties:
                       description: |-
                         SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The
-                        inbox matches the initiator by each responder's account in the initiator's system, and
-                        a step whose run has an initiator it can't map fails when its task would open.
+                        inbox matches the initiator by each responder's account in the initiator's system. For
+                        GitHub it compares the numeric user IDs, or the logins when one side has no ID. A step whose run has an initiator the
+                        inbox can't map fails when its task would open.
                       enum:
                       - none
                       - excludeInitiator

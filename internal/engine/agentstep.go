@@ -380,6 +380,7 @@ func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Re
 		Step:              in.Step,
 		Policy:            *in.Policy,
 		Initiator:         in.Initiator,
+		InitiatorID:       in.InitiatorID,
 		InitiatorSystem:   in.InitiatorSystem,
 		InitiatorUnmapped: in.InitiatorUnmapped,
 		Deadline:          minPositive(in.Policy.Deadline, cmp.Or(in.SessionIdleBudget, ir.DefaultSessionIdleBudget), stepLeft),

@@ -1631,6 +1631,17 @@ Open runs replay and go on. Do these before the upgrade:
 After the upgrade the inbox answers 503 until the server has listed the Person records.
 `/readyz` fails until then too.
 
+The same release records a GitHub sender's numeric user ID with the run, so that `excludeInitiator` still
+[knows a person who renamed their login](auth.md#who-counts-as-the-initiator). To use it, add `githubID` to
+`server.oidc.accountClaims` or to `accounts` in `tokens.json`, and keep `github`. Some runs have no ID: those that an
+older server started, those whose event an older server had queued in a lane, and those that an older worker
+started during the rollout. On a run without an ID, a person who has only `githubID` can't answer an approval or a question
+that excludes the initiator, and doesn't count as the `starter` who may send messages. A person who has `github`
+too is compared by login there, as before. Keep `github` until every run without an ID has ended and you plan no
+rollback. The controller's `SeparationOfDutiesUnenforced` check reads only `server.oidc.accountClaims`, so with
+static tokens alone it reports GitHub sources even when the tokens hold `githubID`. An older server can't load a `tokens.json` that holds an ID as a number, so write it as text until every
+server runs the new release, and before a rollback.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -2379,6 +2390,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
 | `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, and the person a private note. A read of a Slack thread that has messages of a refused person writes the line once for each read |
+| `inbox token's account left out`, at ERROR, each time the server loads a `tokens.json` in which a `githubID` isn't [a GitHub user ID](auth.md#who-counts-as-the-initiator) or another account isn't text | `user` and `account`, the account's key. The person signs in without that account |
 | `look up person`, at ERROR, when the server hasn't listed the Person records yet | `error`. The caller gets a 503 |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
@@ -3408,7 +3420,7 @@ generates the table from the code. After you change a flag, run
 | `--leader-election-namespace` | `LEADER_ELECTION_NAMESPACE` |  | controller | Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it |
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops, tools | Listen address |
 | `--listen` | `LISTEN` | `:8080` | slack | Listen address for the worker's calls |
-| `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
+| `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. githubID counts as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities each worker pod runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack, tools | Address for /metrics, /healthz and /readyz |
@@ -3417,7 +3429,7 @@ generates the table from the code. After you change a flag, run
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |
 | `--notify-webhook` | `NOTIFY_WEBHOOK_URL` |  | worker | Slack-compatible webhook for new human tasks |
-| `--oidc-account-claims` | `OIDC_ACCOUNT_CLAIMS` |  | server | Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login. separationOfDuties: excludeInitiator needs the system a run's initiator is in |
+| `--oidc-account-claims` | `OIDC_ACCOUNT_CLAIMS` |  | server | Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login,githubID=github_id. githubID is the numeric GitHub user ID, which stays when a person renames their login. separationOfDuties: excludeInitiator needs the system a run's initiator is in |
 | `--oidc-ca-file` | `OIDC_CA_FILE` |  | server | CA bundle the issuer's certificate chains to. Empty uses the system roots |
 | `--oidc-client-id` | `OIDC_CLIENT_ID` |  | server | Audience the ID tokens must carry |
 | `--oidc-groups-claim` | `OIDC_GROUPS_CLAIM` | `groups` | server | ID token claim that lists the person's groups |

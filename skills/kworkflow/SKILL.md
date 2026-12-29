@@ -468,8 +468,11 @@ Each rule prevents a failure that the schema alone does not catch.
    empty when no source verified a name: the sender chose it, the source names none, or
    nobody caused the run.
    The inbox learns each person's accounts from ID token claims that the chart's
-   `server.oidc.accountClaims` names, such as `{github: github_login}`, or from `accounts`
-   in a static token's entry. The inbox refuses a responder whose account is the
+   `server.oidc.accountClaims` names, such as `{githubID: github_id}`, or from `accounts`
+   in a static token's entry. `githubID` is the numeric GitHub user ID and `github` is the
+   login. Tell the operator to give `githubID`: with only the login, a person who renames it
+   can approve a run they started. The inbox compares the IDs when the run and the person
+   both have one, and otherwise the logins. When it can compare neither, it refuses the person. The inbox refuses a responder whose account is the
    initiator, and one with no account in that system, because it can't tell that person
    isn't the initiator. GitHub ignores case in logins, so the inbox does too. A Kubernetes
    username must match exactly. Every other run that someone caused fails the step with

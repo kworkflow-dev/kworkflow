@@ -57,30 +57,45 @@ var page []byte
 type Identity struct {
 	User   string   `json:"user"`
 	Groups []string `json:"groups"`
-	// Accounts names the person in other systems, by system, such as {"github": "octocat"}.
+	// Accounts names the person in other systems, by system, such as
+	// {"github": "octocat", "githubID": "583231"}.
 	Accounts map[string]string `json:"accounts,omitempty"`
 }
 
 // Tokens maps static bearer tokens to people, for development and machines.
 type Tokens map[string]Identity
 
-// LoadTokens reads a JSON tokens file.
-func LoadTokens(path string) (Tokens, error) {
+// LoadTokens reads a JSON tokens file. It logs an account that it can't use and loads the
+// rest, because a file that fails to load signs out everyone in it
+// (TestABadAccountInATokensFileIsLoggedAndLeftOut).
+func LoadTokens(ctx context.Context, path string, logger *slog.Logger) (Tokens, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var tokens Tokens
-	if err := json.Unmarshal(data, &tokens); err != nil {
+	var entries map[string]struct {
+		Identity
+		Accounts map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	for _, id := range tokens {
+	tokens := Tokens{}
+	for token, entry := range entries {
+		id := entry.Identity
 		if slices.ContainsFunc(append([]string{id.User}, id.Groups...), people.Reserved) {
 			return nil, fmt.Errorf("%s: the user %q or one of its groups starts with system:, kworkflow: or machine:, which are reserved", path, id.User)
 		}
-		for system, account := range id.Accounts {
-			id.Accounts[system] = strings.TrimSpace(account)
+		id.Accounts = map[string]string{}
+		for system, v := range entry.Accounts {
+			account := accountFrom(system, v)
+			if _, text := v.(string); account == "" && (!text || system == engine.GitHubIDAccount) {
+				logger.ErrorContext(ctx, "inbox token's account left out", "user", id.User, "account", system)
+				continue
+			}
+			id.Accounts[system] = account
 		}
+		tokens[token] = id
 	}
 	return tokens, nil
 }
@@ -115,7 +130,7 @@ func WatchTokens(ctx context.Context, path string, logger *slog.Logger) (*Tokens
 		_ = watcher.Close()
 		return nil, fmt.Errorf("watch %s: %w", path, err)
 	}
-	tokens, err := LoadTokens(path)
+	tokens, err := LoadTokens(ctx, path, logger)
 	if err != nil {
 		_ = watcher.Close()
 		return nil, err
@@ -151,7 +166,7 @@ func (f *TokensFile) watch(ctx context.Context, events <-chan fsnotify.Event, er
 			settled = time.After(tokensSettle)
 		case <-settled:
 			settled = nil
-			tokens, err := LoadTokens(f.path)
+			tokens, err := LoadTokens(ctx, f.path, f.logger)
 			if err != nil {
 				f.logger.ErrorContext(ctx, "load inbox tokens", "error", err)
 				settled = time.After(f.retry)
@@ -517,17 +532,19 @@ func (b *Inbox) serviceAccount(r *http.Request) (Identity, error) {
 // Maps says whether the inbox knows people's accounts in system: an OIDC claim holds them,
 // or a static token names one.
 func (b *Inbox) Maps(system string) bool {
-	if b.OIDC != nil && b.OIDC.AccountClaims[system] != "" {
-		return true
-	}
-	if b.Tokens != nil {
-		for _, id := range b.Tokens.current() {
-			if id.Accounts[system] != "" {
-				return true
+	return engine.Maps(system, func(key string) bool {
+		if b.OIDC != nil && b.OIDC.AccountClaims[key] != "" {
+			return true
+		}
+		if b.Tokens != nil {
+			for _, id := range b.Tokens.current() {
+				if id.Accounts[key] != "" {
+					return true
+				}
 			}
 		}
-	}
-	return false
+		return false
+	})
 }
 
 // Authorize returns the user calling r when the inbox accepts them and allow names them or
@@ -606,7 +623,7 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
 		}
-		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorSystem, id.User, id.Accounts) != "" {
+		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorID, m.InitiatorSystem, id.User, id.Accounts) != "" {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})

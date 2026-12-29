@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,6 +88,23 @@ func TestAnAgentsQuestionThatExcludesAnUnmappedInitiatorFailsTheStep(t *testing.
 	}
 	if opens := len(fake.Opens()); opens != 1 {
 		t.Errorf("%d agent sessions, want 1: the failure must not be retried", opens)
+	}
+}
+
+func TestAnAgentsQuestionAndAnApprovalKnowTheInitiatorsGitHubID(t *testing.T) {
+	env := newEnv(t, fakea2a.New(always(
+		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
+		fakea2a.Stage{State: completed, Text: "ok"},
+	)))
+	tasks := people(env)
+	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: definition(agentStep("a", "go"), excludingApproval()),
+		Input: map[string]any{"v": "1"}, Initiator: "octocat", InitiatorID: "583231", InitiatorSystem: engine.SystemGitHub})
+	var got [][2]string
+	for _, task := range *tasks {
+		got = append(got, [2]string{task.Kind, task.InitiatorID})
+	}
+	if want := [][2]string{{engine.KindQuestion, "583231"}, {engine.KindApproval, "583231"}}; !slices.Equal(got, want) {
+		t.Errorf("tasks and the ID they have = %v, want %v (%v)", got, want, env.GetWorkflowError())
 	}
 }
 

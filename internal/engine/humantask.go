@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +26,7 @@ func canRespond(in TaskInput, r Response) error {
 		return rejection(ErrIneligible, "responder is required")
 	}
 	if in.Policy.ExcludeInitiator {
-		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorSystem, r.Responder, r.Accounts); refusal != "" {
+		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorID, in.InitiatorSystem, r.Responder, r.Accounts); refusal != "" {
 			return rejection(ErrIneligible, "%s", refusal)
 		}
 	}
@@ -40,52 +42,71 @@ func canRespond(in TaskInput, r Response) error {
 }
 
 // InitiatorRefusal says why user, with accounts in other systems, may not answer a task
-// that excludes the run's initiator, or returns "" when they may. With a system, the
-// user's account in it decides, and a user with none is refused. GitHub logins ignore
-// case. A task with no system was opened before systems were recorded, and it refuses a
+// that excludes the run's initiator, or returns "" when they may. id is the initiator's
+// GitHub user ID, or "". With a system, a user whom nothing compares with the initiator is
+// refused. A task with no system was opened before systems were recorded, and it refuses a
 // user whose username or any account matches the initiator in any case.
-func InitiatorRefusal(initiator, system, user string, accounts map[string]string) string {
-	switch {
-	case isInitiator(initiator, system, user, accounts):
-		return "whoever started this may not answer it"
-	case system != "" && account(system, user, accounts) == "":
-		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
-	}
-	return ""
-}
-
-// isInitiator says whether user, with accounts in other systems, is the run's initiator:
-// by their account in system, or with no system, by their username or any account, in any
-// case. GitHub logins ignore case.
-func isInitiator(initiator, system, user string, accounts map[string]string) bool {
-	if initiator == "" {
-		return false
-	}
+func InitiatorRefusal(initiator, id, system, user string, accounts map[string]string) string {
+	same, known := sameAccount(initiator, id, system, user, accounts)
 	if system == "" {
 		names := append(slices.Collect(maps.Values(accounts)), user)
-		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
+		same = initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
+		known = true
 	}
-	return verifiedInitiator(initiator, system, user, accounts)
-}
-
-// verifiedInitiator says whether user's account in system is the run's initiator, a name
-// that system verified. With no system, the initiator's name came from the event, so
-// nothing matches it. GitHub logins ignore case.
-func verifiedInitiator(initiator, system, user string, accounts map[string]string) bool {
-	name := account(system, user, accounts)
-	return system != "" && name != "" && (name == initiator || system == SystemGitHub && strings.EqualFold(name, initiator))
-}
-
-// account is user's name in system: their inbox user name in SystemInbox, none in
-// SystemAgent, and otherwise their account there, or "" when the inbox knows none.
-func account(system, user string, accounts map[string]string) string {
-	switch system {
-	case SystemInbox:
-		return user
-	case SystemAgent:
+	switch {
+	case same:
+		return "whoever started this may not answer it"
+	case known:
 		return ""
+	case system == SystemGitHub && accounts[SystemGitHub]+accounts[GitHubIDAccount] != "":
+		return fmt.Sprintf("the inbox can't tell that %s didn't start this: it has a GitHub login for one of the two people and only a GitHub ID for the other", user)
 	}
-	return accounts[system]
+	return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
+}
+
+// GitHubIDAccount is the key of a person's numeric GitHub user ID in their accounts. Their
+// login is under SystemGitHub.
+const GitHubIDAccount = "githubID"
+
+// sameAccount says whether user's account in system is the run's initiator, a name that
+// system verified, and whether the two can be compared at all. On GitHub it compares the
+// IDs when both have one, and otherwise the logins in any case. In SystemInbox the account
+// is the user's inbox name, and nobody has one in SystemAgent or with no system.
+func sameAccount(initiator, id, system, user string, accounts map[string]string) (same, known bool) {
+	name := accounts[system]
+	switch system {
+	case SystemGitHub:
+		if userID := accounts[GitHubIDAccount]; id != "" && userID != "" {
+			return id == userID, true
+		}
+		known = initiator != "" && name != ""
+		return known && strings.EqualFold(initiator, name), known
+	case SystemInbox:
+		name = user
+	case SystemAgent, "":
+		return false, false
+	}
+	return name != "" && name == initiator, name != ""
+}
+
+// Maps says whether has holds for a key that names people's accounts in system.
+func Maps(system string, has func(key string) bool) bool {
+	return has(system) || system == SystemGitHub && has(GitHubIDAccount)
+}
+
+var githubID = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+
+// GitHubID reads a GitHub user ID from decoded JSON, as a number or as text, in the form
+// that the Person CRD takes. It is "" for anything else, and for a number too large for
+// JSON's float64 to hold exactly.
+func GitHubID(v any) string {
+	if n, ok := v.(float64); ok && n < 1<<53 {
+		v = strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	if s, ok := v.(string); ok && githubID.MatchString(s) {
+		return s
+	}
+	return ""
 }
 
 // initiatorUnmapped says the inbox can't tell whether a responder is the run's initiator.

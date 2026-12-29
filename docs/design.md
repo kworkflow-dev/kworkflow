@@ -277,8 +277,8 @@ A real deployment must replace these:
 
 - The inbox takes OIDC ID tokens or static tokens and has no login page. A browser needs a
   login proxy such as oauth2-proxy in front.
-- `excludeInitiator` holds only for an initiator the server verifies: a GitHub sender's
-  login, the Kubernetes identity that sends to a `direct` source, or the person who starts
+- `excludeInitiator` holds only for an initiator the server verifies: a GitHub sender, by
+  user ID or login, the Kubernetes identity that sends to a `direct` source, or the person who starts
   the run in the inbox. The run records which of these systems the initiator is in. When
   an agent starts a run with `startRun`, the run records the `agent` system, where no person
   has an account, so `startRun` refuses a Workflow whose task policy uses `excludeInitiator`. The
@@ -289,7 +289,7 @@ A real deployment must replace these:
   initiator is in a system the inbox knows no accounts in. The trigger reports sources
   whose runs would fail with a `SeparationOfDutiesUnenforced` condition. Only the issuer
   may set the account claims. A person who can set their own `github` claim can name
-  another login and approve their own run.
+  another account and approve their own run.
 - Audit is a log line, not an append-only store.
 - The server can read every Secret in the namespaces it serves. Tenancy separates kagent
   identities and inbox views per namespace, but kagent itself enforces nothing per caller.

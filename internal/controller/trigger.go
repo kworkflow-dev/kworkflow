@@ -358,13 +358,17 @@ func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context,
 	})
 }
 
+func (r *WorkflowTriggerReconciler) maps(system string) bool {
+	return engine.Maps(system, func(key string) bool { return slices.Contains(r.MappedSystems, key) })
+}
+
 // unmappedInitiator names the kind of a source whose runs carry an initiator the inbox
 // can't map: the sender chose it or sent none, or the gateway verifies it in a system the
 // inbox knows no accounts in. It returns "" for a source whose initiators the inbox maps.
 func (r *WorkflowTriggerReconciler) unmappedInitiator(s v1alpha1.EventSourceSpec) string {
 	switch {
 	case s.Webhook != nil && s.Webhook.Profile == v1alpha1.ProfileGitHub:
-		if slices.Contains(r.MappedSystems, engine.SystemGitHub) {
+		if r.maps(engine.SystemGitHub) {
 			return ""
 		}
 		return "github webhook, no github accounts"
@@ -373,7 +377,7 @@ func (r *WorkflowTriggerReconciler) unmappedInitiator(s v1alpha1.EventSourceSpec
 	case s.Direct != nil && s.Direct.SecretRef != nil:
 		return "direct, shared token"
 	case s.Direct != nil:
-		if slices.Contains(r.MappedSystems, engine.SystemKubernetes) {
+		if r.maps(engine.SystemKubernetes) {
 			return ""
 		}
 		return "direct, no kubernetes accounts"

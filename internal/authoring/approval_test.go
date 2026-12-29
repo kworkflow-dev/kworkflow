@@ -9,22 +9,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
-// approvalEnv detects a deadlock after the same time the worker does. The SDK's 1-second
-// default failed a test under the race detector in CI.
 func approvalEnv() *testsuite.TestWorkflowEnvironment {
-	var suite testsuite.WorkflowTestSuite
-	env := suite.NewTestWorkflowEnvironment()
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: 5 * time.Second})
-	return env
+	return testutil.WorkflowEnv(&testsuite.WorkflowTestSuite{})
 }
 
 // The approval asks the engine's human task, on the engine's queue, with the server's policy,

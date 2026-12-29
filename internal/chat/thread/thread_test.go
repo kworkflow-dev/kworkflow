@@ -19,6 +19,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 var (
@@ -58,7 +59,7 @@ func newWorldIn(t *testing.T, suite *testsuite.WorkflowTestSuite, run inbox.RunD
 
 // starts has the next workflow run at the time at, in the same chat service.
 func (w *world) starts(suite *testsuite.WorkflowTestSuite, at time.Time) {
-	w.env, w.now = suite.NewTestWorkflowEnvironment(), 0
+	w.env, w.now = testutil.WorkflowEnv(suite), 0
 	w.env.SetStartTime(at)
 	w.env.SetTestTimeout(time.Minute)
 	Register(w.env, w.activities)

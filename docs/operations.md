@@ -1493,6 +1493,41 @@ The same release shows an agent's prose for a report that fails or comes out emp
 report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
 until those runs have ended before you roll back.
 
+The first release with [Person records](auth.md#people-and-their-records) has the server tell a thread of a
+message whose writer a record refuses, and the thread notes it and does nothing else. An older worker doesn't know
+that signal and takes it for a message without a person. So the two can't replay each other's threads that got
+such a signal while they were at work:
+
+- After the upgrade, a thread breaks if a refused person wrote in it while a new server and an old worker ran
+  at the same time. One `helm upgrade` replaces both, so that is the time the rollout takes, and it needs a Person
+  record that refuses someone by then.
+- After a rollback, each open thread breaks in which a refused person wrote since the upgrade.
+
+Such a thread stays `Running` with `[TMPRL1100]`. It posts nothing more, a reply there reaches neither the run
+nor the agent, and its writer hears nothing. After the upgrade or a rollback, list the open threads, and terminate
+each one whose pending workflow task shows `[TMPRL1100]`:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType = 'ChatThread_v1' AND ExecutionStatus = 'Running'"
+temporal workflow describe --namespace <namespace> --workflow-id <id>
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade --workflow-id <id>
+```
+
+The run goes on. The next message in the thread starts the thread's workflow again. In a run's thread that is
+also a reply that doesn't mention the bot. A run's thread and an agent's thread that were stuck this way on a dev
+server, then terminated and written to again, did this:
+
+- The thread took what people wrote while it was stuck, once and in order. Nobody had to send it again. A person
+  who sent a message again had the run get it twice.
+- It didn't take again what it took before it stuck, and it started no run a second time.
+- It didn't take the refused person's message while the record still refused them. Once the record lets them in,
+  the first read takes that message, like any that no event brought.
+- In one of two tries, the agent's answer to the message that it worked on when the thread stuck never showed up.
+  Ask again when an answer is missing.
+
+A thread that such a signal started replays on both.
+
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
 together, and may use up to 1280Mi. Set `server.replicas`, `worker.replicas` and `controller.replicas` to 1 to keep one
@@ -1687,7 +1722,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_agent_last_tasks_total` | counter | `namespace`, `agent`, `outcome` | Times a step [made sure](runtime.md#the-old-task-ends-first) that the agent of a failed attempt or turn has stopped. `outcome` is `ended`, `nothing` when the session is gone, `skipped` when the task can't be canceled but only waits for an answer, or `gave_up` when the agent may still be at work. The worker logs `checked that the last agent has stopped` with the same outcome and the task's ID. |
 | `kw_agent_interrupts_total` | counter | `namespace`, `agent`, `outcome` | Turns of agents that a person [interrupted](runtime.md#interrupt-an-agent). `outcome` is `interrupted`, or `too_late` when the turn ended by itself before kagent canceled it. The worker logs `a person interrupted an agent` with the same outcome. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway, the inbox, the [Slack bridge](auth.md#who-may-call-the-slack-bridge) and the [tools process](auth.md#who-may-have-a-tool-called). A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience`, `server.inboxTokenReview.audience`, `kworkflow-chat` or `kworkflow-tools`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
-| `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
+| `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `admitted`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_slack_conversation_messages_total` | counter | `outcome` | Slack messages people sent to an [agent](slack.md#talk-to-an-agent). `outcome` is `accepted`, `refused`, `unmapped` (the person isn't in `slack.people`) or `unconfirmed` (the inbox didn't confirm it in three tries). |
@@ -2276,7 +2311,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
-| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, and the person a private note |
+| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, and the person a private note. A read of a Slack thread that has messages of a refused person writes the line once for each read |
 | `look up person`, at ERROR, when the server hasn't listed the Person records yet | `error`. The caller gets a 503 |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |

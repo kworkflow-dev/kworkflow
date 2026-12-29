@@ -129,6 +129,17 @@ type temporalOnly struct {
 	client.Client
 	events int64
 	err    error
+	// signals are the arguments of the signals that it got, and fails has it take none.
+	signals *[]any
+	fails   *bool
+}
+
+func (c temporalOnly) SignalWithStartWorkflow(_ context.Context, _, _ string, arg any, _ client.StartWorkflowOptions, _ any, _ ...any) (client.WorkflowRun, error) {
+	if *c.fails {
+		return nil, errors.New("no connection")
+	}
+	*c.signals = append(*c.signals, arg)
+	return nil, nil
 }
 
 func (c temporalOnly) DescribeWorkflow(ctx context.Context, _, _ string) (*client.WorkflowExecutionDescription, error) {
@@ -383,7 +394,9 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 // bot, as for anyone. A click of another person on a message she wrote before is stored. While the
 // records aren't listed, the bridge hears 503 and sends her message again.
 func TestASuspendedPersonsEventsAreNotStored(t *testing.T) {
-	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
+	var signals []any
+	fails := false
+	r := newRoom(t, thread.Threads{Client: temporalOnly{signals: &signals, fails: &fails}})
 	r.rights = append(r.rights, "bob")
 	r.suspended = []string{"alice"}
 	for _, e := range []chat.Event{r.written(alice, "100.0", true), r.written(alice, "100.1", false), r.clicked(chat.Start)} {
@@ -391,17 +404,120 @@ func TestASuspendedPersonsEventsAreNotStored(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, Outcome{Reason: Suspended}, out)
 	}
+	require.Len(t, signals, 2, "the thread hears of each message and of no click")
+	for _, s := range signals {
+		d := s.(thread.Delivered)
+		require.True(t, d.Refused)
+		require.Equal(t, chat.Message{ID: d.Event.Message.ID, At: d.Event.Message.At}, d.Event.Message, "neither the text nor the person")
+	}
 	code, out := r.send(EventsPath, r.written(alice, "100.0", false))
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, Outcome{Reason: "not_for_the_bot"}, out)
+	fails = true
 	code, _ = r.send(EventsPath, change(r.clicked(chat.Start), func(e *chat.Event) {
 		e.Click.Person, e.Message.Person = chat.Person{ID: "U2", User: "bob"}, &alice
 	}))
-	require.NotEqual(t, http.StatusOK, code, "temporalOnly stores nothing, so an event that passed the check fails there")
+	require.NotEqual(t, http.StatusOK, code, "an event that passed the check is stored, which fails here")
+	code, _ = r.send(EventsPath, r.written(alice, "100.1", false))
+	require.Equal(t, http.StatusServiceUnavailable, code, "the bridge sends it again, because the thread doesn't know of it")
+	require.Len(t, signals, 2)
 
 	r.suspended, r.unlisted = nil, true
 	code, _ = r.send(EventsPath, r.written(alice, "100.0", true))
 	require.Equal(t, http.StatusServiceUnavailable, code)
+}
+
+// TestARefusedFirstMessageIsNoRequestLater has alice mention the bot at the top of a channel while her record
+// refuses her. The thread's workflow starts to note that. Afterwards bob's reply there isn't for the bot, and her
+// next mention is the only turn.
+func TestARefusedFirstMessageIsNoRequestLater(t *testing.T) {
+	r, fake, threads := serve(t)
+	fake.AgentAnswers()
+	bob := chat.Person{ID: "U2", User: "bob"}
+	r.rights = append(r.rights, "bob")
+	say := func(place chat.Place, who chat.Person, text string) (chat.Event, Outcome) {
+		e := fake.Say(place, who, text)
+		_, out := r.send(EventsPath, e)
+		return e, out
+	}
+	ends := func(place chat.Place) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
+		defer cancel()
+		require.NoError(t, threads.Client.GetWorkflow(ctx, place.ThreadID(), "").Get(ctx, nil))
+	}
+	top := r.place
+	top.Thread = ""
+	r.suspended = []string{"alice"}
+	first, out := say(top, alice, chattest.Bot+" ship 7")
+	require.Equal(t, Outcome{Reason: Suspended}, out)
+	require.True(t, has(t, threads.Client, first.Place.ThreadID()))
+	ends(first.Place)
+
+	r.suspended = nil
+	_, out = say(first.Place, bob, "what is 7?")
+	require.True(t, out.Stored)
+	ends(first.Place)
+	require.Empty(t, fake.Asked())
+	_, out = say(first.Place, alice, chattest.Bot+" hello")
+	require.True(t, out.Stored)
+	require.Eventually(t, func() bool { return len(fake.Asked()) == 1 }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+	fake.Reply(first.Place, "", 1, "Hello.")
+	_ = threads.Client.SignalWorkflow(t.Context(), first.Place.ThreadID(), "", engine.TurnChangedSignal, nil)
+	ends(first.Place)
+	asked := fake.Asked()
+	require.Len(t, asked, 1)
+	require.Equal(t, "hello", asked[0].Text)
+	require.Empty(t, append(fake.Notes(alice.ID), fake.Notes(bob.ID)...))
+}
+
+// TestARefusedMessageNeverReachesTheAgent has alice write in her conversation with an agent while her record
+// refuses her. The thread's workflow ended after the agent's answer, and her next message has it read the chat.
+func TestARefusedMessageNeverReachesTheAgent(t *testing.T) {
+	r, fake, threads := serve(t)
+	fake.AgentAnswers()
+	turn := 0
+	say := func(place chat.Place, text string) (chat.Event, Outcome) {
+		e := fake.Say(place, alice, text)
+		_, out := r.send(EventsPath, e)
+		return e, out
+	}
+	// ends waits for the thread's workflow to end, which it does when no turn is open.
+	ends := func(place chat.Place) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
+		defer cancel()
+		require.NoError(t, threads.Client.GetWorkflow(ctx, place.ThreadID(), "").Get(ctx, nil))
+	}
+	answered := func(place chat.Place) {
+		t.Helper()
+		turn++
+		require.Eventually(t, func() bool { return len(fake.Asked()) == turn }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+		fake.Reply(place, "", turn, "Hello.")
+		_ = threads.Client.SignalWorkflow(t.Context(), place.ThreadID(), "", engine.TurnChangedSignal, nil)
+		ends(place)
+	}
+	top := r.place
+	top.Thread = ""
+	first, out := say(top, chattest.Bot+" hi")
+	require.True(t, out.Stored)
+	require.True(t, has(t, threads.Client, first.Place.ThreadID()))
+	answered(first.Place)
+
+	r.suspended = []string{"alice"}
+	_, out = say(first.Place, "ship 7")
+	require.Equal(t, Outcome{Reason: Suspended}, out)
+	ends(first.Place)
+	r.suspended = nil
+	_, out = say(first.Place, "thanks")
+	require.True(t, out.Stored)
+	answered(first.Place)
+	var got []string
+	for _, a := range fake.Asked() {
+		got = append(got, a.Text)
+	}
+	require.Equal(t, []string{"hi", "thanks"}, got)
+	require.Empty(t, fake.Notes(alice.ID))
 }
 
 func TestAGrantForDirectMessagesIsForThose(t *testing.T) {
@@ -542,6 +658,9 @@ func TestAThreadThatIsFull(t *testing.T) {
 	}
 	require.InDelta(t, before+50, metricstest.Value(t, "kw_chat_events_total", labels), 0)
 	require.Less(t, len(r.lines()), 20)
+	r.suspended = []string{"alice"}
+	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusTooManyRequests, code, "a refusal that the thread can't note yet")
 	require.NotContains(t, r.log.String(), `"ERROR"`)
 }
 

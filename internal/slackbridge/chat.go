@@ -311,6 +311,15 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 // ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. The cursor is then Slack's,
 // and the timestamp of the last message that the caller has.
 func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
+	return c.read(ctx, call, true)
+}
+
+// read is ReadThread. With gated it asks the inbox about each writer whom the bridge acts for, once, and marks
+// the messages of one whom the inbox refuses as a person (TestASuspendedPersonHearsItOnce). Another answer about
+// the writer marks nothing. One about the bridge or the server, or none, has the caller read again
+// (TestWhatTheInboxSaysOfAWriter). answersIn reads without, because it asks only whether the bot wrote in the
+// thread, also while the server is down (TestAReplyWhileTheServerIsDown).
+func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Thread {
 	at := spotOf(call.Place, "")
 	cursor, last := "", ""
 	if i := strings.LastIndex(call.Cursor, "|"); i >= 0 {
@@ -339,6 +348,7 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 		out.Next = next + "|"
 	}
 	size := pageRoom
+	refused, odd := map[string]bool{}, false
 	for _, m := range msgs {
 		switch {
 		case at.ts == "" && m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp:
@@ -352,6 +362,25 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 		}
 		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
 		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
+		if gated && at.ts != "" && message.Person != nil {
+			id := message.Person.ID
+			person, mapped := c.config.who(call.Place, id)
+			if _, asked := refused[id]; mapped && !asked {
+				no, err := c.inbox.refuses(ctx, person)
+				switch status := statusOf(err); {
+				case err == nil:
+				case status == 0 || status == http.StatusUnauthorized || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
+					r := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
+					c.logger.WarnContext(ctx, "a thread's call", "call", "read_thread", "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
+					return chat.Thread{Result: r}
+				case !odd:
+					odd = true
+					c.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
+				}
+				refused[id] = no
+			}
+			message.Refused = refused[id]
+		}
 		encoded, _ := json.Marshal(message)
 		if size += len(encoded) + 1; size > chat.MaxPage {
 			out.Next = cursor + "|" + out.Messages[len(out.Messages)-1].ID

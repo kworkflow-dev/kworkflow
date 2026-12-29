@@ -134,6 +134,9 @@ type State struct {
 	// somebody deleted that message.
 	Called   time.Time `json:",omitzero"`
 	Rootless bool      `json:",omitempty"`
+	// RootRefused says that the server refused the writer of the thread's first message before the thread took
+	// it. Called then stays zero, whatever becomes of that message (TestNothingComesOfARefusedMessage).
+	RootRefused bool `json:",omitempty"`
 	// Cards are the questions whether to start a run.
 	Cards []Card `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.

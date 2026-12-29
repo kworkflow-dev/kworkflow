@@ -310,7 +310,8 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
 	before := p.fs.Connects()
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
-		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
+		// The server lets the bridge act for alice, and not for dora.
+		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}, "slack:T1/UDORA": {User: "dora"}},
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},

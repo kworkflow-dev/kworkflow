@@ -137,6 +137,7 @@ var completed = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED)
 func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}, discussed: map[string]bool{}, starts: map[string]startBody{}}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/admitted", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, struct{}{}) })
 	mux.HandleFunc("GET /v1/requests/{namespace}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()

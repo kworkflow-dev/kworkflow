@@ -58,10 +58,12 @@ func (t *thread) ready(q Queued) bool {
 	return q.First || !q.Came.After(t.Ordered) && (t.Behind == nil || q.compare(*t.Behind) <= 0)
 }
 
-// Delivered is an event and the trace that it came in.
+// Delivered is an event and the trace that it came in. Refused says that the server refused its writer, so the
+// thread only notes the message as heard.
 type Delivered struct {
-	Event chat.Event
-	Cause string `json:",omitempty"`
+	Event   chat.Event
+	Cause   string `json:",omitempty"`
+	Refused bool   `json:",omitempty"`
 }
 
 func sizeOf(v any) int {
@@ -139,7 +141,12 @@ func (t *thread) hearAll(ctx workflow.Context) {
 	for workflow.Await(ctx, func() bool { return t.events.Len() > 0 || t.shown.Len() > 0 || t.missed.Len() > 0 }) == nil {
 		for t.events.Len() > 0 {
 			var d Delivered
-			if t.events.ReceiveAsync(&d) && t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause}) {
+			switch {
+			case !t.events.ReceiveAsync(&d):
+			case d.Refused:
+				m := d.Event.Message
+				t.refuse(Heard{ID: m.ID, At: m.At, Edited: m.Edited}, d.Event.Kind == chat.Written)
+			case t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause}):
 				t.stirred = true
 			}
 		}
@@ -182,6 +189,27 @@ func (t *thread) knows(e chat.Event) bool {
 		return true
 	}
 	return e.Kind == chat.Edited && !e.Message.Edited.After(h.Edited)
+}
+
+// refuse notes a message or an edit whose writer the server refused, so that no read of the chat takes it and a
+// later edit of it is no request (TestNothingComesOfARefusedMessage). written says that the message itself came
+// refused, and takes it from the queue, where a read can have put it before (TestARefusalTakesTheMessageFromTheQueue).
+func (t *thread) refuse(m Heard, written bool) {
+	h := t.heard(m.ID)
+	if h == nil {
+		if m.At.Before(t.Cut) {
+			return
+		}
+		t.RootRefused = t.RootRefused || m.ID == t.in.Place.Thread
+		t.Heard = append(t.Heard, Heard{ID: m.ID, At: m.At})
+		h = &t.Heard[len(t.Heard)-1]
+	}
+	if m.Edited.After(h.Edited) {
+		h.Edited = m.Edited
+	}
+	if written {
+		t.Queue = slices.DeleteFunc(t.Queue, func(q Queued) bool { return q.Click == nil && q.Message.ID == m.ID })
+	}
 }
 
 // hear puts q in the queue, and returns false when the thread has it.

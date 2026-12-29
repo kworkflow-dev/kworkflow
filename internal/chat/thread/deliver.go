@@ -56,6 +56,14 @@ func (s Threads) Deliver(ctx context.Context, e chat.Event) error {
 	return s.signal(ctx, e.Place, eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
 }
 
+// Refuse tells the thread of e, a message or an edit of one, that the server refused its writer. The thread gets
+// no text. Its workflow starts for that when it doesn't run, because nothing else notes the message
+// (TestARefusedFirstMessageIsNoRequestLater in intake).
+func (s Threads) Refuse(ctx context.Context, e chat.Event) error {
+	m := chat.Message{ID: e.Message.ID, At: e.Message.At, Edited: e.Message.Edited}
+	return s.signal(ctx, e.Place, eventSignal, Delivered{Event: chat.Event{Kind: e.Kind, Place: e.Place, Message: m}, Cause: causeOf(ctx), Refused: true})
+}
+
 // Look is what became of Missed. Left are the IDs of the threads that nobody asked, because their time was over or
 // for a reason like Why.
 type Look struct {

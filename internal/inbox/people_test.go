@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
@@ -68,6 +69,7 @@ func TestASuspendedPersonIsRefusedAtEveryEntrance(t *testing.T) {
 		"bridge":       tasks("bridge-token", "bob"),
 	} {
 		require.Equal(t, http.StatusForbidden, w.Code, name)
+		require.Equal(t, PersonRefused, w.Header().Get(httpx.ReasonHeader), name)
 		require.JSONEq(t, `{"error": "this person may not use kworkflow. Ask an administrator"}`, w.Body.String(), name)
 	}
 	require.ErrorIs(t, codec("bob-token"), errRefused)

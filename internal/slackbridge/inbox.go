@@ -14,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -31,6 +32,8 @@ type Inbox struct {
 type inboxError struct {
 	status  int
 	message string
+	// reason is what the inbox's httpx.ReasonHeader had.
+	reason string
 }
 
 func (e *inboxError) Error() string { return fmt.Sprintf("inbox: %d %s", e.status, e.message) }
@@ -67,6 +70,22 @@ func (c *Inbox) requests(ctx context.Context, namespace string, person Person) (
 		return nil, nil
 	}
 	return out.Requests, err
+}
+
+// errNotTheAnswer is a 2xx whose body isn't the JSON that the caller asked for.
+var errNotTheAnswer = errors.New("the inbox's answer isn't what the route gives")
+
+// refuses says that the inbox refuses person as a person. The error is any other answer but the route's 200. A
+// 200 with another body, such as a proxy's login page, is one with that status (TestWhatTheInboxSaysOfAWriter).
+func (c *Inbox) refuses(ctx context.Context, person Person) (bool, error) {
+	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, &struct{}{})
+	if e, ok := errors.AsType[*inboxError](err); ok && e.reason == inbox.PersonRefused {
+		return true, nil
+	}
+	if errors.Is(err, errNotTheAnswer) {
+		return false, &inboxError{status: http.StatusOK, message: err.Error()}
+	}
+	return false, err
 }
 
 // start starts r as person, for the thread at. The same key gets the same run.
@@ -107,10 +126,13 @@ func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, 
 	if resp.StatusCode >= 300 {
 		var refusal struct{ Error string }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&refusal)
-		return &inboxError{status: resp.StatusCode, message: refusal.Error}
+		return &inboxError{status: resp.StatusCode, message: refusal.Error, reason: resp.Header.Get(httpx.ReasonHeader)}
 	}
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("%w: %w", errNotTheAnswer, err)
+	}
+	return nil
 }

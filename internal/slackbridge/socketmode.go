@@ -22,14 +22,16 @@ import (
 
 // Run polls the inbox and takes Slack's events over Socket Mode until ctx ends. It polls
 // once before it connects, so after a restart a reply in a run's thread finds the thread,
-// as TestBridgeRestart shows.
+// as TestBridgeRestart shows. Without sm, it takes what Requests gets from Slack in webhook mode.
 func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	defer b.crashed(ctx)
 	// A count that starts at 0 lets an alert see the first one.
 	for _, kind := range gaveUpKinds {
 		gaveUp.Add(ctx, 0, metric.WithAttributes(attribute.String("kind", kind)))
 	}
-	connected.Record(ctx, 0)
+	if sm != nil {
+		connected.Record(ctx, 0)
+	}
 	if !b.ServerThreads {
 		progress(ctx, runsLoop)
 		progress(ctx, conversationsLoop)
@@ -49,6 +51,10 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
 	} else {
 		run(func() error { return b.findMissed(ctx) })
+	}
+	if sm == nil {
+		run(func() error { return b.takeRequests(ctx) })
+		return g.Wait()
 	}
 	// The client says only in its debug log why it lost a connection. The rest of that log is dropped.
 	why := make(losses, cap(sm.Events))

@@ -1,0 +1,52 @@
+# The Slack app for the kworkflow bridge in webhook mode. Create the app from this manifest, as
+# docs/slack.md describes. Slack sends every event, click and command to one URL of the bridge.
+# Put your own host in place of slack.example.com, three times. For Socket Mode, use
+# slack-app-manifest.yaml.
+display_information:
+  name: kworkflow
+  description: Talk to agents, follow kworkflow runs, reply to them and answer their approvals.
+features:
+  # Lets people write to the bot directly.
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: kworkflow
+    always_online: true
+  slash_commands:
+    - command: /kw
+      description: List your runs, or start one
+      usage_hint: runs | start <namespace>/<workflow> [JSON input]
+      url: https://slack.example.com/slack/events
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      # Post to run threads, and post refusals only the person sees.
+      - chat:write
+      # Receive replies in run threads and messages for an agent, in public and private channels,
+      # and read history to find each run's thread and what a thread already has.
+      - channels:history
+      - groups:history
+      # Receive direct messages to the bot, and read what their threads already have.
+      - im:history
+      # Mark a reply the run accepted, and a message the agent is working on.
+      - reactions:write
+      # Read the metadata on the bridge's own messages, which name each message's run. Slack
+      # documents it for metadata events, and the bridge asks for it in case history needs it.
+      - metadata.message:read
+      # The /kw command.
+      - commands
+settings:
+  event_subscriptions:
+    request_url: https://slack.example.com/slack/events
+    bot_events:
+      - message.channels
+      - message.groups
+      - message.im
+  interactivity:
+    is_enabled: true
+    request_url: https://slack.example.com/slack/events
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

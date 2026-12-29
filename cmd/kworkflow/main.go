@@ -249,6 +249,8 @@ var flagEnv = map[string]string{
 	"slack-app-token":             "SLACK_APP_TOKEN_FILE",
 	"slack-bot-token":             "SLACK_BOT_TOKEN_FILE",
 	"slack-config":                "SLACK_CONFIG_FILE",
+	"slack-requests-listen":       "SLACK_REQUESTS_LISTEN",
+	"slack-signing-secret":        "SLACK_SIGNING_SECRET_FILE",
 	"sticky-cache-size":           "STICKY_CACHE_SIZE",
 	"temporal-address":            "TEMPORAL_ADDRESS",
 	"temporal-namespace":          "TEMPORAL_NAMESPACE",
@@ -977,10 +979,10 @@ func (f *gitOpsFlags) run(ctx context.Context, logger *slog.Logger) error {
 	return g.Wait()
 }
 
-// slackFlags run the Slack bridge, which reaches Slack over Socket Mode and the inbox over
-// HTTP, so it takes no Temporal flags.
+// slackFlags run the Slack bridge, which takes what people do in Slack over Socket Mode or as Slack's HTTP
+// requests, and reaches the inbox over HTTP, so it takes no Temporal flags.
 type slackFlags struct {
-	metricsAddr, inboxURL, inboxToken, config, botToken, appToken, listen, chatCaller string
+	metricsAddr, inboxURL, inboxToken, config, botToken, appToken, signingSecret, listen, requestsListen, chatCaller string
 }
 
 func (f *slackFlags) register(fs *flag.FlagSet) {
@@ -989,14 +991,19 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.inboxToken, "inbox-token", "", "File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call")
 	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people, runs to channels and channels to agents")
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
-	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
-	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
+	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-. Set it for Socket Mode, and leave out --slack-signing-secret")
+	fs.StringVar(&f.signingSecret, "slack-signing-secret", "", "File holding the Slack app's signing secret. Set it for webhook mode, and leave out --slack-app-token. Read on every request")
+	fs.StringVar(&f.requestsListen, "slack-requests-listen", ":8081", "Listen address for Slack's requests in webhook mode, which Slack sends to the path "+slackbridge.RequestsPath)
+	fs.StringVar(&f.listen, "listen", ":8080", "Listen address for the worker's calls")
 	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker")
 }
 
 func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
-	if f.inboxURL == "" || f.inboxToken == "" || f.config == "" || f.botToken == "" || f.appToken == "" || f.chatCaller == "" {
-		return errors.New("--inbox-url, --inbox-token, --slack-config, --slack-bot-token, --slack-app-token and --chat-caller are required")
+	if f.inboxURL == "" || f.inboxToken == "" || f.config == "" || f.botToken == "" || f.chatCaller == "" {
+		return errors.New("--inbox-url, --inbox-token, --slack-config, --slack-bot-token and --chat-caller are required")
+	}
+	if (f.appToken == "") == (f.signingSecret == "") {
+		return errors.New("set --slack-app-token for Socket Mode or --slack-signing-secret for webhook mode, and not both")
 	}
 	config, err := slackbridge.LoadConfig(f.config)
 	if err != nil {
@@ -1004,6 +1011,9 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	var tokens [2]string
 	for i, path := range []string{f.botToken, f.appToken} {
+		if path == "" {
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -1025,7 +1035,15 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
 	g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, h) })
-	g.Go(func() error { return bridge.Run(ctx, socketmode.New(api)) })
+	var socket *socketmode.Client
+	if f.signingSecret == "" {
+		socket = socketmode.New(api)
+	} else {
+		mux := http.NewServeMux()
+		mux.Handle(slackbridge.RequestsPath, bridge.Requests(f.signingSecret))
+		g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "slack"), f.requestsListen, mux) })
+	}
+	g.Go(func() error { return bridge.Run(ctx, socket) })
 	return g.Wait()
 }
 

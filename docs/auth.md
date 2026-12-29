@@ -532,8 +532,8 @@ then on. It doesn't undo or stop what is already there:
   reads its Slack thread again with each new message there. It then finds the refused
   message and passes it on like one that nobody delivered. While the person is suspended,
   the inbox refuses the message, and a run's thread says in public that it couldn't take
-  it. After the suspension ends, the run or the agent gets the message. This is open. Next
-  is a change on the branch `feat/refused-messages`, which isn't part of this one.
+  it. After the suspension ends, the run or the agent gets the message. A later release
+  changes this, as part of [#350](https://github.com/kworkflow-dev/kworkflow/issues/350).
 
 **How soon a suspension applies.** The server learns of a change through its watch. When
 the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.

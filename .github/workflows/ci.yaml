@@ -278,6 +278,13 @@ jobs:
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
           -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestScheduledTriggerStartsAPinnedRun|TestWaitEventRace|TestFanOutRespectsLimits|TestTraceFromWebhookToKagent|TestTraceFromAConversationMessageToKagent|TestAConversationIsListedToItsCaller|TestABridgesContextReachesTheAgent|TestDisposableClusterRefusesARealCluster|TestFixtureStartsNothingWithoutADisposableCluster|TestABinaryNeverInheritsKUBECONFIG|TestASuspendedPersonIsRefusedThroughTheBinary|TestPayloadsAreEncryptedAcrossTheBinaries|TestGitHubWebhookStartsARunThroughTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestOneShotScheduleFiresOnce|TestAgentStepOutcomesThroughTheBinaries|TestReviewLoopThroughTheBinaries|TestRefactorInWavesThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled|TestASecretIsSentOnlyToASourceItIsSharedWith|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestTokenPassthroughIsRefusedAtRunTime|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestFiredFollowsItsSourceAcrossAReorder|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy'
+      # This test waits 3 minutes for Temporal to repeat a dead worker's call, so it has a step and
+      # a timeout of its own.
+      - name: Test that runs survive the death of a server and a worker
+        if: needs.scope.outputs.e2e == 'full'
+        env:
+          TEMPORAL_ADDRESS: localhost:7233
+        run: go test -tags e2e ./test/e2e -race -count=1 -timeout 10m -run 'TestRunsSurviveTheDeathOfAServerAndAWorker'
       # The smoke set sends a webhook through the binaries to a run, checks an agent step's
       # outcomes and a tool approval, runs approvals with real deadlines and concurrent responders, and
       # fires a schedule through the controller.

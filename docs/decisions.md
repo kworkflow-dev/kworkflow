@@ -81,8 +81,10 @@ search. Postgres would then replace the records in Kubernetes.
 2026-12-28. Two copies by default ([#385](https://github.com/kworkflow-dev/kworkflow/pull/385)), a
 worker that finishes its calls when it stops ([#391](https://github.com/kworkflow-dev/kworkflow/pull/391))
 and webhook mode for Slack ([#392](https://github.com/kworkflow-dev/kworkflow/pull/392),
-[#398](https://github.com/kworkflow-dev/kworkflow/pull/398)) are merged. Two parts are still open: a test
-that kills a server and a worker during a run, and removing the bridge's old polling mode.
+[#398](https://github.com/kworkflow-dev/kworkflow/pull/398)) are merged. A test kills a server and
+a worker during a run, and a controller while a Workflow changes
+(`TestRunsSurviveTheDeathOfAServerAndAWorker`). One part is still open: removing the bridge's old
+polling mode.
 
 One pod that dies must not stop kworkflow. GitHub doesn't send a webhook again, so with one
 server, events are lost while it is down. The server, the worker and the controller run

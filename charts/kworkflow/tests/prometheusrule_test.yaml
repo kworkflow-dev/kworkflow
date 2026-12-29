@@ -30,6 +30,15 @@ tests:
           path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
           pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="controller"\}\)\s+or absent\(up\{job="kworkflow", namespace="prod", container="server"\}\)$'
 
+  - it: looks for no controller or server when they have no replicas
+    set:
+      controller.replicas: 0
+      server.replicas: 0
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: 'container!="slack"\} == 0\s+or absent\(up\{job="kworkflow", namespace="prod", container="worker"\}\)$'
+
   - it: looks for the Slack bridge when it runs
     set:
       slack.enabled: true

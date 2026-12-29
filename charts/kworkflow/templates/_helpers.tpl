@@ -128,6 +128,71 @@ securityContext:
     type: RuntimeDefault
 {{- end }}
 
+{{/* How many pods a process runs. The quickstart has one Temporal in memory, so it runs at most one of
+each. No value means one, as after helm upgrade --reuse-values from a release that lacks the value.
+Takes (dict "root" $ "replicas" <value>). */}}
+{{- define "kworkflow.replicas" -}}
+{{- $value := toString (ternary 1 .replicas (kindIs "invalid" .replicas)) }}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)$" $value) }}
+{{- fail (printf "replicas must be a whole number of 0 or more, not %q" $value) }}
+{{- end }}
+{{- $replicas := int $value }}
+{{- ternary (min 1 $replicas) $replicas .root.Values.quickstart.enabled }}
+{{- end }}
+
+{{/* Prefers another node for each pod of a process. Requiring one would leave a pod Pending on a cluster
+with one node. Takes the process name. */}}
+{{- define "kworkflow.spread" -}}
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              {{- include "kworkflow.selectorLabels" . | nindent 14 }}
+{{- end }}
+
+{{/* Keeps one pod of a process up while nodes drain. With one replica it would block the drain, so
+there is none. Takes (dict "root" $ "name" <process> "replicas" <value>). */}}
+{{- define "kworkflow.disruptionBudget" -}}
+{{- if gt (int (include "kworkflow.replicas" .)) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "kworkflow.labels" .root | nindent 4 }}
+spec:
+  minAvailable: 1
+  # Pods that aren't ready, such as every worker while Temporal is away, don't block a drain.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" .name | nindent 6 }}
+{{- end }}
+{{- end }}
+
+{{/* Keeps a server that is going away at work while Kubernetes takes it out of its Service. The images
+may have no sleep binary, so the kubelet sleeps. */}}
+{{- define "kworkflow.preStop" -}}
+lifecycle:
+  preStop:
+    sleep: {seconds: 5}
+{{- end }}
+
+{{/* The ports of a process that serves requests, and its preStop. */}}
+{{- define "kworkflow.serves" -}}
+{{ include "kworkflow.preStop" . }}
+ports:
+  - name: http
+    containerPort: 8080
+  - name: metrics
+    containerPort: 9090
+{{- end }}
+
 {{/* The container fields every process shares. Takes (dict "root" $ "name" <process>), where
 <process> also names the values key with its resources, and an optional "args" to run instead. */}}
 {{- define "kworkflow.container" -}}

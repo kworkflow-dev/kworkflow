@@ -102,7 +102,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: tools
 spec:
-  replicas: 1
+  replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" $tools.replicas) }}
   selector:
     matchLabels:
       {{- include "kworkflow.selectorLabels" "tools" | nindent 6 }}
@@ -113,6 +113,7 @@ spec:
     spec:
       serviceAccountName: {{ .Release.Name }}-tools
       {{- include "kworkflow.podFields" . | nindent 6 }}
+      {{- include "kworkflow.spread" "tools" | nindent 6 }}
       containers:
         - name: tools
           {{- include "kworkflow.container" (dict "root" $ "name" "tools") | nindent 10 }}
@@ -125,11 +126,7 @@ spec:
               value: system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-worker
             - name: TOOL_SERVERS_FILE
               value: /etc/tools/servers.json
-          ports:
-            - name: http
-              containerPort: 8080
-            - name: metrics
-              containerPort: 9090
+          {{- include "kworkflow.serves" . | nindent 10 }}
           volumeMounts:
             - name: servers
               mountPath: /etc/tools
@@ -138,4 +135,5 @@ spec:
         - name: servers
           configMap:
             name: {{ .Release.Name }}-tools
+{{- include "kworkflow.disruptionBudget" (dict "root" $ "name" "tools" "replicas" $tools.replicas) }}
 {{- end }}

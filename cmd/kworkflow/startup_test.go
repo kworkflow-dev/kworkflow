@@ -20,6 +20,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -319,6 +320,17 @@ func TestChartRefusesDirectModeWithoutThePolicy(t *testing.T) {
 // Deployment's container.
 func chartContainers(t *testing.T, valuesFile string, values []string) []corev1.Container {
 	t.Helper()
+	var containers []corev1.Container
+	for _, d := range chartObjects[appsv1.Deployment](t, "Deployment", valuesFile, values) {
+		containers = append(containers, d.Spec.Template.Spec.Containers...)
+	}
+	return containers
+}
+
+// chartObjects renders the chart with valuesFile, if any, and values, and returns each object
+// of the kind.
+func chartObjects[T any](t *testing.T, kind, valuesFile string, values []string) []T {
+	t.Helper()
 	args := []string{"template", "kw", filepath.Join("..", "..", "charts", "kworkflow")}
 	if valuesFile != "" {
 		args = append(args, "-f", valuesFile)
@@ -333,17 +345,22 @@ func chartContainers(t *testing.T, valuesFile string, values []string) []corev1.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var containers []corev1.Container
+	var objects []T
 	for doc := range strings.SplitSeq(string(out), "\n---\n") {
-		var d appsv1.Deployment
-		if err := yaml.Unmarshal([]byte(doc), &d); err != nil {
+		var meta metav1.TypeMeta
+		if err := yaml.Unmarshal([]byte(doc), &meta); err != nil {
 			t.Fatal(err)
 		}
-		if d.Kind == "Deployment" {
-			containers = append(containers, d.Spec.Template.Spec.Containers...)
+		if meta.Kind != kind {
+			continue
 		}
+		var object T
+		if err := yaml.Unmarshal([]byte(doc), &object); err != nil {
+			t.Fatal(err)
+		}
+		objects = append(objects, object)
 	}
-	return containers
+	return objects
 }
 
 // defaults runs the process with -h and only env in its environment, and returns each

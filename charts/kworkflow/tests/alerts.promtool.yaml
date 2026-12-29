@@ -1631,3 +1631,97 @@ tests:
         exp_alerts:
           - exp_labels: {method: SendOpening, severity: critical}
             exp_annotations: {summary: "kagent keeps refusing SendOpening because a session is locked", description: "A person's answer or a message doesn't reach the agent. It is safe in the workflow, which tries again each minute for 30 minutes. Find the session in the worker's WARN line \"session is locked\". See \"Locked sessions\" in docs/operations.md."}
+  # A bridge in webhook mode has no connection to lose, and counts requests from its start. Requests
+  # with a wrong signature among Slack's own stay silent, however many.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x90'
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+1x90'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="bad_signature",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+5x90'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - {eval_time: 60m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+  # A quiet night. One stray request without a signature, and later a scanner's 15, warn nobody.
+  # Five that found no buffer free aren't Slack's failures, so the critical alert stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x120'
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x120'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="no_signature",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 1x40 16x70'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="busy",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 5x110'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 60m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 80m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackRequestsFailing, exp_alerts: []}
+      - {eval_time: 80m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+  # A wrong signing secret in a quiet workspace. Slack sends one message 4 times, and nothing was
+  # taken since the bridge started.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x90'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="bad_signature",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 4x80'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - eval_time: 40m
+        alertname: KworkflowSlackRequestsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "The Slack bridge takes none of the requests it gets", description: "If these requests are Slack's, messages, buttons and /kw do nothing in Slack. Compare the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. Someone else can cause this with requests of their own, and then Slack works. See \"Slack alerts\" in docs/operations.md."}
+  # The signing secret's file goes away after the bridge took requests, and comes back an hour
+  # in. The alert ends then, and a quiet workspace later doesn't bring it back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '7x60 7+1x20 27x100'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="no_secret",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x20 1+1x40 41x120'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - eval_time: 50m
+        alertname: KworkflowSlackRequestsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "The Slack bridge takes none of the requests it gets", description: "If these requests are Slack's, messages, buttons and /kw do nothing in Slack. Compare the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. Someone else can cause this with requests of their own, and then Slack works. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 70m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 100m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 150m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+  # A wrong signing secret in a busy workspace, after requests were taken. Over 20 in 15 minutes
+  # and none taken fire it.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '7x90'
+      - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="bad_signature",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 0+3x80'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - eval_time: 40m
+        alertname: KworkflowSlackRequestsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "The Slack bridge takes none of the requests it gets", description: "If these requests are Slack's, messages, buttons and /kw do nothing in Slack. Compare the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. Someone else can cause this with requests of their own, and then Slack works. See \"Slack alerts\" in docs/operations.md."}
+  # The server is away, so the bridge answers 503. Two failures in a quiet hour stay silent.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x90'
+      - series: 'kw_slack_requests_total{kind="event",outcome="failed",reason="not_stored",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x10 2x30 2+2x50'
+    alert_rule_test:
+      - {eval_time: 35m, alertname: KworkflowSlackRequestsFailing, exp_alerts: []}
+      - eval_time: 55m
+        alertname: KworkflowSlackRequestsFailing
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "The Slack bridge answers most of Slack's requests with a 503", description: "Messages reach nobody until Slack sends them again, and Slack gives up after 6 minutes. Above 1,000 events an hour, Slack switches an app's events off when over 95 % fail. The reason label of kw_slack_requests_total says why. With not_stored, the server is away or slow. See \"Slack alerts\" in docs/operations.md."}

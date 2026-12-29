@@ -87,7 +87,8 @@ as two copies by default, and every new process must be able to.
 The Slack bridge stays at one copy in Socket Mode, where it opens a connection to Slack and
 needs no public address. Slack allows up to 10 such connections, but it
 [recommends HTTP for production](https://docs.slack.dev/apis/events-api/comparing-http-socket-mode).
-So we are building an HTTP mode for installs that need two bridges
+So installs that need two bridges use [webhook mode](slack.md#webhook-mode), where Slack sends
+HTTP requests and the chart runs two bridges by default
 ([#127](https://github.com/kworkflow-dev/kworkflow/issues/127)).
 
 We turned down a message broker in front of the server. It would keep events while both

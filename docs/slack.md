@@ -98,7 +98,7 @@ A private note says "I can't take messages from you right now. Ask an operator t
 your kworkflow account." They get it at most once a minute from each bridge, for a message
 to the bot or a click, and not for a message to other people
 (`TestASuspendedPersonHearsItOnce`). The bot doesn't act on such a message
-later, with the two exceptions under
+later, except in the cases under
 [what a suspension doesn't stop](auth.md#people-and-their-records).
 
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`

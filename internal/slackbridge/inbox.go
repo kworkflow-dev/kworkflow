@@ -72,13 +72,13 @@ func (c *Inbox) requests(ctx context.Context, namespace string, person Person) (
 	return out.Requests, err
 }
 
-// admitted says whether the inbox takes anything from person now.
-func (c *Inbox) admitted(ctx context.Context, person Person) (bool, error) {
+// refuses says that the inbox refuses person as a person. The error is any other answer but 200.
+func (c *Inbox) refuses(ctx context.Context, person Person) (bool, error) {
 	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, nil)
 	if e, ok := errors.AsType[*inboxError](err); ok && e.reason == inbox.PersonRefused {
-		return false, nil
+		return true, nil
 	}
-	return err == nil, err
+	return false, err
 }
 
 // start starts r as person, for the thread at. The same key gets the same run.

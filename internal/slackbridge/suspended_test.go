@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -8,6 +9,8 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
@@ -97,7 +100,9 @@ func TestASuspendedPersonsDirectMessageInARead(t *testing.T) {
 	first := p.sayIn("D1", "", "UALICE", "why is it red?")
 	p.untilAcked(first)
 	p.soon("the answer", func() bool {
-		return len(p.fs.Sent(func(q fakeslack.Post) bool { return q.Channel == "D1" && q.Thread == first.ts && q.Bot != fakeslack.Human })) > 0
+		return len(p.fs.Sent(func(q fakeslack.Post) bool {
+			return q.Channel == "D1" && q.Thread == first.ts && q.Bot != fakeslack.Human
+		})) > 0
 	})
 	place := chat.Place{Service: service, Workspace: "T1", Channel: "D1", Thread: first.ts}
 	refused := func() (marked []bool) {
@@ -115,4 +120,85 @@ func TestASuspendedPersonsDirectMessageInARead(t *testing.T) {
 	p.people.Store(&people.Answer{Refused: "the Person alice is suspended"})
 	p.fs.Add(fakeslack.Post{Channel: "D1", Thread: first.ts, User: "UALICE", Text: "ship 7", Bot: fakeslack.Human})
 	require.Equal(t, []bool{true, true}, refused())
+}
+
+// TestWhatTheInboxSaysOfAWriter has the inbox answer the bridge's question about alice in each way. Only its refusal
+// of her as a person marks her messages. Another answer about her marks nothing, and the thread goes on with her
+// message. An answer about the bridge or the server, or none, has the
+// thread read again.
+func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.ready.Store(true)
+	says := func(status int, reason string) {
+		p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/v1/admitted" {
+				return false
+			}
+			if reason != "" {
+				w.Header().Set(httpx.ReasonHeader, reason)
+			}
+			w.WriteHeader(status)
+			return true
+		}))
+	}
+	defer p.broken.Store(nil)
+	bot := "<@" + fakeslack.BotUser + "> "
+	// asks has alice ask the agent, then once more in a reply that no event brings, so that only a read finds it,
+	// and a third time.
+	asks := func(between func(thread string)) humanSaid {
+		t.Helper()
+		m := p.sayIn("CTALK", "", "UALICE", bot+"why is it red?")
+		p.untilAcked(m)
+		p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
+		between(m.ts)
+		p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: m.ts, User: "UALICE", Text: bot + "and now?", Bot: fakeslack.Human})
+		p.untilAcked(p.sayIn("CTALK", m.ts, "UALICE", bot+"and then?"))
+		p.soon("an answer to each of the three", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 3 })
+		return m
+	}
+	// The server lets nobody act for dora, who writes to somebody else in the thread.
+	asks(func(thread string) {
+		p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: thread, User: "UDORA", Text: "<@UBOB> lunch?", Bot: fakeslack.Human})
+	})
+	// The server is older than the route.
+	says(http.StatusNotFound, "")
+	m := asks(func(string) {})
+
+	place := chat.Place{Service: service, Workspace: "T1", Channel: "CTALK", Thread: m.ts}
+	for _, c := range []struct {
+		status int
+		reason string
+		marked bool
+		want   chat.Result
+	}{
+		{http.StatusOK, "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusForbidden, inbox.PersonRefused, true, chat.Result{Outcome: chat.Done}},
+		{http.StatusForbidden, "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusNotFound, "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusBadRequest, "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusUnauthorized, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusTooManyRequests, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusInternalServerError, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusServiceUnavailable, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+	} {
+		says(c.status, c.reason)
+		thread := bridge.ReadThread(t.Context(), chat.ReadCall{Place: place})
+		require.Equal(t, c.want, thread.Result, "%d %s", c.status, c.reason)
+		if c.want.Outcome != chat.Done {
+			require.Empty(t, thread.Messages, "%d", c.status)
+			continue
+		}
+		hers := 0
+		for _, message := range thread.Messages {
+			if message.Person != nil {
+				hers++
+				require.Equal(t, c.marked, message.Refused, "%d %s", c.status, c.reason)
+			}
+		}
+		require.Equal(t, 3, hers)
+	}
 }

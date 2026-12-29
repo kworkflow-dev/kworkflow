@@ -213,3 +213,26 @@ func TestARefusedEditIsNoEditLater(t *testing.T) {
 		require.Contains(t, strings.Join(w.shown(), "\n"), "Done.", "read %v", read)
 	}
 }
+
+// TestARefusedFirstMessageFromBeforeTheCut is older than what the thread counts as new, so the thread doesn't note
+// it. It still doesn't make bob's replies count as for the bot.
+func TestARefusedFirstMessageFromBeforeTheCut(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		w, e := newTalk(t, bot+"ship 7")
+		w.activities.Retention = time.Hour
+		w.env.SetStartTime(w.env.Now().Add(2 * time.Hour))
+		w.Refuse(alice.ID, true)
+		w.after(0, func() {
+			if !read {
+				w.refuse(e)
+			}
+			w.say(bob, bot+"look")
+		})
+		w.after(5*time.Second, func() { w.answers(1, "A.") })
+		last := w.lives()
+		w.again(last, time.Minute)
+		w.after(0, func() { w.say(bob, "and?") })
+		w.lives()
+		require.Equal(t, []string{"look"}, w.asked(), "read %v", read)
+	}
+}

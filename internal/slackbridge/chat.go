@@ -315,7 +315,10 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 }
 
 // read is ReadThread. With gated it asks the inbox about each writer whom the bridge acts for, once, and marks
-// the messages of one whom the inbox refuses (TestASuspendedPersonHearsItOnce).
+// the messages of one whom the inbox refuses as a person (TestASuspendedPersonHearsItOnce). Another answer about
+// the writer marks nothing. One about the bridge or the server, or none, has the caller read again
+// (TestWhatTheInboxSaysOfAWriter). answersIn reads without, because it asks only whether the bot wrote in the
+// thread, also while the server is down (TestAReplyWhileTheServerIsDown).
 func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Thread {
 	at := spotOf(call.Place, "")
 	cursor, last := "", ""
@@ -345,7 +348,7 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		out.Next = next + "|"
 	}
 	size := pageRoom
-	refused := map[string]bool{}
+	refused, odd := map[string]bool{}, false
 	for _, m := range msgs {
 		switch {
 		case at.ts == "" && m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp:
@@ -363,11 +366,18 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 			id := message.Person.ID
 			person, mapped := c.config.who(call.Place, id)
 			if _, asked := refused[id]; mapped && !asked {
-				admitted, err := c.inbox.admitted(ctx, person)
-				if err != nil {
-					return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
+				no, err := c.inbox.refuses(ctx, person)
+				switch status := statusOf(err); {
+				case err == nil:
+				case status == 0 || status == http.StatusUnauthorized || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
+					r := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
+					c.logger.WarnContext(ctx, "a thread's call", "call", "read_thread", "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
+					return chat.Thread{Result: r}
+				case !odd:
+					odd = true
+					c.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
 				}
-				refused[id] = !admitted
+				refused[id] = no
 			}
 			message.Refused = refused[id]
 		}

@@ -227,7 +227,7 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 		}
 		for _, m := range page.Messages {
 			if m.ID == c.Place.Thread {
-				if seen.Root = true; m.Mention && m.Person != nil {
+				if seen.Root = true; m.Mention && m.Person != nil && !m.Refused {
 					seen.Called = m.At
 				}
 			}

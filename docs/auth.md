@@ -530,8 +530,13 @@ server admits them, in two places:
   run. When it can't tell the workflow, it answers 503, or 429 for a thread that is too
   far behind, and Slack sends the event again.
 - In the read, for what no event brought. The bridge asks the inbox once for each writer
-  on the page whom it acts for, and marks the messages of a refused one. When the inbox
-  doesn't answer, the read fails, the thread takes nothing of it and reads again.
+  on the page whom it acts for, and marks the messages of one whom the inbox refuses with
+  `Kworkflow-Reason: person_refused`. Another answer about the writer, such as a 403
+  without the header or the 404 of an older server, marks nothing. The message then goes
+  to the inbox in the writer's name, as before this check existed, and the bridge
+  logs `the inbox doesn't say whether it takes a writer` once for the read. After 401, 429,
+  a 5xx or no answer, the read fails as `unavailable`, the thread takes nothing of it and
+  reads again (`TestWhatTheInboxSaysOfAWriter`).
 
 The thread notes a refused message or edit and does nothing else with it. It posts
 nothing and tells the person nothing, also for `status`, `stop` or a file. Neither the
@@ -556,6 +561,10 @@ then on. It doesn't undo or stop what is already there:
   else writes to the bot there, as a stranger's messages do.
 - A message that no event brought, and that a thread first reads after the suspension
   ended, counts like any other. Nothing noted that the server would have refused it.
+- A message that a read admitted and the run didn't take yet, because the inbox didn't
+  answer, when the refusal of the same message comes after it. The thread tries the
+  message again. The person hears in public that the thread keeps trying, and the run gets
+  the message after the suspension ends.
 - A message that the server admitted at the intake or in a read, and whose writer is
   suspended before the thread acts on it, goes to the inbox in their name. The inbox
   refuses it, and the thread says that it couldn't take the message, in public in a run's

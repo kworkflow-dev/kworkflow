@@ -355,7 +355,7 @@ tests:
       slack.webhook.replicas: 2.7
     asserts:
       - failedTemplate:
-          errorPattern: replicas must be a whole number from 0 to 999999999
+          errorPattern: replicas must be a whole number from 0 to 999999
 
   - it: refuses webhook.replicas over Socket Mode
     set:

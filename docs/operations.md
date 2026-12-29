@@ -1449,6 +1449,22 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The first release with [Person records](auth.md#people-and-their-records) has the server tell a thread of a
+message whose writer a record refuses, and the thread notes it and does nothing else. An older worker doesn't know
+that signal and takes it for a message without a person. So the two can't replay each other's threads that got
+such a signal while they were at work:
+
+- After the upgrade, a thread breaks if a refused person wrote in it while a new server and an old worker ran
+  at the same time. One `helm upgrade` replaces both, so that is the time the rollout takes, and it needs a Person
+  record that refuses someone by then.
+- After a rollback, each open thread breaks in which a refused person wrote since the upgrade.
+
+Such a thread stays `Running` with `[TMPRL1100]`. It posts nothing more, a reply there reaches neither the run
+nor the agent, and its writer hears nothing. After the upgrade or a rollback, terminate each `ChatThread_v1`
+workflow that shows `[TMPRL1100]`. The run goes on. To go on in the thread, mention the bot in it, and send again
+what someone wrote there while it was stuck and got no answer to. A thread that such a signal started replays on
+both.
+
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
 together, and may use up to 1280Mi. Set `server.replicas`, `worker.replicas` and `controller.replicas` to 1 to keep one

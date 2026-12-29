@@ -133,7 +133,7 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 	defer stopBridge()
 	defer p.work(bridge)()
 	p.ready.Store(true)
-	says := func(status int, reason string) {
+	says := func(status int, reason, body string) {
 		p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
 			if r.URL.Path != "/v1/admitted" {
 				return false
@@ -142,6 +142,7 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 				w.Header().Set(httpx.ReasonHeader, reason)
 			}
 			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
 			return true
 		}))
 	}
@@ -165,29 +166,32 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 		p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: thread, User: "UDORA", Text: "<@UBOB> lunch?", Bot: fakeslack.Human})
 	})
 	// The server is older than the route.
-	says(http.StatusNotFound, "")
+	says(http.StatusNotFound, "", "")
 	m := asks(func(string) {})
 
 	place := chat.Place{Service: service, Workspace: "T1", Channel: "CTALK", Thread: m.ts}
 	for _, c := range []struct {
 		status int
 		reason string
+		body   string
 		marked bool
 		want   chat.Result
 	}{
-		{http.StatusOK, "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusForbidden, inbox.PersonRefused, true, chat.Result{Outcome: chat.Done}},
-		{http.StatusForbidden, "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusNotFound, "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusBadRequest, "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusUnauthorized, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
-		{http.StatusTooManyRequests, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
-		{http.StatusInternalServerError, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
-		{http.StatusServiceUnavailable, "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusOK, "", "{}", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusOK, "", "<html>Sign in</html>", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusForbidden, inbox.PersonRefused, "", true, chat.Result{Outcome: chat.Done}},
+		{http.StatusForbidden, "", "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusNotFound, "", "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusBadRequest, "", "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusUnauthorized, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusRequestTimeout, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusTooManyRequests, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusInternalServerError, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusServiceUnavailable, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
 	} {
-		says(c.status, c.reason)
+		says(c.status, c.reason, c.body)
 		thread := bridge.ReadThread(t.Context(), chat.ReadCall{Place: place})
-		require.Equal(t, c.want, thread.Result, "%d %s", c.status, c.reason)
+		require.Equal(t, c.want, thread.Result, "%d %s %s", c.status, c.reason, c.body)
 		if c.want.Outcome != chat.Done {
 			require.Empty(t, thread.Messages, "%d", c.status)
 			continue

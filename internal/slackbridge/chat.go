@@ -369,7 +369,7 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 				no, err := c.inbox.refuses(ctx, person)
 				switch status := statusOf(err); {
 				case err == nil:
-				case status == 0 || status == http.StatusUnauthorized || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
+				case status == 0 || status == http.StatusUnauthorized || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
 					r := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
 					c.logger.WarnContext(ctx, "a thread's call", "call", "read_thread", "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
 					return chat.Thread{Result: r}

@@ -72,11 +72,16 @@ func (c *Inbox) requests(ctx context.Context, namespace string, person Person) (
 	return out.Requests, err
 }
 
-// refuses says that the inbox refuses person as a person. The error is any other answer but 200.
+// refuses says that the inbox refuses person as a person. The error is any other answer but the route's 200. A
+// 200 with something else than JSON, such as a proxy's login page, is one with that status
+// (TestWhatTheInboxSaysOfAWriter).
 func (c *Inbox) refuses(ctx context.Context, person Person) (bool, error) {
-	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, nil)
+	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, &struct{}{})
 	if e, ok := errors.AsType[*inboxError](err); ok && e.reason == inbox.PersonRefused {
 		return true, nil
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return false, &inboxError{status: http.StatusOK, message: err.Error()}
 	}
 	return false, err
 }

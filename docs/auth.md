@@ -531,12 +531,12 @@ server admits them, in two places:
   far behind, and Slack sends the event again.
 - In the read, for what no event brought. The bridge asks the inbox once for each writer
   on the page whom it acts for, and marks the messages of one whom the inbox refuses with
-  `Kworkflow-Reason: person_refused`. Another answer about the writer, such as a 403
-  without the header or the 404 of an older server, marks nothing. The message then goes
-  to the inbox in the writer's name, as before this check existed, and the bridge
-  logs `the inbox doesn't say whether it takes a writer` once for the read. After 401, 429,
-  a 5xx or no answer, the read fails as `unavailable`, the thread takes nothing of it and
-  reads again (`TestWhatTheInboxSaysOfAWriter`).
+  `Kworkflow-Reason: person_refused`. Another answer about the writer marks nothing, such
+  as a 403 without the header, the 404 of an older server, or a 200 that isn't JSON, like
+  a proxy's login page. The thread then acts on the message as it did before this check
+  existed, and the bridge logs `the inbox doesn't say whether it takes a writer` once for
+  the read. After 401, 408, 429, a 5xx or no answer, the read fails as `unavailable`, the
+  thread takes nothing of it and reads again (`TestWhatTheInboxSaysOfAWriter`).
 
 The thread notes a refused message or edit and does nothing else with it. It posts
 nothing and tells the person nothing, also for `status`, `stop` or a file. Neither the

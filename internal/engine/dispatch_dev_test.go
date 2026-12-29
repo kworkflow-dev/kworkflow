@@ -62,11 +62,7 @@ func TestEventDispatchStartsEveryRunOnTheDevServer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := testutil.Temporal(t, client.Options{Namespace: devNamespace, ExternalStorage: tc.storage, DataConverter: engine.DataConverter()})
 			ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
-			w := worker.New(c, ns, worker.Options{
-				// The worker in cmd/kworkflow uses this timeout. The SDK's 1 s default tripped
-				// while a mailbox encoded a 700 KB event under the race detector in CI.
-				DeadlockDetectionTimeout: 5 * time.Second,
-			})
+			w := testutil.Worker(c, ns, worker.Options{})
 			w.RegisterWorkflowWithOptions(func(workflow.Context, engine.RunInput) error { return nil }, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 			w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 			w.RegisterWorkflowWithOptions(engine.EventMailbox, workflow.RegisterOptions{Name: engine.MailboxWorkflowName})
@@ -157,7 +153,7 @@ func TestEventDispatchHistoryReplays(t *testing.T) {
 	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 	in := bigEvent(ns, 1025, 200<<10, 2)
 	stub := newStubClient(c, in)
-	w := worker.New(c, ns, worker.Options{})
+	w := testutil.Worker(c, ns, worker.Options{})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	w.RegisterActivity(&engine.Activities{Temporal: stub})
 	if err := w.Start(); err != nil {
@@ -384,7 +380,7 @@ func TestStartRunsResumesWhereAnAttemptStopped(t *testing.T) {
 	in := fanOut(ns, 64, false)
 	slow := &slowClient{Client: c, delay: 600 * time.Millisecond, hang: in.Targets[0].WorkflowID, release: make(chan struct{}), calls: map[string]int{}}
 	t.Cleanup(func() { close(slow.release) })
-	w := worker.New(c, ns, worker.Options{})
+	w := testutil.Worker(c, ns, worker.Options{})
 	w.RegisterWorkflowWithOptions(func(workflow.Context, engine.RunInput) error { return nil }, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	w.RegisterActivity(&engine.Activities{Temporal: slow})

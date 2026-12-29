@@ -52,7 +52,7 @@ func approvals(t *testing.T) map[string]struct {
 // approval's history for TestReplayRecordedApprovals.
 func TestApprovalsOnTheDevServer(t *testing.T) {
 	tc := ownTemporal(t)
-	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(tc, engine.TaskQueue, worker.Options{})
 	written := make(chan string, 2)
 	w.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
 	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
@@ -97,7 +97,7 @@ func TestApprovalsOnTheDevServer(t *testing.T) {
 // it, and the cancelled approval writes nothing to the cluster.
 func TestACancelledApprovalDoesNotActOnItsDecision(t *testing.T) {
 	tc := ownTemporal(t)
-	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(tc, engine.TaskQueue, worker.Options{})
 	w.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
 	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
 	asked := make(chan struct{}, 2)

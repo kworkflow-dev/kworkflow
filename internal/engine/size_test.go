@@ -96,7 +96,7 @@ func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
 			queue := "oversize-" + uuid.NewString()
 			fake := fakea2a.New(always(tc.reply))
 			t.Cleanup(fake.Close)
-			w := worker.New(c.Client, queue, worker.Options{})
+			w := testutil.Worker(c.Client, queue, worker.Options{})
 			engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)

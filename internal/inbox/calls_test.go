@@ -216,7 +216,7 @@ func newCallRig(t *testing.T, acts *engine.Activities, objects ...ctrlclient.Obj
 	acts.LoadWorkflow = func(ctx context.Context, ns, name string, budget time.Duration) (*ir.Definition, error) {
 		return compiler.Load(ctx, kube, ns, name, budget)
 	}
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, acts, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

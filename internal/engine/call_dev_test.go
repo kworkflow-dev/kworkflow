@@ -37,7 +37,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-// How long the runs of a callLab load, wait for a cancelled call, and let one overrun.
+// How long a run tries to load a missing target, waits for a cancelled call, and lets one overrun.
 var (
 	labLoad   = testutil.Scale(12 * time.Second)
 	labCancel = testutil.Scale(15 * time.Second)
@@ -53,6 +53,8 @@ type callLab struct {
 	defs  map[string]ir.Definition
 	load  func(name string) (*ir.Definition, error)
 	count func(query string) (int64, error)
+	// tries is how long a run tries to load, or 0 for as long as in the product.
+	tries time.Duration
 	// stuck is a Workflow whose runs fail every workflow task, as after a release that can't
 	// replay them.
 	stuck string
@@ -64,7 +66,10 @@ type callLab struct {
 
 func (l *callLab) bounds() engine.Bounds {
 	b := engine.ProductBounds()
-	b.Load, b.Cancel, b.Backstop = labLoad, labCancel, labStuck
+	b.Cancel, b.Backstop = labCancel, labStuck
+	if l.tries > 0 {
+		b.Load = l.tries
+	}
 	if l.stuck == "" {
 		// When a workflow task gets lost, Temporal sends it again after 5 or 10 seconds. The run must still end
 		// itself.
@@ -115,11 +120,11 @@ func (c countingClient) CountWorkflow(ctx context.Context, r *workflowservice.Co
 
 func (l *callLab) worker(edit ...func(*worker.Options)) (stop func()) {
 	l.t.Helper()
-	opts := worker.Options{DeadlockDetectionTimeout: 5 * time.Second}
+	var opts worker.Options
 	for _, e := range edit {
 		e(&opts)
 	}
-	w := worker.New(l.Client, l.queue, opts)
+	w := testutil.Worker(l.Client, l.queue, opts)
 	engine.Register(withoutRuns{w}, &engine.Activities{
 		Temporal: countingClient{l.Client, l.count},
 		Kagent:   &kagent.Client{BaseURL: l.fake.URL, HTTP: http.DefaultClient},
@@ -633,6 +638,7 @@ func TestABrokenTargetCostsNoUnit(t *testing.T) {
 func TestAMissingTargetFails(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, succeeds)
+	l.tries = labLoad
 	l.worker()
 	for name, timeout := range map[string]time.Duration{"the load's bound": time.Hour, "the step's timeout": testutil.Scale(5 * time.Second)} {
 		t.Run(name, func(t *testing.T) {

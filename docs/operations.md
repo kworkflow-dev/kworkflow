@@ -909,6 +909,27 @@ sum across pods. Two pods that start at once on a new Temporal namespace both re
 search attributes. When Temporal refuses the second registration, the pod lists the
 attributes again and starts if they are all there.
 
+**When a worker pod stops.** At `SIGTERM`, a worker takes no new task and waits for the calls
+that it has out, such as one to an agent, for up to 190 seconds. Each call's answer goes into
+the run, and another worker goes on with the run at once. A pod with no call out stops at
+once. Test: `TestAStoppingWorkerEndsItsCall`. An operator sees this:
+
+- An old worker pod can stay in `Terminating` for up to 190 seconds, at a rollout or when the
+  Temporal Worker Controller deletes an old version. Its `terminationGracePeriodSeconds` is
+  210.
+- A new pod doesn't wait for the old one. With the plain Deployment, `kubectl rollout status`
+  returns when the new pods are ready, which can be before the old ones are gone. With
+  `worker.versioning.enabled`, each version has its own Deployment, as [Upgrading](#upgrading)
+  says.
+- The old pod answers its probes and `/metrics` until it is gone.
+- `kubectl drain` waits for the pod that long too.
+
+To have a pod gone sooner, give the time yourself, such as `kubectl delete pod <pod>
+--grace-period=30` or `kubectl drain <node> --grace-period=30`. Kubernetes then kills the
+worker with its calls out, as it does a worker that crashes. Temporal counts each such call
+as timed out once the call's own time is over, which is 3 minutes for a call to an agent. The
+run goes on from there as after any timeout, so it is late.
+
 ## Releases and versions
 
 [release-please](https://github.com/googleapis/release-please) cuts releases from the

@@ -21,6 +21,14 @@ var idNamespace = uuid.MustParse("6f1ad1a1-8f3c-4d0a-9d55-6a4f2a1c7e10")
 // deterministicID derives a stable A2A message ID, so a retry reuses the same identity.
 func deterministicID(name string) string { return uuid.NewSHA1(idNamespace, []byte(name)).String() }
 
+// LongestActivity is the longest StartToCloseTimeout of an activity
+// (TestNoActivityOutlastsAStoppingWorker).
+const LongestActivity = 3 * time.Minute
+
+// WorkerStopTimeout is how long a worker that stops waits for the activities it runs
+// (TestAStoppingWorkerEndsItsCall).
+const WorkerStopTimeout = LongestActivity + 10*time.Second
+
 var (
 	// kagent dedupes a first send's message ID through the session it creates. It deletes the
 	// session, and with it the message ID, once the session's idle TTL passes with no task
@@ -29,12 +37,12 @@ var (
 	// go/core/internal/database/session_deletion.go at kagent v1.0.1 and v1.1.0).
 	sendOpeningOptions = workflow.ActivityOptions{
 		ScheduleToCloseTimeout: 15 * time.Minute,
-		StartToCloseTimeout:    3 * time.Minute,
+		StartToCloseTimeout:    LongestActivity,
 		RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: 30 * time.Second, NonRetryableErrorTypes: []string{ErrSessionBusy}},
 	}
 	resendOpeningOptions = workflow.ActivityOptions{
 		ScheduleToCloseTimeout: 5 * time.Minute,
-		StartToCloseTimeout:    sendOpeningOptions.StartToCloseTimeout,
+		StartToCloseTimeout:    LongestActivity,
 		RetryPolicy:            &temporal.RetryPolicy{NonRetryableErrorTypes: []string{ErrSessionBusy}},
 	}
 	// deliverAnswerOptions give kagent time to apply an answer and let DeliverAnswer recheck
@@ -43,7 +51,7 @@ var (
 	// bounds its own retries, because a ScheduleToClose would also count time in the task
 	// queue and fail a decided answer when no worker runs.
 	deliverAnswerOptions = workflow.ActivityOptions{
-		StartToCloseTimeout: 3 * time.Minute,
+		StartToCloseTimeout: LongestActivity,
 		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: 5 * time.Second, MaximumInterval: time.Minute},
 	}
 	// cancelTaskOptions are short: cancellation runs on a disconnected context after the

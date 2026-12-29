@@ -590,6 +590,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		// A mailbox encodes every event that waits for it in one workflow task. On a slow CPU,
 		// a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
 		DeadlockDetectionTimeout: 5 * time.Second,
+		WorkerStopTimeout:        engine.WorkerStopTimeout,
 	})
 	engine.Register(w, activities, keys)
 	if f.authoringNamespace != "" {
@@ -603,8 +604,14 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		logger.InfoContext(ctx, "running chat threads", "bridges", f.chatBridges)
 	}
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, connected(tc)) })
-	g.Go(func() error { return runUntilDone(ctx, w) })
+	// A stopping worker answers its probes and scrapes until its activities are over
+	// (TestAStoppingWorkerEndsItsCall).
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	g.Go(func() error { return metrics.Serve(serving, logger, f.metricsAddr, connected(tc)) })
+	g.Go(func() error {
+		defer stopServing()
+		return runUntilDone(ctx, w)
+	})
 	return g.Wait()
 }
 

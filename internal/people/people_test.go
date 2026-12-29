@@ -207,7 +207,13 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		"more than 32 groups":             {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }), "must have at most 32 items"},
 		"an account in an unknown system": {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "oidc", ID: "a1"}} }), "Unsupported value"},
 		"an account without an ID":        {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountSlack}} }), "spec.accounts[0].id"},
-		"no user":                         {person("", func(p *v1alpha1.Person) { p.Name = "nobody" }), "spec.user"},
+		"a GitHub login as the ID": {person("bob", func(p *v1alpha1.Person) {
+			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "octocat"}}
+		}), "not the login"},
+		"a GitHub ID of 20 digits": {person("bob", func(p *v1alpha1.Person) {
+			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: strings.Repeat("9", 20)}}
+		}), "not the login"},
+		"no user": {person("", func(p *v1alpha1.Person) { p.Name = "nobody" }), "spec.user"},
 	} {
 		require.ErrorContains(t, create(c.person), c.want, name)
 	}

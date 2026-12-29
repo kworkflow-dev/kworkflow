@@ -56,6 +56,7 @@ func TestSeparationOfDutiesUnenforcedForInitiatorsTheInboxCantMap(t *testing.T) 
 	}{
 		{"github webhook, no github accounts", github, []string{"kubernetes"}, `"src" (github webhook, no github accounts)`},
 		{"github webhook, github accounts", github, []string{"github"}, ""},
+		{"github webhook, github IDs", github, []string{"githubID"}, ""},
 		{"direct with Kubernetes identities only, no kubernetes accounts", kube, []string{"github"}, `"src" (direct, no kubernetes accounts)`},
 		{"direct with Kubernetes identities only, kubernetes accounts", kube, []string{"kubernetes"}, ""},
 		{"direct with shared tokens", shared, []string{"github", "kubernetes"}, `"src" (direct, shared token)`},

@@ -63,14 +63,14 @@ tests:
     set:
       server.oidc.issuer: https://idp.example.com
       server.oidc.clientID: kworkflow
-      server.oidc.accountClaims: {kubernetes: email, github: github_login}
+      server.oidc.accountClaims: {kubernetes: email, github: github_login, githubID: github_id}
     documentSelector:
       path: kind
       value: Deployment
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: MAPPED_SYSTEMS, value: "github,kubernetes"}
+          content: {name: MAPPED_SYSTEMS, value: "github,githubID,kubernetes"}
 
   - it: maps no system without an OIDC issuer
     set:

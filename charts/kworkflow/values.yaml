@@ -259,7 +259,7 @@ server:
   # more than one, a nats source's messages are handled out of order more often.
   replicas: 2
   # -- A Secret in the release namespace with key tokens.json:
-  # {"<token>": {"user": "...", "groups": ["..."], "accounts": {"github": "..."}}}
+  # {"<token>": {"user": "...", "groups": ["..."], "accounts": {"github": "octocat", "githubID": "583231"}}}
   # The server watches the mounted file and reloads it, so editing the Secret needs no restart.
   inboxTokensSecret: inbox-tokens
   # -- The audience a Kubernetes ServiceAccount token must carry to send to a direct or
@@ -300,12 +300,15 @@ server:
     # cluster binds for another source, such as kubeadm:cluster-admins, and "-" means none.
     groupsPrefix: ""
     # -- For each system a run's initiator can come from, the claim that holds the person's
-    # account there, such as {github: github_login}. The systems are github, for a github
+    # account there, such as {githubID: github_id}. The systems are github, for a github
     # webhook's sender, and kubernetes, for a Kubernetes identity that sends to a direct
     # source. separationOfDuties: excludeInitiator compares the initiator with the
     # responder's account in the initiator's system, and fails the step for a run from a
-    # system not listed here. Only the issuer may set these claims. A static token names
-    # accounts in tokens.json as "accounts": {"github": "..."}.
+    # system not listed here. For github, githubID names the claim with the numeric user ID, as
+    # a number or as text, and github the claim with the login. Give githubID. With only the
+    # login, a person who renames it can approve a run they started. Give both when some runs
+    # have no ID yet, as "Upgrading" in docs/operations.md says. Only the issuer may set these
+    # claims. A static token names accounts in tokens.json as "accounts": {"githubID": "583231"}.
     accountClaims: {}
   # -- With payloadEncryption on, the server decrypts payloads for Temporal's UI and CLI at
   # /codec/. This is the UI's origin, such as https://temporal.example.com, which its

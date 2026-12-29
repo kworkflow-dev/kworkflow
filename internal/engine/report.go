@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,6 +14,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/util"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
@@ -38,10 +43,12 @@ type publicInput struct {
 	// Limit is how many characters one line may have, or 0 for maxReport.
 	Limit int
 	Vars  map[string]any
+	// Reply stands in for a text that fails or comes out empty, if it is prose.
+	Reply string
 }
 
-// publicText is what a template gave, or why it gave nothing. The reason can quote step data, and
-// with encryption on, history hides an activity's result and not its error.
+// publicText is what a template gave or the reply that stood in for it, and why the template failed. The reason can
+// quote step data, and with encryption on, history hides an activity's result and not its error.
 type publicText struct {
 	Text   string `json:",omitempty"`
 	Failed string `json:",omitempty"`
@@ -58,14 +65,89 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	case err == nil && in.Address:
 		text, err = address(text)
 	case in.Markdown:
-		text = Excerpt(cleaned(text), maxReport, maxExcerpt)
+		text = markdown(text)
 	default:
 		text = oneLine(text, cmp.Or(in.Limit, maxReport))
 	}
+	var failed string
 	if err != nil {
-		return publicText{Failed: err.Error()}, nil
+		text, failed = "", err.Error()
 	}
-	return publicText{Text: text}, nil
+	if text == "" {
+		text = markdown(prose(in.Reply))
+	}
+	return publicText{Text: text, Failed: failed}, nil
+}
+
+// markdown is text as the report of a step.
+func markdown(text string) string { return Excerpt(cleaned(text), maxReport, maxExcerpt) }
+
+var (
+	// openJSON matches how an object or a list of JSON or Python begins, also one that is broken. A Go template, a
+	// checkbox and a tag such as [WIP] begin in another way.
+	openJSON = regexp.MustCompile(`^(\{\s*(["']|\w+\s*:)|\[\s*[\[{"'])`)
+	openLink = regexp.MustCompile(`^\[[^\]\n]*\]\(`)
+	// jsonNames are the languages of a fence that prose drops.
+	jsonNames = []string{"json", "jsonc", "json5"}
+	// fences finds only fenced code blocks, so no block is in another one.
+	fences = parser.New(parser.WithDefaultParsers(false), parser.WithBlockParsers(
+		util.Prioritized(parser.NewFencedCodeBlockParser(), 1), util.Prioritized(parser.NewParagraphParser(), 2)))
+)
+
+// prose is reply without the model's thoughts, tool calls and JSON fences, or "" when the rest looks like JSON
+// (TestOnlyProseStandsInForAReport).
+func prose(reply string) string {
+	reply = cleaned(reply)
+	if i := strings.LastIndex(reply, "</think>"); i >= 0 {
+		reply = reply[i+len("</think>"):]
+	}
+	reply, _, _ = strings.Cut(reply, "<think>")
+	var said strings.Builder
+	for reply != "" {
+		before, call, _ := strings.Cut(reply, "<tool_call>")
+		said.WriteString(before)
+		_, reply, _ = strings.Cut(call, "</tool_call>")
+	}
+	reply = strings.TrimSpace(withoutJSONFences(said.String()))
+	if looksLikeJSON(reply) || !strings.Contains(reply, "```") && len(jsonData(reply)) > 0 {
+		return ""
+	}
+	return reply
+}
+
+func looksLikeJSON(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "null" || openJSON.MatchString(s) && !openLink.MatchString(s) || strings.IndexAny(s, "{[") == 0 && json.Valid([]byte(s))
+}
+
+func withoutJSONFences(text string) string {
+	src := []byte(text)
+	lineEnd := func(at int) int {
+		if i := bytes.IndexByte(src[at:], '\n'); i >= 0 {
+			return at + i + 1
+		}
+		return len(src)
+	}
+	var out strings.Builder
+	shown := 0
+	for n := fences.Parse(src).FirstChild(); n != nil; n = n.NextSibling() {
+		block, ok := n.(*ast.CodeBlock)
+		if !ok {
+			continue
+		}
+		language, _ := block.Language(src)
+		if !slices.Contains(jsonNames, strings.ToLower(language)) && (language != "" || !looksLikeJSON(block.Value.Str(src))) {
+			continue
+		}
+		out.Write(src[shown : bytes.LastIndexByte(src[:block.Pos()], '\n')+1])
+		end := lineEnd(block.Pos())
+		if lines := block.Value.Segments(); len(lines) > 0 {
+			end = lines[len(lines)-1].Stop
+		}
+		shown = lineEnd(end) // Past the closing fence, the only line that can follow.
+	}
+	out.Write(src[shown:])
+	return out.String()
 }
 
 var blankLines = regexp.MustCompile(`\n{3,}`)
@@ -160,7 +242,7 @@ func address(text string) (string, error) {
 	return text, nil
 }
 
-// public evaluates the template of field. One that fails gives "" and doesn't fail the run
+// public evaluates the template of field. One that fails gives in.Reply or "" and doesn't fail the run
 // (TestABadReportDoesNotFailTheRun).
 func (r *runner) public(ctx workflow.Context, field string, in publicInput) string {
 	text, _ := r.publicText(ctx, field, in)
@@ -189,7 +271,7 @@ func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) 
 		}
 		r.failing[field] = true
 	}
-	return "", false
+	return out.Text, false
 }
 
 // waitTexts evaluates a wait's asks and now, with the events that came for value as arrived. While now has a text or
@@ -221,12 +303,12 @@ func (r *runner) waitTexts(ctx workflow.Context, sc *scope, step ir.Step, value 
 	return asks, now
 }
 
-// report evaluates what a top-level step says came out of it, from its result in r.top.
-func (r *runner) report(ctx workflow.Context, step ir.Step) string {
+// report evaluates what a top-level step says came out of it, from its result in r.top. reply is publicInput.Reply.
+func (r *runner) report(ctx workflow.Context, step ir.Step, reply string) string {
 	if step.Report == "" {
 		return ""
 	}
-	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
+	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top), Reply: reply})
 }
 
 // setAbout evaluates what the run is about when ended is a step that the text reads, or has one inside, that

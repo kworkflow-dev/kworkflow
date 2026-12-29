@@ -97,7 +97,7 @@ func replayLogged(t *testing.T, base string, b engine.Bounds) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayer, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{EnableLoggingInReplay: true, DisableDeadlockDetection: true})
+	replayer, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{EnableLoggingInReplay: true, DisableDeadlockDetection: true}) //nolint:forbidigo // Only this replayer logs.
 	if err != nil {
 		t.Fatal(err)
 	}

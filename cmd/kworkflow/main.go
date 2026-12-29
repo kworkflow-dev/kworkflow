@@ -40,6 +40,7 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -332,6 +333,7 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 		return opts, fmt.Errorf("temporal connection: %w", err)
 	}
 	opts.ConnectionOptions, opts.Credentials = conn.ConnectionOptions, conn.Credentials
+	opts.ConnectionOptions.DialOptions = append(opts.ConnectionOptions.DialOptions, grpc.WithChainUnaryInterceptor(metrics.HoldUntilAccepted))
 	if cert, key := c.tls.ClientCertPath, c.tls.ClientKeyPath; cert != "" {
 		opts.ConnectionOptions.TLS.Certificates = nil
 		opts.ConnectionOptions.TLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -383,11 +385,12 @@ func idleBudgetFlag(fs *flag.FlagSet, budget *time.Duration) {
 }
 
 // runUntilDone runs a Temporal worker until ctx ends.
-func runUntilDone(ctx context.Context, w worker.Worker) error {
+func runUntilDone(ctx context.Context, logger *slog.Logger, w worker.Worker) error {
 	if err := w.Start(); err != nil {
 		return err
 	}
 	<-ctx.Done()
+	logger.InfoContext(ctx, "stopping: waiting for the calls that are out; a second signal ends the process at once", "at_most", engine.WorkerStopTimeout.String())
 	w.Stop()
 	return nil
 }
@@ -494,6 +497,10 @@ func (f *workerFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.chatTokenFile, "chat-token-file", "", "File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call")
 }
 
+// deadlockTimeout is how long a workflow may go without yielding. A mailbox encodes every event that waits for it in one
+// workflow task. On a slow CPU, a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
+const deadlockTimeout = 5 * time.Second
+
 func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.stickyCache < 0 {
 		return fmt.Errorf("--sticky-cache-size must not be negative, got %d", f.stickyCache)
@@ -585,12 +592,11 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	default:
 		logger.InfoContext(ctx, "worker unversioned")
 	}
-	w := worker.New(tc, engine.TaskQueue, worker.Options{
+	w := worker.New(tc, engine.TaskQueue, worker.Options{ //nolint:forbidigo // testutil.Worker is for tests.
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
-		// A mailbox encodes every event that waits for it in one workflow task. On a slow CPU,
-		// a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
-		DeadlockDetectionTimeout: 5 * time.Second,
+		DeadlockDetectionTimeout:           deadlockTimeout,
+		WorkerStopTimeout:                  engine.WorkerStopTimeout,
 	})
 	var threads *thread.Activities
 	if len(bridges) > 0 {
@@ -605,8 +611,14 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, connected(tc)) })
-	g.Go(func() error { return runUntilDone(ctx, w) })
+	// A stopping worker answers its probes and scrapes until its activities are over
+	// (TestAStoppingWorkerEndsItsCall).
+	serving, stopServing := context.WithCancel(context.WithoutCancel(ctx))
+	g.Go(func() error { return metrics.Serve(serving, logger, f.metricsAddr, connected(tc)) })
+	g.Go(func() error {
+		defer stopServing()
+		return runUntilDone(ctx, logger, w)
+	})
 	return g.Wait()
 }
 

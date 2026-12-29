@@ -48,8 +48,7 @@ func (s *service) work() (stop func()) { return s.workWith(worker.Options{}) }
 func (s *service) workWith(options worker.Options) (stop func()) {
 	s.t.Helper()
 	options.WorkerStopTimeout = time.Second
-	options.DeadlockDetectionTimeout = 5 * time.Second // As in cmd/kworkflow.
-	w := worker.New(s.Client, s.Queue, options)
+	w := testutil.Worker(s.Client, s.Queue, options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: s.retention})
 	require.NoError(s.t, w.Start())
 	return w.Stop
@@ -91,6 +90,17 @@ func (s *service) begin(run inbox.RunDetail) chat.Place {
 func (s *service) eventually(is func() bool) {
 	s.t.Helper()
 	require.Eventually(s.t, is, testutil.Scale(30*time.Second), 20*time.Millisecond)
+}
+
+// reaches waits until count is n, as long as eventually for each step and 3 minutes in all.
+func (s *service) reaches(n int, count func() int) {
+	s.t.Helper()
+	began := time.Now()
+	for i := range n {
+		s.eventually(func() bool { return count() > i })
+		require.Less(s.t, time.Since(began), testutil.Scale(3*time.Minute), "%d of %d came", i+1, n)
+	}
+	require.Equal(s.t, n, count())
 }
 
 func (s *service) idle(place chat.Place) {
@@ -209,7 +219,7 @@ func TestAnEventWhileTheThreadEnds(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	s.eventually(func() bool { return s.answered() >= messages })
+	s.reaches(messages, s.answered)
 	s.ends(place)
 	require.Equal(t, messages, s.answered())
 }

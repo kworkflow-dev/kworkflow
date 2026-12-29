@@ -23,7 +23,6 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
-	"github.com/slack-go/slack/socketmode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -774,7 +773,7 @@ func TestMessagesInAThreadKeepTheirOrder(t *testing.T) {
 	var want []string
 	for i := range 200 {
 		want = append(want, fmt.Sprint(i))
-		b.dispatch(t.Context(), nil, socketmode.Event{Data: event(t, map[string]any{"type": "message", "channel": "D1", "user": "UALICE", "text": want[i], "ts": fmt.Sprintf("1700000009.%06d", i), "thread_ts": root})})
+		b.dispatch(t.Context(), delivery{data: event(t, map[string]any{"type": "message", "channel": "D1", "user": "UALICE", "text": want[i], "ts": fmt.Sprintf("1700000009.%06d", i), "thread_ts": root}), reply: func(bool) {}})
 	}
 	require.Eventually(t, func() bool { return len(s.got()) == len(want)+3 }, testutil.Scale(10*time.Second), time.Millisecond)
 	for i, m := range s.got()[3:] {
@@ -1227,7 +1226,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: finish.Load}, {State: string(kagent.StateCompleted), Text: "tidied"}}
 	})
 	t.Cleanup(a2a.Close)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: a2a.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

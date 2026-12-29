@@ -284,7 +284,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
 	p.t.Helper()
-	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
+	w := testutil.Worker(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
 	wiring.Register(w, &engine.Activities{Temporal: p.onQueue(), Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys,
 		&chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
 	require.NoError(p.t, w.Start())
@@ -588,7 +588,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.soon("the end", func() bool { return len(in("done")) > 0 })
 		require.Len(t, first, 1)
 		require.Len(t, in("Ship it?"), 1)
-		p.followsTheRun(t, id, first[0].TS)
+		p.followsTheRun(id, first[0].TS)
 	})
 
 	p.run("a person interrupts the run's agent", func(t *testing.T) {
@@ -773,25 +773,30 @@ func (p *wholePath) oneTrace(t *testing.T, m humanSaid) {
 	}), "no log line leads to the trace")
 }
 
-// followsTheRun wants the trace to lead from the run id to a post in the thread at ts.
-func (p *wholePath) followsTheRun(t *testing.T, id, ts string) {
-	t.Helper()
-	spans := map[string]sdktrace.ReadOnlySpan{}
-	var posts []sdktrace.ReadOnlySpan
-	for _, s := range p.spans.Ended() {
-		spans[s.SpanContext().SpanID().String()] = s
-		if s.Name() == "chat post" && attrsOf(s)["chat.thread"] == ts {
-			posts = append(posts, s)
+// followsTheRun wants the trace to lead from the run id to the post in the thread at ts that says how the run ended.
+// An earlier post can come from the thread's first read, before the run's first signal gets there. Slack shows a post
+// before its span ends.
+func (p *wholePath) followsTheRun(id, ts string) {
+	p.t.Helper()
+	p.soon("the trace of the last post", func() bool {
+		spans := map[string]sdktrace.ReadOnlySpan{}
+		var last sdktrace.ReadOnlySpan
+		for _, s := range p.spans.Ended() {
+			spans[s.SpanContext().SpanID().String()] = s
+			if attrs := attrsOf(s); s.Name() == "chat post" && attrs["chat.thread"] == ts && attrs["chat.post"] == "closed" {
+				last = s
+			}
 		}
-	}
-	require.True(t, slices.ContainsFunc(posts, func(s sdktrace.ReadOnlySpan) bool {
-		call := spans[s.Parent().SpanID().String()]
+		if last == nil {
+			return false
+		}
+		call := spans[last.Parent().SpanID().String()]
 		if call == nil || call.Name() != "chat thread post" {
 			return false
 		}
 		from := spans[call.Parent().SpanID().String()]
 		return from != nil && from.Name() == "RunWorkflow:"+engine.RunWorkflowName && attrsOf(from)["temporalWorkflowID"] == id
-	}), "no post among %d comes from the run", len(posts))
+	})
 }
 
 // TestTheBridgeSendsAnEventAgain has a server that fails, refuses and takes an event.

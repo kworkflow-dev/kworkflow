@@ -40,7 +40,7 @@ func (w withoutRuns) RegisterWorkflowWithOptions(f any, o workflow.RegisterOptio
 
 func (c liveTemporal) startWorkflowsOnly(queue string, runs bool) (stop func()) {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true})
+	w := testutil.Worker(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true, WorkerStopTimeout: testutil.Scale(10 * time.Second)})
 	var reg engine.Registry = w
 	if !runs {
 		reg = withoutRuns{w}
@@ -56,7 +56,7 @@ func (c liveTemporal) startWorkflowsOnly(queue string, runs bool) (stop func()) 
 
 func (c liveTemporal) startActivitiesOnly(queue string, fake *fakea2a.Server) {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{DisableWorkflowWorker: true})
+	w := testutil.Worker(c.Client, queue, worker.Options{DisableWorkflowWorker: true})
 	w.RegisterActivity(&engine.Activities{Temporal: c.Client, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}})
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)
@@ -139,7 +139,7 @@ func TestADecisionStandsWhenItsTaskIsCancelled(t *testing.T) {
 			t.Cleanup(chat.Close)
 			t.Cleanup(release)
 			queue := testutil.Queue(t)
-			w := worker.New(c.Client, queue, worker.Options{})
+			w := testutil.Worker(c.Client, queue, worker.Options{})
 			engine.Register(w, &engine.Activities{NotifyURL: chat.URL, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)
@@ -355,13 +355,15 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 					cancel(run.GetID())
 				}
 				stopSteps()
-				c.startWorkflowsOnly(queue, true)
+				stop = c.startWorkflowsOnly(queue, true)
 			}
 
 			err = run.Get(t.Context(), nil)
 			if canceled := temporal.IsCanceledError(err); canceled != (tt.run == "canceled") || !canceled && engine.ErrorType(err) != tt.kind {
 				t.Errorf("the run ended with %v, want %s %s", err, tt.run, tt.kind)
 			}
+			// The worker has counted everything once its last tries are over.
+			stop()
 			for status, n := range runs {
 				want := 0.0
 				if status == tt.run {
@@ -371,8 +373,8 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 					t.Errorf("kw_runs_total for %s = %v, want %v", status, n(), want)
 				}
 			}
-			if steps() != 1 {
-				t.Errorf("the step didn't end as %s", tt.status)
+			if n := steps(); n != 1 {
+				t.Errorf("kw_steps_total for %s = %v, want 1", tt.status, n)
 			}
 			opens := 1
 			if kind := tt.steps[0].Kind; kind == ir.KindApproval || kind == ir.KindWaitEvent {

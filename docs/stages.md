@@ -284,19 +284,34 @@ review:
   is for people who don't know the code, and ask for the details in another field.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
-  thread shows none.
+  thread shows none, unless the reply answers a message, as below.
 - A report of `output.text` has the agent's reply to a
   [message](runtime.md#a-message-while-an-agent-works) too, in a paragraph after the first reply. When
   the two are over 500 characters, the cut can leave the second out (test
   `TestTheReportAfterAMessage`).
 - When a person writes while the agent works, the thread also shows the report on the agent's reply to
-  them alone, right after it. A report that reads only a `data` key shows nothing for a reply in prose, so
+  them alone, right after it. Without a `report`, the person sees no reply (test `TestTheReportOnAReplyToAMessage`).
+- When a message [sends the run back](#send-messages-to-one-agent), the visit's report is on the agent's first reply in
+  it alone, though the step's `output` has the replies from before too. So `output.replies` has one entry there. A
+  second message during that visit gets a report of its own. When the agent fails or sends a blank reply, the
+  report reads an empty `output.text` and an empty `output.data`, so say something for that, as above (test
+  `TestTheReportOfAVisitThatAMessageCaused`).
+- When the report on a reply to a person's message fails or comes out empty, the thread and `GET /v1/runs/{namespace}/{id}`
+  show the prose in the agent's own reply. So a typo in a report, or a report that gives an empty text, shows the
+  agent's words to everyone who may read the run. To keep them out, set `conversation.checklist` and leave the step out
+  of it. Without a checklist, every step counts as listed (test `TestTheAPIShowsNoReplyOfAnUnlistedStep`).
+- From such a reply, the engine drops the model's thoughts up to the last `</think>` or from an open `<think>`, each
+  `<tool_call>`, and each fence in `json`, `jsonc` or `json5` or with JSON and no language. If the rest looks like JSON,
+  it shows nothing. Other output for a program, such as XML or a tool call in another form, can still show (test
+  `TestOnlyProseStandsInForAReport`).
+- The person can still get no answer. A report with a constant default, such as `.orValue('No summary.')`, shows the
+  default or nothing, and a step without a `report` shows nothing. After any other visit, prose doesn't stand in. So
   fall back to the text, as in `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`.
-  Without a `report`, the person sees no reply (test `TestTheReportOnAReplyToAMessage`).
 - For a step that needs a look, put the page's address at the end, such as "The tests failed:
   https://github.com/acme/shop/actions/runs/1".
 - To say nothing in some runs, let the expression give an empty string, as in
-  `${{ steps.ci.status == 'timed_out' ? 'The tests never finished.' : '' }}`.
+  `${{ steps.ci.status == 'timed_out' ? 'The tests never finished.' : '' }}`. A reply in prose to a message still
+  shows, as above.
 - A reason that someone types when they reject in the inbox is private. A report that reads
   `steps.<name>.output.reason` shows it to the whole channel.
 - Everyone in the run's Slack channel reads it, and Temporal stores it, so never report a secret.

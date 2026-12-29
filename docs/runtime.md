@@ -1345,7 +1345,7 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     `TestAStatusWithoutQuotes`).
   - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
-    agent's reply to them alone. A turn whose report comes out empty isn't listed (test
+    agent's reply to them alone, or a reply in prose when the report has nothing. A turn with neither isn't listed (test
     `TestTheReportOnAReplyToAMessage`). An agent that calls `runStatus` doesn't get it.
   - `agentAnswers` says which agents answered a question [in place of a
     person](#when-the-agent-asks-a-question), for the latest 20 visits of steps that asked. Each has the
@@ -1691,11 +1691,16 @@ is an object with the changed keys.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
-  the agent said back, and not its first reply again. The thread shows nothing when the turn fails,
-  when the report comes out empty or fails, and when the report says what it would say of a blank reply,
-  such as "Pull request 45" or "The coder left no summary.". Those words answer nobody. A step without
-  a `report`, or one that `conversation.checklist` leaves out, shows no reply either. Tests:
-  `TestTheReportOnAReplyToAMessage`, `TestAnUnlistedStepsAnswerStaysOut`.
+  the agent said back, and not its first reply again. When the report comes out empty or fails, the
+  thread shows the [prose in the reply](stages.md#report-what-came-out) instead. The thread shows nothing for a
+  turn that fails. It shows no report that says the same of a blank reply, such as "Pull request 45" or "The coder left
+  no summary.", because those words answer nobody. A step without a `report`, or one that `conversation.checklist`
+  leaves out, shows no reply either. Tests: `TestTheReportOnAReplyToAMessage`, `TestAnUnlistedStepsAnswerStaysOut`.
+- **A visit that a message caused.** Its report is on the agent's first reply in that visit alone, and prose
+  stands in for a report that comes out empty or fails there too. When the agent fails or sends a blank reply, the
+  engine evaluates the report on an empty reply, so the thread shows what the report says of one. No reply stands in for
+  the report of a step that `conversation.checklist` leaves out. Tests: `TestTheAPIShowsNoReplyOfAnUnlistedStep`,
+  `TestTheReportOfAVisitThatAMessageCaused`, `TestOnlyProseStandsInForAReport`.
 - **An answer only in prose.** An agent that does new work and doesn't name it in JSON leaves the old
   value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use
   the helper now" leaves the `sha` of its first commit there, and later steps wait for that commit

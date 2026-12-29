@@ -1442,6 +1442,11 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The same release shows an agent's prose for a report that fails or comes out empty on
+[a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
+report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
+until those runs have ended before you roll back.
+
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
 together, and may use up to 1280Mi. Set `server.replicas`, `worker.replicas` and `controller.replicas` to 1 to keep one
@@ -2292,7 +2297,8 @@ kagent      the agent's spans
   filter refused is a span event, `event refused by the wait's filter`, with `kworkflow.step` and
   `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`). A report, a part of the result or a wait's `asks` or
   `now` that begins to fail is the span event `a text failed to evaluate and is left out`, once, with the field in
-  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`).
+  `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`), also when a reply in prose shows in place of the
+  report (`TestAReplyThatStandsInDoesNotHideTheFailure`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`

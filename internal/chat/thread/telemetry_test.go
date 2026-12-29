@@ -16,6 +16,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func TestARefusedTaskOfAThreadCountsNothing(t *testing.T) {
@@ -29,7 +30,7 @@ func TestARefusedTaskOfAThreadCountsNothing(t *testing.T) {
 		}
 		answer(&workflowservice.PollWorkflowTaskQueueRequest{Namespace: namespace},
 			&workflowservice.PollWorkflowTaskQueueResponse{WorkflowExecution: &commonpb.WorkflowExecution{WorkflowId: id}}, codes.OK)
-		env := new(testsuite.WorkflowTestSuite).NewTestWorkflowEnvironment()
+		env := testutil.WorkflowEnv(new(testsuite.WorkflowTestSuite))
 		env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: id})
 		env.ExecuteWorkflow(func(ctx workflow.Context) error {
 			count(ctx, gaveUp, "kind", id)

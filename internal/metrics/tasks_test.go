@@ -60,7 +60,7 @@ func TestWhatTemporalAnswersDecidesTheCount(t *testing.T) {
 			}
 			poll()
 			var counted int
-			env := new(testsuite.WorkflowTestSuite).NewTestWorkflowEnvironment()
+			env := testutil.WorkflowEnv(new(testsuite.WorkflowTestSuite))
 			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: t.Name()})
 			env.ExecuteWorkflow(func(ctx workflow.Context) error {
 				metrics.InWorkflow(ctx, func() { counted++ })

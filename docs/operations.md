@@ -128,32 +128,42 @@ To set it up:
    credentials below. In a public repository, GitHub
    [turns a schedule off](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
    after 60 days without activity.
-2. Follow GitHub's page for the kind of webhook you have:
+2. Follow GitHub's page for the kind of webhook you have. Each script needs a token. The table names the
+   [permissions of a fine-grained token](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens):
 
    | Webhook | What the script needs |
    |---|---|
-   | [GitHub App](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-github-app-webhook) | The App's ID and private key, and a token that can write the repository's variables |
-   | [Repository](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-repository-webhook) | A token that can write the repository's webhooks and variables |
-   | [Organization](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-an-organization-webhook) | A token that can write the organization's webhooks and the repository's variables |
+   | [GitHub App](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-github-app-webhook) | The App's ID and private key, which redeliver. A token with write access to the repository permission "Variables", for the repository that runs the script |
+   | [Repository](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-repository-webhook) | A token with write access to the repository permissions "Webhooks" and "Variables", for the repository of the webhook and the one that runs the script |
+   | [Organization](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-an-organization-webhook) | A token of the organization with write access to the organization permission "Webhooks", and to the repository permission "Variables" for the repository that runs the script |
 
 3. Start the workflow by hand once, and check its log.
+4. Keep closed workflows in Temporal for more than 3 days, such as with
+   `temporal operator namespace update --namespace <namespace> --retention 96h`. With less, **Redeliver**
+   can start a second run, as described below.
 
 The script runs every 6 hours. It looks at the deliveries since its last run, and asks GitHub to send
 again each one that never succeeded. Its first run looks back 24 hours. After an outage, start it by hand
 to get the events sooner. For older events, use **Redeliver** in the webhook's settings.
 
-A redelivery is safe when a server already took the event and only its answer got lost. The gateway
-answers it as a `duplicate`, and it starts no second run
-(`TestGitHubWebhookStartsARunThroughTheBinaries`). [Send an event again](#send-an-event-again) says how
-long the gateway remembers an event.
+**Redeliver** also works on an event that did arrive. The gateway answers such an event as a `duplicate`,
+and it starts no second run (`TestGitHubWebhookStartsARunThroughTheBinaries`). But the gateway knows the
+event only while Temporal keeps its dispatch or its run. When the retention is shorter than GitHub's 3
+days, **Redeliver** can start a second run. The script can do so only for an event whose answer
+got lost, because GitHub then lists the delivery as failed.
 
-Expect this from a redelivery:
+A redelivery can come hours after the event, and nothing in kworkflow looks at an event's age. For a
+trigger with a [concurrency key](runtime.md#concurrency-keys), a late event counts as the newest one.
+While a run with the same key is open, this happens:
 
-- It can start its run hours after the event. A trigger with the concurrency policy
-  [`replace`](runtime.md#concurrency-keys) takes the redelivery for the newest event. So it cancels an open
-  run with the same key, also one that a later event started.
-- A delivery that keeps failing comes again after each run of the script. `event refused` in the server's
-  log says why it fails.
+| Policy | What the late event does |
+|---|---|
+| `queue`, the default | It takes the place of a newer event that waits, which the lane drops (`TestLaneRunsEventsOneAtATime`) |
+| `skip` | The lane drops it, so it is lost again. The gateway answered 202 before that, so GitHub lists it as delivered (`TestLaneSkipsAnEventWhileItsRunIsRunning`) |
+| `replace` | It cancels the open run, also one that a newer event started (`TestLaneReplacesTheRunningRun`) |
+
+A delivery that keeps failing comes again after each run of the script. `event refused` in the server's
+log says why it fails.
 
 ## Quickstart
 

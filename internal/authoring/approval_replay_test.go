@@ -23,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // approvals are the approval of a watch and of a tool, as testdata/<name>.json records them.
@@ -133,7 +134,7 @@ func TestACancelledApprovalDoesNotActOnItsDecision(t *testing.T) {
 // code, as TestReplayRecordedHistories in internal/engine does for the engine's workflows.
 // hack/record-histories.sh re-records them.
 func TestReplayRecordedApprovals(t *testing.T) {
-	replayer := worker.NewWorkflowReplayer()
+	replayer := testutil.Replayer(t)
 	replayer.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
 	replayer.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
 	for name, a := range approvals(t) {

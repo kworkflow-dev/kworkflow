@@ -19,6 +19,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const (
@@ -269,7 +270,7 @@ func TestAWaitsTextThatFailsIsInTheRunsTrace(t *testing.T) {
 	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
 	require.NoError(t, err)
 	env := newEnv(t, crew())
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: testutil.DeadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
 	mb := newMailbox(env)
 	def := feedback("event.id == 'merged'", 5)
 	w := def.Stages[0].WaitEvent

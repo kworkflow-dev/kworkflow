@@ -15,6 +15,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // TestTheChecklistAfterAMessageAtAWaitsEnd reads the run while the coder answers a message that came between the end of
@@ -68,7 +69,7 @@ func TestTheRunsTraceHasAnEventOnce(t *testing.T) {
 	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
 	require.NoError(t, err)
 	env := newEnv(t, crew())
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: testutil.DeadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
 	mb := newMailbox(env)
 	mb.arrive(time.Hour, "7", comment("e1"))
 	env.RegisterDelayedCallback(func() {

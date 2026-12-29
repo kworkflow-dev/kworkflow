@@ -13,6 +13,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // postInOrder is the part of a thread's workflow that the contract leaves to it: one try for each
@@ -43,7 +44,7 @@ func postInOrder(ctx workflow.Context, place chat.Place, posts []chat.Post) erro
 
 func TestAWorkflowPostsOnceAndInOrder(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
-	env := suite.NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(&suite)
 	fake := chattest.New(env.Now)
 	place := fake.Say(channel, alice, "review 7").Place
 	client := fake.Serve(t)

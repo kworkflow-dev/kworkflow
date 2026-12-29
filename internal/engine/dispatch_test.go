@@ -28,6 +28,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -52,7 +53,7 @@ func dispatch(t *testing.T, env *testsuite.TestWorkflowEnvironment, in engine.Di
 
 // dispatchEnv runs the real activities against c.
 func dispatchEnv(c client.Client) *testsuite.TestWorkflowEnvironment {
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Temporal: c}, inboxkey.Keys)
 	return env
 }
@@ -405,7 +406,7 @@ func TestEventDispatchLogsADroppedStart(t *testing.T) {
 	var out bytes.Buffer
 	suite := newSuite()
 	suite.SetLogger(sdklog.NewStructuredLogger(slog.New(slog.NewJSONHandler(&out, nil))))
-	env := suite.NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(suite)
 	engine.Register(env, &engine.Activities{}, inboxkey.Keys)
 	var a *engine.Activities
 	env.OnActivity(a.StartRuns, mock.Anything, mock.Anything).Return(temporal.NewNonRetryableApplicationError("down", "Down", nil))

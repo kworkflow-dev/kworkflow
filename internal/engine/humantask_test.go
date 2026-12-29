@@ -334,7 +334,7 @@ func remindEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakea2a.Serve
 	t.Helper()
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "told alice"}))
 	t.Cleanup(fake.Close)
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}, InboxURL: "https://inbox"}, inboxkey.Keys)
 	return env, fake
 }

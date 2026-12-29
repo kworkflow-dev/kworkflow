@@ -27,6 +27,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -227,7 +228,7 @@ func TestTheReviewLoopGoesBackToImplementUntilTheReviewIsClean(t *testing.T) {
 func TestAContinuationKeepsTheIdentityThatOpenedTheSession(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
 	t.Cleanup(fake.Close)
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{
 		Kagent:       &kagent.Client{BaseURL: fake.URL, UserID: "worker"},
 		TenantKagent: &kagent.Client{BaseURL: fake.URL, UserID: "invoker"},
@@ -876,8 +877,7 @@ func TestAStageLoopOnTheDevServer(t *testing.T) {
 	if extra := got - base; extra > 4*2 {
 		t.Errorf("4 stage visits added %d events to the history, more than the 2 per visit #76 budgets", extra)
 	}
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(t, &engine.Activities{})
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
 		t.Fatalf("the stage loop can't replay: %v", err)
 	}
@@ -931,8 +931,7 @@ func TestAContinuedStageLoopSurvivesAWorkerRestart(t *testing.T) {
 	if got, want := continued(fake), []any{"", "", "ctx-0"}; !slices.Equal(got, want) {
 		t.Errorf("sessions = %v, want %v", got, want)
 	}
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(t, &engine.Activities{})
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
 		t.Fatalf("the continued loop can't replay: %v", err)
 	}

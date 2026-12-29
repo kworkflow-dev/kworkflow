@@ -17,12 +17,12 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -220,8 +220,7 @@ func newCallEnv() *callEnv {
 	env := &callEnv{}
 	suite := newSuite()
 	suite.SetLogger(slog.New(slog.NewTextHandler(&env.logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	env.TestWorkflowEnvironment = suite.NewTestWorkflowEnvironment()
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
+	env.TestWorkflowEnvironment = testutil.WorkflowEnv(suite)
 	engine.Register(env, &engine.Activities{}, inboxkey.Keys)
 	// The parent has its own type, because the mock would replace it too.
 	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
@@ -302,7 +301,7 @@ func TestARunWithoutCallsStopsBeforeItsHistoryIsFull(t *testing.T) {
 	}
 }
 
-// agentsAtOnce runs a forEach of 50 agents in env and returns how many ran at once.
+// agentsAtOnce runs an agent for each of in's pull requests, and returns how many ran at once.
 func agentsAtOnce(t *testing.T, env *testsuite.TestWorkflowEnvironment, message string, in map[string]any) int {
 	t.Helper()
 	now, most := 0, 0
@@ -316,8 +315,8 @@ func agentsAtOnce(t *testing.T, env *testsuite.TestWorkflowEnvironment, message 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(items(t, res)); n != 50 {
-		t.Errorf("%d items ended, want 50", n)
+	if n, want := len(items(t, res)), len(in["prs"].([]any)); n != want {
+		t.Errorf("%d items ended, want %d", n, want)
 	}
 	return most
 }
@@ -331,15 +330,16 @@ func TestAgentsWaitForRoomInTheHistory(t *testing.T) {
 	}
 }
 
-// The history gets references to the messages, which come to 50 MiB.
+// The history has room for four of the longest replies and 128 KiB more. The messages are just long enough to be
+// stored, so a message in the history itself wouldn't fit.
 func TestStoredMessagesTakeNoRoomInTheHistory(t *testing.T) {
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{ExternalStorage: true}, inboxkey.Keys)
-	env.SetCurrentHistorySize(32 << 20)
-	in := prs(50)
-	in["pad"] = strings.Repeat("p", 1<<20)
-	if n := agentsAtOnce(t, env, "PR ${{ item.number }} ${{ input.pad }}", in); n != 50 {
-		t.Errorf("at most %d agents ran at once, want 50", n)
+	env.SetCurrentHistorySize(45<<20 - 4*engine.MaxReplyBytes - 128<<10)
+	in := prs(4)
+	in["pad"] = strings.Repeat("p", engine.MaxReplyBytes)
+	if n := agentsAtOnce(t, env, "PR ${{ item.number }} ${{ input.pad }}", in); n != 4 {
+		t.Errorf("at most %d agents ran at once, want 4", n)
 	}
 }
 
@@ -349,15 +349,15 @@ func TestAnAgentNeedsRoomForItsMessage(t *testing.T) {
 		left int
 		step ir.Step
 	}{
-		"the message and the reply don't fit together": {1 << 20, message},
-		"a long message in a fan-out doesn't fit":      {1 << 19, forEachStep(1, true, message)},
+		"the message and the reply don't fit together": {400 << 10, message},
+		"a long message in a fan-out doesn't fit":      {280 << 10, forEachStep(1, true, message)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
 			env := newEnv(t, fake)
 			env.SetCurrentHistorySize(45<<20 - tt.left)
 			in := prs(1)
-			in["pad"] = strings.Repeat("p", 1000<<10)
+			in["pad"] = strings.Repeat("p", 300<<10)
 			_, err := run(t, env, definition(tt.step), in)
 			if engine.ErrorType(err) != engine.ErrRunTooLarge || len(fake.Opens()) != 0 {
 				t.Errorf("the run ended with %v after %d agent tasks, want RunTooLarge after none", err, len(fake.Opens()))

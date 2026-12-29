@@ -195,14 +195,9 @@ func (l *callLab) terminated(id string) string {
 	return fmt.Sprintf(" by %s: %s %s, after %d events and %d bytes", a.Identity, a.Reason, details, len(events), d.RawResponse.WorkflowExecutionInfo.HistorySizeBytes)
 }
 
-// newReplayer registers the engine with acts. It turns off the detector's 1 s limit, because with other
-// tests on the machine a large history can take the replayer past it.
 func newReplayer(t *testing.T, acts *engine.Activities) worker.WorkflowReplayer {
 	t.Helper()
-	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{DisableDeadlockDetection: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := testutil.Replayer(t)
 	engine.Register(r, acts, nil)
 	return r
 }

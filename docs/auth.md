@@ -662,10 +662,11 @@ The server compares an ID only with an ID and a login only with a login
 | Only a login | Only an ID | Nothing. The approval refuses the person and says why, and they don't count as the `starter` |
 
 **A comparison of logins can be wrong after a rename.** When the run has one login and the claim
-has the other, the person can approve a run they started. That includes a run without an ID. Someone who takes the old login counts
-as the person who had it. So give every person a `githubID`. `gh api users/octocat --jq .id`
-prints it. A claim or `tokens.json` may hold it as a number or as text of 1 to 19 digits with no
-leading zero. The server takes anything else as no ID. Tests:
+has the other, the person can approve a run they started. That includes a run without an ID.
+Someone who takes the old login counts as the person who had it. So give every person a
+`githubID`. `gh api users/octocat --jq .id` prints it. A claim or `tokens.json` may hold it as a
+number or as text of 1 to 19 digits with no leading zero. In any other form, such as `0583231`,
+it counts as no ID, and the server logs nothing about it. Tests:
 `TestOIDCReadsAccountsInOtherSystemsFromTheirClaims` and `TestATokensFileNamesAGitHubID`.
 
 A person who acts through the Slack bridge has neither, because `slack.people` names only a user

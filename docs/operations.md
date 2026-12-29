@@ -1573,8 +1573,9 @@ The same release records a GitHub sender's numeric user ID with the run, so that
 older server started, those whose event an older server had queued in a lane, and those that an older worker
 started during the rollout. On a run without an ID, a person who has only `githubID` can't answer an approval or a question
 that excludes the initiator, and doesn't count as the `starter` who may send messages. A person who has `github`
-too is compared by login there, as before. Take `github` away, if you want to, once the runs without an ID have
-ended. An older server can't load a `tokens.json` that holds an ID as a number, so write it as text until every
+too is compared by login there, as before. Keep `github` until every run without an ID has ended and you plan no
+rollback. The controller's `SeparationOfDutiesUnenforced` check reads only `server.oidc.accountClaims`, so with
+static tokens alone it reports GitHub sources even when the tokens hold `githubID`. An older server can't load a `tokens.json` that holds an ID as a number, so write it as text until every
 server runs the new release, and before a rollback.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,

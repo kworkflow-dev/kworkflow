@@ -311,6 +311,12 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 // ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. The cursor is then Slack's,
 // and the timestamp of the last message that the caller has.
 func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
+	return c.read(ctx, call, true)
+}
+
+// read is ReadThread. With gated it asks the inbox about each writer whom the bridge acts for, once, and marks
+// the messages of one whom the inbox refuses (TestASuspendedPersonHearsItOnce).
+func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Thread {
 	at := spotOf(call.Place, "")
 	cursor, last := "", ""
 	if i := strings.LastIndex(call.Cursor, "|"); i >= 0 {
@@ -339,6 +345,7 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 		out.Next = next + "|"
 	}
 	size := pageRoom
+	refused := map[string]bool{}
 	for _, m := range msgs {
 		switch {
 		case at.ts == "" && m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp:
@@ -352,6 +359,18 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 		}
 		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
 		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
+		if gated && at.ts != "" && message.Person != nil {
+			id := message.Person.ID
+			person, mapped := c.config.who(call.Place, id)
+			if _, asked := refused[id]; mapped && !asked {
+				admitted, err := c.inbox.admitted(ctx, person)
+				if err != nil {
+					return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
+				}
+				refused[id] = !admitted
+			}
+			message.Refused = refused[id]
+		}
 		encoded, _ := json.Marshal(message)
 		if size += len(encoded) + 1; size > chat.MaxPage {
 			out.Next = cursor + "|" + out.Messages[len(out.Messages)-1].ID

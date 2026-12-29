@@ -194,6 +194,7 @@ type ThreadCall struct {
 type ThreadSeen struct {
 	chat.Result
 	New      []chat.Message `json:"new,omitempty"`
+	Refused  []Heard        `json:"refused,omitempty"`
 	Gone     []string       `json:"gone,omitempty"`
 	Root     bool           `json:"root,omitempty"`
 	Called   time.Time      `json:"called,omitzero"`
@@ -244,7 +245,11 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 			}
 			seen.Gone = slices.DeleteFunc(seen.Gone, func(id string) bool { return id == m.ID })
 			at, ok := known[m.ID]
-			if m.Person != nil && (ok && m.Edited.After(at) || !ok && !m.At.Before(c.Call.Cut)) {
+			switch {
+			case m.Person == nil || ok && !m.Edited.After(at) || !ok && m.At.Before(c.Call.Cut):
+			case m.Refused:
+				seen.Refused = append(seen.Refused, Heard{ID: m.ID, At: m.At, Edited: m.Edited})
+			default:
 				seen.New = append(seen.New, m)
 				size += sizeOf(m)
 			}

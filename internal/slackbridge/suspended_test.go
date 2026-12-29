@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
@@ -38,6 +39,22 @@ func TestASuspendedPersonHearsItOnce(t *testing.T) {
 	asked := p.ask()
 	p.untilAcked(asked)
 	card := p.shown(asked)
+	// hers are how many of alice's messages a read of the run's thread has, and how many of them it marks as refused.
+	hers := func() (all, refused int, r chat.Result) {
+		thread := bridge.ReadThread(t.Context(), chat.ReadCall{Place: p.place(asked.ts)})
+		for _, m := range thread.Messages {
+			if m.Person != nil && m.Person.User == "alice" {
+				all++
+				if m.Refused {
+					refused++
+				}
+			}
+		}
+		return all, refused, thread.Result
+	}
+	all, marked, _ := hers()
+	require.Positive(t, all)
+	require.Zero(t, marked)
 
 	p.people.Store(&people.Answer{Refused: "the Person alice is suspended"})
 	acked(p.say("", "UALICE", "lunch anyone?"))
@@ -58,7 +75,12 @@ func TestASuspendedPersonHearsItOnce(t *testing.T) {
 	})
 	require.Len(t, refused, 1, "the inbox refuses her answer, and she hears that")
 	require.InDelta(t, before, gaveUp(), 0)
+	all, marked, _ = hers()
+	require.Equal(t, 3, all, "her first message and two replies")
+	require.Equal(t, all, marked, "a thread that reads her messages takes none")
 
 	p.people.Store(&people.Answer{})
+	_, _, read := hers()
+	require.Equal(t, chat.Later, read.Outcome, "nobody knows whether she is refused, so the thread reads again")
 	p.unstored(p.say("", "UALICE", bot+"ship 997"))
 }

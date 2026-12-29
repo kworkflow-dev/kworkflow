@@ -127,9 +127,15 @@ func ReadBody(w http.ResponseWriter, r *http.Request, limit int64, tooBig error)
 type StatusError struct {
 	Status int
 	Msg    string
+	// Reason, when set, goes out in ReasonHeader, for a caller that has to tell this refusal from others with
+	// the same status.
+	Reason string
 	// callers says that callers alone can cause it.
 	callers bool
 }
+
+// ReasonHeader is the response header that has a StatusError's Reason.
+const ReasonHeader = "Kworkflow-Reason"
 
 func (e *StatusError) Error() string { return e.Msg }
 
@@ -192,6 +198,9 @@ func Handler(log *slog.Logger, fn func(w http.ResponseWriter, r *http.Request) e
 		}
 		if se.Status == http.StatusServiceUnavailable {
 			w.Header().Set("Retry-After", "30")
+		}
+		if se.Reason != "" {
+			w.Header().Set(ReasonHeader, se.Reason)
 		}
 		WriteJSON(w, se.Status, map[string]string{"error": se.Msg})
 	}

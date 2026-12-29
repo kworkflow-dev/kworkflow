@@ -14,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -31,6 +32,8 @@ type Inbox struct {
 type inboxError struct {
 	status  int
 	message string
+	// reason is what the inbox's httpx.ReasonHeader had.
+	reason string
 }
 
 func (e *inboxError) Error() string { return fmt.Sprintf("inbox: %d %s", e.status, e.message) }
@@ -67,6 +70,15 @@ func (c *Inbox) requests(ctx context.Context, namespace string, person Person) (
 		return nil, nil
 	}
 	return out.Requests, err
+}
+
+// admitted says whether the inbox takes anything from person now.
+func (c *Inbox) admitted(ctx context.Context, person Person) (bool, error) {
+	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, nil)
+	if e, ok := errors.AsType[*inboxError](err); ok && e.reason == inbox.PersonRefused {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // start starts r as person, for the thread at. The same key gets the same run.
@@ -107,7 +119,7 @@ func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, 
 	if resp.StatusCode >= 300 {
 		var refusal struct{ Error string }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&refusal)
-		return &inboxError{status: resp.StatusCode, message: refusal.Error}
+		return &inboxError{status: resp.StatusCode, message: refusal.Error, reason: resp.Header.Get(httpx.ReasonHeader)}
 	}
 	if out == nil {
 		return nil

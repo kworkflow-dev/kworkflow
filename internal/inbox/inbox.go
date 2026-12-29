@@ -260,6 +260,10 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tasks", b.actingFor("tasks", b.listTasks))
 	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor("task", b.getTask))
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor("respond", b.respond))
+	mux.HandleFunc("GET /v1/admitted", b.actingFor("admitted", func(w http.ResponseWriter, _ *http.Request, _ Identity, _ string) error {
+		httpx.WriteJSON(w, http.StatusOK, struct{}{})
+		return nil
+	}))
 	mux.HandleFunc("GET /v1/runs", b.actingFor("runs", b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor("run", b.getRun))
 	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor("requests", b.listRequests))
@@ -351,8 +355,11 @@ var (
 	errUnavailable     = httpx.ErrUnavailable
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
-	errRefused         = httpx.Error(http.StatusForbidden, "this person may not use kworkflow. Ask an administrator")
+	errRefused         = &httpx.StatusError{Status: http.StatusForbidden, Msg: "this person may not use kworkflow. Ask an administrator", Reason: PersonRefused}
 )
+
+// PersonRefused is the reason, in httpx.ReasonHeader, of the 403 for a person whose record refuses them.
+const PersonRefused = "person_refused"
 
 // Admit refuses user when their Person record is suspended or broken, and answers 503 while
 // the records aren't listed. The log has the reason, and the caller doesn't.

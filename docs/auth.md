@@ -326,7 +326,7 @@ The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
 `POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/interrupt`,
 `POST /v1/runs/{namespace}/{id}/cancel`,
-`POST /v1/runs/{namespace}/{workflow}`, `GET /v1/requests/{namespace}`,
+`POST /v1/runs/{namespace}/{workflow}`, `GET /v1/requests/{namespace}`, `GET /v1/admitted`,
 `GET /v1/conversations/{namespace}/{agent}`,
 `GET /v1/conversations/{namespace}/{agent}/{key}` and
 `POST /v1/conversations/{namespace}/{agent}/{key}/messages` each require an identity
@@ -495,14 +495,17 @@ server logs `write the conditions of people` and tries again after 10 seconds (t
 | An OIDC sign-in | The prefixed username | `inbox.go:Inbox.identify` |
 | `Impersonate-User` from a bridge | The named person, after the bridge's grant passed | `messages.go:Inbox.actAs` |
 | A chat event from a bridge | The person who wrote or clicked, when the event is for the bot | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreNotStored` |
+| A thread's read of its Slack thread | Each writer on the page whom the bridge acts for, through `GET /v1/admitted` | `internal/slackbridge/chat.go:Chat.ReadThread`, test `TestASuspendedPersonHearsItOnce` |
 | `/codec/` | The caller, through the same sign-in | `inbox.go:Inbox.Authorize` |
 
 A ServiceAccount is not a person, and the inbox never looks one up. Agents at the authoring server
 and senders at event ingress aren't people either, and no record applies to them.
 
 A refused person gets 403 with "this person may not use kworkflow. Ask an administrator".
-The answer doesn't say why. The server logs `person refused` with `audit`, `person` and
-`reason`, and the reason names the record and what is wrong with it.
+The answer doesn't say why. Its header `Kworkflow-Reason: person_refused` tells it from the
+403 of a person who lacks a right. The server logs `person refused` with `audit`, `person` and
+`reason`, and the reason names the record and what is wrong with it. `GET /v1/admitted`
+answers 200 with `{}` for a person whom the inbox takes, and does nothing else.
 
 A chat event is different. The server takes the event of a refused person and doesn't
 store it, with the reason `suspended`, so the bridge acknowledges it and Slack sends
@@ -518,6 +521,29 @@ stop that they click goes to the inbox in their name, and the note for its 403 s
 aren't listed the server answers 503, and Slack sends the event again. Tests:
 `TestASuspendedPersonsEventsAreNotStored`, `TestASuspendedPersonHearsItOnce`.
 
+A refused message stays in Slack, and a thread reads its Slack thread again with each
+new message there. So nothing that a person writes takes effect in a thread before the
+server admits them, in two places:
+
+- At the intake, for an event. The server tells the thread's workflow of a refused
+  message or edit, without the text, and starts the workflow for that when it doesn't
+  run. When it can't tell the workflow, it answers 503, or 429 for a thread that is too
+  far behind, and Slack sends the event again.
+- In the read, for what no event brought. The bridge asks the inbox once for each writer
+  on the page whom it acts for, and marks the messages of a refused one. When the inbox
+  doesn't answer, the read fails, the thread takes nothing of it and reads again.
+
+The thread notes a refused message or edit and does nothing else with it. It posts
+nothing and tells the person nothing, also for `status`, `stop` or a file. Neither the
+run nor the agent gets the message later, also when the person edits it after the
+suspension ends. A refused first message doesn't make its thread a conversation with the
+bot. Replies there count as for the bot only when they mention it, each one by itself.
+Tests: `TestNothingComesOfARefusedMessage`, which has each kind of message by an event
+and by a read, `TestARefusedMessageNeverReachesTheAgent`,
+`TestARefusedFirstMessageIsNoRequestLater`, `TestARefusedEditIsNoEditLater`,
+`TestARefusalTakesTheMessageFromTheQueue`,
+`TestARefusedFirstMessageOutlastsWhatTheThreadHeard` and `TestAReadWhileTheServerIsAway`.
+
 **What a suspension doesn't stop.** It refuses the person at the entrances above, from
 then on. It doesn't undo or stop what is already there:
 
@@ -528,12 +554,12 @@ then on. It doesn't undo or stop what is already there:
   record is asked. Take the person's rights away in Kubernetes too.
 - What the person writes in a thread still reaches an agent as background when someone
   else writes to the bot there, as a stranger's messages do.
-- A message that the server refused stays in Slack, and nothing notes the refusal. A thread
-  reads its Slack thread again with each new message there. It then finds the refused
-  message and passes it on like one that nobody delivered. While the person is suspended,
-  the inbox refuses the message, and a run's thread says in public that it couldn't take
-  it. After the suspension ends, the run or the agent gets the message. A later release
-  changes this, as part of [#350](https://github.com/kworkflow-dev/kworkflow/issues/350).
+- A message that no event brought, and that a thread first reads after the suspension
+  ended, counts like any other. Nothing noted that the server would have refused it.
+- A message that the server admitted at the intake or in a read, and whose writer is
+  suspended before the thread acts on it, goes to the inbox in their name. The inbox
+  refuses it, and the thread says that it couldn't take the message, in public in a run's
+  thread.
 
 **How soon a suspension applies.** The server learns of a change through its watch. When
 the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.

@@ -368,6 +368,15 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 	if !stranger {
 		err := h.Callers.Admit(ctx, who.User)
 		if refused, ok := errors.AsType[*httpx.StatusError](err); ok && refused.Status == http.StatusForbidden {
+			// A later read of the chat finds a message, so its thread has to know that it isn't one to take
+			// (TestARefusedMessageNeverReachesTheAgent).
+			if e.Kind == chat.Written || e.Kind == chat.Edited {
+				if err := h.Threads.Refuse(ctx, e); errors.Is(err, thread.ErrFull) {
+					return "", errFull
+				} else if err != nil {
+					return "", fmt.Errorf("tell a chat thread of a refused message: %w", err)
+				}
+			}
 			return Suspended, nil
 		} else if err != nil {
 			return "", err

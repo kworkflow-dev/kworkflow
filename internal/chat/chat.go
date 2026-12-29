@@ -64,6 +64,8 @@ type Message struct {
 	Edited time.Time `json:"edited,omitzero"`
 	// Person is nil for a message that no person wrote.
 	Person *Person `json:"person,omitempty"`
+	// Refused says that the server refuses the writer now. Only a read of a thread sets it.
+	Refused bool `json:"refused,omitempty"`
 	// Text is what the writer typed, with names in place of mentions and without the bot's.
 	Text string `json:"text,omitempty"`
 	// Mention says that the message mentions the bot, and Others that it mentions anyone else.

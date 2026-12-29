@@ -192,7 +192,7 @@ func (c *Chat) answersIn(ctx context.Context, place chat.Place, message string) 
 		return false
 	}
 	// shortcut: only the first page, so a bot that came into a thread after 1,000 messages isn't seen.
-	seen := c.ReadThread(ctx, chat.ReadCall{Place: place})
+	seen := c.read(ctx, chat.ReadCall{Place: place}, false)
 	return slices.ContainsFunc(seen.Messages, func(m chat.Message) bool { return m.Key != "" || m.Unmarked })
 }
 

@@ -159,7 +159,7 @@ func TestRunsSurviveTheDeathOfAServerAndAWorker(t *testing.T) {
 	var fronts []http.Handler
 	for i, s := range servers {
 		fronts = append(fronts, answerThrough("http://"+s.addr("http"), func(resp *http.Response) error {
-			if resp.Request.Header.Get("X-GitHub-Delivery") != fmt.Sprint(losesItsServer) || !serverDied.CompareAndSwap(false, true) {
+			if resp.Request.Header.Get("X-GitHub-Delivery") != fmt.Sprint(losesItsServer) || resp.StatusCode/100 != 2 || !serverDied.CompareAndSwap(false, true) {
 				return nil
 			}
 			s.crash()
@@ -269,14 +269,14 @@ func TestRunsSurviveTheDeathOfAServerAndAWorker(t *testing.T) {
 	}
 	waitFor(t, soon, "a controller to compile the Workflow", compiled)
 	var leader *process
-	for _, c := range controllers {
-		if metric(t, c.addr("metrics"), "leader_election_master_status", nil) == 1 {
-			leader = c
+	waitFor(t, soon, "a controller to say that it leads", func() bool {
+		for _, c := range controllers {
+			if metric(t, c.addr("metrics"), "leader_election_master_status", nil) == 1 {
+				leader = c
+			}
 		}
-	}
-	if leader == nil {
-		t.Fatal("no controller says that it leads")
-	}
+		return leader != nil
+	})
 	leader.crash()
 	wf.Spec.Steps[1].Approval.Title = "Merge it?"
 	if err := kube.Update(ctx, wf); err != nil {

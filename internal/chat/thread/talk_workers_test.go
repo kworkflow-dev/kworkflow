@@ -69,9 +69,8 @@ func TestTwoWorkersOfOneTalk(t *testing.T) {
 }
 
 // TestManyLongAnswers wait while the chat service takes no post, and the thread continues as new meanwhile. All of
-// them together are more than Temporal lets a workflow carry.
+// them together are more than Temporal lets a workflow carry. It isn't parallel, because its megabytes slow other tests down.
 func TestManyLongAnswers(t *testing.T) {
-	t.Parallel()
 	s := newService(t, 40)
 	s.AgentAnswers()
 	s.OneTurnARead()
@@ -94,7 +93,7 @@ func TestManyLongAnswers(t *testing.T) {
 	}
 	s.eventually(func() bool { return s.runID(e.Place) != before })
 	s.Always("Post", chattest.Fault{})
-	s.eventually(func() bool { return s.answered() == messages })
+	s.reaches(messages, s.answered)
 	s.ends(e.Place)
 	for i, said := range s.shown(e.Place) {
 		require.True(t, strings.HasPrefix(said, fmt.Sprint(i+1, " aaa")), i)

@@ -964,13 +964,14 @@ What the bridge does with a request:
   buffer of a size taken, one more body cuts off the oldest sender of that size and waits up to
   2 seconds. A body has 3 seconds to arrive, because Slack gives up then. Up to about 100 hostile
   connections leave Slack's requests alone, also when a body comes 100 ms after its headers. A
-  signed body over 64 KiB can fail while others fight for the 4 large buffers. Test:
+  signed body over 64 KiB can fail while unsigned senders hold the 4 large buffers. Test:
   `TestSlowBodiesDontKeepSlackOut`.
 - **256 connections at a time.** The listener for Slack's requests takes no more, and one more
   waits until another closes. That bounds what connections cost before a request is read, at up to
-  64 KiB of headers each. With the 16 MiB for bodies, it is what keeps the bridge's memory under
-  its limit, whatever arrives. Port 8080 for the worker and the port for probes and metrics have
-  no such bound.
+  64 KiB of headers each. Three floods took one bridge process to 177 MiB at most, under a Go
+  memory limit of 230 MiB: 100 clients without a signature that reconnect at once, 400 stalled
+  bodies, and 3,000 connections with large headers. That was on a Mac and not in a container.
+  Port 8080 for the worker and the port for probes and metrics have no such bound.
 - **More than that is the ingress's job.** Whoever holds 256 connections open keeps Slack out for
   as long, and with more than 192 slow senders the bridge cuts off whoever is oldest, which can be
   Slack. Set two things at

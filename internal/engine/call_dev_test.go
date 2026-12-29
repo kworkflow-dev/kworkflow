@@ -759,31 +759,51 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 	if in.Initiator != "alice" || in.InitiatorSystem != engine.SystemInbox || !slices.Equal(in.Call.Ancestors, []string{"refactor", "wave"}) {
 		t.Errorf("deploy started with %+v, %+v", in, in.Call)
 	}
-	task := deploy + "/s/ok/h"
-	eventually(t, "the gate to open", func() bool { _, err := l.DescribeWorkflow(t.Context(), task, ""); return err == nil })
-	answer := func(who string) error {
+	answer := func(deploy, who string, accounts map[string]string) error {
+		task := deploy + "/s/ok/h"
+		eventually(t, "the gate to open", func() bool { _, err := l.DescribeWorkflow(t.Context(), task, ""); return err == nil })
 		d, err := l.DescribeWorkflow(t.Context(), task, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		h, err := l.UpdateWorkflow(t.Context(), client.UpdateWorkflowOptions{
 			WorkflowID: task, RunID: d.WorkflowExecution.RunID, UpdateName: engine.RespondUpdate, WaitForStage: client.WorkflowUpdateStageCompleted,
-			Args: []any{inboxkey.Sign(d.WorkflowExecution, engine.Response{Responder: who, Approved: true, At: time.Now()})},
+			Args: []any{inboxkey.Sign(d.WorkflowExecution, engine.Response{Responder: who, Accounts: accounts, Approved: true, At: time.Now()})},
 		})
 		if err != nil {
 			return err
 		}
 		return h.Get(t.Context(), nil)
 	}
-	if err := answer("alice"); engine.ErrorType(err) != engine.ErrIneligible {
+	if err := answer(deploy, "alice", nil); engine.ErrorType(err) != engine.ErrIneligible {
 		t.Errorf("alice, who started the root, approved: %v", err)
 	}
-	if err := answer("bob"); err != nil {
+	if err := answer(deploy, "bob", nil); err != nil {
 		t.Errorf("bob: %v", err)
 	}
 	if got := l.result(run).Steps["swarm"].Status; got != engine.StatusSucceeded {
 		t.Errorf("swarm %s", got)
 	}
+
+	run = l.start(refactor, map[string]any{}, func(in *engine.RunInput) {
+		in.Initiator, in.InitiatorID, in.InitiatorSystem = "octocat-2", "583231", engine.SystemGitHub
+	})
+	deploy = leafRun(run)
+	if err := answer(deploy, "alice", map[string]string{"githubID": "583231"}); engine.ErrorType(err) != engine.ErrIneligible || !strings.Contains(err.Error(), "whoever started this") {
+		t.Errorf("alice, whose GitHub ID started the root, approved: %v", err)
+	}
+	if err := answer(deploy, "bob", map[string]string{"githubID": "42"}); err != nil {
+		t.Fatalf("bob, with another GitHub ID: %v", err)
+	}
+	d, err := l.DescribeWorkflow(t.Context(), deploy+"/s/ok/h", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var memo engine.TaskMemo
+	if err := d.GetMemoValue(engine.TaskMemoField, &memo); err != nil || memo.InitiatorID != "583231" {
+		t.Errorf("the gate's memo has the initiator's ID %q (%v), want 583231", memo.InitiatorID, err)
+	}
+	l.result(run)
 
 	for who, edit := range map[string]func(*engine.RunInput){
 		"a schedule": func(in *engine.RunInput) { in.Initiator, in.InitiatorSystem = "", "" },

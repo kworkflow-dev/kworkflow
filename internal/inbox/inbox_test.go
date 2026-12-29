@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -94,12 +95,57 @@ func TestIdentify(t *testing.T) {
 	}
 }
 
+func TestATokensFileNamesAGitHubID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{
+		"number": {"user": "a", "accounts": {"github": "octocat", "githubID": 583231}},
+		"text":   {"user": "b", "accounts": {"githubID": "583231"}},
+		"login":  {"user": "c", "accounts": {"github": 583231, "githubID": "octocat"}}}`), 0o600))
+	tokens, err := LoadTokens(t.Context(), path, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"github": "octocat", "githubID": "583231"}, tokens["number"].Accounts)
+	require.Equal(t, "583231", tokens["text"].Accounts["githubID"])
+	require.Empty(t, tokens["login"].Accounts["github"]+tokens["login"].Accounts["githubID"], "a number is no login, and a login is no ID")
+	require.True(t, (&Inbox{Tokens: Tokens{"t": tokens["text"]}}).Maps("github"))
+	require.False(t, (&Inbox{Tokens: Tokens{"t": tokens["login"]}}).Maps("github"))
+}
+
+func TestABadAccountInATokensFileIsLoggedAndLeftOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{
+		"alice-secret": {"user": "alice", "accounts": {"githubID": "0583231"}},
+		"bob-secret":   {"user": "bob", "accounts": {"githubID": 42}},
+		"carol-secret": {"user": "carol", "accounts": {"github": 777, "kubernetes": " "}}}`), 0o600))
+	var log bytes.Buffer
+	tokens, err := LoadTokens(t.Context(), path, slog.New(slog.NewJSONHandler(&log, nil)))
+	require.NoError(t, err)
+
+	var logged []string
+	for line := range strings.Lines(log.String()) {
+		var entry struct{ Level, User, Account string }
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		logged = append(logged, entry.Level+" "+entry.User+" "+entry.Account)
+	}
+	require.ElementsMatch(t, []string{"ERROR alice githubID", "ERROR carol github"}, logged)
+	for _, secret := range []string{"-secret", "583231", "777"} {
+		require.NotContains(t, log.String(), secret)
+	}
+
+	fromGitHub := approval()
+	fromGitHub.Initiator, fromGitHub.InitiatorID, fromGitHub.InitiatorSystem = "octocat", "583231", engine.SystemGitHub
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub)}}, Tokens: tokens, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	require.Empty(t, listedIDs(t, call(mux, http.MethodGet, "/v1/tasks", "alice-secret", "")), "alice signs in, and nothing tells her from the starter")
+	require.Contains(t, engine.InitiatorRefusal("octocat", "583231", engine.SystemGitHub, "alice", tokens["alice-secret"].Accounts), "knows no github account for alice")
+	require.Equal(t, []string{"pr"}, listedIDs(t, call(mux, http.MethodGet, "/v1/tasks", "bob-secret", "")))
+}
+
 func TestLoadTokens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tokens.json")
 	if err := os.WriteFile(path, []byte(`{"t":{"user":"a","groups":["g"],"accounts":{"github":" octocat\n","kubernetes":" "}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := LoadTokens(path)
+	tokens, err := LoadTokens(t.Context(), path, slog.New(slog.DiscardHandler))
 	if err != nil || tokens["t"].User != "a" || tokens["t"].Accounts["github"] != "octocat" {
 		t.Fatalf("%v %v", tokens, err)
 	}
@@ -109,7 +155,7 @@ func TestLoadTokens(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`nope`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadTokens(path); err == nil {
+	if _, err := LoadTokens(t.Context(), path, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("expected a parse error")
 	}
 }
@@ -201,7 +247,7 @@ func TestTokensFileChangesTakeEffectWithoutARestart(t *testing.T) {
 func followTokens(t *testing.T, dir string, retry time.Duration) (*TokensFile, chan<- fsnotify.Event, chan<- error) {
 	t.Helper()
 	path := filepath.Join(dir, "tokens.json")
-	tokens, err := LoadTokens(path)
+	tokens, err := LoadTokens(t.Context(), path, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,6 +532,8 @@ func newMux(f *fakeTemporal) http.Handler {
 		Tokens: Tokens{
 			"alice-token": {User: "alice", Groups: []string{"eng"}, Accounts: map[string]string{"github": "alice-gh"}},
 			"bob-token":   {User: "bob", Accounts: map[string]string{"github": "octocat"}},
+			"carol-token": {User: "carol", Accounts: map[string]string{"githubID": "583231"}},
+			"dave-token":  {User: "dave", Accounts: map[string]string{"githubID": "42"}},
 			"odd-token":   {User: `o'brien\`, Groups: []string{"a') OR ('1' = '1"}},
 		},
 		SigningKey: inboxkey.Key,
@@ -568,11 +616,15 @@ func TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem(t *testing.T) {
 	fromGitHub.Initiator, fromGitHub.InitiatorSystem = "octocat", engine.SystemGitHub
 	otherCase := fromGitHub
 	otherCase.Initiator = "OctoCat"
-	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub), task(t, "pr-other-case", otherCase)}}
+	renamed := fromGitHub
+	renamed.Initiator, renamed.InitiatorID = "octocat-2", "583231"
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub), task(t, "pr-other-case", otherCase), task(t, "pr-renamed", renamed)}}
 	h := newMux(f)
 	for token, want := range map[string][]string{
-		"alice-token": {"pr", "pr-other-case"},
-		"bob-token":   {},
+		"alice-token": {"pr", "pr-other-case", "pr-renamed"},
+		"bob-token":   {"pr-renamed"},
+		"carol-token": {},
+		"dave-token":  {"pr-renamed"},
 		"odd-token":   {},
 	} {
 		if ids := listedIDs(t, call(h, http.MethodGet, "/v1/tasks", token, "")); !slices.Equal(ids, want) {

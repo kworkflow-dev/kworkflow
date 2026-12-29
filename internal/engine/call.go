@@ -242,6 +242,7 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 		Definition:        ir.Definition{Namespace: def.Namespace, Name: step.Workflow.Workflow, SessionIdleBudget: def.SessionIdleBudget},
 		Input:             input,
 		Initiator:         r.in.Initiator,
+		InitiatorID:       r.in.InitiatorID,
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
 		Call: &Call{

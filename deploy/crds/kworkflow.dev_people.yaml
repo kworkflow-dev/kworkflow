@@ -73,6 +73,10 @@ spec:
                   - id
                   - system
                   type: object
+                  x-kubernetes-validations:
+                  - message: a github id is the numeric user ID of at most 19 digits,
+                      not the login
+                    rule: self.system != 'github' || self.id.matches('^[1-9][0-9]{0,18}$')
                 maxItems: 16
                 type: array
                 x-kubernetes-list-map-keys:

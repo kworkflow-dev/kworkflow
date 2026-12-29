@@ -138,7 +138,10 @@ helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow \
   --version <version> -n kworkflow --set-file 'responseSigning.publicKeys[0]=public.pem'
 ```
 
-Read [Deploying](docs/operations.md#deploying) first. kagent needs ServiceAccount auth, the
+The chart runs two pods each of the server, the worker and the controller. [Run without a single point of
+failure](docs/operations.md#run-without-a-single-point-of-failure) says what Temporal, its database and the rest need.
+
+Read [Deploying](docs/operations.md#deploying) first. The chart needs Kubernetes 1.30 or later, kagent needs ServiceAccount auth, the
 release name must not change, and Helm never upgrades the CRDs.
 
 A new install tells nobody when something fails. Metrics, alerts, dashboards and traces are off
@@ -165,7 +168,7 @@ Two alerts and some panels also need [Temporal's own metrics](docs/operations.md
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, calling another Workflow, the inbox list, starting a run through the API, reading where a run is, messages to a run, interrupting an agent, and conversations with an agent |
 | [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, sending messages to one agent, and the limits |
-| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, events that started no run, large payloads, compiling Workflows in CI, what to do for each alert, flags |
+| [`docs/operations.md`](docs/operations.md) | Deploying, running without a single point of failure, releases, upgrades, metrics, alert routing, logs, traces, failed runs, events that started no run, large payloads, compiling Workflows in CI, what to do for each alert, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |

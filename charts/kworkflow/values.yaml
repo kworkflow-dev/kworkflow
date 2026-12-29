@@ -15,7 +15,8 @@ quickstart:
   # Needs helm install and upgrade, or Flux's helm-controller, with get on Secrets. helm
   # template and Argo CD make a new key and token on every render. Adds a demo Workflow named
   # <release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls,
-  # temporal.apiKey or worker.versioning.enabled.
+  # temporal.apiKey or worker.versioning.enabled. Runs one pod of each process, whatever the
+  # replicas values say, because one Temporal in memory is all it has.
   enabled: false
   # -- The demo Workflow's namespace, where kagent's platform-agent runs. It must be in
   # server.namespaces.
@@ -193,6 +194,9 @@ responseSigning:
 controller:
   # -- Runs the controller.
   enabled: true
+  # -- Controller pods. One works, and another takes over when it stops. See "Run without a
+  # single point of failure" in docs/operations.md.
+  replicas: 2
   resources:
     requests: {cpu: 10m, memory: 64Mi}
     limits: {memory: 256Mi}
@@ -202,7 +206,7 @@ worker:
   enabled: true
   # -- Worker pods. Temporal spreads workflow and activity tasks across them. See "Sizing the
   # worker" in docs/operations.md.
-  replicas: 1
+  replicas: 2
   # -- Open workflows each worker pod keeps in memory between their workflow tasks, at about
   # 56 KiB each. Each open human task is two: the task and the run or direct-mode approval
   # that waits on it. A workflow not kept replays its history at its
@@ -251,6 +255,9 @@ worker:
 server:
   # -- Runs the server.
   enabled: true
+  # -- Server pods. All of them serve, and each takes one message at a time from a broker. So with
+  # more than one, a nats source's messages can be handled out of order.
+  replicas: 2
   # -- A Secret in the release namespace with key tokens.json:
   # {"<token>": {"user": "...", "groups": ["..."], "accounts": {"github": "..."}}}
   # The server watches the mounted file and reloads it, so editing the Secret needs no restart.
@@ -341,7 +348,10 @@ authoring:
   # it there. Its ServiceAccount writes our kinds and RemoteMCPServers in authoring.namespace.
   # The worker runs the approvals and carries out each decision there, so this needs
   # worker.enabled. It also needs authoring.policy.enabled, because the admission policy
-  # limits the authoring server and the worker to objects an agent authored.
+  # limits the authoring server and the worker to objects an agent authored. It has no
+  # replicas value and runs one pod, because it keeps each agent's applies in line in memory. Two
+  # pods could together pass maxTriggersPerAgent. While it is away, an agent's call fails and the
+  # agent can call again.
   enabled: false
   # -- Where authored objects land. Workflows name agents in their own namespace, so this is
   # the namespace of the agents that author. Empty means the release namespace.
@@ -375,6 +385,8 @@ authoring:
   gitops:
     # -- Runs the GitOps-mode authoring server.
     enabled: false
+    # -- GitOps-mode authoring pods. GitHub holds all its state, so more than one can run.
+    replicas: 1
     # -- owner/name.
     repository: ""
     # -- The branch pull requests target, which your GitOps tool syncs into authoring.namespace.
@@ -496,6 +508,8 @@ tools:
   # credentials, so the worker and the agents don't need them. It has no access to Temporal. See
   # docs/auth.md#who-may-have-a-tool-called.
   enabled: false
+  # -- Pods of the process. Each allows 16 calls at once to a server, so two allow 32.
+  replicas: 1
   # -- What the worker may call, as a list of {namespace, server, url, tools, secrets}. server is a
   # kagent RemoteMCPServer in namespace, and url has to equal its spec.url, or no call goes out. tools
   # names each tool. secrets names the Secrets in namespace that the server's headersFrom reads. The

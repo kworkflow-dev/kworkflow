@@ -29,7 +29,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: authoring-gitops
 spec:
-  replicas: 1
+  replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" $gitops.replicas) }}
   selector:
     matchLabels:
       {{- include "kworkflow.selectorLabels" "authoring-gitops" | nindent 6 }}
@@ -41,6 +41,7 @@ spec:
       serviceAccountName: {{ .Release.Name }}-authoring-gitops
       automountServiceAccountToken: false
       {{- include "kworkflow.podFields" . | nindent 6 }}
+      {{- include "kworkflow.spread" "authoring-gitops" | nindent 6 }}
       containers:
         - name: authoring
           {{- include "kworkflow.container" (dict "root" $ "name" "authoring" "args" "authoring-gitops") | nindent 10 }}
@@ -88,6 +89,7 @@ spec:
             secretName: {{ $gitops.tokenSecret }}
         {{- include "kworkflow.authoring.identityVolume" . | nindent 8 }}
         {{- with include "kworkflow.temporalVolumes" (dict "root" $ "name" "authoring-gitops") | trim }}{{ . | nindent 8 }}{{ end }}
+{{- include "kworkflow.disruptionBudget" (dict "root" $ "name" "authoring-gitops" "replicas" $gitops.replicas) }}
 ---
 {{ include "kworkflow.service" (dict "root" $ "name" "authoring-gitops") }}
 {{- end }}

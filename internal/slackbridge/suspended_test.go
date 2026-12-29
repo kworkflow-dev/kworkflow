@@ -19,8 +19,9 @@ import (
 // She hears refusedNote once for what she writes to the bot and clicks, and nothing for what she writes
 // to others, in the channel or in the run's thread. The inbox refuses her approval, and a note says so. While the records aren't listed, her message to the bot isn't
 // acknowledged, so Slack sends it again.
-func TestASuspendedPersonHearsItOnce(t *testing.T) {
-	p := newWholePath(t)
+func TestASuspendedPersonHearsItOnce(t *testing.T) { onBothTransports(t, aSuspendedPersonHearsItOnce) }
+
+func aSuspendedPersonHearsItOnce(t *testing.T, p *wholePath) {
 	defer p.serve()()
 	bridge, stopBridge := p.connect()
 	defer stopBridge()

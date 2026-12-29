@@ -100,6 +100,10 @@ type wholePath struct {
 	bridge    *Bridge
 	// people answers for the Person records, which are none until a test stores an answer.
 	people atomic.Pointer[people.Answer]
+	// accounts are what the records say of each account, once a test stores them.
+	accounts atomic.Pointer[map[v1alpha1.Account]people.Answer]
+	// readerWrote says that the bridge sent something else than a GET in a reader's name.
+	readerWrote atomic.Bool
 }
 
 const webhookSecret = "hunter2-signing-secret"
@@ -220,7 +224,7 @@ spec:
 			if !ok {
 				return kube.Create(ctx, obj, opts...)
 			}
-			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}}[review.Spec.ResourceAttributes.Resource]
+			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
@@ -235,6 +239,9 @@ spec:
 		p.mu.Lock()
 		p.asked = append(p.asked, r.URL.Path)
 		p.mu.Unlock()
+		if r.Method != http.MethodGet && r.Header.Get("Impersonate-User") == "watcher" {
+			p.readerWrote.Store(true)
+		}
 		if broken := p.broken.Load(); broken != nil && (*broken)(w, r) {
 			return
 		}
@@ -253,6 +260,7 @@ spec:
 		}
 		mux.ServeHTTP(w, r)
 	}), "server")
+	t.Cleanup(func() { require.False(t, p.readerWrote.Load(), "the bridge only reads as a channel's reader") })
 	p.token = tokenFile(t)
 	p.address = "127.0.0.1:0"
 	p.fs = newFakeSlack(t)
@@ -270,6 +278,24 @@ func (p *wholePath) Lookup(_ context.Context, user string) (people.Answer, error
 		return people.Answer{}, people.ErrNotListed
 	}
 	return *answer, nil
+}
+
+func (p *wholePath) Account(_ context.Context, account v1alpha1.Account) (people.Answer, error) {
+	if accounts := p.accounts.Load(); accounts != nil {
+		return (*accounts)[account], nil
+	}
+	return people.Answer{}, nil
+}
+
+func (p *wholePath) Holds(_ context.Context, system v1alpha1.AccountSystem) (bool, error) {
+	if accounts := p.accounts.Load(); accounts != nil {
+		for account := range *accounts {
+			if account.System == system {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // run makes a failed wait end one part of the test.

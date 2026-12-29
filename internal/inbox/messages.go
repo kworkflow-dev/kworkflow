@@ -35,6 +35,7 @@ import (
 // impersonation says whether a caller may act as a user and groups.
 type impersonation interface {
 	mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error)
+	MayActForAccounts(ctx context.Context, caller Identity, system string) (bool, error)
 }
 
 // Impersonators asks the API server whether the caller may impersonate people and
@@ -159,10 +160,17 @@ type messageRequest struct {
 	Answer bool `json:"answer"`
 }
 
-// actAs is the person the caller sends as: the caller, or the person the Impersonate-User
-// and Impersonate-Group headers name when the caller may impersonate them. via names the
-// caller when it acts for someone else.
+// actAs is the person the caller sends as: the caller, or the person the caller may act for.
+// That is the person whose record lists the account in AccountHeader, with the record's name,
+// groups and accounts. When no record lists it, or the caller sends none, it is the person the
+// Impersonate-User and Impersonate-Group headers name. via names the caller when it acts for
+// someone else.
 func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via string, err error) {
+	if account := r.Header.Get(AccountHeader); account != "" {
+		if person, found, err := b.byAccount(r.Context(), caller, account, r.Header.Get("Impersonate-User")); err != nil || found {
+			return person, caller.User, err
+		}
+	}
 	users, groups := r.Header.Values("Impersonate-User"), r.Header.Values("Impersonate-Group")
 	if len(users) == 0 {
 		if len(groups) > 0 {
@@ -171,6 +179,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		if isServiceAccount(caller.User) {
 			return Identity{}, "", errServiceAccount
 		}
+		caller.source = SourceSignIn
 		return caller, "", nil
 	}
 	user := users[0]
@@ -200,7 +209,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	if err := b.Admit(r.Context(), user); err != nil {
 		return Identity{}, "", err
 	}
-	return Identity{User: user, Groups: groups}, caller.User, nil
+	return Identity{User: user, Groups: groups, source: SourceBridge}, caller.User, nil
 }
 
 func readMessage(w http.ResponseWriter, r *http.Request) (messageRequest, error) {

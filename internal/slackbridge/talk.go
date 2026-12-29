@@ -447,6 +447,8 @@ func sendRefusal(err error) string {
 		status = ie.status
 	}
 	switch {
+	case namesDiffer(err):
+		return namesDifferNote
 	case status == http.StatusForbidden:
 		return "You may not talk to this agent, so it didn't get your message. Ask an operator for access."
 	case status == http.StatusNotFound:

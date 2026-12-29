@@ -59,6 +59,8 @@ spec:
                     id:
                       description: |-
                         ID is the account in that system. For slack it is the team and user as "T0123/U0456".
+                        The team is the ID of the person's own workspace, which starts with T or E. The user is
+                        their member ID, which starts with U or W.
                         For github it is the numeric user ID, which stays when the person renames their login.
                       maxLength: 256
                       minLength: 1
@@ -77,6 +79,8 @@ spec:
                   - message: a github id is the numeric user ID of at most 19 digits,
                       not the login
                     rule: self.system != 'github' || self.id.matches('^[1-9][0-9]{0,18}$')
+                  - message: a slack id is <team ID>/<user ID>, such as T0123/U0456
+                    rule: self.system != 'slack' || self.id.matches('^[TE][A-Z0-9]+/[UW][A-Z0-9]+$')
                 maxItems: 16
                 type: array
                 x-kubernetes-list-map-keys:

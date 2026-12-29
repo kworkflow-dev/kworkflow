@@ -2051,6 +2051,9 @@ func (b *apis) refusedBy(ctx context.Context, action, user string, err error) {
 }
 
 func refusal(what string, err error) string {
+	if namesDiffer(err) {
+		return namesDifferNote
+	}
 	if ie, ok := errors.AsType[*inboxError](err); ok && ie.status < 500 && ie.message != "" {
 		return what + ": " + escape(ie.message) + "."
 	}

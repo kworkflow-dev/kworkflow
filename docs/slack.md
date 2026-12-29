@@ -1386,8 +1386,16 @@ with `Impersonate-User` and `Impersonate-Group`
   shows a person only the runs in namespaces where Kubernetes RBAC lets them `get`
   Workflows, so give each channel's reader that permission in the namespace it reads
   ([who sees runs](auth.md#who-sees-run-data)).
-- **Acting.** A reply, a click or a `/kw` command runs as the person that `slack.people`
-  maps the Slack user to, with that person's groups. The inbox takes at most 32 groups for
+- **Acting.** A reply, a click or a `/kw` command runs as the person whose
+  [Person record](auth.md#a-slack-account-and-its-record) lists the Slack account, with the
+  record's groups and accounts. With no such record it runs as the person that `slack.people`
+  maps the Slack user to, with that person's groups. Once a record lists the account, the
+  groups of the `slack.people` entry count for nothing, and the record's `user` must be the
+  entry's.
+  If it isn't, the person reads that an operator has to fix their account, and
+  [the server's log has both names](auth.md#a-slack-account-and-its-record). The person
+  still needs an entry in `slack.people`, because the bridge asks its own config first
+  whether to act at all. The inbox takes at most 32 groups for
   one person and refuses the call with 400 past that. The key's team is the user's own
   workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
   Only members of the workspace that installed the app can run a command, so a command's
@@ -1401,12 +1409,15 @@ with `Impersonate-User` and `Impersonate-Group`
   its last turn. If that person lacks `get`, the bridge posts no reply (`TestARestartReadsAsTheSender`).
 - **The grant.** The chart renders a ClusterRole that grants `impersonate` on `people` and
   `peoplegroups` in `inbox.kworkflow.dev`, limited by `resourceNames` to the users and groups
-  in `slack.people` and the channels' readers. It grants nothing in the cluster. A person who
+  in `slack.people` and the channels' readers. It also grants `impersonate` on `chataccounts`
+  named `slack`, which lets the bridge act for the people whose records list a Slack account.
+  It grants nothing in the cluster. A person who
   isn't in the grant gets 403 from the inbox, and the bridge tells them so.
 
-An impersonated person has no GitHub or Kubernetes account, so a task that sets
-`excludeInitiator` refuses every answer through the bridge, unless the run was started
-through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
+A person from `slack.people` has no GitHub or Kubernetes account, so a task that sets
+`excludeInitiator` refuses their answer, unless the run was started through the inbox. Give
+the person a record with their Slack account and their GitHub ID, and they can answer a
+task of a run from GitHub that someone else started. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
 
 ## Find out why in Tempo
 

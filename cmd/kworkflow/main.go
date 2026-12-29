@@ -796,7 +796,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g.Go(func() error {
 		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, otelhttp.NewHandler(mux, "server"))
 	})
-	g.Go(func() error { return consumers.Run(ctx) })
+	g.Go(func() error { return once(ctx, logger, 10*time.Second, persons.Listed, consumers.Run) })
 	return g.Wait()
 }
 
@@ -1157,4 +1157,25 @@ func toolsHandler(ctx context.Context, cfg *rest.Config, logger *slog.Logger, ca
 		return nil, err
 	}
 	return (&tools.Handler{Kube: callers.Kube, Tokens: callers, Worker: caller, Openings: servers, Logger: logger}).Routes(), nil
+}
+
+// once calls run when ready first returns nil, or returns when ctx ends before that. An event that a
+// consumer takes before the Person records are listed would start a run whose starter nobody can
+// compare. After patience it says once what it waits for (TestConsumersWaitForThePeople).
+func once(ctx context.Context, logger *slog.Logger, patience time.Duration, ready, run func(context.Context) error) error {
+	since, said := time.Now(), false
+	for err := ready(ctx); err != nil; err = ready(ctx) {
+		if !said && time.Since(since) > patience {
+			said = true
+			logger.WarnContext(ctx, "the event consumers wait for the Person records, and take no events until the server has listed them. "+
+				"Check that the server's ServiceAccount may list and watch people in kworkflow.dev, and that the Person CRD is applied",
+				"waited", time.Since(since).Round(time.Second).String(), "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return run(ctx)
 }

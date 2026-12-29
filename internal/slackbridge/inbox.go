@@ -39,6 +39,12 @@ type inboxError struct {
 func (e *inboxError) Error() string { return fmt.Sprintf("inbox: %d %s", e.status, e.message) }
 
 // statusOf is the status the inbox refused a call with, or 0 when err is no answer from it.
+// namesDiffer says that the inbox refused a person whom slack.people names otherwise than their record does.
+func namesDiffer(err error) bool {
+	e, ok := errors.AsType[*inboxError](err)
+	return ok && e.reason == inbox.NamesDiffer
+}
+
 func statusOf(err error) int {
 	if ie, ok := errors.AsType[*inboxError](err); ok {
 		return ie.status
@@ -79,7 +85,7 @@ var errNotTheAnswer = errors.New("the inbox's answer isn't what the route gives"
 // 200 with another body, such as a proxy's login page, is one with that status (TestWhatTheInboxSaysOfAWriter).
 func (c *Inbox) refuses(ctx context.Context, person Person) (bool, error) {
 	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, &struct{}{})
-	if e, ok := errors.AsType[*inboxError](err); ok && e.reason == inbox.PersonRefused {
+	if e, ok := errors.AsType[*inboxError](err); ok && (e.reason == inbox.PersonRefused || e.reason == inbox.NamesDiffer) {
 		return true, nil
 	}
 	if errors.Is(err, errNotTheAnswer) {
@@ -114,6 +120,9 @@ func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, 
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	req.Header.Set("Content-Type", "application/json")
+	if as.account != "" {
+		req.Header.Set(inbox.AccountHeader, service+":"+as.account)
+	}
 	req.Header.Set("Impersonate-User", as.User)
 	for _, g := range as.Groups {
 		req.Header.Add("Impersonate-Group", g)

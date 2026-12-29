@@ -1241,7 +1241,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
 			switch a := review.Spec.ResourceAttributes; a.Resource {
-			case "people":
+			case "people", "chataccounts":
 				review.Status.Allowed = review.Spec.User == bridgeUser
 			case "conversations":
 				review.Status.Allowed = a.Name == name && a.Namespace == "team-a" && slices.Contains([]string{"alice", "bob"}, review.Spec.User)

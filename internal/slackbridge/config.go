@@ -16,6 +16,9 @@ import (
 type Person struct {
 	User   string   `json:"user"`
 	Groups []string `json:"groups,omitempty"`
+	// account is the Slack account that the person acts from, as <team>/<user>, which the inbox
+	// looks for in the Person records. A channel's reader has none.
+	account string
 }
 
 // Channel posts the runs whose IDs start with run/<Namespace>/<Name>/ to a Slack channel.
@@ -129,6 +132,7 @@ func (c Config) named(user string) (p Person, slackUser string, ok bool) {
 	for _, key := range slices.Sorted(maps.Keys(c.People)) {
 		if p := c.People[key]; p.User == user {
 			_, slackUser, _ := strings.Cut(key, "/")
+			p.account = strings.TrimPrefix(key, "slack:")
 			return p, slackUser, true
 		}
 	}
@@ -138,6 +142,7 @@ func (c Config) named(user string) (p Person, slackUser string, ok bool) {
 // person is who the Slack user acts as, if anyone.
 func (c Config) person(team, user string) (Person, bool) {
 	p, ok := c.People["slack:"+team+"/"+user]
+	p.account = team + "/" + user
 	return p, ok
 }
 

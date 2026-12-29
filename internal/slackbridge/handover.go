@@ -37,6 +37,9 @@ const (
 
 	tooLong     = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
 	refusedNote = "I can't take messages from you right now. Ask an operator to check your kworkflow account."
+	// namesDifferNote is what a person hears whose name in slack.people isn't the user of the record that lists
+	// their Slack account.
+	namesDifferNote = "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name."
 	// suspendedEvery is how often a suspended person hears refusedNote.
 	suspendedEvery = time.Minute
 )
@@ -65,9 +68,10 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 				because(out.Reason)
 			}
 			toOthers := e.Message.Others && !e.Message.Mention && !e.Direct
-			if out.Reason == intake.Suspended && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
+			note := map[string]string{intake.Suspended: refusedNote, intake.NamesDiffer: namesDifferNote}[out.Reason]
+			if note != "" && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
 				once, _ := c.suspended.LoadOrStore(who.ID, &rate.Sometimes{Interval: suspendedEvery})
-				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, refusedNote) })
+				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, note) })
 			}
 			return nil
 		}

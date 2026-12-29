@@ -17,7 +17,9 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 A fourth kind, `Person`, is the record of a person. An administrator writes it in the
 release namespace, and no Workflow refers to one. The names in `humanPolicies`,
 `allowedStarters` and `allowedSenders` work with no record. The inbox refuses a person
-whose record has `suspended: true`.
+whose record has `suspended: true`. A person who acts in Slack from an account that their
+record lists has the record's `user`, `groups` and GitHub ID. The Slack bridge's own name
+for that account must be the record's `user`, and a record lists one GitHub ID.
 
 [references/schema.md](references/schema.md) lists every field with its type and rules.
 [references/events.md](references/events.md) shows what each source delivers as `event`.
@@ -415,7 +417,8 @@ Each rule prevents a failure that the schema alone does not catch.
    `conversation.messagesTo`, it doesn't answer a reply at an approval or a wait: the reply ends that
    stage and goes to the listed agent. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
-   started through the inbox.
+   started through the inbox, or the person who answers has a `Person` record that lists
+   their Slack account and their GitHub ID.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
    the users, groups or policies who may. Without it, nobody may. The person, or a bridge
    for them, sends `POST /v1/runs/{namespace}/{workflow}` with `{"input": {...}}`, and the

@@ -39,6 +39,10 @@ tests:
               resources: [chatevents]
               verbs: [create]
               resourceNames: [slack/C1]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [chataccounts]
+              verbs: [impersonate]
+              resourceNames: [slack]
         documentSelector:
           path: $[?(@.kind == "ClusterRole")].metadata.name
           value: kw-slack-impersonator
@@ -61,6 +65,10 @@ tests:
               resources: [chatevents]
               verbs: [create]
               resourceNames: [slack/C1]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [chataccounts]
+              verbs: [impersonate]
+              resourceNames: [slack]
         documentSelector:
           path: $[?(@.kind == "ClusterRole")].metadata.name
           value: kw-slack-impersonator

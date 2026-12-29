@@ -125,15 +125,27 @@ func TestLookupByUser(t *testing.T) {
 	}
 }
 
-// Two records that list one account both get Conflict. Each of the two people still has a
-// name that a sign-in finds.
-func TestAnAccountTwoRecordsListIsAConflict(t *testing.T) {
-	shared := slack("T1/U1")
+// An account that two records list stands for neither person, and each of the two still has a
+// name that a sign-in finds. An account of a suspended person is refused, and only one that no
+// record lists gets the zero Answer.
+func TestAnAccountTwoRecordsListStandsForNobody(t *testing.T) {
+	shared, own := slack("T1/U1"), slack("T1/U2")
 	records := []v1alpha1.Person{
-		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared, slack("T1/U2")} }),
+		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared, own} }),
 		person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared} }),
-		person("carol", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack("T1/U3")} }),
+		person("carol", func(p *v1alpha1.Person) { p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{slack("T1/U3")} }),
 	}
+	answer := byAccount(shared, records)
+	require.Nil(t, answer.Person)
+	require.Contains(t, answer.Refused, "Conflict")
+
+	require.Equal(t, "alice", byAccount(own, records).Person.Name)
+	require.Equal(t, Answer{}, byAccount(slack("T1/U9"), records))
+	require.Equal(t, Answer{}, byAccount(v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: "T1/U2"}, records))
+	suspended := byAccount(slack("T1/U3"), records)
+	require.Nil(t, suspended.Person)
+	require.Contains(t, suspended.Refused, "suspended")
+
 	require.Equal(t, "alice", byUser("alice", records).Person.Name)
 	require.Equal(t, "bob", byUser("bob", records).Person.Name)
 
@@ -217,6 +229,12 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 	} {
 		require.ErrorContains(t, create(c.person), c.want, name)
 	}
+	for name, id := range map[string]string{"lower case": "t1/u1", "a user alone": "U1", "the user first": "U1/T1", "the header's prefix": "slack:T1/U1",
+		"a blank at the end": "T1/U1 ", "an email": "bob@example.com", "a third part": "T1/U1/U2"} {
+		err := create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack(id)} }))
+		require.ErrorContains(t, err, "a slack id is <team ID>/<user ID>", name)
+	}
+	require.NoError(t, create(person("grid", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack("E0123/W0456")} })))
 
 	var alice v1alpha1.Person
 	require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: "alice"}, &alice))
@@ -280,9 +298,14 @@ func TestTheServerMarksWhatTheCRDCanNotRefuse(t *testing.T) {
 	cfg, kube := cluster(t)
 	shared := []v1alpha1.Account{slack("T1/U1")}
 	for _, p := range []v1alpha1.Person{
-		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = shared }),
+		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = append([]v1alpha1.Account{slack("T1/U2")}, shared...) }),
 		person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = shared }),
-		person("carol@example.com", func(p *v1alpha1.Person) { p.Name = "u-00000000000000000000000000000000" }),
+		person("carol@example.com", func(p *v1alpha1.Person) {
+			p.Name, p.Spec.Accounts = "u-00000000000000000000000000000000", []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "42"}}
+		}),
+		person("dave", func(p *v1alpha1.Person) {
+			p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "43"}}
+		}),
 	} {
 		require.NoError(t, kube.Create(t.Context(), &p))
 	}
@@ -305,9 +328,28 @@ func TestTheServerMarksWhatTheCRDCanNotRefuse(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alice", answer.Person.Name)
 
+	answer, err = x.Account(t.Context(), shared[0])
+	require.NoError(t, err)
+	require.Contains(t, answer.Refused, "Conflict")
+	answer, err = x.Account(t.Context(), slack("T1/U2"))
+	require.NoError(t, err)
+	require.Equal(t, "alice", answer.Person.Name)
+	answer, err = x.Account(t.Context(), slack("T1/U9"))
+	require.NoError(t, err)
+	require.Equal(t, Answer{}, answer)
+	for system, want := range map[v1alpha1.AccountSystem]bool{v1alpha1.AccountSlack: true, v1alpha1.AccountGitHub: false} {
+		holds, err := x.Holds(t.Context(), system)
+		require.NoError(t, err)
+		require.Equal(t, want, holds, "%s: a suspended or broken record counts for nothing", system)
+	}
+
 	bob := person("bob")
 	require.NoError(t, kube.Delete(t.Context(), &bob))
 	eventually("alice", ConditionConflict, metav1.ConditionFalse)
+	require.Eventually(t, func() bool {
+		answer, err := x.Account(t.Context(), shared[0])
+		return err == nil && answer.Person != nil && answer.Person.Name == "alice"
+	}, wait, 50*time.Millisecond)
 }
 
 // An upgrade that skipped the CRDs has the older kinds and no Person. The server then stops
@@ -346,6 +388,10 @@ func TestWatchFailsWithoutTheCRD(t *testing.T) {
 			t.Fatal("the watch never tried the API server")
 		}
 		_, err = x.Lookup(t.Context(), "alice")
+		require.ErrorIs(t, err, ErrNotListed)
+		_, err = x.Account(t.Context(), slack("T1/U1"))
+		require.ErrorIs(t, err, ErrNotListed)
+		_, err = x.Holds(t.Context(), v1alpha1.AccountGitHub)
 		require.ErrorIs(t, err, ErrNotListed)
 		require.ErrorIs(t, x.Listed(t.Context()), ErrNotListed)
 		cancel()

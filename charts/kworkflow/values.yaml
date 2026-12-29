@@ -345,7 +345,9 @@ people:
   # -- People the chart creates a Person record for, in the release namespace. Each entry
   # has `user`, and optionally `groups`, `accounts` and `suspended`, as in the Person's
   # spec. The chart names each record after its user. A person needs no record to sign in.
-  # A record is how you suspend a person, and nothing links Slack to it yet. Apply the CRDs
+  # A record is how you suspend a person. A Slack account in a record's accounts makes whoever
+  # acts from it in Slack the record's person. slack.people must give that account the same
+  # user. Write a Slack account as <team ID>/<user ID> and give a record one GitHub ID. Apply the CRDs
   # before an upgrade that adds records, because Helm doesn't upgrade CRDs. The chart refuses
   # an entry with any other field. Apply a long list as Person objects instead, because Helm
   # keeps the release in one Secret of at most 1 MiB.
@@ -510,7 +512,9 @@ slack:
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
   # server.oidc.groupsPrefix. The inbox takes at most 32 groups for one person. Anyone else
-  # can read threads but not act.
+  # can read threads but not act. For a Slack user whose account a Person record lists
+  # (people.records), give the same user here as in the record, or the server refuses the
+  # person in Slack. The record's groups apply and the ones here count for nothing.
   people: {}
   # -- Where runs go: each item posts the runs whose IDs start with
   # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,

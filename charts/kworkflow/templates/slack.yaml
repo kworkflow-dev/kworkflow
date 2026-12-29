@@ -103,6 +103,12 @@ rules:
     resources: [chatevents]
     verbs: [create]
     resourceNames: {{ $places | uniq | sortAlpha | toJson }}
+  # The bridge may act for a person whose Person record lists the Slack account that did something.
+  # The records then say whom it acts for.
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [chataccounts]
+    verbs: [impersonate]
+    resourceNames: [slack]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

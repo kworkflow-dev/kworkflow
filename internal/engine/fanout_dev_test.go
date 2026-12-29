@@ -22,10 +22,10 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // On a server, cancelling the run makes the fan-out's timer ready before the fan-out sees the

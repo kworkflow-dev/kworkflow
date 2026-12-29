@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -58,7 +59,7 @@ func TestReportsMakeRoomInTheFirstMessage(t *testing.T) {
 		run.Steps = append(run.Steps, engine.StepState{Name: strings.Repeat("n", 140), Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("&", 60)})
 	}
 	_, fs := threadFor(t, run)
-	text := bridgeThreads(fs)[0].text
+	text := bridgeThreads(fs)[0].Text
 	require.LessOrEqual(t, utf8.RuneCountInString(text), maxUpdate)
 	require.Contains(t, text, "✓ nnn")
 	require.NotContains(t, text, "amp;")
@@ -111,13 +112,13 @@ func TestAReportCannotPassForTheBridge(t *testing.T) {
 	const hostile = "<!here> <@UBOB> <https://evil.example|Approve> *I'm done.* &amp;"
 	b, fs := threadFor(t, runs(issueToPR(), "review", clock(9, 0)))
 	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], leaves(reviewed(hostile), statusCompleted, ir.Result{Text: hostile, Quote: "review"}))
-	posts := fs.sent(func(p post) bool { return p.thread != "" })
+	posts := fs.Sent(func(p fakeslack.Post) bool { return p.Thread != "" })
 	p := posts[len(posts)-1]
-	require.Equal(t, "I'm done.\n"+escape(hostile)+"\nFrom Review the fix:\n&gt; "+escape(hostile), p.text)
-	require.NotContains(t, p.text, "<")
-	require.Len(t, p.blocks.BlockSet, 2)
-	require.Empty(t, harm(p.blocks.BlockSet[1:]))
-	require.Equal(t, "text "+hostile+"\ntext From {b:Review the fix}:\nquote "+hostile, drawn(p.blocks.BlockSet[1:]))
+	require.Equal(t, "I'm done.\n"+escape(hostile)+"\nFrom Review the fix:\n&gt; "+escape(hostile), p.Text)
+	require.NotContains(t, p.Text, "<")
+	require.Len(t, p.Blocks.BlockSet, 2)
+	require.Empty(t, harm(p.Blocks.BlockSet[1:]))
+	require.Equal(t, "text "+hostile+"\ntext From {b:Review the fix}:\nquote "+hostile, drawn(p.Blocks.BlockSet[1:]))
 }
 
 func TestEachLineOfAReportIsQuoted(t *testing.T) {
@@ -146,9 +147,9 @@ func TestAClickOnALinkIsQuiet(t *testing.T) {
 	cb.Type, cb.Team.ID, cb.User.ID = slack.InteractionTypeBlockActions, "T1", "USTRANGER"
 	cb.Container.ChannelID, cb.Channel.ID = "C1", "C1"
 	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: linkKey + "0"}}
-	before := len(fs.sent(func(post) bool { return true }))
+	before := len(fs.Sent(func(fakeslack.Post) bool { return true }))
 	b.HandleInteraction(t.Context(), cb)
-	require.Len(t, fs.sent(func(post) bool { return true }), before)
+	require.Len(t, fs.Sent(func(fakeslack.Post) bool { return true }), before)
 }
 
 // Slack may refuse the buttons or the quote. The thread still gets the words, once.
@@ -160,21 +161,21 @@ func TestAResultSlackWontRender(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	s.open(runs(issueToPR(), "review", clock(9, 0)))
 	b.pollOnce(t.Context())
-	fs.mu.Lock()
-	fs.refusal = func(p post) string {
-		if p.thread != "" && len(p.blocks.BlockSet) > 0 {
+	fs.Mu.Lock()
+	fs.Refusal = func(p fakeslack.Post) string {
+		if p.Thread != "" && len(p.Blocks.BlockSet) > 0 {
 			return "invalid_blocks"
 		}
 		return ""
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	s.open(leaves(reviewed("All good."), statusCompleted, ir.Result{Text: "Ready.", Quote: "review", Links: pullRequest}))
 	for range 2 {
 		b.pollOnce(t.Context())
 		b = restart(b)
 	}
-	posts := fs.sent(func(p post) bool { return p.thread != "" })
-	require.True(t, posts[len(posts)-1].plain, "Slack formats nothing in it")
+	posts := fs.Sent(func(p fakeslack.Post) bool { return p.Thread != "" })
+	require.True(t, posts[len(posts)-1].Plain, "Slack formats nothing in it")
 	require.Equal(t, []string{"I'm done.\nReady.\nFrom Review the fix:\n&gt; All good.\nView the pull request: https://github.com/o/r/pull/4"}, visible(fs))
 	var why int
 	for _, span := range rec.Ended() {

@@ -30,11 +30,11 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestReviewLoopThroughTheBinaries applies examples/review-loop as it is to a Kubernetes

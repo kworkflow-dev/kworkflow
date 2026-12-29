@@ -29,6 +29,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
@@ -91,13 +92,13 @@ func TestCommandSpansHideTheResponseURL(t *testing.T) {
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 
 	_, b, fs, _ := newStub(t)
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	var cmd slack.SlashCommand
 	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command = "T1", "UALICE", "runs", "/kw"
-	cmd.ResponseURL = fs.server.URL + "/response?secret=hook-secret"
+	cmd.ResponseURL = fs.URL + "/response?secret=hook-secret"
 	b.HandleCommand(t.Context(), cmd)
-	require.Len(t, fs.commandReplies(), 1)
+	require.Len(t, fs.CommandReplies(), 1)
 
 	spans := rec.Ended()
 	require.NotEmpty(t, spans)
@@ -118,7 +119,7 @@ func TestARestartShowsInTheTrace(t *testing.T) {
 	s, old, fs, _ := newStub(t)
 	s.open(running("review", approval("task/1", "One?")))
 	old.pollOnce(t.Context())
-	thread := bridgeThreads(fs)[0].ts
+	thread := bridgeThreads(fs)[0].TS
 	restart(old).pollOnce(t.Context())
 
 	spans := map[string]sdktrace.ReadOnlySpan{}
@@ -176,9 +177,9 @@ func newTraced(t *testing.T) *traced {
 
 // refuse makes Slack answer each call to method with ok:false.
 func (e *traced) refuse(methods ...string) {
-	e.slack.mu.Lock()
-	defer e.slack.mu.Unlock()
-	e.slack.fail = func(p post) bool { return slices.Contains(methods, p.method) }
+	e.slack.Mu.Lock()
+	defer e.slack.Mu.Unlock()
+	e.slack.Fail = func(p fakeslack.Post) bool { return slices.Contains(methods, p.Method) }
 }
 
 // waiting opens the thread of a run that waits on an approval, and returns the thread's
@@ -188,13 +189,13 @@ func (e *traced) waiting() string {
 	task.Tools = []kagent.Tool{{Name: "shell", Args: map[string]any{"command": "hunter argument"}}}
 	e.runs.open(running("review", task))
 	e.pollOnce(e.Context())
-	return bridgeThreads(e.slack)[0].ts
+	return bridgeThreads(e.slack)[0].TS
 }
 
 func (e *traced) command(text, user string) {
 	var cmd slack.SlashCommand
 	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ChannelID = "T1", user, text, "/kw", "C1"
-	cmd.ResponseURL = e.slack.server.URL + "/response?secret=hunter"
+	cmd.ResponseURL = e.slack.URL + "/response?secret=hunter"
 	e.HandleCommand(e.Context(), cmd)
 }
 
@@ -242,7 +243,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			defer cancel()
 			return <-done
 		}
-		require.Eventually(e, e.slack.connected, testutil.Scale(10*time.Second), time.Millisecond)
+		require.Eventually(e, e.slack.Connected, testutil.Scale(10*time.Second), time.Millisecond)
 		f(sm)
 		cancel()
 		return <-done
@@ -383,7 +384,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		"a reply that no bridge got": {
 			do: func(e *traced) {
 				root := e.waiting()
-				e.slack.add(post{channel: "C1", thread: root, user: "UALICE", text: "hunter2", bot: human})
+				e.slack.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "hunter2", Bot: fakeslack.Human})
 				again := restart(e.Bridge)
 				again.pollOnce(e.Context())
 				again.pollOnce(e.Context())
@@ -438,12 +439,12 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				gone := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
 				unread := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
 				write(e.T, e.Bridge, e.slack, "C1", lunch, "UBOB", "hunter3")
-				e.slack.add(post{channel: "C1", thread: gone, user: "UBOB", text: "hunter3", bot: human})
-				e.slack.remove(gone)
+				e.slack.Add(fakeslack.Post{Channel: "C1", Thread: gone, User: "UBOB", Text: "hunter3", Bot: fakeslack.Human})
+				e.slack.Remove(gone)
 				write(e.T, e.Bridge, e.slack, "C1", gone, "UBOB", "hunter3")
 				e.refuse("conversations.replies")
 				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
-				e.slack.limited = func(p post) bool { return p.method == "conversations.replies" }
+				e.slack.Limited = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
 				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
 				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
 			},
@@ -633,7 +634,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				var cmd slack.SlashCommand
 				cmd.ResponseURL = "http://127.0.0.1:0/hunter"
 				e.HandleCommand(e.Context(), cmd)
-				cmd.ResponseURL = e.slack.server.URL + "/hunter"
+				cmd.ResponseURL = e.slack.URL + "/hunter"
 				e.HandleCommand(e.Context(), cmd)
 			},
 			want: [][]string{
@@ -644,7 +645,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		},
 		"Slack refuses the app token": {
 			do: func(e *traced) {
-				e.slack.openError = "invalid_auth"
+				e.slack.OpenError = "invalid_auth"
 				require.ErrorContains(e, socket(e, nil), "invalid_auth")
 			},
 			want: [][]string{{"slack connect", "error=invalid_auth"}, {"POST", "error=invalid_auth"}},
@@ -653,9 +654,9 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			do: func(e *traced) {
 				require.ErrorIs(e, socket(e, func(*socketmode.Client) {
 					ended(e, "slack connect", 1)
-					e.slack.send("hologram", map[string]string{"text": "hunter2"})
+					e.slack.Send("hologram", map[string]string{"text": "hunter2"})
 					ended(e, "slack envelope", 1)
-					e.slack.send("disconnect", nil)
+					e.slack.Send("disconnect", nil)
 					ended(e, "slack connect", 2)
 				}), context.Canceled)
 			},
@@ -664,7 +665,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		},
 		"a try to connect fails": {
 			do: func(e *traced) {
-				e.slack.openError = "internal_error"
+				e.slack.OpenError = "internal_error"
 				ctx, cancel := context.WithCancel(e.Context())
 				go func() {
 					defer cancel()
@@ -712,7 +713,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				}
 			}
 			assert.NotContains(t, e.logs.String(), "hunter")
-			for _, call := range e.slack.traceparents {
+			for _, call := range e.slack.Traceparents {
 				path, header, _ := strings.Cut(call, " ")
 				id := strings.Split(header+"---", "-")[2]
 				if span := byID[id]; assert.NotNil(t, span, "%s has no span", path) {
@@ -720,7 +721,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				}
 			}
 			replies := slices.DeleteFunc(e.facts(), func(f []string) bool { return f[0] != "slack command reply" })
-			assert.GreaterOrEqual(t, len(replies), len(e.slack.commandReplies()), "each command's answer has a span")
+			assert.GreaterOrEqual(t, len(replies), len(e.slack.CommandReplies()), "each command's answer has a span")
 		})
 	}
 }
@@ -753,7 +754,7 @@ func TestAClickReachesItsTask(t *testing.T) {
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	require.Eventually(t, func() bool {
 		b.pollOnce(t.Context())
-		return len(fs.sent(func(p post) bool { return p.text == "One?" })) == 1
+		return len(fs.Sent(func(p fakeslack.Post) bool { return p.Text == "One?" })) == 1
 	}, testutil.Scale(30*time.Second), 50*time.Millisecond)
 	clickApprove(t, b, fs, "One?")
 

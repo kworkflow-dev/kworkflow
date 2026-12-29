@@ -19,8 +19,8 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // childAttributes makes every HumanTask child decide at once, and returns the search

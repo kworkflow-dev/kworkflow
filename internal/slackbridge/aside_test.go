@@ -12,6 +12,8 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 )
 
 // Each reply comes to the bridge that saw the thread start, and to one that started since.
@@ -23,7 +25,7 @@ func TestWhichRepliesReachTheAgent(t *testing.T) {
 		told string
 	}{
 		"a reply":                       {root: mention + "hi", user: "UBOB", text: "go on", reaches: true},
-		"a mention in Slack's old form": {root: "hi <@" + fakeBotUser + "|kworkflow>", user: "UBOB", text: "go on", reaches: true},
+		"a mention in Slack's old form": {root: "hi <@" + fakeslack.BotUser + "|kworkflow>", user: "UBOB", text: "go on", reaches: true},
 		"the bot and someone else":      {root: mention + "hi", user: "UBOB", text: mention + "ask <@UALICE>", reaches: true},
 		"someone else":                  {root: mention + "hi", user: "UBOB", text: "right, <@UALICE>?"},
 		"a group":                       {root: mention + "hi", user: "UBOB", text: "<!subteam^S1> look"},
@@ -57,7 +59,7 @@ func TestWhichRepliesReachTheAgent(t *testing.T) {
 					require.Empty(t, notes)
 				} else {
 					require.Len(t, notes, 1)
-					require.Equal(t, tc.told, notes[0].text)
+					require.Equal(t, tc.told, notes[0].Text)
 				}
 				s.end(says("OK."))
 				settle(t, b)
@@ -85,7 +87,7 @@ func TestARepliesSender(t *testing.T) {
 // Slack's answer lacks the thread's first message, and then every message.
 func TestAReadWithoutTheFirstMessage(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
-	fs.add(post{channel: "C1", thread: "1700000000.000001", user: "UALICE", text: mention + "why?", bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: "1700000000.000001", User: "UALICE", Text: mention + "why?", Bot: fakeslack.Human})
 	write(t, b, fs, "C1", "1700000000.000001", "UBOB", "go on")
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UBOB", "text": "go on", "ts": "1700000000.000004", "thread_ts": "1700000000.000003"}))
 	require.Empty(t, s.got())
@@ -113,7 +115,7 @@ func TestAMentionPartwayAnswersOnlyThatMessage(t *testing.T) {
 // A bot's message that mentions the bridge's starts nothing, and neither do replies to it.
 func TestAThreadABotStarts(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
-	alert := fs.add(post{channel: "C1", text: mention + "the disk is full", bot: "BALERTS"})
+	alert := fs.Add(fakeslack.Post{Channel: "C1", Text: mention + "the disk is full", Bot: "BALERTS"})
 	write(t, b, fs, "C1", alert, "UALICE", "on it")
 	require.Empty(t, s.got())
 	require.Empty(t, toldTo(fs, "UALICE"))
@@ -124,7 +126,7 @@ func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
 	runs.open(running("review"))
 	b.pollOnce(t.Context())
-	thread := bridgeThreads(fs)[0].ts
+	thread := bridgeThreads(fs)[0].TS
 	b = restart(b)
 	write(t, b, fs, "C1", thread, "UALICE", "skip the docs")
 	require.Empty(t, s.got())
@@ -137,9 +139,9 @@ func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 
 func TestABusyThreadIsReadOnce(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
-	fs.mu.Lock()
-	fs.pageCap = 5
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.PageCap = 5
+	fs.Mu.Unlock()
 	lunch := write(t, b, fs, "C1", "", "UALICE", "lunch?")
 	other := write(t, b, fs, "C2", "", "UALICE", "no agent here")
 	for i := range 50 {
@@ -153,7 +155,7 @@ func TestABusyThreadIsReadOnce(t *testing.T) {
 		write(t, b, fs, "C1", lunch, "UBOB", fmt.Sprint(i))
 	}
 	require.Equal(t, 1, fs.reads())
-	fs.remove(lunch)
+	fs.Remove(lunch)
 	b = restart(b)
 	for i := range 50 {
 		write(t, b, fs, "C1", lunch, "UBOB", fmt.Sprint(i))
@@ -221,7 +223,7 @@ func TestAChangedFirstMessage(t *testing.T) {
 	s.end(says("OK."))
 	settle(t, b)
 
-	fs.remove(root)
+	fs.Remove(root)
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "subtype": "message_deleted", "channel": "C1", "ts": "1800000000.000003", "deleted_ts": root}))
 	reaches(false, "deleted")
 	require.Empty(t, toldTo(fs, "UBOB"))
@@ -239,7 +241,7 @@ func TestAnEditDuringTheRead(t *testing.T) {
 	reads := fs.reads()
 	edited := make(chan struct{})
 	var once sync.Once
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		resp, err := http.DefaultTransport.RoundTrip(r)
 		if strings.HasSuffix(r.URL.Path, "conversations.replies") {
 			once.Do(func() {
@@ -271,13 +273,13 @@ func TestAReplyTheBridgeCantPlace(t *testing.T) {
 	s.end(says("Hi."))
 	settle(t, b)
 	down, limited := true, false
-	fs.mu.Lock()
-	fs.fail = func(p post) bool { return down && p.method == "conversations.replies" }
-	fs.limited = func(p post) bool { return limited && p.method == "conversations.replies" }
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool { return down && p.Method == "conversations.replies" }
+	fs.Limited = func(p fakeslack.Post) bool { return limited && p.Method == "conversations.replies" }
+	fs.Mu.Unlock()
 	set := func(d, l bool) {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
+		fs.Mu.Lock()
+		defer fs.Mu.Unlock()
 		down, limited = d, l
 	}
 	write(t, b, fs, "C1", root, "UBOB", "go on")
@@ -311,7 +313,7 @@ func TestAStuckReadHoldsUpOnlyItsThread(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
 	root := write(t, b, fs, "C1", "", "UALICE", "lunch?")
 	reading, release := make(chan struct{}), make(chan struct{})
-	fs.stuck = func(ts string) {
+	fs.Stuck = func(ts string) {
 		if ts == root {
 			close(reading)
 			<-release

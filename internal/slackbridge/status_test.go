@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -72,7 +73,7 @@ func TestAThreadSaysWhatItWorksOn(t *testing.T) {
 		{"it ends", end, nil},
 	} {
 		see(step.run)
-		require.ElementsMatch(t, step.want, fs.shownStatuses(), step.name)
+		require.ElementsMatch(t, step.want, fs.ShownStatuses(), step.name)
 	}
 }
 
@@ -84,19 +85,19 @@ func TestAStatusOutlastsSlacksTimeout(t *testing.T) {
 	for tick := range 120 {
 		// Slack fails for 40 seconds, starting before the refresh that is due after 5 minutes.
 		broken = tick >= 58 && tick < 66
-		fs.refuse(func(p post) bool { return broken && p.method == setStatus })
-		before := fs.calledStatus()
+		fs.refuse(func(p fakeslack.Post) bool { return broken && p.Method == fakeslack.SetStatus })
+		before := fs.CalledStatus()
 		see(atWork("implement", 1))
-		if fs.calledStatus() > before {
+		if fs.CalledStatus() > before {
 			since = 0
 		}
 		require.Less(t, since, statusLasts)
 		pass(5 * time.Second)
 		since += 5 * time.Second
 	}
-	require.LessOrEqual(t, fs.calledStatus(), 14, "a refresh a minute, and one after the first post")
-	require.Equal(t, []string{implementing}, fs.shownStatuses())
-	require.Zero(t, b.statuses.threads[talkKey("C1", bridgeThreads(fs)[0].ts)].fails)
+	require.LessOrEqual(t, fs.CalledStatus(), 14, "a refresh a minute, and one after the first post")
+	require.Equal(t, []string{implementing}, fs.ShownStatuses())
+	require.Zero(t, b.statuses.threads[talkKey("C1", bridgeThreads(fs)[0].TS)].fails)
 }
 
 // TestAPostKeepsTheStatus posts in the thread of an agent at work. Slack takes the status away,
@@ -105,7 +106,7 @@ func TestAPostKeepsTheStatus(t *testing.T) {
 	_, fs, _, see := statusStub(t)
 	see(atWork("implement", 1))
 	see(atWork("review", 1))
-	require.Equal(t, []string{"is working: review"}, fs.shownStatuses())
+	require.Equal(t, []string{"is working: review"}, fs.ShownStatuses())
 }
 
 // TestAStatusEndsWhenTheInboxIsGone fails each read of the run while its agent works. The
@@ -116,11 +117,11 @@ func TestAStatusEndsWhenTheInboxIsGone(t *testing.T) {
 	wrapInbox(t, b, func(_ *http.Request) int { return http.StatusServiceUnavailable })
 	b.pollOnce(t.Context())
 	b.statuses.settle(t.Context())
-	require.Equal(t, []string{implementing}, fs.shownStatuses(), "one failed read is no reason")
+	require.Equal(t, []string{implementing}, fs.ShownStatuses(), "one failed read is no reason")
 	pass(b.statuses.lease)
 	b.pollOnce(t.Context())
 	b.statuses.settle(t.Context())
-	require.Empty(t, fs.shownStatuses())
+	require.Empty(t, fs.ShownStatuses())
 	require.Empty(t, b.statuses.threads)
 }
 
@@ -131,7 +132,7 @@ func TestAStuckStatusHoldsUpNothing(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	stuck, release := make(chan struct{}), make(chan struct{})
 	hang := true
-	fs.stuckStatus = func() {
+	fs.StuckStatus = func() {
 		if hang {
 			hang = false
 			close(stuck)
@@ -152,7 +153,7 @@ func TestAStuckStatusHoldsUpNothing(t *testing.T) {
 	clickApprove(t, b, fs, "Plan A")
 	require.Equal(t, []string{"*Plan A* <@UALICE> approved."}, visible(fs))
 	close(release)
-	require.Eventually(t, func() bool { return fs.calledStatus() == 2 && len(fs.shownStatuses()) == 0 }, testutil.Scale(10*time.Second), time.Millisecond)
+	require.Eventually(t, func() bool { return fs.CalledStatus() == 2 && len(fs.ShownStatuses()) == 0 }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 }
@@ -171,14 +172,14 @@ func TestAStatusThatCrossesAnotherChange(t *testing.T) {
 			_, b, fs, _ := newStub(t)
 			clocked(b)
 			th := newThread(stubRun, "C1", "1700000000.000001")
-			fs.stuckStatus = func() {
-				fs.stuckStatus = nil
+			fs.StuckStatus = func() {
+				fs.StuckStatus = nil
 				tt.change(b, th)
 			}
 			b.statuses.want(t.Context(), th, implementing)
 			b.statuses.settle(t.Context())
-			require.Equal(t, 2, fs.calledStatus())
-			require.ElementsMatch(t, tt.want, fs.shownStatuses())
+			require.Equal(t, 2, fs.CalledStatus())
+			require.ElementsMatch(t, tt.want, fs.ShownStatuses())
 		})
 	}
 }
@@ -188,11 +189,11 @@ func TestAStatusThatCrossesAnotherChange(t *testing.T) {
 func TestARefusedStatus(t *testing.T) {
 	_, fs, pass, see := statusStub(t)
 	tries := 0
-	fs.refuse(func(p post) bool {
-		if p.method == setStatus {
+	fs.refuse(func(p fakeslack.Post) bool {
+		if p.Method == fakeslack.SetStatus {
 			tries++
 		}
-		return p.method == setStatus
+		return p.Method == fakeslack.SetStatus
 	})
 	for range 12 * 60 {
 		see(atWork("implement", 1))
@@ -208,11 +209,11 @@ func TestARefusedStatus(t *testing.T) {
 func TestALimitedStatusWaits(t *testing.T) {
 	b, fs, pass, see := statusStub(t)
 	limited := 0
-	fs.limited = func(p post) bool {
-		if p.method == setStatus {
+	fs.Limited = func(p fakeslack.Post) bool {
+		if p.Method == fakeslack.SetStatus {
 			limited++
 		}
-		return p.method == setStatus && limited == 1
+		return p.Method == fakeslack.SetStatus && limited == 1
 	}
 	see(atWork("implement", 1))
 	other := newThread("run/team-a/w/2", "C1", "1700000000.000001")
@@ -221,7 +222,7 @@ func TestALimitedStatusWaits(t *testing.T) {
 	require.Equal(t, 1, limited)
 	pass(time.Second)
 	b.statuses.settle(t.Context())
-	require.Equal(t, []string{"is working: build", implementing}, fs.shownStatuses())
+	require.Equal(t, []string{"is working: build", implementing}, fs.ShownStatuses())
 }
 
 // TestARestartBringsTheStatusBack restarts the bridge while a run's agent and a conversation's
@@ -234,7 +235,7 @@ func TestARestartBringsTheStatusBack(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- restart(b).Run(ctx, fs.client()) }()
-	require.Eventually(t, func() bool { return slices.Equal([]string{answering, implementing}, fs.shownStatuses()) }, testutil.Scale(10*time.Second), time.Millisecond)
+	require.Eventually(t, func() bool { return slices.Equal([]string{answering, implementing}, fs.ShownStatuses()) }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 }
@@ -246,18 +247,18 @@ func TestAConversationsStatus(t *testing.T) {
 	follow := func() []string {
 		b.followOnce(t.Context())
 		b.statuses.settle(t.Context())
-		return fs.shownStatuses()
+		return fs.ShownStatuses()
 	}
 	root := write(t, b, fs, "D1", "", "UALICE", "hello")
 	b.statuses.settle(t.Context())
-	require.Equal(t, []string{answering}, fs.shownStatuses(), "before the first read")
+	require.Equal(t, []string{answering}, fs.ShownStatuses(), "before the first read")
 	require.Equal(t, []string{answering}, follow())
 
 	s.update(func() { s.tasks["alice"] = []inbox.TaskItem{approval("conv/t1/h/1", "Run it?")} })
 	require.Empty(t, follow())
 	write(t, b, fs, "D1", root, "UALICE", "well?")
 	b.statuses.settle(t.Context())
-	require.Empty(t, fs.shownStatuses(), "the agent still waits")
+	require.Empty(t, fs.ShownStatuses(), "the agent still waits")
 	s.update(func() { s.tasks = map[string][]inbox.TaskItem{} })
 	require.Equal(t, []string{answering}, follow())
 
@@ -265,7 +266,7 @@ func TestAConversationsStatus(t *testing.T) {
 	require.Empty(t, follow())
 	settle(t, b)
 	b.statuses.settle(t.Context())
-	require.Empty(t, fs.shownStatuses())
+	require.Empty(t, fs.ShownStatuses())
 	require.Empty(t, b.statuses.threads)
 }
 
@@ -291,8 +292,8 @@ func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 	}))
 	pass(statusRefresh)
 	require.Empty(t, spans())
-	require.Equal(t, 2, e.slack.calledStatus())
-	e.refuse(setStatus)
+	require.Equal(t, 2, e.slack.CalledStatus())
+	e.refuse(fakeslack.SetStatus)
 	pass(statusRefresh)
 	e.pollOnce(t.Context())
 	require.Equal(t, []string{"slack status in slack poll"}, spans())
@@ -311,7 +312,7 @@ func TestTheStatusText(t *testing.T) {
 func TestALostAnswerToAStatus(t *testing.T) {
 	b, fs, pass, see := statusStub(t)
 	client := b.statuses.slack
-	b.statuses.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	b.statuses.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		resp, err := http.DefaultTransport.RoundTrip(r)
 		if err != nil {
 			return nil, err
@@ -320,11 +321,11 @@ func TestALostAnswerToAStatus(t *testing.T) {
 		return nil, errors.New("connection lost")
 	})}))
 	see(atWork("implement", 1))
-	require.Equal(t, []string{implementing}, fs.shownStatuses())
+	require.Equal(t, []string{implementing}, fs.ShownStatuses())
 	b.statuses.slack = client
 	pass(statusRetry)
 	hidden := atWork("implement", 1)
 	hidden.Steps[0].Agents = 0
 	see(hidden)
-	require.Empty(t, fs.shownStatuses())
+	require.Empty(t, fs.ShownStatuses())
 }

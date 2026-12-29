@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 func growth(t *testing.T, name string, labels map[string]string) func() float64 {

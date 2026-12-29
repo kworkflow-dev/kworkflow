@@ -22,10 +22,11 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // begins starts a run that nobody asked for in Slack.
@@ -38,29 +39,31 @@ func (p *wholePath) begins(id string, input map[string]any) client.WorkflowRun {
 }
 
 // threadOf waits for the first message of run's thread.
-func (p *wholePath) threadOf(run string) post {
+func (p *wholePath) threadOf(run string) fakeslack.Post {
 	p.t.Helper()
-	var first []post
+	var first []fakeslack.Post
 	p.eventually("the thread of "+run, func() bool {
-		first = p.fs.sent(func(q post) bool { return q.method == "chat.postMessage" && strings.Contains(q.text, "Run ID: "+run) })
+		first = p.fs.Sent(func(q fakeslack.Post) bool {
+			return q.Method == "chat.postMessage" && strings.Contains(q.Text, "Run ID: "+run)
+		})
 		return len(first) > 0
 	})
 	require.Len(p.t, first, 1)
 	return first[0]
 }
 
-func (p *wholePath) in(thread, says string) []post {
-	return p.fs.sent(func(q post) bool {
-		return q.method == "chat.postMessage" && q.thread == thread && strings.Contains(q.text, says)
+func (p *wholePath) in(thread, says string) []fakeslack.Post {
+	return p.fs.Sent(func(q fakeslack.Post) bool {
+		return q.Method == "chat.postMessage" && q.Thread == thread && strings.Contains(q.Text, says)
 	})
 }
 
-func (p *wholePath) press(on post, label string) {
+func (p *wholePath) press(on fakeslack.Post, label string) {
 	p.t.Helper()
 	raw, err := json.Marshal(pressed(p.t, on, "UALICE", label))
 	require.NoError(p.t, err)
-	click := p.fs.send("interactive", json.RawMessage(raw))
-	p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+	click := p.fs.Send("interactive", json.RawMessage(raw))
+	p.eventually("an acknowledged click", func() bool { return p.fs.Acked(click) })
 }
 
 // TestABridgeThatRestartsBeforeItAcknowledges an event that the server has. Slack sends it to the next bridge.
@@ -84,7 +87,7 @@ func TestABridgeThatRestartsBeforeItAcknowledges(t *testing.T) {
 	<-stored
 	stop()
 	close(stopped)
-	require.False(t, p.fs.acked(m.envelope))
+	require.False(t, p.fs.Acked(m.envelope))
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
 	defer p.work(bridge)()
@@ -105,8 +108,8 @@ func TestARunThatIsCanceledBeforeItsOpenerStarts(t *testing.T) {
 	defer p.work(bridge)()
 	require.Error(t, run.Get(t.Context(), nil))
 	first := p.threadOf(run.GetID())
-	p.soon("the end", func() bool { return len(p.in(first.ts, "canceled")) > 0 })
-	require.Len(t, p.in(first.ts, "canceled"), 1)
+	p.soon("the end", func() bool { return len(p.in(first.TS, "canceled")) > 0 })
+	require.Len(t, p.in(first.TS, "canceled"), 1)
 }
 
 // TestAHundredAgentsThatAskAtOnce has a thread that shows each question once.
@@ -144,23 +147,23 @@ spec:
 	began := time.Now()
 	for len(answered) < agents {
 		p.eventually(fmt.Sprintf("another question after %d", len(answered)), func() bool {
-			for _, q := range p.in(first.ts, "Which, ") {
-				if !answered[q.ts] {
+			for _, q := range p.in(first.TS, "Which, ") {
+				if !answered[q.TS] {
 					return true
 				}
 			}
 			return false
 		})
-		for _, q := range p.in(first.ts, "Which, ") {
-			if !answered[q.ts] {
-				answered[q.ts] = true
+		for _, q := range p.in(first.TS, "Which, ") {
+			if !answered[q.TS] {
+				answered[q.TS] = true
 				p.press(q, "A")
 			}
 		}
 	}
 	require.NoError(t, run.Get(t.Context(), nil))
-	p.soon("the end", func() bool { return len(p.in(first.ts, "I'm done.")) > 0 })
-	require.Len(t, p.in(first.ts, "Which, "), agents)
+	p.soon("the end", func() bool { return len(p.in(first.TS, "I'm done.")) > 0 })
+	require.Len(t, p.in(first.TS, "Which, "), agents)
 	signals := 0
 	history := p.client.GetWorkflowHistory(t.Context(), engine.OpenerID(run.GetID()), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	for history.HasNext() {
@@ -200,13 +203,13 @@ func TestACommandForAnOpenRun(t *testing.T) {
 		return true
 	}))
 	command := func() string {
-		before := len(p.fs.commandReplies())
-		p.fs.send("slash_commands", map[string]any{"command": "/kw", "text": "start team-a/" + p.workflow, "team_id": "T1",
-			"user_id": "UALICE", "trigger_id": "t1", "response_url": p.fs.server.URL + "/response"})
-		p.eventually("an answer to the command", func() bool { return len(p.fs.commandReplies()) == before+1 })
-		return p.fs.commandReplies()[before]
+		before := len(p.fs.CommandReplies())
+		p.fs.Send("slash_commands", map[string]any{"command": "/kw", "text": "start team-a/" + p.workflow, "team_id": "T1",
+			"user_id": "UALICE", "trigger_id": "t1", "response_url": p.fs.URL + "/response"})
+		p.eventually("an answer to the command", func() bool { return len(p.fs.CommandReplies()) == before+1 })
+		return p.fs.CommandReplies()[before]
 	}
-	require.Regexp(t, `^This is <\S+/archives/CREVIEW/p`+strings.ReplaceAll(first.ts, ".", "")+`\?thread_ts=`+first.ts+`&cid=CREVIEW\|already under way>, so I started nothing new\.$`, command())
+	require.Regexp(t, `^This is <\S+/archives/CREVIEW/p`+strings.ReplaceAll(first.TS, ".", "")+`\?thread_ts=`+first.TS+`&cid=CREVIEW\|already under way>, so I started nothing new\.$`, command())
 	lost = true
 	require.Equal(t, "This is already under way in the run `"+run.GetID()+"`, so I started nothing new.", command(), "a failed lookup costs the link alone")
 }
@@ -220,7 +223,7 @@ func TestAReplyThatNoEventBrings(t *testing.T) {
 	stopWorker := p.work(bridge)
 	opens := len(p.agent.Opens())
 	p.ready.Store(true)
-	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeslack.BotUser+"> why is it red?")
 	p.untilAcked(m)
 	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
 	place := p.place(m.ts)
@@ -232,7 +235,7 @@ func TestAReplyThatNoEventBrings(t *testing.T) {
 	stopWorker()
 	stopBridge()
 	stopServer()
-	p.fs.add(post{channel: "CTALK", thread: m.ts, user: "UALICE", text: "And now?", bot: human})
+	p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: m.ts, User: "UALICE", Text: "And now?", Bot: fakeslack.Human})
 	calls := func(outcome string) float64 {
 		return metricstest.Value(t, "kw_slack_inbox_calls_total", map[string]string{"acting_for": "bridge", "outcome": outcome})
 	}
@@ -291,9 +294,9 @@ func TestAConversationFromAnOlderBridge(t *testing.T) {
 	defer stopBridge()
 	defer p.work(bridge)()
 	p.ready.Store(true)
-	for channel, mention := range map[string]string{"CTALK": "<@" + fakeBotUser + "> ", "D1": ""} {
-		root := p.fs.add(post{channel: channel, user: "UALICE", text: mention + "why is it red?", bot: human})
-		p.fs.add(post{channel: channel, thread: root, text: "Old answer.", metadata: slack.SlackMetadata{EventType: metaType,
+	for channel, mention := range map[string]string{"CTALK": "<@" + fakeslack.BotUser + "> ", "D1": ""} {
+		root := p.fs.Add(fakeslack.Post{Channel: channel, User: "UALICE", Text: mention + "why is it red?", Bot: fakeslack.Human})
+		p.fs.Add(fakeslack.Post{Channel: channel, Thread: root, Text: "Old answer.", Metadata: slack.SlackMetadata{EventType: metaType,
 			EventPayload: map[string]any{"run": channel + ":" + root, "key": "reply/20300102T101600.000000000/000001/00"}}})
 		p.untilAcked(p.sayIn(channel, root, "UALICE", mention+"and now?"))
 		p.soon("the answer in "+channel, func() bool { return len(p.in(root, "The budget test fails.")) == 1 })
@@ -309,12 +312,12 @@ func TestAReplyWhileTheServerIsDown(t *testing.T) {
 	defer stopBridge()
 	defer p.work(bridge)()
 	p.ready.Store(true)
-	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeslack.BotUser+"> why is it red?")
 	p.untilAcked(m)
 	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
 	stopServer()
 	before := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
-	reply := p.sayIn("CTALK", m.ts, "UALICE", "<@"+fakeBotUser+"> and now?")
+	reply := p.sayIn("CTALK", m.ts, "UALICE", "<@"+fakeslack.BotUser+"> and now?")
 	p.unstored(reply)
 	p.again(reply, "the-last", lastRetry)
 	p.soon("the last try", func() bool {
@@ -343,21 +346,21 @@ func TestAMentionWhileTheServerIsDown(t *testing.T) {
 	stopServer()
 	lost := func() float64 { return series(t, "kw_slack_gave_up_total", "kind", lostEvent) }
 	before := lost()
-	stranger := p.say("", "UMALLORY", "<@"+fakeBotUser+"> ship it")
+	stranger := p.say("", "UMALLORY", "<@"+fakeslack.BotUser+"> ship it")
 	p.unstored(stranger)
 	p.again(stranger, "a-strangers-last", lastRetry)
 	m := p.ask()
 	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })
-	require.Equal(t, notNow, toldTo(p.fs, "UALICE")[0].text)
+	require.Equal(t, notNow, toldTo(p.fs, "UALICE")[0].Text)
 	p.again(m, m.envelope, 1)
 	require.Equal(t, before, lost(), "the stranger's message counts")
 	p.again(m, "the-last", lastRetry)
 	p.soon("the count", func() bool { return lost() > before })
 	require.Equal(t, before+1, lost())
 	require.Len(t, toldTo(p.fs, "UALICE"), 1)
-	require.False(t, p.fs.acked(m.envelope))
-	people := p.fs.add(post{channel: "CREVIEW", user: "UBOB", text: "It's red.", bot: human})
-	p.say(people, "UALICE", "<@"+fakeBotUser+"> ship it")
+	require.False(t, p.fs.Acked(m.envelope))
+	people := p.fs.Add(fakeslack.Post{Channel: "CREVIEW", User: "UBOB", Text: "It's red.", Bot: fakeslack.Human})
+	p.say(people, "UALICE", "<@"+fakeslack.BotUser+"> ship it")
 	p.soon("the second note", func() bool { return len(toldTo(p.fs, "UALICE")) == 2 })
 	require.Empty(t, toldTo(p.fs, "UMALLORY"))
 }
@@ -372,16 +375,16 @@ func TestSlackSaysThatAnAgentWorks(t *testing.T) {
 	p.working.Steps[0].Description = "Fix <!channel> " + strings.Repeat("x", 50)
 	run := p.begins("status", map[string]any{})
 	p.soon("the status", func() bool {
-		return slices.Equal(p.fs.shownStatuses(), []string{"is working: Fix ‹!channel› " + strings.Repeat("x", 22) + "…"})
+		return slices.Equal(p.fs.ShownStatuses(), []string{"is working: Fix ‹!channel› " + strings.Repeat("x", 22) + "…"})
 	})
 	p.ready.Store(true)
 	first := p.threadOf(run.GetID())
-	p.soon("the task", func() bool { return len(p.in(first.ts, "Ship it?")) > 0 })
-	p.soon("no status", func() bool { return len(p.fs.shownStatuses()) == 0 })
-	p.press(p.in(first.ts, "Ship it?")[0], "Approve")
+	p.soon("the task", func() bool { return len(p.in(first.TS, "Ship it?")) > 0 })
+	p.soon("no status", func() bool { return len(p.fs.ShownStatuses()) == 0 })
+	p.press(p.in(first.TS, "Ship it?")[0], "Approve")
 	require.NoError(t, run.Get(t.Context(), nil))
-	p.soon("the end", func() bool { return len(p.in(first.ts, "I'm done.")) > 0 })
-	require.Empty(t, p.fs.shownStatuses())
+	p.soon("the end", func() bool { return len(p.in(first.TS, "I'm done.")) > 0 })
+	require.Empty(t, p.fs.ShownStatuses())
 }
 
 // TestARequestWhileARunWaits has a long report in Markdown, an agent that refuses what a person asks of the run, and one that says nothing.
@@ -431,18 +434,18 @@ spec:
 	p.working = *def
 	run := p.begins("waits", map[string]any{})
 	first := p.threadOf(run.GetID())
-	p.soon("the wait", func() bool { return len(p.in(first.ts, "Wait for the tests")) > 0 })
-	p.untilAcked(p.say(first.ts, "UALICE", "please change the row"))
+	p.soon("the wait", func() bool { return len(p.in(first.TS, "Wait for the tests")) > 0 })
+	p.untilAcked(p.say(first.TS, "UALICE", "please change the row"))
 	const passedOn = "I'll read your message later, if I get to it."
-	p.soon("the first answer", func() bool { return len(p.in(first.ts, refusal)) > 0 })
-	p.untilAcked(p.say(first.ts, "UALICE", "thanks"))
-	p.soon("the second answer", func() bool { return len(p.in(first.ts, passedOn)) > 1 })
+	p.soon("the first answer", func() bool { return len(p.in(first.TS, refusal)) > 0 })
+	p.untilAcked(p.say(first.TS, "UALICE", "thanks"))
+	p.soon("the second answer", func() bool { return len(p.in(first.TS, passedOn)) > 1 })
 	require.Equal(t, []string{
 		"quote Done. Here's what I did.\n\n{b:Read the plan first} (comment 12). It asks for one row in {c:docs/operations.md} and drops the earlier " +
 			"change to {c:docs/runtime.md}. The {c:afterPlan} field was empty, so I followed the plan as written. …\n/\ntext I'm on to the next step: {b:Wait for the tests}. I'll wait up to 3 hours.",
 		"text " + passedOn + "\n/\nquote " + refusal,
 		"text " + passedOn,
-	}, p.blocksIn(first.ts))
+	}, p.blocksIn(first.TS))
 	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
 	require.Error(t, run.Get(t.Context(), nil))
 }
@@ -488,22 +491,24 @@ spec:
 	run := p.begins("interrupted", map[string]any{})
 	first := p.threadOf(run.GetID())
 	p.soon("the agent to work", func() bool { return len(p.agent.Opens()) == 1 })
-	p.untilAcked(p.say(first.ts, "UALICE", "don't change any code"))
-	private := func(says string) []post {
-		return p.fs.sent(func(q post) bool { return q.user == "UALICE" && q.thread == first.ts && strings.Contains(q.text, says) })
+	p.untilAcked(p.say(first.TS, "UALICE", "don't change any code"))
+	private := func(says string) []fakeslack.Post {
+		return p.fs.Sent(func(q fakeslack.Post) bool {
+			return q.User == "UALICE" && q.Thread == first.TS && strings.Contains(q.Text, says)
+		})
 	}
 	p.soon("the button", func() bool { return len(private("If you interrupt me")) == 1 })
 	p.soon("the answer to begin", func() bool { return len(p.agent.Opens()) == 2 })
 	raw, err := json.Marshal(pressed(t, private("If you interrupt me")[0], "UALICE", "Interrupt now"))
 	require.NoError(t, err)
-	p.fs.send("interactive", json.RawMessage(raw))
+	p.fs.Send("interactive", json.RawMessage(raw))
 	const has, waits = "Got your message.", "I'll read your message when I finish what I'm doing, if there's time."
-	p.soon("what became of the message", func() bool { return len(p.in(first.ts, has)) == 1 })
+	p.soon("what became of the message", func() bool { return len(p.in(first.TS, has)) == 1 })
 	require.Len(t, private("OK, I'll read your message next"), 1)
 	wrote.Store(true)
-	p.untilAcked(p.say(first.ts, "UALICE", "is CI green?"))
-	p.soon("the answer to the question", func() bool { return len(p.in(first.ts, "No, it still runs.")) == 1 })
-	require.Equal(t, []string{"text " + has, "text " + waits + "\n/\nquote No, it still runs."}, p.blocksIn(first.ts))
+	p.untilAcked(p.say(first.TS, "UALICE", "is CI green?"))
+	p.soon("the answer to the question", func() bool { return len(p.in(first.TS, "No, it still runs.")) == 1 })
+	require.Equal(t, []string{"text " + has, "text " + waits + "\n/\nquote No, it still runs."}, p.blocksIn(first.TS))
 	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
 	require.Error(t, run.Get(t.Context(), nil))
 }
@@ -511,8 +516,10 @@ spec:
 // blocksIn is what the bot's posts in thread show, without the line that says whom an answer is for.
 func (p *wholePath) blocksIn(thread string) []string {
 	var out []string
-	for _, q := range p.fs.sent(func(q post) bool { return q.method == "chat.postMessage" && q.thread == thread && q.bot == "" }) {
-		out = append(out, strings.TrimPrefix(drawn(q.blocks.BlockSet), "hint\n/\n"))
+	for _, q := range p.fs.Sent(func(q fakeslack.Post) bool {
+		return q.Method == "chat.postMessage" && q.Thread == thread && q.Bot == ""
+	}) {
+		out = append(out, strings.TrimPrefix(drawn(q.Blocks.BlockSet), "hint\n/\n"))
 	}
 	return out
 }

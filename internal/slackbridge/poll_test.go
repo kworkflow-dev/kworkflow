@@ -26,6 +26,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -301,8 +302,8 @@ func approval(id, title string) inbox.TaskItem {
 // threadTexts are the texts posted in threads, in order.
 func threadTexts(fs *fakeSlack) []string {
 	var out []string
-	for _, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread != "" }) {
-		out = append(out, p.text)
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Thread != "" }) {
+		out = append(out, p.Text)
 	}
 	return out
 }
@@ -321,18 +322,18 @@ func count(texts []string, want string) int {
 // not show yet that the task ended.
 func clickApprove(t *testing.T, b *Bridge, fs *fakeSlack, title string) {
 	t.Helper()
-	fs.mu.Lock()
-	before := slices.Clone(fs.before)
-	fs.mu.Unlock()
-	for _, p := range append(fs.sent(func(post) bool { return true }), before...) {
-		if p.text != title || len(p.blocks.BlockSet) != 2 {
+	fs.Mu.Lock()
+	before := slices.Clone(fs.Before)
+	fs.Mu.Unlock()
+	for _, p := range append(fs.Sent(func(fakeslack.Post) bool { return true }), before...) {
+		if p.Text != title || len(p.Blocks.BlockSet) != 2 {
 			continue
 		}
-		button := p.blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement)
+		button := p.Blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement)
 		var cb slack.InteractionCallback
 		cb.Type = slack.InteractionTypeBlockActions
 		cb.Team.ID, cb.User.ID = "T1", "UALICE"
-		cb.Container.ChannelID, cb.Container.ThreadTs, cb.Container.MessageTs = "C1", p.thread, p.ts
+		cb.Container.ChannelID, cb.Container.ThreadTs, cb.Container.MessageTs = "C1", p.Thread, p.TS
 		cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: button.ActionID, Value: button.Value}}
 		b.HandleInteraction(t.Context(), cb)
 		return
@@ -341,7 +342,9 @@ func clickApprove(t *testing.T, b *Bridge, fs *fakeSlack, title string) {
 }
 
 func toldAlice(fs *fakeSlack, want string) int {
-	return len(fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" && p.user == "UALICE" && p.text == want }))
+	return len(fs.Sent(func(p fakeslack.Post) bool {
+		return p.Method == "chat.postEphemeral" && p.User == "UALICE" && p.Text == want
+	}))
 }
 
 // TestPollForgetsClosedRuns reads a run the inbox's cut-short list leaves out, and forgets a
@@ -369,7 +372,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 		b.pollOnce(t.Context())
 	}
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.", "a run past the end of the page is read on its own")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "Now: *test*.", "a run past the end of the page is read on its own")
 	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "a run the inbox no longer has is forgotten")
@@ -401,9 +404,9 @@ func TestPollGivesUpOnTheClosedNote(t *testing.T) {
 	s, b, fs, logs := newStub(t)
 	s.open(running("build"))
 	b.pollOnce(t.Context())
-	fs.mu.Lock()
-	fs.fail = func(p post) bool { return p.thread != "" }
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool { return p.Thread != "" }
+	fs.Mu.Unlock()
 	s.update(func() {
 		s.list = nil
 		s.details[stubRun] = closedAt(time.Now().Add(-inbox.ClosedRunsListed - 2*time.Hour))
@@ -424,11 +427,11 @@ func TestFailedNoteIsPostedLater(t *testing.T) {
 	s.open(running("review", approval("task/1", "One?"), approval("task/2", "Two?")))
 	b.pollOnce(t.Context())
 	failOnce := func() {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
+		fs.Mu.Lock()
+		defer fs.Mu.Unlock()
 		failed := false
-		fs.fail = func(p post) bool {
-			if !failed && p.method == "chat.update" {
+		fs.Fail = func(p fakeslack.Post) bool {
+			if !failed && p.Method == "chat.update" {
 				failed = true
 				return true
 			}
@@ -612,16 +615,16 @@ func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
-	fs.mu.Lock()
-	fs.fail = func(p post) bool { return p.method == "chat.update" }
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool { return p.Method == "chat.update" }
+	fs.Mu.Unlock()
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	require.Contains(t, threadTexts(fs), "I'm done.")
-	fs.mu.Lock()
-	fs.fail = nil
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = nil
+	fs.Mu.Unlock()
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "<@UALICE> approved.")))
@@ -668,7 +671,7 @@ func wrapInbox(t *testing.T, b *Bridge, override func(r *http.Request) int) {
 
 // opened counts the threads opened for run.
 func opened(fs *fakeSlack, run string) int {
-	return len(fs.sent(func(p post) bool { return p.thread == "" && strings.Contains(p.text, run) }))
+	return len(fs.Sent(func(p fakeslack.Post) bool { return p.Thread == "" && strings.Contains(p.Text, run) }))
 }
 
 // TestPollReadsARunOnlyAnotherChannelListed reads a run its own channel's list left out,
@@ -684,7 +687,7 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "Now: *test*.")
 }
 
 // TestPollOpensARunThatStartedBeforeTheBridge lists a running run as the inbox does, which
@@ -729,9 +732,9 @@ func TestRunsListsCalledRunsLast(t *testing.T) {
 			s.list = append(s.list, inbox.RunItem{ID: "run/team-a/wave/1", Status: engine.ExecutionRunning, Start: "now"}, inbox.RunItem{ID: "run/team-a/other/1", Status: engine.ExecutionRunning, Start: "now"})
 		})
 		var cmd slack.SlashCommand
-		cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", "runs", "/kw", fs.server.URL+"/response"
+		cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", "runs", "/kw", fs.URL+"/response"
 		b.HandleCommand(t.Context(), cmd)
-		replies := fs.commandReplies()
+		replies := fs.CommandReplies()
 		return strings.Split(replies[len(replies)-1], "\n")
 	}
 	got := runs(50, false)

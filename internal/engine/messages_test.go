@@ -154,8 +154,8 @@ func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
 	}
 }
 
-// allowed asks a run waiting on an approval whether s may send it messages.
-func allowed(t *testing.T, def ir.Definition, initiator, system string, s engine.Sender) bool {
+// allowed asks the run in, waiting on an approval, whether s may send it messages.
+func allowed(t *testing.T, in engine.RunInput, s engine.Sender) bool {
 	t.Helper()
 	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
 	var may bool
@@ -166,7 +166,8 @@ func allowed(t *testing.T, def ir.Definition, initiator, system string, s engine
 			err = v.Get(&may)
 		}
 	}, time.Minute)
-	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{"v": "1"}, Initiator: initiator, InitiatorSystem: system})
+	in.Input = map[string]any{"v": "1"}
+	env.ExecuteWorkflow(engine.RunWorkflowName, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +244,26 @@ func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
 		{"a verified starter when the list leaves them out", only(ir.Senders{Users: []string{"carol"}}), "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "dave"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := allowed(t, tt.def, tt.initiator, tt.system, tt.s); got != tt.want {
+			if got := allowed(t, engine.RunInput{Definition: tt.def, Initiator: tt.initiator, InitiatorSystem: tt.system}, tt.s); got != tt.want {
+				t.Errorf("may send = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAStarterIsKnownByTheirGitHubID(t *testing.T) {
+	dave := engine.Sender{User: "x", Accounts: map[string]string{engine.SystemGitHub: "583231"}}
+	for _, tt := range []struct {
+		name, login, id string
+		want            bool
+	}{
+		{"a login they renamed", "dave-2", "583231", true},
+		{"a login that someone else took", "dave", "42", false},
+		{"a run that has only a login", "dave", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := engine.RunInput{Definition: definition(approvalStep(false)), Initiator: tt.login, InitiatorID: tt.id, InitiatorSystem: engine.SystemGitHub}
+			if got := allowed(t, in, dave); got != tt.want {
 				t.Errorf("may send = %v, want %v", got, tt.want)
 			}
 		})

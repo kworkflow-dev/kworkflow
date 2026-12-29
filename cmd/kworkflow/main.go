@@ -674,7 +674,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.userPrefix, "oidc-username-prefix", "", "Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none")
 	fs.StringVar(&f.groupsClaim, "oidc-groups-claim", "groups", "ID token claim that lists the person's groups")
 	fs.StringVar(&f.groupsPrefix, "oidc-groups-prefix", "", "Prefix added to each group, as the Kubernetes API server's --oidc-groups-prefix. Empty adds oidc:, and - adds none")
-	fs.StringVar(&f.accountClaims, "oidc-account-claims", "", "Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login. separationOfDuties: excludeInitiator needs the system a run's initiator is in")
+	fs.StringVar(&f.accountClaims, "oidc-account-claims", "", "Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_id. For github, a claim with the numeric user ID still matches after a person renames their login, and one with the login doesn't. separationOfDuties: excludeInitiator needs the system a run's initiator is in")
 	fs.StringVar(&f.codecOrigin, "codec-cors-origin", "", "Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com")
 	fs.StringVar(&f.codecAccess, "codec-access", "", "Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")

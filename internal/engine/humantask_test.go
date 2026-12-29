@@ -187,32 +187,37 @@ func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
 	const refused = "whoever started this may not answer it"
 	github := func(account string) map[string]string { return map[string]string{"github": account} }
 	tests := []struct {
-		name              string
-		initiator, system string
-		r                 engine.Response
-		want              string
+		name                  string
+		initiator, id, system string
+		r                     engine.Response
+		want                  string
 	}{
-		{"the initiator, by their github account", "octocat", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("octocat")}, refused},
-		{"the initiator, with their github login in another case", "OctoBob", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("octobob")}, refused},
-		{"no github account", "octocat", engine.SystemGitHub, engine.Response{Responder: "alice"}, "knows no github account for alice"},
-		{"an account in another system only", "octocat", engine.SystemGitHub, engine.Response{Responder: "alice", Accounts: map[string]string{"kubernetes": "octocat"}}, "knows no github account for alice"},
-		{"another github account", "octocat", engine.SystemGitHub, engine.Response{Responder: "alice", Accounts: github("alice-gh")}, ""},
-		{"a username equal to the initiator's login", "octocat", engine.SystemGitHub, engine.Response{Responder: "octocat", Groups: []string{"reviewers"}, Accounts: github("someone-else")}, ""},
-		{"the initiator, by their kubernetes username", "system:serviceaccount:ci:Deployer", engine.SystemKubernetes, engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "system:serviceaccount:ci:Deployer"}}, refused},
-		{"a kubernetes username that differs in case", "system:serviceaccount:ci:Deployer", engine.SystemKubernetes, engine.Response{Responder: "alice", Accounts: map[string]string{"kubernetes": "system:serviceaccount:ci:deployer"}}, ""},
-		{"the initiator of a run started through the inbox, by inbox user name", "alice", engine.SystemInbox, engine.Response{Responder: "alice"}, refused},
-		{"the initiator of a run started through the inbox, answering through a bridge", "alice", engine.SystemInbox, engine.Response{Responder: "alice", Via: "bridge"}, refused},
-		{"another person on a run started through the inbox, with no accounts", "alice", engine.SystemInbox, engine.Response{Responder: "bob", Via: "bridge"}, ""},
-		{"a person named as the agent that started the run", "bob", engine.SystemAgent, engine.Response{Responder: "bob"}, "knows no agent account for bob"},
-		{"a person with the agent's name as an agent account", "factory", engine.SystemAgent, engine.Response{Responder: "bob", Accounts: map[string]string{engine.SystemAgent: "factory"}}, "knows no agent account for bob"},
-		{"a task from before systems, by username", "bob", "", engine.Response{Responder: "Bob"}, refused},
-		{"a task from before systems, by any account", "octocat", "", engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "x", "github": "OctoCat"}}, refused},
-		{"a task from before systems, someone else", "octocat", "", engine.Response{Responder: "alice", Accounts: github("alice-gh")}, ""},
+		{"the initiator, by their github account", "octocat", "", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("octocat")}, refused},
+		{"the initiator, with their github login in another case", "OctoBob", "", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("octobob")}, refused},
+		{"no github account", "octocat", "", engine.SystemGitHub, engine.Response{Responder: "alice"}, "knows no github account for alice"},
+		{"an account in another system only", "octocat", "", engine.SystemGitHub, engine.Response{Responder: "alice", Accounts: map[string]string{"kubernetes": "octocat"}}, "knows no github account for alice"},
+		{"another github account", "octocat", "", engine.SystemGitHub, engine.Response{Responder: "alice", Accounts: github("alice-gh")}, ""},
+		{"a username equal to the initiator's login", "octocat", "", engine.SystemGitHub, engine.Response{Responder: "octocat", Groups: []string{"reviewers"}, Accounts: github("someone-else")}, ""},
+		{"the initiator, by ID after they renamed their login", "octocat-2", "583231", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("583231")}, refused},
+		{"the ID of someone whose old login the initiator took", "octocat", "42", engine.SystemGitHub, engine.Response{Responder: "alice", Accounts: github("583231")}, ""},
+		{"the initiator, by login on a run that has their ID", "OctoCat", "583231", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("octocat")}, refused},
+		{"the initiator, by a login of digits", "1234", "583231", engine.SystemGitHub, engine.Response{Responder: "bob", Accounts: github("1234")}, refused},
+		{"an ID on a run that has only a login", "octocat", "", engine.SystemGitHub, engine.Response{Responder: "alice", Accounts: github("583231")}, "recorded only a login"},
+		{"the initiator, by their kubernetes username", "system:serviceaccount:ci:Deployer", "", engine.SystemKubernetes, engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "system:serviceaccount:ci:Deployer"}}, refused},
+		{"a kubernetes username that differs in case", "system:serviceaccount:ci:Deployer", "", engine.SystemKubernetes, engine.Response{Responder: "alice", Accounts: map[string]string{"kubernetes": "system:serviceaccount:ci:deployer"}}, ""},
+		{"the initiator of a run started through the inbox, by inbox user name", "alice", "", engine.SystemInbox, engine.Response{Responder: "alice"}, refused},
+		{"the initiator of a run started through the inbox, answering through a bridge", "alice", "", engine.SystemInbox, engine.Response{Responder: "alice", Via: "bridge"}, refused},
+		{"another person on a run started through the inbox, with no accounts", "alice", "", engine.SystemInbox, engine.Response{Responder: "bob", Via: "bridge"}, ""},
+		{"a person named as the agent that started the run", "bob", "", engine.SystemAgent, engine.Response{Responder: "bob"}, "knows no agent account for bob"},
+		{"a person with the agent's name as an agent account", "factory", "", engine.SystemAgent, engine.Response{Responder: "bob", Accounts: map[string]string{engine.SystemAgent: "factory"}}, "knows no agent account for bob"},
+		{"a task from before systems, by username", "bob", "", "", engine.Response{Responder: "Bob"}, refused},
+		{"a task from before systems, by any account", "octocat", "", "", engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "x", "github": "OctoCat"}}, refused},
+		{"a task from before systems, someone else", "octocat", "", "", engine.Response{Responder: "alice", Accounts: github("alice-gh")}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			in := question()
-			in.Initiator, in.InitiatorSystem = tt.initiator, tt.system
+			in.Initiator, in.InitiatorID, in.InitiatorSystem = tt.initiator, tt.id, tt.system
 			env := newEnv(t, nil)
 			tt.r.Answers = [][]string{{"A"}}
 			got := respond(env, time.Minute, tt.r)

@@ -486,6 +486,8 @@ func newMux(f *fakeTemporal) http.Handler {
 		Tokens: Tokens{
 			"alice-token": {User: "alice", Groups: []string{"eng"}, Accounts: map[string]string{"github": "alice-gh"}},
 			"bob-token":   {User: "bob", Accounts: map[string]string{"github": "octocat"}},
+			"carol-token": {User: "carol", Accounts: map[string]string{"github": "583231"}},
+			"dave-token":  {User: "dave", Accounts: map[string]string{"github": "42"}},
 			"odd-token":   {User: `o'brien\`, Groups: []string{"a') OR ('1' = '1"}},
 		},
 		SigningKey: inboxkey.Key,
@@ -568,11 +570,15 @@ func TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem(t *testing.T) {
 	fromGitHub.Initiator, fromGitHub.InitiatorSystem = "octocat", engine.SystemGitHub
 	otherCase := fromGitHub
 	otherCase.Initiator = "OctoCat"
-	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub), task(t, "pr-other-case", otherCase)}}
+	renamed := fromGitHub
+	renamed.Initiator, renamed.InitiatorID = "octocat-2", "583231"
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub), task(t, "pr-other-case", otherCase), task(t, "pr-renamed", renamed)}}
 	h := newMux(f)
 	for token, want := range map[string][]string{
-		"alice-token": {"pr", "pr-other-case"},
-		"bob-token":   {},
+		"alice-token": {"pr", "pr-other-case", "pr-renamed"},
+		"bob-token":   {"pr-renamed"},
+		"carol-token": {},
+		"dave-token":  {"pr-renamed"},
 		"odd-token":   {},
 	} {
 		if ids := listedIDs(t, call(h, http.MethodGet, "/v1/tasks", token, "")); !slices.Equal(ids, want) {

@@ -22,9 +22,9 @@ import (
 )
 
 // TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem sends a GitHub delivery from
-// octobob, whom the inbox knows as bob through his github account, and a CloudEvent whose
+// bob, whom the inbox knows by his GitHub ID and who renamed his login, and a CloudEvent whose
 // sender chose its initiator, to the server binary on envtest. Bob may not approve the
-// GitHub run and alice may. The CloudEvent's run fails at the approval, because the inbox
+// GitHub run. Alice, whose old login bob has now, may. The CloudEvent's run fails at the approval, because the inbox
 // can't tell who sent it.
 func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -63,8 +63,8 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokens, _ := json.Marshal(map[string]any{
-		aliceToken: map[string]any{"user": "alice", "accounts": map[string]string{"github": "alice-gh"}},
-		bobToken:   map[string]any{"user": "bob", "accounts": map[string]string{"github": "octobob"}},
+		aliceToken: map[string]any{"user": "alice", "accounts": map[string]string{"github": "1001"}},
+		bobToken:   map[string]any{"user": "bob", "accounts": map[string]string{"github": "583231"}},
 	})
 	tokensFile := filepath.Join(dir, "tokens.json")
 	if err := os.WriteFile(tokensFile, tokens, 0o600); err != nil {
@@ -86,12 +86,12 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 		return res.Targets[0]
 	}
 
-	fromGitHub := started(webhook(t, serverURL, "github", "d-1", `{"action":"opened","number":1,"pull_request":{},"sender":{"login":"octobob"}}`))
+	fromGitHub := started(webhook(t, serverURL, "github", "d-1", `{"action":"opened","number":1,"pull_request":{},"sender":{"login":"alice-gh","id":583231}}`))
 	alice := inboxClient{t, serverURL, aliceToken}
 	bob := inboxClient{t, serverURL, bobToken}
 	task := alice.WaitFor(engine.KindApproval, name)
 	if slices.ContainsFunc(bob.Tasks(), func(x inbox.TaskItem) bool { return x.ID == task.ID }) {
-		t.Error("bob is octobob on github, so he must not see the run he caused")
+		t.Error("bob has the sender's GitHub ID, so he must not see the run he caused")
 	}
 	if status, resp := bob.Respond(task.ID, map[string]any{"approved": true}); status != http.StatusForbidden || !strings.Contains(resp, "whoever started this may not answer it") {
 		t.Errorf("bob approving his own run: %d %s, want 403", status, resp)
@@ -103,8 +103,8 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	if err := tc.GetWorkflow(ctx, fromGitHub, "").Get(ctx, &result); err != nil || result.Output["approvedBy"] != "alice" {
 		t.Fatalf("github run: %+v, %v; want approved by alice", result.Output, err)
 	}
-	if in := runInput(t, ctx, tc, fromGitHub); in.Initiator != "octobob" || in.InitiatorSystem != engine.SystemGitHub || in.InitiatorUnmapped {
-		t.Errorf("github run's initiator %q in %q, unmapped %v", in.Initiator, in.InitiatorSystem, in.InitiatorUnmapped)
+	if in := runInput(t, ctx, tc, fromGitHub); in.Initiator != "alice-gh" || in.InitiatorID != "583231" || in.InitiatorSystem != engine.SystemGitHub || in.InitiatorUnmapped {
+		t.Errorf("github run's initiator %q with ID %q in %q, unmapped %v", in.Initiator, in.InitiatorID, in.InitiatorSystem, in.InitiatorUnmapped)
 	}
 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/v1/events/"+testNS+"/ci",

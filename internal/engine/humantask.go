@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +26,7 @@ func canRespond(in TaskInput, r Response) error {
 		return rejection(ErrIneligible, "responder is required")
 	}
 	if in.Policy.ExcludeInitiator {
-		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorSystem, r.Responder, r.Accounts); refusal != "" {
+		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorID, in.InitiatorSystem, r.Responder, r.Accounts); refusal != "" {
 			return rejection(ErrIneligible, "%s", refusal)
 		}
 	}
@@ -40,24 +42,27 @@ func canRespond(in TaskInput, r Response) error {
 }
 
 // InitiatorRefusal says why user, with accounts in other systems, may not answer a task
-// that excludes the run's initiator, or returns "" when they may. With a system, the
-// user's account in it decides, and a user with none is refused. GitHub logins ignore
-// case. A task with no system was opened before systems were recorded, and it refuses a
-// user whose username or any account matches the initiator in any case.
-func InitiatorRefusal(initiator, system, user string, accounts map[string]string) string {
+// that excludes the run's initiator, or returns "" when they may. id is the initiator's
+// GitHub user ID, or "". With a system, the user's account in it decides, and a user with
+// none is refused. So is one known by a GitHub ID on a run that recorded only a login. A
+// task with no system was opened before systems were recorded, and it refuses a user whose
+// username or any account matches the initiator in any case.
+func InitiatorRefusal(initiator, id, system, user string, accounts map[string]string) string {
+	known := account(system, user, accounts)
 	switch {
-	case isInitiator(initiator, system, user, accounts):
+	case isInitiator(initiator, id, system, user, accounts):
 		return "whoever started this may not answer it"
-	case system != "" && account(system, user, accounts) == "":
+	case system != "" && known == "":
 		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
+	case system == SystemGitHub && id == "" && strings.Trim(known, "0123456789") == "":
+		return fmt.Sprintf("the inbox knows %s by a GitHub ID, and this run recorded only a login, so it can't tell they didn't start this", user)
 	}
 	return ""
 }
 
 // isInitiator says whether user, with accounts in other systems, is the run's initiator:
-// by their account in system, or with no system, by their username or any account, in any
-// case. GitHub logins ignore case.
-func isInitiator(initiator, system, user string, accounts map[string]string) bool {
+// by their account in system, or with no system, by their username or any account.
+func isInitiator(initiator, id, system, user string, accounts map[string]string) bool {
 	if initiator == "" {
 		return false
 	}
@@ -65,15 +70,31 @@ func isInitiator(initiator, system, user string, accounts map[string]string) boo
 		names := append(slices.Collect(maps.Values(accounts)), user)
 		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
 	}
-	return verifiedInitiator(initiator, system, user, accounts)
+	return verifiedInitiator(initiator, id, system, user, accounts)
 }
 
 // verifiedInitiator says whether user's account in system is the run's initiator, a name
 // that system verified. With no system, the initiator's name came from the event, so
-// nothing matches it. GitHub logins ignore case.
-func verifiedInitiator(initiator, system, user string, accounts map[string]string) bool {
+// nothing matches it. A GitHub account is the initiator's ID or their login in any case. It
+// is compared with both, because a login can be all digits too.
+func verifiedInitiator(initiator, id, system, user string, accounts map[string]string) bool {
 	name := account(system, user, accounts)
-	return system != "" && name != "" && (name == initiator || system == SystemGitHub && strings.EqualFold(name, initiator))
+	return system != "" && name != "" && (name == initiator || system == SystemGitHub && (name == id || strings.EqualFold(name, initiator)))
+}
+
+// AccountID reads an account from decoded JSON, such as an ID token's claim or a webhook's
+// sender: a string without the space around it, or a whole number in digits. It is "" for
+// any other value, and for a number too large for JSON's float64 to hold exactly.
+func AccountID(v any) string {
+	switch v := v.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if v == math.Trunc(v) && v > 0 && v < 1<<53 {
+			return strconv.FormatInt(int64(v), 10)
+		}
+	}
+	return ""
 }
 
 // account is user's name in system: their inbox user name in SystemInbox, none in

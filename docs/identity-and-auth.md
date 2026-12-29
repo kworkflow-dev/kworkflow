@@ -139,7 +139,7 @@ The simplest map uses one IdP everywhere. People sign in to the inbox, our MCP s
 Coder and the Slack bridge through it.
 
 The inbox already maps one way, from a signed-in person to their accounts in other systems.
-`server.oidc.accountClaims` names the ID token claim that holds the person's GitHub login or
+`server.oidc.accountClaims` names the ID token claim that holds the person's GitHub user ID or login, or their
 Kubernetes username, and a static token can list `accounts` (`internal/inbox/oidc.go`,
 `internal/inbox/inbox.go:LoadTokens`). `excludeInitiator` compares the run's initiator with
 the responder's account in the initiator's system, and fails closed when the inbox can't

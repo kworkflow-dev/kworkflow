@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
@@ -29,7 +29,7 @@ type OIDC struct {
 	GroupsClaim  string
 	GroupsPrefix string
 	// AccountClaims names, by system, the claim that holds the person's account there, such
-	// as {"github": "github_login"}. Only the issuer may set these claims, or a person
+	// as {"github": "github_id"}. Only the issuer may set these claims, or a person
 	// could name someone else's account and approve their own run.
 	AccountClaims map[string]string
 }
@@ -111,8 +111,7 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 		return Identity{}, errReservedName
 	}
 	for system, claim := range o.AccountClaims {
-		account, _ := claims[claim].(string)
-		if account = strings.TrimSpace(account); account != "" {
+		if account := engine.AccountID(claims[claim]); account != "" {
 			if id.Accounts == nil {
 				id.Accounts = map[string]string{}
 			}

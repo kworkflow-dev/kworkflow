@@ -94,7 +94,7 @@ func TestEventDispatchStartsEveryRunWithItsWholeInput(t *testing.T) {
 	defs := []ir.Definition{definition(), definition(agentStep("review", "go"))}
 	// Only its label tells an agent's Workflow from a person's.
 	defs[1].AgentWritten = true
-	in := engine.DispatchInput{EventID: "evt", Event: event, Initiator: "bob", InitiatorSystem: "github", InitiatorUnmapped: true}
+	in := engine.DispatchInput{EventID: "evt", Event: event, Initiator: "bob", InitiatorID: "583231", InitiatorSystem: "github", InitiatorUnmapped: true}
 	want := map[string]engine.DispatchTarget{}
 	for i := range n {
 		target := engine.Target{Trigger: fmt.Sprintf("t-%d", i), WorkflowID: fmt.Sprintf("run/%d", i), Input: map[string]any{"i": float64(i)}}
@@ -104,7 +104,7 @@ func TestEventDispatchStartsEveryRunWithItsWholeInput(t *testing.T) {
 		def := defs[i%2]
 		in.Add(target, def)
 		want[target.WorkflowID] = engine.DispatchTarget{Trigger: target.Trigger, WorkflowID: target.WorkflowID, Lane: target.Lane, Run: engine.RunInput{
-			Definition: def, Input: target.Input, Event: event, Initiator: "bob", InitiatorSystem: "github", InitiatorUnmapped: true,
+			Definition: def, Input: target.Input, Event: event, Initiator: "bob", InitiatorID: "583231", InitiatorSystem: "github", InitiatorUnmapped: true,
 		}}
 	}
 	if len(in.Definitions) != 2 {

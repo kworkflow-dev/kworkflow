@@ -1566,6 +1566,14 @@ Open runs replay and go on. Do these before the upgrade:
 After the upgrade the inbox answers 503 until the server has listed the Person records.
 `/readyz` fails until then too.
 
+The same release records a GitHub sender's numeric user ID with the run, so that `excludeInitiator` still
+[knows a person who renamed their login](auth.md#who-counts-as-the-initiator). A claim or a token that gives the
+login works as before. To use the ID instead, change `server.oidc.accountClaims.github` or `tokens.json` only after
+the server and every worker run the new release and the runs from before the upgrade have ended. An older worker
+compares the ID with the login, finds no match, and lets the person who started the run approve it. The new one
+refuses everyone known by ID on a run without one. Before a rollback, change the claim and the tokens back to the
+login.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -3350,7 +3358,7 @@ generates the table from the code. After you change a flag, run
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |
 | `--notify-webhook` | `NOTIFY_WEBHOOK_URL` |  | worker | Slack-compatible webhook for new human tasks |
-| `--oidc-account-claims` | `OIDC_ACCOUNT_CLAIMS` |  | server | Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login. separationOfDuties: excludeInitiator needs the system a run's initiator is in |
+| `--oidc-account-claims` | `OIDC_ACCOUNT_CLAIMS` |  | server | Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_id. For github, a claim with the numeric user ID still matches after a person renames their login, and one with the login doesn't. separationOfDuties: excludeInitiator needs the system a run's initiator is in |
 | `--oidc-ca-file` | `OIDC_CA_FILE` |  | server | CA bundle the issuer's certificate chains to. Empty uses the system roots |
 | `--oidc-client-id` | `OIDC_CLIENT_ID` |  | server | Audience the ID tokens must carry |
 | `--oidc-groups-claim` | `OIDC_GROUPS_CLAIM` | `groups` | server | ID token claim that lists the person's groups |

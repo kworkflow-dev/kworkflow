@@ -43,6 +43,7 @@ const TaskMemoField = "task"
 type TaskMemo struct {
 	TaskSummary
 	Initiator        string `json:"initiator,omitempty"`
+	InitiatorID      string `json:"initiatorID,omitempty"`
 	InitiatorSystem  string `json:"initiatorSystem,omitempty"`
 	ExcludeInitiator bool   `json:"excludeInitiator,omitempty"`
 }
@@ -146,7 +147,7 @@ func humanTaskVisibility(in TaskInput, now time.Time) (map[string]any, temporal.
 	memo := TaskMemo{
 		Namespace: in.Namespace, Workflow: in.Workflow, Step: in.Step, Item: in.Item, Kind: in.Kind, Title: in.Title, Body: in.Body,
 		Questions: in.Questions, Tools: in.Tools, CreatedAt: now, DiscussWith: in.DiscussWith,
-		Initiator: in.Initiator, InitiatorSystem: in.InitiatorSystem, ExcludeInitiator: in.Policy.ExcludeInitiator,
+		Initiator: in.Initiator, InitiatorID: in.InitiatorID, InitiatorSystem: in.InitiatorSystem, ExcludeInitiator: in.Policy.ExcludeInitiator,
 	}
 	attrs := []temporal.SearchAttributeUpdate{
 		namespaceKey.ValueSet(in.Namespace),

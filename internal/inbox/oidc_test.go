@@ -104,12 +104,29 @@ func TestOIDCIdentifiesFromTheConfiguredClaims(t *testing.T) {
 
 func TestOIDCReadsAccountsInOtherSystemsFromTheirClaims(t *testing.T) {
 	o, sign := testIssuer(t)
-	o.AccountClaims = map[string]string{"github": "github_login", "kubernetes": "k8s_user"}
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.Header.Set("Authorization", "Bearer "+sign(standard(map[string]any{"github_login": " octocat\n", "k8s_user": 7})))
-	id, err := o.identify(r)
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"github": "octocat"}, id.Accounts, "the account is trimmed, and a claim that isn't a string names no account")
+	o.AccountClaims = map[string]string{"github": "account"}
+	for name, c := range map[string]struct {
+		claim any
+		want  string
+	}{
+		"a login":                  {" octocat\n", "octocat"},
+		"an ID as text":            {"583231", "583231"},
+		"an ID as a number":        {583231, "583231"},
+		"a long ID":                {123456789012, "123456789012"},
+		"a number with a fraction": {1.5, ""},
+		"zero":                     {0, ""},
+		"a number JSON rounds":     {uint64(1)<<53 + 1, ""},
+		"a claim of another type":  {true, ""},
+		"a claim that isn't there": {nil, ""},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", "Bearer "+sign(standard(map[string]any{"account": c.claim})))
+		id, err := o.identify(r)
+		require.NoError(t, err, name)
+		_, has := id.Accounts["github"]
+		require.Equal(t, c.want, id.Accounts["github"], name)
+		require.Equal(t, c.want != "", has, name)
+	}
 	require.True(t, (&Inbox{OIDC: o}).Maps("github"))
 	require.False(t, (&Inbox{OIDC: o}).Maps("gitlab"))
 }

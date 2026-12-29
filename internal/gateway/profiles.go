@@ -192,7 +192,7 @@ func githubEvent(source string, h http.Header, body []byte) (Event, error) {
 	ev := Event{ID: hex.EncodeToString(sum[:]), Source: source, Type: typ, Data: fields}
 	if sender, ok := fields["sender"].(map[string]any); ok {
 		if login, _ := sender["login"].(string); login != "" {
-			ev.Initiator, ev.InitiatorSystem = login, engine.SystemGitHub
+			ev.Initiator, ev.InitiatorID, ev.InitiatorSystem = login, engine.AccountID(sender["id"]), engine.SystemGitHub
 		}
 	}
 	return ev, nil

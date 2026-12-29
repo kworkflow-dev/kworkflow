@@ -57,7 +57,8 @@ var page []byte
 type Identity struct {
 	User   string   `json:"user"`
 	Groups []string `json:"groups"`
-	// Accounts names the person in other systems, by system, such as {"github": "octocat"}.
+	// Accounts names the person in other systems, by system, such as {"github": "583231"}. A
+	// GitHub account is the numeric user ID, or a login.
 	Accounts map[string]string `json:"accounts,omitempty"`
 }
 
@@ -583,7 +584,7 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
 		}
-		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorSystem, id.User, id.Accounts) != "" {
+		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorID, m.InitiatorSystem, id.User, id.Accounts) != "" {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})

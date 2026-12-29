@@ -179,21 +179,26 @@ func TestARunRecordsTheSystemItsInitiatorIsIn(t *testing.T) {
 		maps         func(string) bool
 		send         func(http.Handler) *httptest.ResponseRecorder
 		initiator    string
+		id           string
 		system       string
 		wantUnmapped bool
 	}{
 		{"github sender, github mapped", func(s string) bool { return s == "github" },
-			func(h http.Handler) *httptest.ResponseRecorder { return webhook(h, "d-1", "new-key", prBody) }, "bob", "github", false},
+			func(h http.Handler) *httptest.ResponseRecorder { return webhook(h, "d-1", "new-key", prBody) }, "bob", "583231", "github", false},
 		{"github sender, only kubernetes mapped", func(s string) bool { return s == "kubernetes" },
-			func(h http.Handler) *httptest.ResponseRecorder { return webhook(h, "d-1", "new-key", prBody) }, "bob", "github", true},
+			func(h http.Handler) *httptest.ResponseRecorder { return webhook(h, "d-1", "new-key", prBody) }, "bob", "583231", "github", true},
 		{"github sender, nothing mapped", nil,
-			func(h http.Handler) *httptest.ResponseRecorder { return webhook(h, "d-1", "new-key", prBody) }, "bob", "github", true},
+			func(h http.Handler) *httptest.ResponseRecorder { return webhook(h, "d-1", "new-key", prBody) }, "bob", "583231", "github", true},
 		{"github delivery with no sender", func(string) bool { return true },
 			func(h http.Handler) *httptest.ResponseRecorder {
 				return webhook(h, "d-1", "new-key", `{"action":"opened","number":42,"pull_request":{"number":42}}`)
-			}, "", "", true},
+			}, "", "", "", true},
+		{"github sender with no ID", func(string) bool { return true },
+			func(h http.Handler) *httptest.ResponseRecorder {
+				return webhook(h, "d-1", "new-key", strings.Replace(prBody, `,"id":583231`, "", 1))
+			}, "bob", "", "github", false},
 		{"initiator a shared-token sender chose", func(string) bool { return true },
-			func(h http.Handler) *httptest.ResponseRecorder { return direct(h, "new-key", ce) }, "claimed-by-body", "", true},
+			func(h http.Handler) *httptest.ResponseRecorder { return direct(h, "new-key", ce) }, "claimed-by-body", "", "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -204,8 +209,8 @@ func TestARunRecordsTheSystemItsInitiatorIsIn(t *testing.T) {
 				t.Fatalf("status = %d, body = %s", w.Code, w.Body)
 			}
 			run := starter.starts[0].input.Target(0).Run
-			if run.Initiator != tt.initiator || run.InitiatorSystem != tt.system || run.InitiatorUnmapped != tt.wantUnmapped {
-				t.Errorf("initiator %q in %q, unmapped %v; want %q in %q, unmapped %v", run.Initiator, run.InitiatorSystem, run.InitiatorUnmapped, tt.initiator, tt.system, tt.wantUnmapped)
+			if run.Initiator != tt.initiator || run.InitiatorID != tt.id || run.InitiatorSystem != tt.system || run.InitiatorUnmapped != tt.wantUnmapped {
+				t.Errorf("initiator %q with ID %q in %q, unmapped %v; want %q with ID %q in %q, unmapped %v", run.Initiator, run.InitiatorID, run.InitiatorSystem, run.InitiatorUnmapped, tt.initiator, tt.id, tt.system, tt.wantUnmapped)
 			}
 		})
 	}
@@ -223,7 +228,7 @@ func sign(key, body string) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-const prBody = `{"action":"opened","number":42,"pull_request":{"number":42},"sender":{"login":"bob"}}`
+const prBody = `{"action":"opened","number":42,"pull_request":{"number":42},"sender":{"login":"bob","id":583231}}`
 
 func webhook(h http.Handler, delivery, key, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/github", strings.NewReader(body))

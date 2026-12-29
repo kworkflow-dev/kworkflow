@@ -71,7 +71,7 @@ func toolApprovals(t *testing.T, agent string) *toolWrites {
 	admin, kube, workerKube := clusterWithWorker(t)
 	tc := ownTemporal(t)
 	gate := &toolWriteGate{Client: workerKube, writing: make(chan struct{}), release: make(chan struct{}), wrote: make(chan struct{})}
-	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(tc, engine.TaskQueue, worker.Options{})
 	a := &authoring.Activities{Kube: gate, Temporal: tc, Namespace: testNS}
 	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
 	w.RegisterActivity(a.CheckNamespace)

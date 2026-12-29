@@ -40,7 +40,7 @@ func (w withoutRuns) RegisterWorkflowWithOptions(f any, o workflow.RegisterOptio
 
 func (c liveTemporal) startWorkflowsOnly(queue string, runs bool) (stop func()) {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true})
+	w := testutil.Worker(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true})
 	var reg engine.Registry = w
 	if !runs {
 		reg = withoutRuns{w}
@@ -56,7 +56,7 @@ func (c liveTemporal) startWorkflowsOnly(queue string, runs bool) (stop func()) 
 
 func (c liveTemporal) startActivitiesOnly(queue string, fake *fakea2a.Server) {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{DisableWorkflowWorker: true})
+	w := testutil.Worker(c.Client, queue, worker.Options{DisableWorkflowWorker: true})
 	w.RegisterActivity(&engine.Activities{Temporal: c.Client, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}})
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)
@@ -139,7 +139,7 @@ func TestADecisionStandsWhenItsTaskIsCancelled(t *testing.T) {
 			t.Cleanup(chat.Close)
 			t.Cleanup(release)
 			queue := testutil.Queue(t)
-			w := worker.New(c.Client, queue, worker.Options{})
+			w := testutil.Worker(c.Client, queue, worker.Options{})
 			engine.Register(w, &engine.Activities{NotifyURL: chat.URL, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)

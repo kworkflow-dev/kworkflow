@@ -26,7 +26,7 @@ func (s *service) sayLong(place chat.Place, messages, size int) (texts []string)
 // once checks that the run got texts in order and that one post answers each.
 func (s *service) once(place chat.Place, texts []string) {
 	s.t.Helper()
-	require.Eventually(s.t, func() bool { return s.answered() >= len(texts) }, testutil.Scale(time.Minute), 100*time.Millisecond)
+	s.reaches(len(texts), s.answered)
 	s.close(place)
 	s.ends(place)
 	got := s.Sent(s.id)
@@ -35,13 +35,13 @@ func (s *service) once(place chat.Place, texts []string) {
 	require.Equal(s.t, len(texts), s.answered())
 }
 
-// TestLongMessagesForABusyAgent are more text than Temporal lets a workflow carry.
+// TestLongMessagesForABusyAgent are more text than Temporal lets a workflow carry. It isn't parallel, because its
+// megabytes slow other tests down.
 func TestLongMessagesForABusyAgent(t *testing.T) {
-	t.Parallel()
 	s := newService(t, 0)
 	place := s.begin(atWork())
 	texts := s.sayLong(place, 70, 40_000-3)
-	s.eventually(func() bool { return len(s.Sent(s.id)) == len(texts) })
+	s.reaches(len(texts), func() int { return len(s.Sent(s.id)) })
 	texts = append(texts, s.say(place, "is anybody there?").Message.Text)
 	s.eventually(func() bool { return len(s.Sent(s.id)) == len(texts) })
 	for i := range texts {
@@ -52,15 +52,16 @@ func TestLongMessagesForABusyAgent(t *testing.T) {
 	s.once(place, texts)
 }
 
-// TestLongMessagesInAChatOutage wait for their answers, while the thread continues as new.
+// TestLongMessagesInAChatOutage wait for their answers, while the thread continues as new. It isn't parallel, because its
+// megabytes slow other tests down.
 func TestLongMessagesInAChatOutage(t *testing.T) {
-	t.Parallel()
 	s := newService(t, 60)
 	place := s.begin(fixing())
 	began := s.runID(place)
 	s.Always("Post", chattest.Unreadable)
 	texts := s.sayLong(place, 20, 120<<10)
-	s.eventually(func() bool { return len(s.Sent(s.id)) == len(texts) && s.runID(place) != began })
+	s.reaches(len(texts), func() int { return len(s.Sent(s.id)) })
+	s.eventually(func() bool { return s.runID(place) != began })
 	s.Always("Post", chattest.Fault{})
 	texts = append(texts, s.say(place, "after").Message.Text)
 	s.once(place, texts)

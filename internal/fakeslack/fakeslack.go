@@ -205,6 +205,7 @@ func (f *Server) socket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	go ping(conn)
 	for {
 		var ack struct {
 			EnvelopeID string `json:"envelope_id"`
@@ -215,6 +216,14 @@ func (f *Server) socket(w http.ResponseWriter, r *http.Request) {
 		f.Mu.Lock()
 		f.Acks[ack.EnvelopeID] = true
 		f.Mu.Unlock()
+	}
+}
+
+// ping pings conn as Slack does until it closes, because the client gives up a connection after 30 seconds without a
+// ping.
+func ping(conn *websocket.Conn) {
+	for conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) == nil {
+		time.Sleep(5 * time.Second)
 	}
 }
 

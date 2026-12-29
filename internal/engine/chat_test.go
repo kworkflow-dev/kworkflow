@@ -392,7 +392,7 @@ func TestAConversationTellsTheThreadOfAMessage(t *testing.T) {
 		return replies(n)
 	})
 	place := engine.ChatPlace{Service: "fake", Workspace: "T1", Channel: "C1", Thread: "17.1"}
-	w := worker.New(c.Client, "threads", worker.Options{})
+	w := testutil.Worker(c.Client, "threads", worker.Options{})
 	w.RegisterWorkflowWithOptions(listens, workflow.RegisterOptions{Name: "ChatThread_v1"})
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

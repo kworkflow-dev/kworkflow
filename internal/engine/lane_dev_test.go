@@ -74,7 +74,7 @@ func heldRun(ctx workflow.Context, in engine.RunInput) error {
 func devWorker(t *testing.T, c client.Client, queue string, opts worker.Options, b engine.Bounds, dispatch any) worker.Worker {
 	t.Helper()
 	opts.WorkerStopTimeout = stopTimeout
-	w := worker.New(c, queue, opts)
+	w := testutil.Worker(c, queue, opts)
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(dispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	registerLane(w, b)
@@ -335,7 +335,7 @@ func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devL
 	c := devClient(t)
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
 	a := &engine.Activities{Temporal: c}
-	w := worker.New(c, d.queue, worker.Options{WorkerStopTimeout: stopTimeout})
+	w := testutil.Worker(c, d.queue, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	registerLane(w, startBounds())
@@ -438,7 +438,7 @@ func TestLaneHoldsTheKeyWhenItsStartLosesItsReply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ns := testutil.Queue(t)
-			w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
+			w := testutil.Worker(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 			w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 			w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 			registerLane(w, startBounds())
@@ -659,7 +659,7 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	t.Parallel()
 	c := devClient(t)
 	ns := testutil.Queue(t)
-	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
+	w := testutil.Worker(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	registerLane(w, startBounds())
@@ -696,7 +696,7 @@ func TestALaneTakesTwoFullBursts(t *testing.T) {
 	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
 	startWorker := func() worker.Worker {
-		w := worker.New(c, d.queue, worker.Options{})
+		w := testutil.Worker(c, d.queue, worker.Options{})
 		w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 		registerLane(w, engine.ProductBounds())
 		w.RegisterActivity(&engine.Activities{Temporal: c})

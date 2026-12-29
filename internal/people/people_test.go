@@ -434,8 +434,9 @@ func TestAWriteThatLosesToAnotherServerIsNoError(t *testing.T) {
 	watchWith(t, cfg, status, logger)
 	require.Eventually(t, func() bool { return status.left() == 0 }, testutil.Scale(20*time.Second), 20*time.Millisecond)
 
+	groupless := carol.DeepCopy()
 	carol.Spec.Groups = []v1alpha1.PrincipalName{"dev"}
-	require.NoError(t, kube.Update(t.Context(), &carol))
+	require.NoError(t, kube.Patch(t.Context(), &carol, ctrlclient.MergeFrom(groupless)))
 	require.Eventually(t, func() bool { return statusOf(t, kube, carol.Name, ConditionNameMismatch) == metav1.ConditionTrue },
 		testutil.Scale(20*time.Second), 20*time.Millisecond)
 	status.mu.Lock()

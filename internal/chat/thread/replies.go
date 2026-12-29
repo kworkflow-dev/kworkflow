@@ -26,7 +26,7 @@ const (
 	noNote   = "I couldn't answer you in private."
 	noAsk    = "I couldn't ask you in private whether to stop, so I'm going on. Write "
 	noAskEnd = " again, or press Stop on this thread's first message if it has the button."
-	unmapped = "I can't match your account here to a kworkflow user, so I can't act for you. Ask an operator to add you to the bridge's people."
+	unmapped = "I can't match your account here to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your account here."
 	// late follows the name of somebody whose message waits.
 	late      = ", I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	lateClick = ", I can't do that right now. I'll keep trying, so you don't need to press it again."

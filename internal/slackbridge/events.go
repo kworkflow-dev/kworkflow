@@ -115,7 +115,7 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	// A Slack Connect user's own workspace is user.team_id.
 	team := cmp.Or(cb.User.TeamID, cb.Team.ID)
 	click.Person = personIn(e.Place, team, cb.User.ID)
-	person, known := c.config.person(team, cb.User.ID)
+	person, known := c.who(ctx, team, cb.User.ID)
 	click.Person.User = person.User
 	if asks := click.Action == chat.Answer || click.Action == chat.Stop; !asks {
 		err := c.deliverClick(ctx, to, e)

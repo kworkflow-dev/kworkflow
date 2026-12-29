@@ -123,6 +123,13 @@ type apis struct {
 	inbox  *Inbox
 	config Config
 	logger *slog.Logger
+	// known has, for each Slack account that slack.people doesn't name, whether the inbox knows it and when it
+	// said so.
+	// shortcut: an entry stays for the life of the process, one for each account that did something. Evict
+	// old ones if a bridge ever serves more accounts than fit in memory.
+	known sync.Map
+	// noGrant keeps unasked's log line to one in a process.
+	noGrant sync.Once
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
 
@@ -1761,7 +1768,7 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", run))
 	// A Slack Connect user's own workspace is user_team.
-	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
+	person, ok := b.who(ctx, cmp.Or(msg.UserTeam, team), msg.User)
 	if !b.firstHeard(msg.Channel+"/"+msg.ThreadTimeStamp, msg.Channel+"/"+msg.TimeStamp) {
 		conclude(ctx, ignored, "already_heard")
 		return
@@ -1783,7 +1790,41 @@ const answerUnconfirmed = "I don't know whether your answer went through. You ca
 // rejected ends the note on a task that a person rejected from the thread.
 const rejected = " rejected."
 
-const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator to add you to the bridge's people."
+const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your Slack account."
+
+// whoami says whom the inbox takes the Slack user of team for, from an answer that it gives now.
+func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) {
+	person, _ := b.config.person(team, user)
+	who, err := b.inbox.ask(ctx, person)
+	from := map[string]string{inbox.SourceRecord: "your Person record", inbox.SourceBridge: "my settings, because no Person record lists your Slack account"}[who.Source]
+	switch {
+	case err == nil && from != "":
+		said := "You are in no group."
+		if len(who.Groups) > 0 {
+			said = "You are in these groups: " + strings.Join(who.Groups, ", ") + "."
+		}
+		var accounts []string
+		for _, system := range slices.Sorted(maps.Keys(who.Accounts)) {
+			label := cmp.Or(map[string]string{engine.GitHubIDAccount: "GitHub user ID", service: "Slack"}[system], system)
+			accounts = append(accounts, label+" "+who.Accounts[system])
+		}
+		if len(accounts) > 0 {
+			said += " Your accounts: " + strings.Join(accounts, ", ") + "."
+		}
+		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from %s.", escape(who.User), escape(said), from), nil
+	case reasonOf(err) == inbox.NoRecord:
+		return fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user), err
+	case reasonOf(err) == inbox.PersonRefused:
+		return "I can't act for you right now. Ask an operator to check your kworkflow account.", err
+	case accountNote(err) != "":
+		return accountNote(err), err
+	case noAnswer(err):
+		return "I can't tell right now, because kworkflow doesn't answer me. Try again in a minute.", err
+	case err == nil:
+		return "I can't tell what kworkflow knows about you. Ask an operator whether the server is as new as I am.", nil
+	}
+	return "I'm not allowed to look you up. Ask an operator to check my access to kworkflow.", err
+}
 
 // clickedAt is where the button of cb is: its message, and the thread of that.
 func clickedAt(cb slack.InteractionCallback) (message, channel, thread string) {
@@ -1819,7 +1860,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		span.SetAttributes(attribute.String("kworkflow.task", a.ID))
 	}
 	// A Slack Connect user's own workspace is user.team_id.
-	person, ok := b.config.person(cmp.Or(cb.User.TeamID, cb.Team.ID), cb.User.ID)
+	person, ok := b.who(ctx, cmp.Or(cb.User.TeamID, cb.Team.ID), cb.User.ID)
 	if !ok {
 		conclude(ctx, unmapped, "")
 		b.tell(ctx, channel, thread, cb.User.ID, runUnmapped)
@@ -1956,13 +1997,19 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 		}
 	}
 	verb, rest, _ := strings.Cut(strings.TrimSpace(cmd.Text), " ")
-	if verb != "runs" && verb != "start" {
+	if verb != "runs" && verb != "start" && verb != "whoami" {
 		conclude(ctx, refused, "usage")
-		reply(fmt.Sprintf("Usage: `%[1]s runs`, or `%[1]s start <namespace>/<workflow> [JSON input]`.", cmd.Command))
+		reply(fmt.Sprintf("Usage: `%[1]s runs`, `%[1]s whoami`, or `%[1]s start <namespace>/<workflow> [JSON input]`.", cmd.Command))
 		return
 	}
 	span.SetAttributes(attribute.String("slack.command", verb))
-	person, ok := b.config.person(cmd.TeamID, cmd.UserID)
+	if verb == "whoami" {
+		text, err := b.whoami(ctx, cmd.TeamID, cmd.UserID)
+		conclude(ctx, outcomeOf(err), causeOf(err))
+		reply(text)
+		return
+	}
+	person, ok := b.who(ctx, cmd.TeamID, cmd.UserID)
 	if !ok {
 		conclude(ctx, unmapped, "")
 		reply(runUnmapped)
@@ -2051,8 +2098,8 @@ func (b *apis) refusedBy(ctx context.Context, action, user string, err error) {
 }
 
 func refusal(what string, err error) string {
-	if namesDiffer(err) {
-		return namesDifferNote
+	if note := accountNote(err); note != "" {
+		return note
 	}
 	if ie, ok := errors.AsType[*inboxError](err); ok && ie.status < 500 && ie.message != "" {
 		return what + ": " + escape(ie.message) + "."

@@ -11,7 +11,7 @@ import (
 const replyKey = "reply/"
 
 const (
-	agentUnmapped  = "I can't match your account here to a kworkflow user, so I didn't take your message. Ask an operator to add you to the bridge's people."
+	agentUnmapped  = "I can't match your account here to a kworkflow user, so I didn't take your message. Ask an operator for a Person record with your account here."
 	agentNoText    = "I can only read text, and your message has none for me. Write what you want to say in the same message."
 	agentUnread    = "I couldn't read this thread, so I didn't take your message. Send it again in a minute."
 	agentElsewhere = "I can follow only links to messages in this channel. I got your message, but not what your link to another channel says."

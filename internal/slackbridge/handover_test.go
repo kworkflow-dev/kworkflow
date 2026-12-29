@@ -226,7 +226,7 @@ spec:
 			}
 			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
-				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
+				slices.Contains([]string{"alice", "erin"}, review.Spec.User) && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
 		},
 	}).Build()

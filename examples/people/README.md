@@ -7,7 +7,8 @@ Today a record does two things. `suspended: true` refuses the person at every si
 a static token, and when the Slack bridge acts for them. And a person who acts in Slack from
 an account that the record lists is the record's `user`, with its `groups` and its GitHub
 ID. The bridge's `slack.people` must give her the same name, and its groups count for
-nothing. So Alice can't approve a run that her GitHub
+nothing. With the record she needs no entry in `slack.people` at all, and `/kw whoami` in
+Slack shows her the record's name, groups and accounts. So Alice can't approve a run that her GitHub
 account started, and can approve one that someone else's did. A person needs no record to
 use kworkflow, and the `groups` and `accounts` give a person who signs in nothing yet. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
 

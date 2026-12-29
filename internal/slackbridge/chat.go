@@ -12,13 +12,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/slack-go/slack"
 	"go.opentelemetry.io/otel/attribute"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 const (
@@ -79,6 +82,8 @@ func resultOf(err error, acts bool) chat.Result {
 	switch status := statusOf(err); {
 	case status == 0 || status >= http.StatusInternalServerError:
 		return unanswered
+	case reasonOf(err) == inbox.NoRecord:
+		return refused(chat.Unmapped)
 	case status == http.StatusTooManyRequests:
 		return chat.Result{Outcome: chat.Later, Reason: chat.Full}
 	default:
@@ -161,13 +166,18 @@ func personIn(place chat.Place, team, user string) chat.Person {
 	return chat.Person{ID: user}
 }
 
-// who is whom the bridge acts for when the Person with id did something in place.
-func (c Config) who(place chat.Place, id string) (Person, bool) {
+// accountIn is the workspace and the user of the Person with id, who did something in place.
+func accountIn(place chat.Place, id string) (team, user string) {
 	team, user, other := strings.Cut(id, "/")
 	if !other {
-		team, user = place.Workspace, id
+		return place.Workspace, id
 	}
-	return c.person(team, user)
+	return team, user
+}
+
+func (b *apis) whoIn(ctx context.Context, place chat.Place, id string) (Person, bool) {
+	team, user := accountIn(place, id)
+	return b.who(ctx, team, user)
 }
 
 func (c *Chat) Settle() time.Duration { return slackSettles }
@@ -348,7 +358,8 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		out.Next = next + "|"
 	}
 	size := pageRoom
-	refused, odd := map[string]bool{}, false
+	var kept []slack.Message
+	var ids []string
 	for _, m := range msgs {
 		switch {
 		case at.ts == "" && m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp:
@@ -360,26 +371,23 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		case at.ts == "" && last != "" && m.Timestamp >= last:
 			continue
 		}
+		kept = append(kept, m)
+		if p := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg).Person; gated && at.ts != "" && p != nil && !slices.Contains(ids, p.ID) {
+			ids = append(ids, p.ID)
+		}
+	}
+	writers, err := c.writers(ctx, call.Place, at, ids)
+	if err != nil {
+		r := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
+		c.logger.WarnContext(ctx, "a thread's call", "call", "read_thread", "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
+		return chat.Thread{Result: r}
+	}
+	for _, m := range kept {
 		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
 		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
-		if gated && at.ts != "" && message.Person != nil {
-			id := message.Person.ID
-			person, mapped := c.config.who(call.Place, id)
-			if _, asked := refused[id]; mapped && !asked {
-				no, err := c.inbox.refuses(ctx, person)
-				switch status := statusOf(err); {
-				case err == nil:
-				case status == 0 || status == http.StatusUnauthorized || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
-					r := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
-					c.logger.WarnContext(ctx, "a thread's call", "call", "read_thread", "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
-					return chat.Thread{Result: r}
-				case !odd:
-					odd = true
-					c.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
-				}
-				refused[id] = no
-			}
-			message.Refused = refused[id]
+		if message.Person != nil && slices.Contains(ids, message.Person.ID) {
+			w := writers[message.Person.ID]
+			message.Person.User, message.Refused = cmp.Or(message.Person.User, w.user), w.refused
 		}
 		encoded, _ := json.Marshal(message)
 		if size += len(encoded) + 1; size > chat.MaxPage {
@@ -392,6 +400,51 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		return chat.Thread{Result: c.refuse(ctx, "read_thread", at, chat.Gone)}
 	}
 	return out
+}
+
+// writer is what the inbox says of someone who wrote in a thread: the user of their Person record, when
+// slack.people doesn't name them, and whether it refuses them as a person.
+type writer struct {
+	user    string
+	refused bool
+}
+
+// writers asks the inbox about each of ids, ten at a time, so that a read with many writers and a slow inbox
+// ends within its time (TestAReadAsksForItsWritersTogether). Without an answer about one of them it fails,
+// and the thread reads again (TestAReadWaitsForTheServersAnswer).
+func (c *Chat) writers(ctx context.Context, place chat.Place, at spot, ids []string) (map[string]writer, error) {
+	var mu sync.Mutex
+	var odd sync.Once
+	out := map[string]writer{}
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(10)
+	for _, id := range ids {
+		g.Go(func() error {
+			team, user := accountIn(place, id)
+			person, _ := c.config.person(team, user)
+			who, err := c.inbox.ask(ctx, person)
+			var w writer
+			switch reason := reasonOf(err); {
+			case err == nil && who.Source == inbox.SourceRecord:
+				w.user = who.User
+			case err == nil, reason == inbox.NoRecord:
+			case reason == inbox.PersonRefused || reason == inbox.NamesDiffer:
+				w.refused = true
+			case noAnswer(err):
+				return err
+			default:
+				odd.Do(func() {
+					c.unasked(ctx, person, err)
+					c.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
+				})
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			out[id] = w
+			return nil
+		})
+	}
+	return out, g.Wait()
 }
 
 func (c *Chat) ReadRun(ctx context.Context, call chat.RunCall) (out chat.RunRead) {
@@ -424,7 +477,7 @@ func (c *Chat) Requests(ctx context.Context, call chat.RequestsCall) (out chat.R
 	if r, ok := c.serves(ctx, "requests", at, call.Place); !ok {
 		return chat.Requests{Result: r}
 	}
-	person, ok := c.config.who(call.Place, call.Person)
+	person, ok := c.whoIn(ctx, call.Place, call.Person)
 	if !ok {
 		out.Result = c.refuse(ctx, "requests", at, chat.Unmapped)
 		return out
@@ -449,7 +502,7 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	if r, ok := c.serves(ctx, "start_run", at, call.Place); !ok {
 		return chat.Started{Result: r}
 	}
-	person, ok := c.config.who(call.Place, call.Person)
+	person, ok := c.whoIn(ctx, call.Place, call.Person)
 	switch {
 	case !ok:
 		return chat.Started{Result: c.refuse(ctx, "start_run", at, chat.Unmapped)}
@@ -482,7 +535,7 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	if r, ok := c.serves(ctx, "message_run", at, call.Place); !ok {
 		return chat.RunMessaged{Result: r}
 	}
-	person, ok := c.config.who(call.Place, call.Person)
+	person, ok := c.whoIn(ctx, call.Place, call.Person)
 	if !ok {
 		return chat.RunMessaged{Result: c.refuse(ctx, "message_run", at, chat.Unmapped)}
 	}
@@ -502,7 +555,7 @@ func (c *Chat) InterruptRun(ctx context.Context, call chat.InterruptCall) chat.R
 	if r, ok := c.serves(ctx, "interrupt_run", at, call.Place); !ok {
 		return r
 	}
-	person, ok := c.config.who(call.Place, call.Person)
+	person, ok := c.whoIn(ctx, call.Place, call.Person)
 	if !ok {
 		return c.refuse(ctx, "interrupt_run", at, chat.Unmapped)
 	}
@@ -519,7 +572,7 @@ func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (ou
 	if r, ok := c.serves(ctx, "message_agent", at, call.Place); !ok {
 		return chat.AgentMessaged{Result: r}
 	}
-	person, ok := c.config.who(call.Place, call.Person)
+	person, ok := c.whoIn(ctx, call.Place, call.Person)
 	if !ok {
 		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.Unmapped)}
 	}
@@ -551,7 +604,7 @@ func (c *Chat) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 	if r, ok := c.serves(ctx, "read_turns", at, call.Place); !ok {
 		return chat.Turns{Result: r}
 	}
-	person, ok := c.config.who(call.Place, call.Person)
+	person, ok := c.whoIn(ctx, call.Place, call.Person)
 	if !ok {
 		return chat.Turns{Result: c.refuse(ctx, "read_turns", at, chat.Unmapped)}
 	}

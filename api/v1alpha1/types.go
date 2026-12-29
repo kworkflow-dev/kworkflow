@@ -402,8 +402,10 @@ type Step struct {
 	// it in a message when the step ends, if conversation.checklist has the step. When
 	// people send messages while the step's agent works, the thread also shows the report on each of
 	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
-	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
-	// fails to evaluate, the run goes on without it.
+	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a
+	// report fails to evaluate or comes out empty, the run goes on without it. But when the agent
+	// answered a person's message, its own reply shows in place of the report, if that is prose. So a
+	// typo here can show the agent's words. Leave the step out of conversation.checklist to prevent that.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -454,8 +456,10 @@ type Stage struct {
 	// it in a message when the step ends, if conversation.checklist has the step. When
 	// people send messages while the step's agent works, the thread also shows the report on each of
 	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
-	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
-	// fails to evaluate, the run goes on without it.
+	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a
+	// report fails to evaluate or comes out empty, the run goes on without it. But when the agent
+	// answered a person's message, its own reply shows in place of the report, if that is prose. So a
+	// typo here can show the agent's words. Leave the step out of conversation.checklist to prevent that.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional

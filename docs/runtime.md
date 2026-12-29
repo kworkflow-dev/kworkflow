@@ -1686,13 +1686,14 @@ is an object with the changed keys.
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
   the agent said back, and not its first reply again. When the report comes out empty or fails, the
-  thread shows a reply in prose instead, and nothing for one that is JSON, begins like it or ends with it. The
-  thread also shows nothing for a turn that fails. It shows no report that says the same of a blank reply, such as "Pull request 45" or "The coder left no
-  summary.", because those words answer nobody. A step without a `report`, or one that `conversation.checklist`
+  thread shows a reply in prose instead, and nothing for one that is [output for a
+  program](stages.md#report-what-came-out). The thread also shows nothing for a turn that fails. It shows no report that
+  says the same of a blank reply, such as "Pull request 45" or "The coder left no summary.", because those words answer nobody. A step without a `report`, or one that `conversation.checklist`
   leaves out, shows no reply either. Tests: `TestTheReportOnAReplyToAMessage`, `TestAnUnlistedStepsAnswerStaysOut`.
 - **A visit that a message caused.** Its report is on the agent's first reply in that visit alone, and prose
   stands in for a report that comes out empty or fails there too. When the agent fails or sends a blank reply, the
-  engine evaluates the report on an empty reply, so the thread shows what the report says of one. Tests:
+  engine evaluates the report on an empty reply, so the thread shows what the report says of one. No reply stands in for
+  the report of a step that `conversation.checklist` leaves out. Tests: `TestTheAPIShowsNoReplyOfAnUnlistedStep`,
   `TestTheReportOfAVisitThatAMessageCaused`, `TestOnlyProseStandsInForAReport`.
 - **An answer only in prose.** An agent that does new work and doesn't name it in JSON leaves the old
   value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use

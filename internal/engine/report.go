@@ -69,8 +69,8 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	if err != nil {
 		text, failed = "", err.Error()
 	}
-	if text == "" && !machine(in.Reply) {
-		text = markdown(in.Reply)
+	if text == "" {
+		text = markdown(prose(in.Reply))
 	}
 	return publicText{Text: text, Failed: failed}, nil
 }
@@ -85,16 +85,36 @@ var (
 	openLink = regexp.MustCompile(`^\[[^\]\n]*\]\(`)
 )
 
-// machine says whether reply is output for a program: it, or a fence that ends it, is JSON or begins like it. In doubt
-// it is prose, because someone waits for an answer (TestOnlyProseStandsInForAReport).
-func machine(reply string) bool {
+// prose is reply without its one JSON fence and without the thoughts that it begins with, or "" when the rest is output
+// for a program. In doubt it is prose, because someone waits for an answer (TestOnlyProseStandsInForAReport).
+func prose(reply string) string {
+	reply = cleaned(reply)
+	if strings.HasPrefix(reply, "<think>") {
+		_, reply, _ = strings.Cut(reply, "</think>")
+		reply = strings.TrimSpace(reply)
+	}
 	data := func(s string) bool {
 		s = strings.TrimSpace(s)
 		return openJSON.MatchString(s) && !openLink.MatchString(s) || strings.IndexAny(s, "{[") == 0 && json.Valid([]byte(s))
 	}
-	_, block, _ := strings.Cut(reply, "```")
-	_, body, _ := strings.Cut(strings.TrimSuffix(strings.TrimSpace(block), "```"), "\n")
-	return data(reply) || !strings.Contains(body, "```") && data(body) || len(jsonData(reply)) > 0
+	if data(reply) || reply == "null" || strings.HasPrefix(reply, "<tool_call>") {
+		return ""
+	}
+	parts := strings.Split(strings.ReplaceAll(reply, "~~~", "```"), "```")
+	if n := len(parts); (n == 2 || n == 3) && (parts[0] == "" || strings.HasSuffix(parts[0], "\n")) {
+		language, body, _ := strings.Cut(parts[1], "\n")
+		if language != "" && !strings.EqualFold(language, "json") || !data(body) {
+			return reply
+		}
+		if n == 2 || strings.TrimSpace(parts[2]) == "" {
+			return ""
+		}
+		return parts[0] + parts[2]
+	}
+	if len(jsonData(reply)) > 0 {
+		return ""
+	}
+	return reply
 }
 
 var blankLines = regexp.MustCompile(`\n{3,}`)

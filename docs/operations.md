@@ -1375,6 +1375,11 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The same release shows an agent's prose for a report that fails or comes out empty on
+[a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run in which
+that happened while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
+until those runs have ended before you roll back.
+
 The first release that evaluates an expression with a line break also refuses a `${{` without its own `}}`. Older
 releases passed both on as text. A Workflow, trigger or correlation key with either can stop compiling after the
 upgrade, so run the new release's `kworkflow compile -f` on yours first. For the text `${{`, write `${{ '$' }}{{`.

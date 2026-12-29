@@ -1185,13 +1185,17 @@ func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output ma
 }
 
 // reportOn is step's report as if res were its agent's only reply, which stands in for a report with nothing to say.
-// output is the step's whole result.
+// Nothing stands in for the report of a step that conversation.checklist leaves out
+// (TestTheAPIShowsNoReplyOfAnUnlistedStep). output is the step's whole result.
 func (r *runner) reportOn(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
 	whole := sc.steps[step.Name]
 	defer func() { sc.steps[step.Name] = whole }()
 	alone := maps.Clone(output)
 	maps.Copy(alone, agentOutput(res))
 	sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
+	if r.row(step.Name).Unlisted {
+		res.Text = ""
+	}
 	return r.report(ctx, step, res.Text)
 }
 

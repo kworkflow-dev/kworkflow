@@ -72,11 +72,7 @@ spec:
             - name: GITHUB_TOKEN_FILE
               value: /etc/github-token/token
             {{- include "kworkflow.authoring.identityEnv" . | nindent 12 }}
-          ports:
-            - name: http
-              containerPort: 8080
-            - name: metrics
-              containerPort: 9090
+          {{- include "kworkflow.serves" . | nindent 10 }}
           volumeMounts:
             - name: github-token
               mountPath: /etc/github-token

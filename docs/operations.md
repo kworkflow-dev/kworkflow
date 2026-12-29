@@ -1451,8 +1451,10 @@ of each. Before the upgrade:
 - Check that your cluster runs Kubernetes 1.30 or later. Helm refuses this release on an older one.
 - `helm upgrade --reuse-values` keeps the old release's defaults, so you still get one pod of each. Pass
   `--reset-then-reuse-values`, from Helm 3.14, for two.
-- If the order of a `nats` source's messages matters, set `server.replicas` to 1. Two servers take two
-  messages at once.
+- `worker.maxConcurrentActivities` counts per worker pod. If you set it to protect kagent or a model, two
+  pods now make up to twice as many calls at once. Halve the value, or set `worker.replicas` to 1.
+- Two servers take two messages of a `nats` source at once, so a later one can start its run first more
+  often. One server makes that rarer, as [JetStream sources](runtime.md#jetstream-sources) says.
 - If a query of yours sums `kw_human_tasks_open`, `kw_human_tasks_overdue`, `kw_event_waits_open` or
   `kw_event_waits_overdue` over pods, take the `max` instead. Each server counts all of them, so the sum is now
   twice the number. The chart's alerts and dashboards take the `max`.
@@ -1873,7 +1875,7 @@ When nothing works:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowTemporalUnreachable` (critical) | Runs stand still, and events and answers get a 503. Fires after 5 minutes, for the server, the worker or both | For both, look at Temporal. For one, read its log, and check its network path, its certificate and its `temporal.address` | Resolves within 2 minutes of the first good call. Then it's over |
-| `KworkflowTargetDown` | Nothing, while another pod of the process works. Without any worker, runs stand still. Without any server, events and answers fail. Without the controller, changes to Workflows and triggers do nothing. Fires after 5 minutes, for each process that the release runs | `kubectl get pods`, then the pod's log and events. With no pod, describe the Deployment. This also fires when Prometheus doesn't scrape kworkflow | Resolves at the first scrape that works. Then it's over, unless `KworkflowContainerRestarting` fires |
+| `KworkflowTargetDown` | Fires after 5 minutes, for a pod that doesn't answer its scrape or a process that has no pod. When one of two pods is down, the other still does the work, so people notice nothing. Without any worker, runs stand still. Without any server, events and answers fail. Without any controller, changes to Workflows and triggers do nothing | `kubectl get pods`, then the log and events of the pod that the alert names. Fix it also when the other pod works, because nothing is left when that one stops too. With no pod, describe the Deployment. This also fires when Prometheus doesn't scrape kworkflow | Resolves at the first scrape that works. Then it's over, unless `KworkflowContainerRestarting` fires |
 | `KworkflowContainerRestarting` | Runs stop and go on again, or a message to the Slack bridge is lost. Fires on the third restart in an hour | `kubectl describe pod` has the last state, such as `OOMKilled`, and `kubectl logs --previous` has the last lines. After `OOMKilled`, raise the memory limit | Up to an hour. The restart count in `kubectl get pods` no longer grows |
 | `KworkflowTaskQueueBacklog` | Runs are slow or stand still | Restart a worker that is stuck. For one that is only busy, see [Sizing the worker](#sizing-the-worker). Needs [Temporal's own metrics](#scrape-temporal-too) | Resolves when no task waits over a minute. Then it's over |
 | `KworkflowDeadlinesOverdue` | Human tasks and event waits stay open past their deadline | As for `KworkflowTaskQueueBacklog`. A task closes a few seconds late in normal work, so this fires after 10 minutes | Resolves when the last overdue one closes. Then it's over |
@@ -1895,7 +1897,7 @@ When events start no runs:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
-| `KworkflowSourceDown` | Messages wait in NATS or Kafka when no server consumes the source. When one of two does, nothing. Fires after 5 minutes | Read `source not consumed`. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
+| `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Read `source not consumed` in each server's log, which says which pod it is and why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
 | `KworkflowDispatchDelayed` | Runs start late. Fires after 15 minutes of failed tries | Read `Activity error.` under `WorkflowID=evt/...` in the worker's log. The worker tries for a day | Up to 10 minutes after the last failed try. The dispatch `evt/...` is `Completed` in Temporal |
@@ -3224,7 +3226,7 @@ generates the table from the code. After you change a flag, run
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops, tools | Listen address |
 | `--listen` | `LISTEN` | `:8080` | slack | Listen address for the worker's calls |
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
-| `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
+| `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities each worker pod runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack, tools | Address for /metrics, /healthz and /readyz |
 | `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored trigger, with all its schedules measured together |

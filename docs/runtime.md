@@ -194,10 +194,10 @@ on delivery `maxDeliver`.
 Limits:
 
 - Each server pod handles one message at a time per source. With two pods, which is the
-  default, two messages are handled at once, so a later one can start its run first. Set
-  `server.replicas` to 1 when the order matters. Even then a rollout runs two pods for a moment,
-  and a message that is delivered again comes after later ones. A change to the source's spec is
-  another exception. The server starts the new consumer at once, and it can take the next
+  default, two messages are handled at once, so a later one can start its run first. With
+  `server.replicas` at 1 this is rarer, but it still happens. A message that fails is delivered
+  again after later ones, and a rollout runs two pods for a moment. A change to the source's
+  spec is another exception. The server starts the new consumer at once, and it can take the next
   message while the old consumer still settles the message in hand.
 - The gateway identifies a message without a CloudEvent ID by stream and sequence. After
   you delete and recreate a stream, the gateway can take a new message for a duplicate of
@@ -900,8 +900,9 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
 (`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the
-activities it runs at once, and so the calls to kagent in flight. Unset, it keeps the
-Temporal SDK's default of 1000. It does not cap open kagent sessions, because an agent task
+activities that each worker pod runs at once, and so the calls to kagent in flight. With two
+pods, the default, up to twice as many are in flight. Unset, it keeps the Temporal SDK's
+default of 1000 per pod. It does not cap open kagent sessions, because an agent task
 holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md).
 
 ## Stages

@@ -132,7 +132,11 @@ securityContext:
 each. No value means one, as after helm upgrade --reuse-values from a release that lacks the value.
 Takes (dict "root" $ "replicas" <value>). */}}
 {{- define "kworkflow.replicas" -}}
-{{- $replicas := int (ternary 1 .replicas (kindIs "invalid" .replicas)) }}
+{{- $value := toString (ternary 1 .replicas (kindIs "invalid" .replicas)) }}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)$" $value) }}
+{{- fail (printf "replicas must be a whole number of 0 or more, not %q" $value) }}
+{{- end }}
+{{- $replicas := int $value }}
 {{- ternary (min 1 $replicas) $replicas .root.Values.quickstart.enabled }}
 {{- end }}
 
@@ -179,14 +183,21 @@ lifecycle:
     sleep: {seconds: 5}
 {{- end }}
 
+{{/* The ports of a process that serves requests, and its preStop. */}}
+{{- define "kworkflow.serves" -}}
+{{ include "kworkflow.preStop" . }}
+ports:
+  - name: http
+    containerPort: 8080
+  - name: metrics
+    containerPort: 9090
+{{- end }}
+
 {{/* The container fields every process shares. Takes (dict "root" $ "name" <process>), where
 <process> also names the values key with its resources, and an optional "args" to run instead. */}}
 {{- define "kworkflow.container" -}}
 image: {{ .root.Values.image.repository }}:{{ .root.Values.image.tag | default .root.Chart.AppVersion }}
 args: [{{ .args | default .name }}]
-{{- if not (has .name (list "controller" "worker")) }}
-{{ include "kworkflow.preStop" . }}
-{{- end }}
 livenessProbe:
   httpGet: {path: /healthz, port: metrics}
 readinessProbe:

@@ -215,15 +215,11 @@ spec:
             {{- end }}
             - name: CHAT_CALLER
               value: system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-worker
-          ports:
-            - name: http
-              containerPort: 8080
+          {{- include "kworkflow.serves" . | nindent 10 }}
             {{- if $webhook }}
             - name: slack
               containerPort: 8081
             {{- end }}
-            - name: metrics
-              containerPort: 9090
           volumeMounts:
             - name: inbox-token
               mountPath: /var/run/secrets/inbox

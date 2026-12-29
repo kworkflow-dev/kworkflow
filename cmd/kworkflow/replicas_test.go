@@ -66,9 +66,9 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 			}
 			for _, c := range d.Spec.Template.Spec.Containers {
 				serves := slices.ContainsFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.Name != "metrics" })
-				sleeps := c.Lifecycle != nil && c.Lifecycle.PreStop != nil && c.Lifecycle.PreStop.Sleep != nil
+				sleeps := c.Lifecycle != nil && c.Lifecycle.PreStop != nil && c.Lifecycle.PreStop.Sleep != nil && c.Lifecycle.PreStop.Sleep.Seconds == 5
 				if serves != sleeps {
-					t.Errorf("%s serves requests: %t, sleeps before it stops: %t", name, serves, sleeps)
+					t.Errorf("%s serves requests: %t, sleeps 5 seconds before it stops: %t", name, serves, sleeps)
 				}
 			}
 		}
@@ -88,6 +88,37 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 	}
 	if written != len(seen) {
 		t.Errorf("the templates hold %d Deployments, and this test rendered %v: turn the others on here", written, slices.Sorted(maps.Keys(seen)))
+	}
+}
+
+// A budget for the only pod would block every node drain.
+func TestTheOnlyPodHasNoDisruptionBudget(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("needs helm on PATH to render the chart")
+	}
+	const proxy = "temporal.proxy.enabled=true,temporal.tls.certManager.issuerRef.name=ca,responseSigning.publicKeys={k}"
+	for _, values := range [][]string{
+		{proxy, "controller.replicas=1,worker.replicas=1,server.replicas=1,temporal.proxy.replicas=1"},
+		{proxy, "controller.replicas=null,worker.replicas=null,server.replicas=null,temporal.proxy.replicas=null"},
+		{"quickstart.enabled=true,worker.replicas=3"},
+	} {
+		if budgets := chartObjects[policyv1.PodDisruptionBudget](t, "PodDisruptionBudget", "", values); len(budgets) > 0 {
+			t.Errorf("%v: %s has a budget, want none", values, budgets[0].Name)
+		}
+	}
+}
+
+// The sleep action is on by default from Kubernetes 1.30. k3s adds a suffix to its version.
+func TestTheChartNeedsKubernetes130(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("needs helm on PATH to render the chart")
+	}
+	for version, accepted := range map[string]bool{"v1.29.14": false, "v1.30.0": true, "v1.32.5+k3s1": true} {
+		out, err := exec.Command("helm", "template", "kw", filepath.Join("..", "..", "charts", "kworkflow"),
+			"--set", "responseSigning.publicKeys={k}", "--kube-version", version).CombinedOutput()
+		if refused := strings.Contains(string(out), "chart requires kubeVersion"); refused == accepted || accepted != (err == nil) {
+			t.Errorf("%s: err = %v, want accepted %t", version, err, accepted)
+		}
 	}
 }
 

@@ -19,17 +19,6 @@ tests:
       - equal: {path: spec.unhealthyPodEvictionPolicy, value: AlwaysAllow}
         documentSelector: {path: kind, value: PodDisruptionBudget, matchMany: true, skipEmptyTemplates: true}
 
-  - it: never lets a budget block a drain of the only pod
-    set:
-      controller.replicas: 1
-      server.replicas: 1
-      worker.replicas: 1
-    asserts:
-      - equal: {path: spec.replicas, value: 1}
-        documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
-      - containsDocument: {kind: PodDisruptionBudget, apiVersion: policy/v1}
-        not: true
-
   # helm upgrade --reuse-values keeps the old release's values, so a new one is missing.
   - it: runs one pod when the value is missing
     set:
@@ -39,8 +28,6 @@ tests:
     asserts:
       - equal: {path: spec.replicas, value: 1}
         documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
-      - containsDocument: {kind: PodDisruptionBudget, apiVersion: policy/v1}
-        not: true
 
   - it: keeps an engine process at zero pods
     set:
@@ -58,8 +45,6 @@ tests:
     asserts:
       - equal: {path: spec.replicas, value: 1}
         documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
-      - containsDocument: {kind: PodDisruptionBudget, apiVersion: policy/v1}
-        not: true
 
   - it: gives the versioned worker the same pods and budget
     template: templates/worker.yaml
@@ -76,3 +61,24 @@ tests:
           path: spec.selector.matchLabels
           value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: worker}
         documentSelector: {path: kind, value: PodDisruptionBudget, matchMany: true, skipEmptyTemplates: true}
+
+  - it: refuses a fraction
+    template: templates/server.yaml
+    set:
+      server.replicas: 2.7
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "2.7"'}
+
+  - it: refuses text
+    template: templates/worker.yaml
+    set:
+      worker.replicas: two
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "two"'}
+
+  - it: refuses a negative number
+    template: templates/controller.yaml
+    set:
+      controller.replicas: -1
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "-1"'}

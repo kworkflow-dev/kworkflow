@@ -197,11 +197,7 @@ spec:
             {{- end }}
             - name: RESPONSE_SIGNING_KEY_FILE
               value: /etc/response-signing/key.pem
-          ports:
-            - name: http
-              containerPort: 8080
-            - name: metrics
-              containerPort: 9090
+          {{- include "kworkflow.serves" . | nindent 10 }}
           {{- $keys := .Values.payloadEncryption.keysSecret }}
           {{- $temporal := include "kworkflow.temporalMounts" (dict "root" $ "name" "server") | trim }}
           volumeMounts:

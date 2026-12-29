@@ -1,22 +1,32 @@
 package slackbridge
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // signed is a request with body that Slack signed with secret at the time at.
@@ -47,6 +57,11 @@ func TestARequestThatSlackDidNotSign(t *testing.T) {
 	require.NoError(t, os.WriteFile(secretFile, []byte(webhookSecret), 0o600))
 	h := b.Requests(secretFile)
 	now := time.Now()
+	rec := tracetest.NewSpanRecorder()
+	tp := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(tp) })
+	const limit = 1 << 20
 	changed := httptest.NewRequest(http.MethodPost, RequestsPath, strings.NewReader(strings.Replace(challenge, "c0ffee", "decaf0", 1)))
 	changed.Header = signed(webhookSecret, now, challenge).Header
 	unsigned := httptest.NewRequest(http.MethodPost, RequestsPath, strings.NewReader(challenge))
@@ -58,25 +73,37 @@ func TestARequestThatSlackDidNotSign(t *testing.T) {
 		r      *http.Request
 		status int
 		reason string
+		// spans is how many spans the request makes. One that nobody signed makes none.
+		spans int
 	}{
-		"another secret":   {signed("another", now, challenge), http.StatusUnauthorized, "bad_signature"},
-		"a changed body":   {changed, http.StatusUnauthorized, "bad_signature"},
-		"no signature":     {unsigned, http.StatusUnauthorized, "bad_signature"},
-		"no hex":           {garbled, http.StatusUnauthorized, "bad_signature"},
-		"six minutes old":  {signed(webhookSecret, now.Add(-6*time.Minute), challenge), http.StatusUnauthorized, "stale"},
-		"six minutes soon": {signed(webhookSecret, now.Add(6*time.Minute), challenge), http.StatusUnauthorized, "stale"},
-		"too large":        {signed(webhookSecret, now, strings.Repeat("x", maxRequest+1)), http.StatusRequestEntityTooLarge, "too_large"},
-		"a GET":            {get, http.StatusMethodNotAllowed, "method"},
-		"no JSON":          {signed(webhookSecret, now, "{"), http.StatusBadRequest, "malformed"},
+		"another secret":   {signed("another", now, challenge), http.StatusUnauthorized, "bad_signature", 0},
+		"a changed body":   {changed, http.StatusUnauthorized, "bad_signature", 0},
+		"no signature":     {unsigned, http.StatusUnauthorized, "no_signature", 0},
+		"no hex":           {garbled, http.StatusUnauthorized, "no_signature", 0},
+		"six minutes old":  {signed(webhookSecret, now.Add(-6*time.Minute), challenge), http.StatusUnauthorized, "stale", 0},
+		"six minutes soon": {signed(webhookSecret, now.Add(6*time.Minute), challenge), http.StatusUnauthorized, "stale", 0},
+		"too large":        {signed(webhookSecret, now, strings.Repeat("x", limit+1)), http.StatusRequestEntityTooLarge, "too_large", 0},
+		"a GET":            {get, http.StatusMethodNotAllowed, "method", 0},
+		"at the limit":     {signed(webhookSecret, now, strings.Repeat("x", limit)), http.StatusBadRequest, "malformed", 1},
+		"no JSON":          {signed(webhookSecret, now, "{"), http.StatusBadRequest, "malformed", 1},
+		"no type":          {signed(webhookSecret, now, "{}"), http.StatusBadRequest, "malformed", 1},
+		"null":             {signed(webhookSecret, now, "null"), http.StatusBadRequest, "malformed", 1},
+		"another type":     {signed(webhookSecret, now, `{"type":"app_rate_limited"}`), http.StatusBadRequest, "malformed", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			before := series(t, "kw_slack_requests_total", "outcome", refused, "reason", c.reason)
+			// What anyone can cause has an outcome of its own, which no critical alert counts.
+			outcome := "unsigned"
+			if c.spans == 1 {
+				outcome = refused
+			}
+			before, spans := series(t, "kw_slack_requests_total", "outcome", outcome, "reason", c.reason), len(rec.Ended())
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, c.r)
 			require.Equal(t, c.status, w.Code)
+			require.Len(t, rec.Ended(), spans+c.spans)
 			require.Equal(t, c.reason == "malformed", w.Header().Get("X-Slack-No-Retry") == "1")
 			require.Empty(t, w.Body.String())
-			require.InDelta(t, before+1, series(t, "kw_slack_requests_total", "outcome", refused, "reason", c.reason), 0)
+			require.InDelta(t, before+1, series(t, "kw_slack_requests_total", "outcome", outcome, "reason", c.reason), 0)
 		})
 	}
 	require.NotContains(t, logs.String(), webhookSecret)
@@ -92,6 +119,14 @@ func TestSlackChecksTheURL(t *testing.T) {
 	b.Requests(secretFile).ServeHTTP(w, signed(webhookSecret, time.Now(), challenge))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "c0ffee", w.Body.String())
+
+	// Slack checks the certificate of a command's URL in this way.
+	check := signed(webhookSecret, time.Now(), "ssl_check=1&token=old")
+	check.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	b.Requests(secretFile).ServeHTTP(w, check)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Empty(t, w.Body.String())
 }
 
 // TestASigningSecretThatChanges on disk works for the next request. A file that is empty or gone takes nobody's
@@ -118,15 +153,71 @@ func TestASigningSecretThatChanges(t *testing.T) {
 func TestARequestWhileNoBridgeRuns(t *testing.T) {
 	b, secretFile := stubWithSecret(t)
 	require.NoError(t, os.WriteFile(secretFile, []byte(webhookSecret), 0o600))
-	r, err := fakeslack.Request(t.Context(), RequestsPath, webhookSecret, "events_api", map[string]any{"type": "event_callback", "team_id": "T1",
-		"event": map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "hello", "ts": "1700000000.000001"}}, 0)
+	event := map[string]any{"type": "event_callback", "team_id": "T1",
+		"event": map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "hello", "ts": "1700000000.000001"}}
+	r, err := fakeslack.Request(t.Context(), RequestsPath, webhookSecret, "events_api", event, 0)
 	require.NoError(t, err)
+	count := func(reason string) float64 {
+		return series(t, "kw_slack_requests_total", "kind", eventKind, "outcome", failed, "reason", reason)
+	}
+	before := count("not_running")
 	began := time.Now()
 	w := httptest.NewRecorder()
 	b.Requests(secretFile).ServeHTTP(w, r)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-	require.Less(t, time.Since(began), 3*time.Second)
-	require.InDelta(t, 1, series(t, "kw_slack_requests_total", "kind", eventKind, "outcome", failed, "reason", "not_running"), 0)
+	require.Less(t, time.Since(began), answerWithin+testutil.Scale(time.Second))
+	require.InDelta(t, before+1, count("not_running"), 0)
+
+	// A bridge that takes the event and doesn't answer in time.
+	go func() { <-b.incoming }()
+	before = count("timeout")
+	w = httptest.NewRecorder()
+	r, err = fakeslack.Request(t.Context(), RequestsPath, webhookSecret, "events_api", event, 0)
+	require.NoError(t, err)
+	b.Requests(secretFile).ServeHTTP(w, r)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.InDelta(t, before+1, count("timeout"), 0)
+}
+
+// TestSlowBodiesDontKeepSlackOut holds 100 connections open whose bodies stall, small and large. Slack's requests
+// still get their answer, also when a body comes 100 ms after its headers, and a stalled body loses its place after
+// three seconds.
+func TestSlowBodiesDontKeepSlackOut(t *testing.T) {
+	b, secretFile := stubWithSecret(t)
+	require.NoError(t, os.WriteFile(secretFile, []byte(webhookSecret), 0o600))
+	srv := httptest.NewServer(b.Requests(secretFile))
+	defer srv.Close()
+	send := func(headers http.Header, length int, body string) net.Conn {
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		_, err = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: slack\r\nContent-Type: application/json\r\nContent-Length: %d\r\nX-Slack-Request-Timestamp: %s\r\nX-Slack-Signature: %s\r\n\r\n%s",
+			RequestsPath, length, headers.Get("X-Slack-Request-Timestamp"), headers.Get("X-Slack-Signature"), body)
+		require.NoError(t, err)
+		return conn
+	}
+	cut := func() float64 { return series(t, "kw_slack_requests_total", "outcome", "unsigned", "reason", "body") }
+	before, began := cut(), time.Now()
+	forged := signed("another", time.Now(), "").Header
+	for i := range 100 {
+		if i%5 == 0 {
+			send(forged, maxRequest, strings.Repeat("x", smallBody+1))
+		} else {
+			send(forged, 100, strings.Repeat("x", 99))
+		}
+	}
+	for range 20 {
+		conn := send(signed(webhookSecret, time.Now(), challenge).Header, len(challenge), "")
+		time.Sleep(100 * time.Millisecond)
+		_, err := io.WriteString(conn, challenge)
+		require.NoError(t, err)
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(testutil.Scale(5*time.Second))))
+		status, err := bufio.NewReader(conn).ReadString('\n')
+		require.NoError(t, err)
+		require.Contains(t, status, "200 OK")
+	}
+	require.Eventually(t, func() bool { return cut() >= before+80 }, readWithin+testutil.Scale(10*time.Second), 20*time.Millisecond, "the stalled bodies are cut off")
+	require.GreaterOrEqual(t, time.Since(began), readWithin, "a small body that stalls keeps its place for three seconds")
 }
 
 // TestTheSameRequestAtTwoBridges has one effect, whether Slack sends it twice or someone replays it inside the five
@@ -180,33 +271,69 @@ func TestTheSameRequestAtTwoBridges(t *testing.T) {
 	require.Equal(t, replies[0], replies[1], "both name the same run")
 }
 
-// TestALastRetryStartsALook for missed messages, since Slack then failed to deliver for a minute or more. The next
-// one starts none, because the first look is minutes away at most.
-func TestALastRetryStartsALook(t *testing.T) {
+// TestARetryStartsALook for missed messages, because Slack sends again what it failed to deliver. A second retry
+// within a minute starts none.
+func TestARetryStartsALook(t *testing.T) {
 	p := newWebhookPath(t)
 	defer p.serve()()
 	_, stop := p.connect()
 	defer stop()
-	looks := func() (n int) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		for _, path := range p.asked {
-			if path == intake.MissedPath {
-				n++
-			}
-		}
-		return n
-	}
-	p.eventually("the look at the start", func() bool { return looks() == 1 })
-	for _, id := range []string{"a-last-try", "another"} {
+	p.eventually("the look at the start", func() bool { return p.looks() == 1 })
+	var first int64
+	for _, id := range []string{"a-retry", "another"} {
 		m := p.ask()
 		p.untilAcked(m)
-		p.again(m, id, lastRetry)
+		p.again(m, id, 1)
 		p.eventually("an answer to "+id, func() bool { return p.fs.Acked(id) })
+		if first == 0 {
+			first = p.bridge.retryLook.Load()
+			require.NotZero(t, first)
+		}
 	}
-	p.eventually("the look after the retry", func() bool { return looks() == 2 })
-	time.Sleep(2 * lookEvery)
-	require.Equal(t, 2, looks())
+	require.Equal(t, first, p.bridge.retryLook.Load(), "the second retry starts no look")
+	p.eventually("the look after the retry", func() bool { return p.looks() == 2 })
+}
+
+// TestAQuietBridgeLooksForMissedMessages after Slack reached no bridge with a reply and gave up, while no other
+// request comes. The bridge runs all the while, and the thread still gets the reply.
+func TestAQuietBridgeLooksForMissedMessages(t *testing.T) {
+	p := newWebhookPath(t)
+	p.lookEvery = 500 * time.Millisecond
+	defer p.serve()()
+	bridge, stop := p.connect()
+	defer stop()
+	defer p.work(bridge)()
+	opens := len(p.agent.Opens())
+	p.ready.Store(true)
+	m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeslack.BotUser+"> why is it red?")
+	p.untilAcked(m)
+	p.soon("the answer", func() bool { return len(p.in(m.ts, "The budget test fails.")) == 1 })
+	p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: m.ts, User: "UALICE", Text: "And now?", Bot: fakeslack.Human})
+	p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
+	require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "And now?")
+}
+
+// TestABridgeInWebhookModeCountsFromItsStart has kw_slack_requests_total before Slack sends anything, which is how
+// KworkflowSlackDisconnected tells such a bridge. A process of its own shows it, because other tests count too.
+func TestABridgeInWebhookModeCountsFromItsStart(t *testing.T) {
+	counts := func() bool {
+		families, err := metrics.Registry.Gather()
+		require.NoError(t, err)
+		return slices.ContainsFunc(families, func(f *dto.MetricFamily) bool { return f.GetName() == "kw_slack_requests_total" })
+	}
+	if os.Getenv("KW_TEST_COUNTS_FROM_START") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestABridgeInWebhookModeCountsFromItsStart$")
+		cmd.Env = append(os.Environ(), "KW_TEST_COUNTS_FROM_START=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return
+	}
+	require.False(t, counts())
+	b, _ := stubWithSecret(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = b.takeRequests(ctx) }()
+	require.Eventually(t, counts, testutil.Scale(10*time.Second), 10*time.Millisecond)
 }
 
 // TestBothManifestsAskForTheSame scopes, events and command, so an app works the same in either mode.

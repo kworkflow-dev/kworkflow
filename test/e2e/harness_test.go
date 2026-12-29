@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -137,7 +138,7 @@ func (p *process) start() {
 	// every worker trusts it.
 	signingKey, keys := inboxkey.Files(p.t)
 	cmd.Env = append(append(os.Environ(), "TEMPORAL_ADDRESS="+temporalAddr, "TEMPORAL_NAMESPACE="+temporalNS,
-		"LISTEN=127.0.0.1:0", "METRICS_ADDR=127.0.0.1:0", "KUBECONFIG="+noCluster(p.t),
+		"LISTEN=127.0.0.1:0", "METRICS_ADDR=127.0.0.1:0", "KUBECONFIG="+noCluster(p.t), "PEOPLE_NAMESPACE="+testNS,
 		"RESPONSE_SIGNING_KEY_FILE="+signingKey, "RESPONSE_KEYS_DIR="+keys), p.env...)
 	if err := cmd.Start(); err != nil {
 		p.t.Fatal(err)
@@ -202,6 +203,19 @@ func (p *process) addr(listener string) string {
 		}
 		return false
 	})
+	// A Service sends a server no request until it is ready. Until the server has listed the
+	// Person records, the inbox answers 503, so a server with a cluster is waited for here.
+	if p.name == "server" && listener == "http" && slices.ContainsFunc(p.env, func(e string) bool { return strings.HasPrefix(e, "KUBECONFIG=") }) {
+		ready := "http://" + p.addr("metrics") + "/readyz"
+		p.waitFor(30*time.Second, "server to be ready", func() bool {
+			resp, err := http.Get(ready)
+			if err != nil {
+				return false
+			}
+			_ = resp.Body.Close()
+			return resp.StatusCode == http.StatusOK
+		})
+	}
 	return addr
 }
 

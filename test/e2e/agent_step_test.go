@@ -111,9 +111,11 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	temporal := "TEMPORAL_NAMESPACE=" + ns
+	// The inbox lets nobody in until the server has listed the Person records.
+	_, kubeconfig := testCluster(t)
 	worker, server := startPair(t, bin, "agent-step",
 		procSpec{[]string{temporal}, []string{"--kagent-url", fake.URL}},
-		procSpec{[]string{temporal, "KUBECONFIG=" + noCluster(t)}, []string{"--inbox-tokens", tokensFile}})
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile}})
 	workerMetrics, serverURL := worker.addr("metrics"), "http://"+server.addr("http")
 
 	start := func(t *testing.T, name string, maxAttempts int) client.WorkflowRun {

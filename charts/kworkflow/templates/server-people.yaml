@@ -1,0 +1,33 @@
+{{- if .Values.server.enabled }}
+---
+# The Person records, which live in the release namespace only. The server reads them and
+# writes their conditions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-server-people
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [kworkflow.dev]
+    resources: [people]
+    verbs: [get, list, watch]
+  - apiGroups: [kworkflow.dev]
+    resources: [people/status]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-server-people
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-server-people
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-server
+    namespace: {{ .Release.Namespace }}
+{{- end }}

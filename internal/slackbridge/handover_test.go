@@ -54,6 +54,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 	"github.com/kworkflow-dev/kworkflow/internal/wiring"
@@ -92,6 +93,8 @@ type wholePath struct {
 	clicks atomic.Int32
 	// issue makes each ask one for its own run.
 	issue int
+	// people answers for the Person records, which are none until a test stores an answer.
+	people atomic.Pointer[people.Answer]
 }
 
 type lockedBuffer struct {
@@ -183,6 +186,7 @@ spec:
 	mux := http.NewServeMux()
 	server := wiring.NewServer(p.onQueue(), p.queue, p.kube, inboxkey.Key, p.logger())
 	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}, "alice-token": {User: "alice", Accounts: map[string]string{"github": "alice"}}}
+	server.Inbox.People = p
 	server.Routes(mux)
 	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
@@ -211,6 +215,18 @@ spec:
 	p.fs = newFakeSlack(t)
 	p.fs.Next = int(wholePaths.Add(1)) * 10_000
 	return p
+}
+
+// Lookup answers for alice from p.people, and fails while that holds neither a record nor a refusal.
+func (p *wholePath) Lookup(_ context.Context, user string) (people.Answer, error) {
+	answer := p.people.Load()
+	switch {
+	case answer == nil || user != "alice":
+		return people.Answer{}, nil
+	case *answer == people.Answer{}:
+		return people.Answer{}, people.ErrNotListed
+	}
+	return *answer, nil
 }
 
 // run makes a failed wait end one part of the test.

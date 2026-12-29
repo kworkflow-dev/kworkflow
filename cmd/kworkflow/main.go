@@ -386,7 +386,7 @@ func runUntilDone(ctx context.Context, logger *slog.Logger, w worker.Worker) err
 		return err
 	}
 	<-ctx.Done()
-	logger.Info("stopping: waiting for the calls that are out; a second signal ends the process at once", "atMost", engine.WorkerStopTimeout.String())
+	logger.InfoContext(ctx, "stopping: waiting for the calls that are out; a second signal ends the process at once", "atMost", engine.WorkerStopTimeout.String())
 	w.Stop()
 	return nil
 }

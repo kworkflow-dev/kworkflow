@@ -39,27 +39,6 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-// onQueue starts every workflow on the test's own task queue.
-type onQueue struct {
-	client.Client
-	queue string
-}
-
-func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
-	o.TaskQueue = c.queue
-	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
-}
-
-func (c onQueue) SignalWithStartWorkflow(ctx context.Context, id, signal string, arg any, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
-	o.TaskQueue = c.queue
-	return c.Client.SignalWithStartWorkflow(ctx, id, signal, arg, o, wf, args...)
-}
-
-func (c onQueue) NewWithStartWorkflowOperation(o client.StartWorkflowOptions, wf any, args ...any) client.WithStartWorkflowOperation {
-	o.TaskQueue = c.queue
-	return c.Client.NewWithStartWorkflowOperation(o, wf, args...)
-}
-
 // startable is a Workflow with one approval stage for the maintainers, and spec
 // merged over it.
 func startable(t *testing.T, ns, name, spec string, annotations ...string) *v1alpha1.Workflow {
@@ -129,7 +108,7 @@ func TestStartRun(t *testing.T) {
 	const bridge = "kworkflow:slack-bridge"
 	mux := http.NewServeMux()
 	ib := &Inbox{
-		Temporal:      onQueue{tc, queue},
+		Temporal:      testutil.OnQueue{Client: tc, Queue: queue},
 		Workflows:     kube,
 		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "bridge-token": {User: bridge}},
 		Access:        readableBy{"alice": {"team-a"}, "eve": {"team-a"}},

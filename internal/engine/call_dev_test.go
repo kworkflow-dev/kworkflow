@@ -400,9 +400,7 @@ func TestAPartlyFailedWave(t *testing.T) {
 		"succeeded: failed Terminated", "succeeded: timed_out StepTimedOut", "succeeded: failed ExpressionError",
 	})
 	for status, want := range map[string]float64{"succeeded": 1, "failed": 4, "timed_out": 1, engine.ErrTerminated: 1, engine.ErrTimedOut: 1} {
-		if n := counted[status](); n != want {
-			t.Errorf("kw_steps_total counted %v calls that %s, want %v", n, status, want)
-		}
+		wantCount(t, status+" calls", counted[status], want)
 	}
 	if working := slices.DeleteFunc([]string{"task-0", "task-1", "task-2", "task-3", "task-4"}, func(id string) bool { return l.fake.TaskState(id) != working }); len(working) != 0 {
 		t.Errorf("agent tasks %v still work", working)

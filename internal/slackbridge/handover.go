@@ -10,7 +10,6 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
-	"github.com/slack-go/slack/socketmode"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -160,15 +159,15 @@ func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx
 // notStored tells a person from the config who wrote e to the bot that nobody has it yet, when Slack sends it for the
 // first time, and counts it as lost after the last (TestAMentionWhileTheServerIsDown). It does neither for a reply that
 // findMissed finds (TestAReplyWhileTheServerIsDown).
-func (c *Chat) notStored(ctx context.Context, e chat.Event, r *socketmode.Request, err error) {
+func (c *Chat) notStored(ctx context.Context, e chat.Event, retry int, err error) {
 	who, forBot := e.Message.Person, e.Direct || e.Message.Mention
 	if e.Kind != chat.Written || !forBot || who == nil || who.User == "" {
 		return
 	}
-	if between := r.RetryAttempt > 0 && r.RetryAttempt < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {
+	if between := retry > 0 && retry < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {
 		return
 	}
-	if r.RetryAttempt == 0 {
+	if retry == 0 {
 		c.tellWriter(ctx, e, who.ID, notNow)
 	} else {
 		c.giveUp(ctx, lostEvent, causeOf(err), inThread(e.Place.Channel, e.Place.Thread)...)
@@ -186,15 +185,25 @@ func (c *Chat) answersIn(ctx context.Context, place chat.Place, message string) 
 	return slices.ContainsFunc(seen.Messages, func(m chat.Message) bool { return m.Key != "" || m.Unmarked })
 }
 
-// handOver acknowledges evt to Slack once the server has it, or nobody needs it. Slack sends an event again that
-// isn't acknowledged. It sends no click again and warns the person after three seconds, so a click that takes longer
-// is acknowledged before the server has it. handOver returns false for what isn't an event of a thread.
-func (b *Bridge) handOver(ctx context.Context, sm *socketmode.Client, evt socketmode.Event) bool {
+// delivery is something that Slack sent, over either transport.
+type delivery struct {
+	// data is a slackevents.EventsAPIEvent, a slack.InteractionCallback or a slack.SlashCommand.
+	data any
+	// retry is how many times Slack sent it before.
+	retry int
+	// reply tells Slack whether the bridge took it. Slack sends an event again that the bridge didn't take.
+	reply func(taken bool)
+}
+
+// handOver tells Slack that the bridge took d once the server has it, or nobody needs it. Slack sends no click again
+// and warns the person after three seconds, so a click that takes longer is taken before the server has it. handOver
+// returns false for what isn't an event of a thread.
+func (b *Bridge) handOver(ctx context.Context, d delivery) bool {
 	c := b.Chat()
 	var take func(context.Context) error
 	var e chat.Event
-	ack, click := func() { b.acknowledge(ctx, sm, evt) }, false
-	switch data := evt.Data.(type) {
+	ack, click := func() { d.reply(true) }, false
+	switch data := d.data.(type) {
 	case slackevents.EventsAPIEvent:
 		take = func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, ackWithin)
@@ -219,6 +228,12 @@ func (b *Bridge) handOver(ctx context.Context, sm *socketmode.Client, evt socket
 			defer time.AfterFunc(ackWithin, ack).Stop()
 		}
 		err := take(ctx)
+		switch {
+		case err == nil || click && ctx.Err() == nil:
+			ack()
+		case !click:
+			d.reply(false)
+		}
 		if err != nil {
 			switch later := unconfirmedBy(err) || statusOf(err) == http.StatusTooManyRequests; {
 			case ctx.Err() != nil:
@@ -226,11 +241,8 @@ func (b *Bridge) handOver(ctx context.Context, sm *socketmode.Client, evt socket
 				b.giveUp(ctx, lostEvent, causeOf(err))
 			default:
 				b.gaps.now()
-				c.notStored(ctx, e, evt.Request, err)
+				c.notStored(ctx, e, d.retry, err)
 			}
-		}
-		if err == nil || click && ctx.Err() == nil {
-			ack()
 		}
 	}()
 	return true

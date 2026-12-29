@@ -7,12 +7,26 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func growth(t *testing.T, name string, labels map[string]string) func() float64 {
 	t.Helper()
 	before := metricstest.Value(t, name, labels)
 	return func() float64 { return metricstest.Value(t, name, labels) - before }
+}
+
+// wantCount waits for a count, because a worker counts just after Temporal has the workflow task's result, and the
+// caller can see that result first. It doesn't see a second count that comes later. A test that looks for one stops
+// its worker first, with a WorkerStopTimeout, and then reads the count.
+func wantCount(t *testing.T, what string, got func() float64, want float64) {
+	t.Helper()
+	for deadline := time.Now().Add(testutil.Scale(5 * time.Second)); got() < want && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := got(); n != want {
+		t.Errorf("counted %v %s, want %v", n, what, want)
+	}
 }
 
 func TestCompletedRunCountsItselfAndEachStep(t *testing.T) {

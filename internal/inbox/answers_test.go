@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,7 +35,7 @@ type answeredRun struct {
 	done   atomic.Bool
 }
 
-func openAnsweredRun(t *testing.T, lead string) *answeredRun {
+func openAnsweredRun(t *testing.T, lead string, change ...func(*ir.Definition)) *answeredRun {
 	t.Helper()
 	b, fake, queue := inboxOnTemporal(t, nil)
 	tokens := b.Tokens.(Tokens)
@@ -53,6 +54,9 @@ func openAnsweredRun(t *testing.T, lead string) *answeredRun {
 	work := ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 3,
 		Agent: &ir.AgentStep{Agent: "builder", Message: "Work.", ContinueFrom: "implement"}, Next: []ir.Transition{{To: "ok"}}}
 	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Agent: lead, MessagesTo: []string{"implement"}, Start: "implement", Stages: []ir.Stage{work, gate}}
+	for _, f := range change {
+		f(&def)
+	}
 	_, err := b.Temporal.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: r.id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return len(fake.Opens()) == 1 }, testutil.Scale(30*time.Second), 50*time.Millisecond)
@@ -144,6 +148,28 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 		return callAs(r.mux, http.MethodGet, r.path()+"/messages", "alice", "").Code == http.StatusConflict
 	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 	require.Equal(t, http.StatusConflict, r.send("alice", `{"text": "hello?", "answer": true}`).Code)
+}
+
+// A reply stands in for a report that fails, but not for one of a step that conversation.checklist leaves out.
+func TestTheAPIShowsNoReplyOfAnUnlistedStep(t *testing.T) {
+	for listed, want := range map[string]string{"implement": "built", "ok": ""} {
+		t.Run(listed, func(t *testing.T) {
+			r := openAnsweredRun(t, "", func(def *ir.Definition) {
+				def.Stages[0].Report, def.Checklist = "${{ steps.implement.output.data.summary }}", []string{listed}
+			})
+			r.done.Store(true)
+			r.at("ok", 1)
+			r.taken(r.send("alice", `{"text": "is it safe?"}`))
+			r.at("ok", 2)
+			var d RunDetail
+			body := callAs(r.mux, http.MethodGet, r.path(), "alice", "").Body.Bytes()
+			require.NoError(t, json.Unmarshal(body, &d))
+			i := slices.IndexFunc(d.Steps, func(s engine.StepState) bool { return s.Name == "implement" })
+			require.Equal(t, 2, d.Steps[i].Times)
+			require.Equal(t, want, d.Steps[i].Report)
+			require.Equal(t, want != "", strings.Contains(string(body), "built"))
+		})
+	}
 }
 
 func TestWhoMayTalkToARunsAgent(t *testing.T) {

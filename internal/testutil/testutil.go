@@ -21,7 +21,10 @@ import (
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/durationpb"
+
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // Scale multiplies a test's timeout by KW_TEST_TIMEOUT_SCALE, a float that defaults to 1,
@@ -55,6 +58,7 @@ func Idle(ctx context.Context, c client.Client, id string) bool {
 // reports it missing (TestTemporalRegistersAMissingNamespace,
 // TestTemporalDoesNotRegisterAnExistingNamespace), and after a failed registration the next
 // call tries again (TestTemporalRetriesAFailedRegistration).
+// Like the product's connections, the client has metrics.HoldUntilAccepted.
 // The server gets Scale(30s) to answer the dial, where the SDK gives it 5 s.
 func Temporal(t testing.TB, opts client.Options) client.Client {
 	t.Helper()
@@ -63,6 +67,7 @@ func Temporal(t testing.TB, opts client.Options) client.Client {
 		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
 	}
 	opts.Namespace = cmp.Or(opts.Namespace, os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")
+	opts.ConnectionOptions.DialOptions = slices.Concat([]grpc.DialOption{grpc.WithChainUnaryInterceptor(metrics.HoldUntilAccepted)}, opts.ConnectionOptions.DialOptions)
 	opts.ConnectionOptions.GetSystemInfoTimeout = Scale(30 * time.Second)
 	c, err := client.Dial(opts)
 	if err != nil {

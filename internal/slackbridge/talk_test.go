@@ -23,7 +23,6 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
-	"github.com/slack-go/slack/socketmode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
@@ -774,7 +773,7 @@ func TestMessagesInAThreadKeepTheirOrder(t *testing.T) {
 	var want []string
 	for i := range 200 {
 		want = append(want, fmt.Sprint(i))
-		b.dispatch(t.Context(), nil, socketmode.Event{Data: event(t, map[string]any{"type": "message", "channel": "D1", "user": "UALICE", "text": want[i], "ts": fmt.Sprintf("1700000009.%06d", i), "thread_ts": root})})
+		b.dispatch(t.Context(), delivery{data: event(t, map[string]any{"type": "message", "channel": "D1", "user": "UALICE", "text": want[i], "ts": fmt.Sprintf("1700000009.%06d", i), "thread_ts": root}), reply: func(bool) {}})
 	}
 	require.Eventually(t, func() bool { return len(s.got()) == len(want)+3 }, testutil.Scale(10*time.Second), time.Millisecond)
 	for i, m := range s.got()[3:] {

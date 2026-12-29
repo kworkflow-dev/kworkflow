@@ -161,9 +161,9 @@ func exportDrops() {
 func dropped(ctx workflow.Context, eventID, kind, namespace, target, msg string) {
 	workflow.GetLogger(ctx).Error("event dropped: a "+kind+" the dispatch gave up on",
 		"event", eventID, "dispatch", workflow.GetInfo(ctx).WorkflowExecution.ID, "namespace", namespace, "target", target, "error", msg)
-	if !workflow.IsReplaying(ctx) {
+	metrics.InWorkflow(ctx, func() {
 		droppedTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", kind)))
-	}
+	})
 }
 
 // settle fails the dispatch when nothing of the asked starts and deliveries happened.

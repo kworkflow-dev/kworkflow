@@ -1005,6 +1005,16 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if (f.appToken == "") == (f.signingSecret == "") {
 		return errors.New("set --slack-app-token for Socket Mode or --slack-signing-secret for webhook mode, and not both")
 	}
+	if f.signingSecret != "" {
+		// A bridge without the secret would be ready and refuse all of Slack's requests, so a rollout stops here.
+		secret, err := os.ReadFile(f.signingSecret)
+		if err == nil && strings.TrimSpace(string(secret)) == "" {
+			err = errors.New("the file is empty")
+		}
+		if err != nil {
+			return fmt.Errorf("no signing secret in %s, so set signingSecret in the Secret that slack.tokensSecret names: %w", f.signingSecret, err)
+		}
+	}
 	config, err := slackbridge.LoadConfig(f.config)
 	if err != nil {
 		return err
@@ -1041,7 +1051,9 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	} else {
 		mux := http.NewServeMux()
 		mux.Handle(slackbridge.RequestsPath, bridge.Requests(f.signingSecret))
-		g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "slack"), f.requestsListen, mux) })
+		g.Go(func() error {
+			return httpx.ServeAtMost(ctx, logger.With("listener", "slack"), f.requestsListen, slackbridge.RequestConnections, mux)
+		})
 	}
 	g.Go(func() error { return bridge.Run(ctx, socket) })
 	return g.Wait()

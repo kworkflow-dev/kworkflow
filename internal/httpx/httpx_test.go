@@ -83,6 +83,48 @@ func TestBearerToken(t *testing.T) {
 	}
 }
 
+// TestServeAtMost holds two connections open at a listener that takes two. A third gets no answer until one of them
+// is done.
+func TestServeAtMost(t *testing.T) {
+	logs, logWriter := io.Pipe()
+	entered, release := make(chan struct{}, 3), make(chan struct{})
+	go func() {
+		_ = ServeAtMost(t.Context(), slog.New(slog.NewJSONHandler(logWriter, nil)), "127.0.0.1:0", 2, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			entered <- struct{}{}
+			<-release
+		}))
+	}()
+	var listening struct{ Address string }
+	if err := json.NewDecoder(logs).Decode(&listening); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, logs) }()
+	get := func(timeout time.Duration) error {
+		resp, err := (&http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}}).Get("http://" + listening.Address)
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	held := make(chan error, 2)
+	for range 2 {
+		go func() { held <- get(time.Minute) }()
+		<-entered
+	}
+	if err := get(200 * time.Millisecond); err == nil {
+		t.Fatal("a third connection got an answer")
+	}
+	close(release)
+	for range 2 {
+		if err := <-held; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := get(time.Minute); err != nil {
+		t.Fatalf("a connection after the two are done: %v", err)
+	}
+}
+
 func TestServe(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

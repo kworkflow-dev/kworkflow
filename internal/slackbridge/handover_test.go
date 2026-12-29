@@ -94,6 +94,9 @@ type wholePath struct {
 	issue int
 	// secretFile, when set, has the bridges take Slack's requests in webhook mode, signed with webhookSecret.
 	secretFile string
+	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
+	lookEvery time.Duration
+	bridge    *Bridge
 }
 
 const webhookSecret = "hunter2-signing-secret"
@@ -297,6 +300,10 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
 	}, 100*time.Millisecond, p.logger())
 	b.ServerThreads = true
+	if p.lookEvery > 0 {
+		b.lookEvery = p.lookEvery
+	}
+	p.bridge = b
 	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())
 	ctx, cancel := context.WithCancel(p.t.Context())
 	done := make(chan error, 1)
@@ -374,6 +381,18 @@ func (p *wholePath) untilAcked(m humanSaid) {
 		}
 		return p.fs.Acked(m.envelope)
 	})
+}
+
+// looks is how often a bridge had the server's threads look for missed messages.
+func (p *wholePath) looks() (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, path := range p.asked {
+		if path == intake.MissedPath {
+			n++
+		}
+	}
+	return n
 }
 
 func (p *wholePath) again(m humanSaid, envelope string, attempt int) {

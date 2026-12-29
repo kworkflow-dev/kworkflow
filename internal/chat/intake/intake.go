@@ -100,6 +100,8 @@ type Handler struct {
 // callers says which ServiceAccount calls. *inbox.Inbox does.
 type callers interface {
 	ServiceAccount(r *http.Request) (inbox.Identity, error)
+	// Admit refuses a person whose record is suspended or broken.
+	Admit(ctx context.Context, user string) error
 }
 
 // grants says what a bridge may do. *inbox.Impersonators does.
@@ -342,6 +344,11 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 			return "", err
 		} else if !ok {
 			return "", errPerson
+		}
+	}
+	if !stranger {
+		if err := h.Callers.Admit(ctx, who.User); err != nil {
+			return "", err
 		}
 	}
 	calls := callsTheBot(e)

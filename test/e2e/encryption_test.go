@@ -78,9 +78,11 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	ring := []string{"TEMPORAL_NAMESPACE=" + ns, "PAYLOAD_KEYS_DIR=" + keys}
+	// The inbox lets nobody in until the server has listed the Person records.
+	_, kubeconfig := testCluster(t)
 	worker, server := startPair(t, bin, "encryption",
 		procSpec{ring, []string{"--kagent-url", fake.URL}},
-		procSpec{append(ring, "KUBECONFIG="+noCluster(t)),
+		procSpec{append(ring, "KUBECONFIG="+kubeconfig),
 			[]string{"--inbox-tokens", tokensFile, "--oidc-issuer", issuer, "--oidc-client-id", "inbox", "--codec-access", "users=alice,groups=oidc:sre"}})
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")

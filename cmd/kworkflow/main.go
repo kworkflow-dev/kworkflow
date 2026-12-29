@@ -61,6 +61,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/tools"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
@@ -243,6 +244,7 @@ var flagEnv = map[string]string{
 	"oidc-username-claim":         "OIDC_USERNAME_CLAIM",
 	"oidc-username-prefix":        "OIDC_USERNAME_PREFIX",
 	"payload-keys-dir":            "PAYLOAD_KEYS_DIR",
+	"people-namespace":            "PEOPLE_NAMESPACE",
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
@@ -628,6 +630,7 @@ type serverFlags struct {
 	listen          string
 	tokensFile      string
 	eventNamespaces string
+	peopleNamespace string
 	oidcIssuer      string
 	oidcClientID    string
 	oidcCA          string
@@ -650,6 +653,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
 	fs.StringVar(&f.tokensFile, "inbox-tokens", "", "JSON file mapping inbox tokens to identities")
 	fs.StringVar(&f.eventNamespaces, "event-namespaces", "", "Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster")
+	fs.StringVar(&f.peopleNamespace, "people-namespace", "", "Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind")
 	fs.StringVar(&f.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens")
 	fs.StringVar(&f.oidcClientID, "oidc-client-id", "", "Audience the ID tokens must carry")
 	fs.StringVar(&f.oidcCA, "oidc-ca-file", "", "CA bundle the issuer's certificate chains to. Empty uses the system roots")
@@ -695,6 +699,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if len(claims) > 0 && f.oidcIssuer == "" {
 		return errors.New("--oidc-account-claims needs --oidc-issuer, whose ID tokens carry the claims")
+	}
+	if errs := validation.IsDNS1123Label(f.peopleNamespace); len(errs) > 0 {
+		return fmt.Errorf("--people-namespace is required, the namespace of the Person records: %q: %s", f.peopleNamespace, errs[0])
 	}
 	// Connect on first use, so a Temporal outage gives senders a retryable 503 instead of
 	// crashing the server that should be returning it. For the same reason /readyz does
@@ -751,6 +758,11 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.inboxAudience != "" {
 		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
 	}
+	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, kube.Status(), logger)
+	if err != nil {
+		return err
+	}
+	ib.People = persons
 	gw.Maps = ib.Maps
 	if f.tenancy {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}
@@ -769,7 +781,8 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	metrics.Registry.MustRegister(ib.Waiting())
 
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, triggersListed) })
+	ready := func(ctx context.Context) error { return cmp.Or(triggersListed(ctx), persons.Listed(ctx)) }
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, ready) })
 	g.Go(func() error {
 		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, otelhttp.NewHandler(mux, "server"))
 	})

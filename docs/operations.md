@@ -23,7 +23,14 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   install. See [Response signing](#response-signing).
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
-  Without Flux, apply them yourself, as [Upgrading](#upgrading) shows.
+  Without Flux, apply them yourself before each upgrade, as [Upgrading](#upgrading) shows.
+  The chart doesn't check that they are there. The server does: when the API server
+  doesn't serve the `Person` kind, the server logs "apply the new CRDs" and exits.
+- **People.** The server reads the [`Person` records](auth.md#people-and-their-records) in
+  the release namespace, and the inbox answers 503 until it has listed them. So the server
+  needs the Kubernetes API server once after it starts, even with static tokens only.
+  `/readyz` fails until the records are listed. No
+  record is needed, and `people.records` in the values creates some.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
   question can't be delivered. The budget caps every human wait in an agent step, and the
@@ -1376,6 +1383,20 @@ upgrade, so run the new release's `kworkflow compile -f` on yours first. For the
 An open run evaluates such an expression in the steps that it still has to start. The gateway logs `correlation key
 skipped` for a key that doesn't compile and delivers no events by it, as it did before for any wrong key.
 
+The first release after 0.39.0-alpha.10 adds the `Person` kind, and the server reads it.
+Open runs replay and go on. Do these before the upgrade:
+
+- Apply the new CRDs, as below. Without the `Person` kind the new server logs "apply the
+  new CRDs" and exits. The
+  chart can't check for the kind, because `helm template` and Argo CD see no cluster.
+- Check the inbox tokens file. The server no longer loads a file that names a user or a
+  group that starts with `system:`, `kworkflow:` or `machine:`.
+- Outside the chart, give the server `--people-namespace` and a Role to `get`, `list` and
+  `watch` `people` and `update` `people/status` there. The chart sets both.
+
+After the upgrade the inbox answers 503 until the server has listed the Person records.
+`/readyz` fails until then too.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -2104,6 +2125,8 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
+| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token or a person a bridge acts for | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why |
+| `look up person`, at ERROR, when the server hasn't listed the Person records yet | `error`. The caller gets a 503 |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
@@ -3147,6 +3170,7 @@ generates the table from the code. After you change a flag, run
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
 | `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--people-namespace` | `PEOPLE_NAMESPACE` |  | server | Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |

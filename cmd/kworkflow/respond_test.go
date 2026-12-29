@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -32,12 +33,14 @@ func TestOnlyTheServersSignedResponsesDecideATask(t *testing.T) {
 	id := "signed-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
+	// The inbox lets nobody in until the server has listed the Person records.
+	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
 	dir := t.TempDir()
 	tokens := filepath.Join(dir, "tokens.json")
 	kubeconfig := filepath.Join(dir, "kubeconfig")
 	for file, content := range map[string]string{
 		tokens:     `{"alice-token": {"user": "alice"}}`,
-		kubeconfig: `{"apiVersion":"v1","kind":"Config","clusters":[{"name":"x","cluster":{"server":"http://127.0.0.1:1"}}],"contexts":[{"name":"x","context":{"cluster":"x","user":"x"}}],"current-context":"x","users":[{"name":"x","user":{}}]}`,
+		kubeconfig: string(env.KubeConfig),
 	} {
 		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -58,7 +61,7 @@ func TestOnlyTheServersSignedResponsesDecideATask(t *testing.T) {
 	}()
 	go func() {
 		stopped <- run(ctx, slog.New(slog.DiscardHandler), "server",
-			[]string{"--temporal-namespace", testNamespace, "--listen", listen, "--metrics-addr", "127.0.0.1:0", "--inbox-tokens", tokens, "--response-signing-key", signingKey})
+			[]string{"--temporal-namespace", testNamespace, "--listen", listen, "--metrics-addr", "127.0.0.1:0", "--inbox-tokens", tokens, "--response-signing-key", signingKey, "--people-namespace", "kworkflow"})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -96,8 +99,13 @@ func TestOnlyTheServersSignedResponsesDecideATask(t *testing.T) {
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+listen+"/v1/tasks/respond", bytes.NewReader([]byte(`{"id":"`+id+`","approved":true}`)))
 		req.Header.Set("Authorization", "Bearer alice-token")
-		if resp, err = http.DefaultClient.Do(req); err == nil || time.Now().After(deadline) {
+		resp, err = http.DefaultClient.Do(req)
+		// The inbox answers 503 until the server has listed the Person records.
+		if err == nil && resp.StatusCode != http.StatusServiceUnavailable || time.Now().After(deadline) {
 			break
+		}
+		if err == nil {
+			_ = resp.Body.Close()
 		}
 	}
 	if err != nil {

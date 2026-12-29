@@ -49,8 +49,10 @@ type room struct {
 	http.Handler
 	t      *testing.T
 	rights []string
-	place  chat.Place
-	log    bytes.Buffer
+	// suspended are the people whose records refuse them.
+	suspended []string
+	place     chat.Place
+	log       bytes.Buffer
 }
 
 func newRoom(t *testing.T, threads thread.Threads) *room {
@@ -79,6 +81,13 @@ func (r *room) MayReport(_ context.Context, b inbox.Identity, channel string) (b
 
 func (r *room) MayActFor(_ context.Context, b inbox.Identity, user string) (bool, error) {
 	return b.User == bridge && slices.Contains(r.rights, user), nil
+}
+
+func (r *room) Admit(_ context.Context, user string) error {
+	if slices.Contains(r.suspended, user) {
+		return httpx.Error(http.StatusForbidden, "this person may not use kworkflow")
+	}
+	return nil
 }
 
 func (r *room) post(token, path, body string) (int, Outcome) {
@@ -364,6 +373,22 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 }
 
 // TestAGrantForDirectMessagesIsForThose has a bridge that serves no channel.
+// The bridge may act for alice, and her record is suspended, so what she writes and clicks
+// is refused. A click of another person on a message she wrote before is not.
+func TestASuspendedPersonsEventsAreRefused(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
+	r.rights = append(r.rights, "bob")
+	r.suspended = []string{"alice"}
+	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = r.send(EventsPath, r.clicked(chat.Start))
+	require.Equal(t, http.StatusForbidden, code)
+	code, _ = r.send(EventsPath, change(r.clicked(chat.Start), func(e *chat.Event) {
+		e.Click.Person, e.Message.Person = chat.Person{ID: "U2", User: "bob"}, &alice
+	}))
+	require.NotEqual(t, http.StatusForbidden, code)
+}
+
 func TestAGrantForDirectMessagesIsForThose(t *testing.T) {
 	r := newRoom(t, thread.Threads{})
 	r.rights = []string{"fake/direct", "alice"}

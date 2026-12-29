@@ -1,0 +1,17 @@
+{{- range .Values.people.records }}
+{{- $user := required "each people.records entry needs a user" .user }}
+{{- $name := $user }}
+{{- /* The server derives the same name, in people.NameFor. */ -}}
+{{- if or (gt (len $user) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $user)) }}
+{{- $name = printf "u-%s" (sha256sum $user | trunc 32) }}
+{{- end }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kworkflow.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml (pick . "user" "groups" "accounts" "suspended") | nindent 2 }}
+{{- end }}

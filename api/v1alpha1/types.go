@@ -19,7 +19,7 @@ var GroupVersion = schema.GroupVersion{Group: "kworkflow.dev", Version: "v1alpha
 // AddToScheme registers these types with s.
 func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,
-		&Workflow{}, &WorkflowList{}, &EventSource{}, &EventSourceList{}, &WorkflowTrigger{}, &WorkflowTriggerList{})
+		&Workflow{}, &WorkflowList{}, &EventSource{}, &EventSourceList{}, &WorkflowTrigger{}, &WorkflowTriggerList{}, &Person{}, &PersonList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }
@@ -1148,4 +1148,98 @@ type WorkflowTriggerList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []WorkflowTrigger `json:"items"`
+}
+
+// PrincipalName is the name of a person or a group, as policies and RBAC use it. The
+// prefixes system:, kworkflow: and machine: are reserved.
+// +kubebuilder:validation:MinLength=1
+// +kubebuilder:validation:MaxLength=1024
+// +kubebuilder:validation:XValidation:rule="!self.startsWith('system:') && !self.startsWith('kworkflow:') && !self.startsWith('machine:')",message="a name can't start with system:, kworkflow: or machine:"
+type PrincipalName string
+
+// AccountSystem is a system outside kworkflow in which a person has an account.
+// +kubebuilder:validation:Enum=slack;github
+type AccountSystem string
+
+const (
+	AccountSlack  AccountSystem = "slack"
+	AccountGitHub AccountSystem = "github"
+)
+
+// Account is a person's account in another system.
+type Account struct {
+	// System is slack or github.
+	// +required
+	System AccountSystem `json:"system"`
+	// ID is the account in that system. For slack it is the team and user as "T0123/U0456".
+	// For github it is the numeric user ID, which stays when the person renames their login.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +required
+	ID string `json:"id"`
+}
+
+// PersonSpec says who a person is.
+type PersonSpec struct {
+	// User is the person's name, as Workflows, policies and the audit log use it. It can't
+	// change. The object's name is this name when it is a valid object name, and u- plus the
+	// first 32 hex digits of its SHA-256 otherwise.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="user can't change. Delete the Person and create another"
+	// +required
+	User PrincipalName `json:"user"`
+	// Groups are the person's groups, at most 32.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=set
+	// +optional
+	Groups []PrincipalName `json:"groups,omitempty"`
+	// Accounts are the person's accounts in other systems. An account belongs to one person.
+	// When two Persons list the same account, it stands for neither and both get the
+	// Conflict condition.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=system
+	// +listMapKey=id
+	// +optional
+	Accounts []Account `json:"accounts,omitempty"`
+	// Suspended refuses the person at every sign-in and for every bridge that acts for them.
+	// +optional
+	Suspended bool `json:"suspended,omitempty"`
+}
+
+// PersonStatus reports what the server found wrong with the record.
+type PersonStatus struct {
+	// Conditions holds NameMismatch, True when the object's name isn't the one its user gives,
+	// and Conflict, True when another Person lists one of its accounts.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:path=people
+// +kubebuilder:printcolumn:name="User",type=string,JSONPath=`.spec.user`
+// +kubebuilder:printcolumn:name="Suspended",type=boolean,JSONPath=`.spec.suspended`
+// +kubebuilder:validation:XValidation:rule="self.spec.user.size() <= 253 && self.spec.user.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$') ? self.metadata.name == self.spec.user : self.metadata.name.matches('^u-[0-9a-f]{32}$')",message="metadata.name must be spec.user when that is a valid object name, and u- plus the first 32 hex digits of its SHA-256 otherwise"
+
+// Person is the record of one person: their name, groups and accounts in other systems.
+// The server reads the Persons in its own namespace.
+type Person struct {
+	metav1.TypeMeta `json:",inline"`
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// +required
+	Spec PersonSpec `json:"spec"`
+	// +optional
+	Status PersonStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// PersonList is a list of Persons.
+type PersonList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Person `json:"items"`
 }

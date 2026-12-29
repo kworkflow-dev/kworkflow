@@ -14,6 +14,11 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 | `EventSource` | One shared ingress: a `webhook` in a sender's own format, a `direct` CloudEvents endpoint, a `nats` JetStream stream, or a `kafka` topic. Its `correlation` keys route events to waiting runs. |
 | `WorkflowTrigger` | Which sources start which workflow, a filter over the event, the run's inputs, and a `concurrency` key that keeps runs about one thing from overlapping. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
+A fourth kind, `Person`, is the record of a person. An administrator writes it in the
+release namespace, and no Workflow refers to one. The names in `humanPolicies`,
+`allowedStarters` and `allowedSenders` work with no record. The inbox refuses a person
+whose record has `suspended: true`.
+
 [references/schema.md](references/schema.md) lists every field with its type and rules.
 [references/events.md](references/events.md) shows what each source delivers as `event`.
 

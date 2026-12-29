@@ -1,0 +1,118 @@
+suite: people
+templates:
+  - templates/people.yaml
+  - templates/server-people.yaml
+  - templates/server.yaml
+release:
+  name: kw
+  namespace: kworkflow
+tests:
+  - it: renders no record by default
+    template: templates/people.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # The same users and names as TestNameFor in internal/people.
+  - it: names each record after its user
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: alice
+        - user: alice.smith
+        - user: alice@example.com
+        - user: Alice
+        - user: https://idp.example.com#a1b2c3
+        - user: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - hasDocuments:
+          count: 6
+      - equal: {path: metadata.name, value: alice}
+        documentIndex: 0
+      - equal: {path: metadata.name, value: alice.smith}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: u-ff8d9819fc0e12bf0d24892e45987e24}
+        documentIndex: 2
+      - equal: {path: metadata.name, value: u-3bc51062973c458d5a6f2d8d64a02324}
+        documentIndex: 3
+      - equal: {path: metadata.name, value: u-2867a05d6b77a2316b7f3a9d29cf2728}
+        documentIndex: 4
+      - equal: {path: metadata.name, value: u-136496c2a16a22b58bbd01529b66d851}
+        documentIndex: 5
+
+  - it: writes what the entry says and nothing else
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: carol
+          groups: [dev]
+          accounts:
+            - {system: slack, id: T0123/U0456}
+          suspended: true
+          role: admin
+    asserts:
+      - equal:
+          path: spec
+          value:
+            user: carol
+            groups: [dev]
+            accounts:
+              - {system: slack, id: T0123/U0456}
+            suspended: true
+      - notExists: {path: metadata.namespace}
+
+  - it: refuses an entry without a user
+    template: templates/people.yaml
+    set:
+      people.records:
+        - groups: [dev]
+    asserts:
+      - failedTemplate:
+          errorMessage: each people.records entry needs a user
+
+  - it: lets the server read the people and write their status, and nothing more
+    template: templates/server-people.yaml
+    documentSelector:
+      path: metadata.name
+      value: kw-server-people
+      matchMany: true
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [kworkflow.dev]
+              resources: [people]
+              verbs: [get, list, watch]
+            - apiGroups: [kworkflow.dev]
+              resources: [people/status]
+              verbs: [update]
+        documentSelector:
+          path: kind
+          value: Role
+      - equal:
+          path: subjects
+          value:
+            - {kind: ServiceAccount, name: kw-server, namespace: kworkflow}
+        documentSelector:
+          path: kind
+          value: RoleBinding
+
+  - it: tells the server where the records are
+    template: templates/server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PEOPLE_NAMESPACE, value: kworkflow}
+
+  - it: gives no rights on people without a server
+    template: templates/server-people.yaml
+    set:
+      server.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

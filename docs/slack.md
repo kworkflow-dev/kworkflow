@@ -1110,7 +1110,7 @@ The agent gets one line of JSON per turn, after a paragraph that explains it. He
 started the thread, and Alice asks partway:
 
 ```json
-{"from":"alice@example.com","via":"kworkflow:slack-bridge","text":"why?","context":{"omitted":0,"messages":[{"author":"B0ALERTS","kind":"bot","at":"2026-12-23T10:00:00.0001Z","text":"Disk full on n1"},{"author":"bob@example.com","kind":"person","at":"2026-12-23T10:01:00.0002Z","text":"I cleaned it yesterday"},{"author":"U0456EFGH","kind":"unmapped","at":"2026-12-23T10:02:00.0003Z","text":"same on n2","files":["graph.png"]}]}}
+{"from":"alice@example.com","via":"system:serviceaccount:kworkflow:kworkflow-slack","text":"why?","context":{"omitted":0,"messages":[{"author":"B0ALERTS","kind":"bot","at":"2026-12-23T10:00:00.0001Z","text":"Disk full on n1"},{"author":"bob@example.com","kind":"person","at":"2026-12-23T10:01:00.0002Z","text":"I cleaned it yesterday"},{"author":"U0456EFGH","kind":"unmapped","at":"2026-12-23T10:02:00.0003Z","text":"same on n2","files":["graph.png"]}]}}
 ```
 
 Only `text`, from `from`, asks the agent for something. The paragraph says that `context` is

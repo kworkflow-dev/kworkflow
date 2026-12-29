@@ -1601,7 +1601,7 @@ the run's queue empties:
 {
   "messages": [
     {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
-    {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
+    {"from": "bob@example.com", "via": "system:serviceaccount:kworkflow:kworkflow-slack", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
   ]
 }
 ```
@@ -1946,7 +1946,7 @@ arrived:
 - Each turn runs the `AgentStep` child workflow that agent steps use, with ID
   `<conversation ID>/<first run ID>/t<turn>`. The agent gets one text part: a fixed
   paragraph that explains the format, a blank line, and one line of JSON such as
-  `{"from":"bob@example.com","via":"kworkflow:slack-bridge","text":"skip the docs change"}`.
+  `{"from":"bob@example.com","via":"system:serviceaccount:kworkflow:kworkflow-slack","text":"skip the docs change"}`.
   JSON escapes the text, so everything a person types is inside `text`, even a pasted copy
   of the format. With [context](#context-from-a-bridge), the line also has `context`, with
   `omitted`, `missing`, `files` and `messages`, and the paragraph says that it is background.

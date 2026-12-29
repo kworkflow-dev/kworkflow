@@ -409,7 +409,7 @@ func TestServerIsReadyOnceItHasListedTheTriggers(t *testing.T) {
 		metricsAddr := freeAddr(t)
 		cmd := exec.Command(os.Args[0])
 		cmd.Env = append(os.Environ(), "KUBECONFIG="+path, "TEMPORAL_ADDRESS=127.0.0.1:1", "OIDC_ISSUER=", "EVENT_NAMESPACES=",
-			"KW_TEST_MAIN_ARGS=server --listen "+freeAddr(t)+" --metrics-addr "+metricsAddr+" --inbox-tokens "+tokens+" --response-signing-key "+signingKey)
+			"KW_TEST_MAIN_ARGS=server --listen "+freeAddr(t)+" --metrics-addr "+metricsAddr+" --inbox-tokens "+tokens+" --response-signing-key "+signingKey+" --people-namespace kworkflow")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}

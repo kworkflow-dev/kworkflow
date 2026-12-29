@@ -331,6 +331,19 @@ server:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 512Mi}
 
+people:
+  # -- People the chart creates a Person record for, in the release namespace. Each entry
+  # has `user`, and optionally `groups`, `accounts` and `suspended`, as in the Person's
+  # spec. The chart names each record after its user. A person needs no record to sign in.
+  # A record is how you suspend a person, and nothing links Slack to it yet. Apply the CRDs
+  # before an upgrade that adds records, because Helm doesn't upgrade CRDs.
+  records: []
+  # - user: alice@example.com
+  #   groups: [dev]
+  #   accounts:
+  #     - {system: slack, id: T0123/U0456}
+  #   suspended: false
+
 # -- The authoring servers, through which agents add Workflows and WorkflowTriggers. Each mode
 # runs as its own Deployment with its own ServiceAccount, and an agent gets a mode by the
 # RemoteMCPServer it is bound to. Enable one per release: both land objects in

@@ -157,6 +157,8 @@ spec:
             - name: INBOX_TOKEN_AUDIENCE
               value: {{ required "server.inboxTokenReview.audience is required when it is enabled" .Values.server.inboxTokenReview.audience | quote }}
             {{- end }}
+            - name: PEOPLE_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
             - name: EVENT_NAMESPACES
               value: {{ join "," .Values.server.namespaces | quote }}
             {{- with .Values.server.oidc }}

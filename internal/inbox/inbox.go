@@ -40,6 +40,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
 var requests, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_requests_total", metric.WithDescription("Requests to the inbox, by route and outcome."))
@@ -74,6 +75,9 @@ func LoadTokens(path string) (Tokens, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	for _, id := range tokens {
+		if slices.ContainsFunc(append([]string{id.User}, id.Groups...), people.Reserved) {
+			return nil, fmt.Errorf("%s: the user %q or one of its groups starts with system:, kworkflow: or machine:, which are reserved", path, id.User)
+		}
 		for system, account := range id.Accounts {
 			id.Accounts[system] = strings.TrimSpace(account)
 		}
@@ -191,6 +195,9 @@ type Inbox struct {
 	// TokenReview, when set, also accepts Kubernetes ServiceAccount tokens. A ServiceAccount
 	// may only act for a person it may impersonate (TestServiceAccountTokensActOnlyForAPerson).
 	TokenReview tokenReview
+	// People, when set, refuses a person whose Person record is suspended or broken
+	// (TestASuspendedPersonIsRefusedAtEveryEntrance). A ServiceAccount is no person.
+	People personLookup
 	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
 	// listed by assignment either way.
 	Access namespaceAccess
@@ -222,6 +229,11 @@ type Inbox struct {
 // that refuses it.
 type tokenReview interface {
 	Review(ctx context.Context, token string) (authenticationv1.UserInfo, error)
+}
+
+// personLookup answers from the Person records. *people.Index does.
+type personLookup interface {
+	Lookup(ctx context.Context, user string) (people.Answer, error)
 }
 
 // namespaceAccess says which namespaces a person may read.
@@ -330,7 +342,26 @@ var (
 	errUnavailable     = httpx.ErrUnavailable
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
+	errRefused         = httpx.Error(http.StatusForbidden, "this person may not use kworkflow. Ask an administrator")
 )
+
+// Admit refuses user when their Person record is suspended or broken, and answers 503 while
+// the records aren't listed. The log has the reason, and the caller doesn't.
+func (b *Inbox) Admit(ctx context.Context, user string) error {
+	if b.People == nil {
+		return nil
+	}
+	answer, err := b.People.Lookup(ctx, user)
+	if err != nil {
+		b.strangers.Do("people", func() { b.Logger.ErrorContext(ctx, "look up person", "error", err) })
+		return errUnavailable
+	}
+	if answer.Refused != "" {
+		b.Logger.InfoContext(ctx, "person refused", "audit", true, "person", user, "reason", answer.Refused)
+		return errRefused
+	}
+	return nil
+}
 
 // actingFor passes next the person the caller acts for, and via, the caller when that is
 // someone else. It counts each request, those it refuses included, under route.
@@ -381,17 +412,20 @@ func (b *Inbox) person(r *http.Request) (Identity, error) {
 func isServiceAccount(user string) bool { return strings.HasPrefix(user, "system:serviceaccount:") }
 
 func (b *Inbox) identify(r *http.Request) (Identity, error) {
+	id, signedIn := Identity{}, false
 	if b.Tokens != nil {
-		if id, ok := b.Tokens.current().identify(r); ok {
-			return id, nil
-		}
+		id, signedIn = b.Tokens.current().identify(r)
 	}
 	var oidcErr error
-	if b.OIDC != nil {
-		var id Identity
-		if id, oidcErr = b.OIDC.identify(r); oidcErr == nil {
-			return id, nil
+	if !signedIn && b.OIDC != nil {
+		id, oidcErr = b.OIDC.identify(r)
+		signedIn = oidcErr == nil
+	}
+	if signedIn {
+		if err := b.Admit(r.Context(), id.User); err != nil {
+			return Identity{}, err
 		}
+		return id, nil
 	}
 	id, err := b.serviceAccount(r)
 	if err == nil {

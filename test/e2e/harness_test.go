@@ -540,7 +540,7 @@ func queueWorker(t *testing.T, ctx context.Context, tc client.Client, prefix str
 		t.Fatal(err)
 	}
 	queue := prefix + uuid.NewString()
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, activities, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)

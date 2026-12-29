@@ -75,7 +75,7 @@ func TestSendMessage(t *testing.T) {
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "done"}}
 	})
 	t.Cleanup(fake.Close)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
@@ -494,7 +494,7 @@ func TestAFloodCantEndTheRun(t *testing.T) {
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "done"}}
 	})
 	t.Cleanup(fake.Close)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
@@ -560,7 +560,7 @@ func TestRespondForAPerson(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

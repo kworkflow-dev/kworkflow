@@ -92,7 +92,9 @@ linters:
           msg: Use log/slog
         - pattern: \.NewTestWorkflowEnvironment$
           msg: Use testutil.WorkflowEnv, which gives a workflow as long as the worker does
-        - pattern: ^worker\.NewWorkflowReplayer$
+        - pattern: ^worker\.New$
+          msg: Use testutil.Worker, which gives a workflow as long as the product's worker does
+        - pattern: ^worker\.NewWorkflowReplayer(WithOptions)?$
           msg: Use testutil.Replayer, which has no limit of a second
     importas:
       alias:

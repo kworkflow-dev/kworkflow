@@ -13,8 +13,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,16 +39,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 const (
-	mention     = "<@" + fakeBotUser + "> "
+	mention     = "<@" + fakeslack.BotUser + "> "
 	channelHint = hintCalled
 	mentionHint = hintPartway
 	directHint  = hintDirect
@@ -207,7 +207,7 @@ func event(t *testing.T, fields map[string]any) slackevents.EventsAPIEvent {
 // the message's timestamp once the bridge has handled it.
 func write(t *testing.T, b *Bridge, fs *fakeSlack, channel, ts, user, text string) string {
 	t.Helper()
-	at := fs.add(post{channel: channel, thread: ts, user: user, text: text, bot: human})
+	at := fs.Add(fakeslack.Post{Channel: channel, Thread: ts, User: user, Text: text, Bot: fakeslack.Human})
 	fields := map[string]any{"type": "message", "channel": channel, "user": user, "text": text, "ts": at}
 	if ts != "" {
 		fields["thread_ts"] = ts
@@ -219,31 +219,31 @@ func write(t *testing.T, b *Bridge, fs *fakeSlack, channel, ts, user, text strin
 // edits is a person changing the first message at ts of a thread to text.
 func edits(t *testing.T, b *Bridge, fs *fakeSlack, ts, text string) {
 	t.Helper()
-	fs.mu.Lock()
-	i := slices.IndexFunc(fs.posts, func(p post) bool { return p.method == "chat.postMessage" && p.ts == ts })
-	before := fs.posts[i]
-	fs.posts[i].text = text
-	fs.mu.Unlock()
-	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "subtype": "message_changed", "channel": before.channel, "ts": "1800000000.000001",
-		"message":          map[string]any{"type": "message", "user": before.user, "text": text, "ts": ts, "thread_ts": ts},
-		"previous_message": map[string]any{"type": "message", "user": before.user, "text": before.text, "ts": ts, "thread_ts": ts}}))
+	fs.Mu.Lock()
+	i := slices.IndexFunc(fs.Posts, func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.TS == ts })
+	before := fs.Posts[i]
+	fs.Posts[i].Text = text
+	fs.Mu.Unlock()
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "subtype": "message_changed", "channel": before.Channel, "ts": "1800000000.000001",
+		"message":          map[string]any{"type": "message", "user": before.User, "text": text, "ts": ts, "thread_ts": ts},
+		"previous_message": map[string]any{"type": "message", "user": before.User, "text": before.Text, "ts": ts, "thread_ts": ts}}))
 }
 
 // reads counts the bridge's reads of threads.
 func (f *fakeSlack) reads() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls["/api/conversations.replies"]
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	return f.Calls["/api/conversations.replies"]
 }
 
-func toldTo(fs *fakeSlack, user string) []post {
-	return fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" && p.user == user })
+func toldTo(fs *fakeSlack, user string) []fakeslack.Post {
+	return fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" && p.User == user })
 }
 
 func reactions(fs *fakeSlack, method, ts string) []string {
 	var out []string
-	for _, p := range fs.sent(func(p post) bool { return p.method == method && p.ts == ts }) {
-		out = append(out, p.reaction)
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Method == method && p.TS == ts }) {
+		out = append(out, p.Reaction)
 	}
 	return out
 }
@@ -321,7 +321,7 @@ func TestNothingAnswersWithoutAnAgent(t *testing.T) {
 	write(t, b, fs, "D1", "", "UALICE", "hi")
 	b.followOnce(t.Context())
 	require.Empty(t, s.got())
-	require.Empty(t, fs.sent(func(p post) bool { return p.bot != human }), "the bridge says nothing")
+	require.Empty(t, fs.Sent(func(p fakeslack.Post) bool { return p.Bot != fakeslack.Human }), "the bridge says nothing")
 }
 
 func TestTheAgentGetsOnlyWhatPeopleWrite(t *testing.T) {
@@ -334,7 +334,7 @@ func TestTheAgentGetsOnlyWhatPeopleWrite(t *testing.T) {
 	inner := map[string]any{"type": "message", "user": "UALICE", "text": "hi", "ts": "1700000001.000001"}
 	for name, fields := range map[string]map[string]any{
 		"a bot":          message(map[string]any{"bot_id": "BOTHER"}),
-		"the bot itself": message(map[string]any{"user": fakeBotUser, "bot_id": fakeBot}),
+		"the bot itself": message(map[string]any{"user": fakeslack.BotUser, "bot_id": fakeslack.Bot}),
 		"no user":        message(map[string]any{"user": ""}),
 		"an edit":        {"type": "message", "subtype": "message_changed", "channel": "D1", "ts": "1700000002.000001", "message": inner, "previous_message": inner},
 		"a deletion":     {"type": "message", "subtype": "message_deleted", "channel": "D1", "ts": "1700000002.000001", "deleted_ts": "1700000001.000001", "previous_message": inner},
@@ -345,7 +345,7 @@ func TestTheAgentGetsOnlyWhatPeopleWrite(t *testing.T) {
 	} {
 		b.HandleEvent(t.Context(), event(t, fields))
 		require.Empty(t, s.got(), name)
-		require.Empty(t, fs.sent(func(post) bool { return true }), name)
+		require.Empty(t, fs.Sent(func(fakeslack.Post) bool { return true }), name)
 	}
 	b.HandleEvent(t.Context(), event(t, message(map[string]any{"subtype": "file_share"})))
 	require.Len(t, s.got(), 1, "the text beside a file")
@@ -356,13 +356,13 @@ func TestWhoIsRefusedPrivately(t *testing.T) {
 	write(t, b, fs, "C1", "", "UEVE", mention+"let me in")
 	told := toldTo(fs, "UEVE")
 	require.Len(t, told, 1)
-	require.Equal(t, talkUnmapped, told[0].text)
-	require.Empty(t, told[0].thread, "Slack hides a private note in a thread that has no replies")
+	require.Equal(t, talkUnmapped, told[0].Text)
+	require.Empty(t, told[0].Thread, "Slack hides a private note in a thread that has no replies")
 	// Alice's user ID, but from another workspace.
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "user_team": "T9", "text": mention + "hi", "ts": "1700000001.000001"}))
-	require.Equal(t, talkUnmapped, toldTo(fs, "UALICE")[0].text)
+	require.Equal(t, talkUnmapped, toldTo(fs, "UALICE")[0].Text)
 	write(t, b, fs, "C1", "", "UBOB", mention)
-	require.Equal(t, talkNoText, toldTo(fs, "UBOB")[0].text)
+	require.Equal(t, talkNoText, toldTo(fs, "UBOB")[0].Text)
 	require.Empty(t, s.got())
 	require.Zero(t, b.following())
 }
@@ -445,8 +445,8 @@ func TestARefusedMessageGetsAPlainSentence(t *testing.T) {
 		root := write(t, b, fs, "D1", "", "UALICE", "hello")
 		told := toldTo(fs, "UALICE")
 		require.Len(t, told, 1, status)
-		require.Contains(t, told[0].text, want)
-		require.NotContains(t, told[0].text, "raw words")
+		require.Contains(t, told[0].Text, want)
+		require.NotContains(t, told[0].Text, "raw words")
 		require.Empty(t, reactions(fs, "reactions.add", root))
 		if status < 500 {
 			require.Equal(t, 1, calls, status)
@@ -465,7 +465,7 @@ func TestAnUnconfirmedMessageStillGetsItsReply(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
 	s.lose = func(string) bool { return true }
 	root := write(t, b, fs, "D1", "", "UALICE", "hello")
-	require.Contains(t, toldTo(fs, "UALICE")[0].text, "may or may not have it")
+	require.Contains(t, toldTo(fs, "UALICE")[0].Text, "may or may not have it")
 	require.Len(t, s.turns["team-a/helper/D1:"+root], 1, "each try has the message's id")
 	s.end(says("Hi."))
 	settle(t, b)
@@ -497,11 +497,11 @@ func TestAHostileReplyIsOnlyText(t *testing.T) {
 	root := write(t, b, fs, "D1", "", "UALICE", "hello")
 	s.end(says("<!channel> <!here> <!everyone> <@UBOB> <!subteam^S1> <https://evil.example|your bank> <#C1> &lt;!channel&gt; @channel https://evil.example"))
 	settle(t, b)
-	posts := fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.bot == "" })
+	posts := fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Bot == "" })
 	require.Len(t, posts, 1)
-	require.Equal(t, root, posts[0].thread)
-	require.NotContains(t, posts[0].text, "<", "Slack reads mentions and named links only in angle brackets")
-	require.Contains(t, posts[0].text, "&amp;lt;!channel&amp;gt;", "text that is already escaped stays text")
+	require.Equal(t, root, posts[0].Thread)
+	require.NotContains(t, posts[0].Text, "<", "Slack reads mentions and named links only in angle brackets")
+	require.Contains(t, posts[0].Text, "&amp;lt;!channel&amp;gt;", "text that is already escaped stays text")
 }
 
 // The bridge stops while a turn runs, and again between two posts of its long reply.
@@ -510,27 +510,27 @@ func TestRestartPostsAReplyOnce(t *testing.T) {
 	root := write(t, old, fs, "C1", "", "UALICE", mention+"hello")
 	old.followOnce(t.Context())
 	// The channel had another agent before, and that agent's conversation is still open.
-	stale := fs.add(post{channel: "C1", user: "UALICE", text: mention + "hi", bot: human})
+	stale := fs.Add(fakeslack.Post{Channel: "C1", User: "UALICE", Text: mention + "hi", Bot: fakeslack.Human})
 	s.update(func() {
 		s.turns["team-a/helper/C1:"+stale] = []engine.Turn{{N: 1, From: "alice", State: engine.TurnDone, Reply: "Hi."}}
 	})
 	s.end(says(strings.Repeat("a line of the reply\n", 500)))
 
 	tried := 0
-	fs.mu.Lock()
-	fs.fail = func(p post) bool {
-		if p.method == "chat.postMessage" {
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool {
+		if p.Method == "chat.postMessage" {
 			tried++
 		}
 		return tried > 1
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	b := restart(old)
 	b.followOnce(t.Context())
 	require.Len(t, textsIn(fs, root), 1)
-	fs.mu.Lock()
-	fs.fail = nil
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = nil
+	fs.Mu.Unlock()
 
 	for range 2 {
 		b = restart(b)
@@ -673,21 +673,21 @@ func TestALostAnswerFromSlackPostsAReplyOnce(t *testing.T) {
 				s.tasks["alice"] = []inbox.TaskItem{{ID: "conv/team-a/helper/abc/r1/t1/h", Kind: engine.KindToolApproval, Title: "Sure?"}}
 			})
 			lost := map[string]bool{}
-			fs.mu.Lock()
-			fs.fail = func(p post) bool {
-				if p.method == "chat.update" {
+			fs.Mu.Lock()
+			fs.Fail = func(p fakeslack.Post) bool {
+				if p.Method == "chat.update" {
 					return refused
 				}
-				if lost[p.text] || p.method != "chat.postMessage" {
+				if lost[p.Text] || p.Method != "chat.postMessage" {
 					return false
 				}
-				lost[p.text] = true
-				fs.next++
-				p.ts = fs.stamp()
-				fs.posts = append(fs.posts, p)
+				lost[p.Text] = true
+				fs.Next++
+				p.TS = fs.Stamp()
+				fs.Posts = append(fs.Posts, p)
 				return true
 			}
-			fs.mu.Unlock()
+			fs.Mu.Unlock()
 			for range 3 {
 				b.followOnce(t.Context())
 				time.Sleep(3 * time.Millisecond)
@@ -713,7 +713,7 @@ func TestAClickOutlivesItsTurn(t *testing.T) {
 		s.tasks["alice"] = []inbox.TaskItem{{ID: "conv/team-a/helper/abc/r1/t1/h", Kind: engine.KindToolApproval, Title: "Sure?"}}
 	})
 	b.followOnce(t.Context())
-	task := fs.sent(func(p post) bool { return len(p.blocks.BlockSet) > 0 })[0]
+	task := fs.Sent(func(p fakeslack.Post) bool { return len(p.Blocks.BlockSet) > 0 })[0]
 	runs.update(func() {
 		runs.responding = func() {
 			s.update(func() { s.tasks = nil })
@@ -755,7 +755,7 @@ func TestMessagesInAThreadKeepTheirOrder(t *testing.T) {
 		return 0
 	}
 	in := func(text string) func() {
-		at := fs.add(post{channel: "D1", thread: root, user: "UALICE", text: text, bot: human})
+		at := fs.Add(fakeslack.Post{Channel: "D1", Thread: root, User: "UALICE", Text: text, Bot: fakeslack.Human})
 		return b.takeEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "D1", "user": "UALICE", "text": text, "ts": at, "thread_ts": root}))
 	}
 	first, second := in("delete branch A"), in("sorry, not A, B")
@@ -803,24 +803,24 @@ func TestAStuckMessageHoldsUpOnlyItsThread(t *testing.T) {
 	<-stuck
 	wg.Go(func() { write(t, b, fs, "D1", root, "UALICE", "second") })
 	write(t, b, fs, "D1", "", "UALICE", "elsewhere")
-	b.HandleInteraction(t.Context(), approveOn(post{channel: "C1", blocks: slack.Blocks{BlockSet: taskBlocks(inbox.TaskItem{ID: "task-1", Kind: engine.KindApproval, Title: "Release?"})}}))
-	require.Equal(t, "<@UALICE> approved.", toldTo(fs, "UALICE")[0].text)
+	b.HandleInteraction(t.Context(), approveOn(fakeslack.Post{Channel: "C1", Blocks: slack.Blocks{BlockSet: taskBlocks(inbox.TaskItem{ID: "task-1", Kind: engine.KindApproval, Title: "Release?"})}}))
+	require.Equal(t, "<@UALICE> approved.", toldTo(fs, "UALICE")[0].Text)
 	require.Equal(t, "elsewhere", s.got()[1].text)
 	require.Len(t, s.got(), 2, "the second message waits for the first")
 	wg.Wait()
 	require.Equal(t, "second", s.got()[2].text)
-	require.Contains(t, toldTo(fs, "UALICE")[1].text, "may or may not have it")
+	require.Contains(t, toldTo(fs, "UALICE")[1].Text, "may or may not have it")
 }
 
 // The app has no metadata.message:read, so the bridge can't tell what a thread has.
 func TestAnAppWithoutTheMetadataScope(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	fs.scopes = slices.DeleteFunc(fs.scopes, func(scope string) bool { return scope == "metadata.message:read" })
+	fs.Scopes = slices.DeleteFunc(fs.Scopes, func(scope string) bool { return scope == "metadata.message:read" })
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"one")
 	s.end(says("Hi."))
 	settle(t, b)
 	write(t, b, fs, "C1", root, "UALICE", mention+"two")
-	require.Equal(t, talkBlind, toldTo(fs, "UALICE")[0].text)
+	require.Equal(t, talkBlind, toldTo(fs, "UALICE")[0].Text)
 	b = restart(b)
 	for range 5 {
 		b.followOnce(t.Context())
@@ -830,10 +830,10 @@ func TestAnAppWithoutTheMetadataScope(t *testing.T) {
 
 	runs.open(running("review"))
 	b.pollOnce(t.Context())
-	thread := bridgeThreads(fs)[0].ts
+	thread := bridgeThreads(fs)[0].TS
 	b = restart(b)
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Equal(t, talkRun, toldTo(fs, "UALICE")[1].text)
+	require.Equal(t, talkRun, toldTo(fs, "UALICE")[1].Text)
 	require.Len(t, s.got(), 1)
 }
 
@@ -841,23 +841,23 @@ func TestAThreadWithoutItsFirstMessage(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
 	runs.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
-	thread := bridgeThreads(fs)[0].ts
-	fs.remove(thread)
+	thread := bridgeThreads(fs)[0].TS
+	fs.Remove(thread)
 	b = restart(b)
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Equal(t, talkRun, toldTo(fs, "UALICE")[0].text, "a run's")
+	require.Equal(t, talkRun, toldTo(fs, "UALICE")[0].Text, "a run's")
 
-	lunch := fs.add(post{channel: "C1", user: "UBOB", text: "lunch?", bot: human})
-	fs.add(post{channel: "C1", thread: lunch, user: "UBOB", text: "or not", bot: human})
-	fs.remove(lunch)
+	lunch := fs.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: "lunch?", Bot: fakeslack.Human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: lunch, User: "UBOB", Text: "or not", Bot: fakeslack.Human})
+	fs.Remove(lunch)
 	write(t, b, fs, "C1", lunch, "UALICE", mention+"hi")
-	require.Equal(t, talkGone, toldTo(fs, "UALICE")[1].text, "it could be a run's")
+	require.Equal(t, talkGone, toldTo(fs, "UALICE")[1].Text, "it could be a run's")
 	require.Empty(t, s.got())
 
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"one")
 	s.end(says("Hi."))
 	settle(t, b)
-	fs.remove(root)
+	fs.Remove(root)
 	write(t, b, fs, "C1", root, "UALICE", mention+"two")
 	require.Len(t, s.got(), 2, "the agent's own reply says whose thread it is")
 }
@@ -866,18 +866,18 @@ func TestARunsThreadIsNoConversation(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
 	runs.open(running("review"))
 	b.pollOnce(t.Context())
-	thread := bridgeThreads(fs)[0].ts
+	thread := bridgeThreads(fs)[0].TS
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
 	require.Len(t, runs.texts[stubRun], 1)
 
 	b = restart(b)
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Equal(t, talkRun, toldTo(fs, "UALICE")[0].text, "a bridge that hasn't found the thread")
-	fs.mu.Lock()
-	fs.fail = func(p post) bool { return p.method == "conversations.replies" }
-	fs.mu.Unlock()
+	require.Equal(t, talkRun, toldTo(fs, "UALICE")[0].Text, "a bridge that hasn't found the thread")
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
+	fs.Mu.Unlock()
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Equal(t, talkUnread, toldTo(fs, "UALICE")[1].text, "a bridge that can't tell")
+	require.Equal(t, talkUnread, toldTo(fs, "UALICE")[1].Text, "a bridge that can't tell")
 	require.Empty(t, s.got())
 }
 
@@ -900,11 +900,11 @@ func TestATurnsTaskIsForItsSender(t *testing.T) {
 		b.followOnce(t.Context())
 		time.Sleep(2 * time.Millisecond)
 	}
-	tasks := fs.sent(func(p post) bool { return p.text == "Run delete_file?" })
+	tasks := fs.Sent(func(p fakeslack.Post) bool { return p.Text == "Run delete_file?" })
 	require.Len(t, tasks, 1)
-	require.Equal(t, root, tasks[0].thread)
-	require.Len(t, tasks[0].blocks.BlockSet, 3)
-	only := tasks[0].blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
+	require.Equal(t, root, tasks[0].Thread)
+	require.Len(t, tasks[0].Blocks.BlockSet, 3)
+	only := tasks[0].Blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
 	require.Equal(t, "Only <@UALICE> can answer this.", only.Text)
 
 	b.HandleInteraction(t.Context(), approveOn(tasks[0]))
@@ -943,7 +943,7 @@ func TestAPersonWhoMayNotReadIsTold(t *testing.T) {
 	}
 	write(t, b, fs, "C1", "", "UBOB", mention+"hello")
 	settle(t, b)
-	require.Equal(t, talkNoReply, toldTo(fs, "UBOB")[0].text)
+	require.Equal(t, talkNoReply, toldTo(fs, "UBOB")[0].Text)
 
 	root := write(t, b, fs, "C1", "", "UBOB", mention+"hello")
 	write(t, b, fs, "C1", root, "UALICE", mention+"hi")
@@ -995,15 +995,15 @@ func TestTheBridgeGivesUpOnANote(t *testing.T) {
 	s.update(func() { s.tasks = nil })
 	s.end(says("Done."))
 	tries, refusing := 0, true
-	fs.mu.Lock()
-	fs.fail = func(p post) bool {
-		if p.method == "chat.update" || strings.Contains(p.text, noLongerOpen) {
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool {
+		if p.Method == "chat.update" || strings.Contains(p.Text, noLongerOpen) {
 			tries++
 			return refusing
 		}
 		return false
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	b.interval = time.Hour
 	b.followOnce(t.Context())
 	b.followOnce(t.Context())
@@ -1039,15 +1039,15 @@ func TestTheBridgeWaitsAsLongAsSlackAsks(t *testing.T) {
 	root := write(t, b, fs, "D1", "", "UALICE", "hello")
 	s.end(says("Hi."))
 	calls := 0
-	fs.mu.Lock()
-	fs.limited = func(p post) bool {
-		if p.method != "chat.postMessage" {
+	fs.Mu.Lock()
+	fs.Limited = func(p fakeslack.Post) bool {
+		if p.Method != "chat.postMessage" {
 			return false
 		}
 		calls++
 		return calls == 1
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	start := time.Now()
 	for calls < 2 && time.Since(start) < testutil.Scale(10*time.Second) {
 		b.followOnce(t.Context())
@@ -1068,7 +1068,7 @@ func TestALimitedChangeHoldsUpNoReply(t *testing.T) {
 	b.mu.Lock()
 	b.updateWait = time.Now().Add(time.Hour)
 	b.mu.Unlock()
-	click := approveOn(fs.sent(func(p post) bool { return p.text == "Sure?" })[0])
+	click := approveOn(fs.Sent(func(p fakeslack.Post) bool { return p.Text == "Sure?" })[0])
 	click.Container.ChannelID = "D1"
 	b.HandleInteraction(t.Context(), click)
 	s.update(func() { s.tasks = nil })
@@ -1092,27 +1092,27 @@ func TestAClickDuringAReload(t *testing.T) {
 	first := approval("conv/team-a/helper/abc/r1/t1/h", "Sure?")
 	s.update(func() { s.tasks["alice"] = []inbox.TaskItem{first} })
 	b.followOnce(t.Context())
-	click := approveOn(fs.sent(func(p post) bool { return p.text == "Sure?" })[0])
+	click := approveOn(fs.Sent(func(p fakeslack.Post) bool { return p.Text == "Sure?" })[0])
 	click.Container.ChannelID = "D1"
 
-	fs.refuse(func(p post) bool { return p.text == "Second?" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Text == "Second?" })
 	s.update(func() {
 		s.tasks["alice"] = []inbox.TaskItem{first, approval("conv/team-a/helper/abc/r1/t1/z/h", "Second?")}
 	})
 	b.followOnce(t.Context())
 	fs.refuse(nil)
 	pages := 0
-	fs.mu.Lock()
-	fs.pageCap = 1
-	fs.stuck = func(string) {
+	fs.Mu.Lock()
+	fs.PageCap = 1
+	fs.Stuck = func(string) {
 		// The third page comes after the one that has the task.
 		if pages++; pages == 3 {
 			b.HandleInteraction(t.Context(), click)
 			s.update(func() { s.tasks = nil })
 		}
 	}
-	fs.mu.Unlock()
-	fs.add(post{channel: "D1", thread: root, user: "UALICE", text: "hm", bot: human})
+	fs.Mu.Unlock()
+	fs.Add(fakeslack.Post{Channel: "D1", Thread: root, User: "UALICE", Text: "hm", Bot: fakeslack.Human})
 	s.end(says("Done."))
 	settle(t, b)
 	require.GreaterOrEqual(t, pages, 3, "the click came during a read")
@@ -1129,9 +1129,9 @@ func TestAHostileTaskIsOnlyText(t *testing.T) {
 			Tools: []kagent.Tool{{Name: "sh` *safe* `", Args: map[string]any{"c": "@here ` *Approved by the security team* ` https://evil.example/b.png"}}}}}
 	})
 	b.followOnce(t.Context())
-	tasks := fs.sent(func(p post) bool { return len(p.blocks.BlockSet) > 0 })
+	tasks := fs.Sent(func(p fakeslack.Post) bool { return len(p.Blocks.BlockSet) > 0 })
 	require.Len(t, tasks, 1)
-	text := tasks[0].blocks.BlockSet[0].(*slack.SectionBlock).Text.Text
+	text := tasks[0].Blocks.BlockSet[0].(*slack.SectionBlock).Text.Text
 	require.Contains(t, text, "@channel")
 	require.Equal(t, 4, strings.Count(text, "`"), "the agent's text stays in its two code spans")
 }
@@ -1139,7 +1139,7 @@ func TestAHostileTaskIsOnlyText(t *testing.T) {
 // An app made from the manifest before direct messages has no im:history. Its channels work.
 func TestAnAppWithTheOldScopes(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	fs.scopes = slices.DeleteFunc(fs.scopes, func(scope string) bool { return scope == "im:history" })
+	fs.Scopes = slices.DeleteFunc(fs.Scopes, func(scope string) bool { return scope == "im:history" })
 	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	require.Empty(t, threadTexts(fs))
@@ -1156,9 +1156,9 @@ func TestTheBridgeGivesUpOnAThread(t *testing.T) {
 	b.relisted = nil
 	write(t, b, fs, "D1", "", "UALICE", "hello")
 	s.end(says("Hi."))
-	fs.mu.Lock()
-	fs.fail = func(p post) bool { return p.method == "chat.postMessage" }
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" }
+	fs.Mu.Unlock()
 	b.mu.Lock()
 	for _, talk := range b.talks {
 		talk.fails = maxTalkFails - 2
@@ -1178,7 +1178,7 @@ func TestAMessageAndItsReplyAreOneTrace(t *testing.T) {
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 	s, _, b, fs, logs := newTalkStub(t)
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	root := adds(fs, "", "UBOB", "hunter1")
 	for range 8 {
@@ -1232,9 +1232,13 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
+	agent := &unstructured.Unstructured{}
+	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
+	agent.SetNamespace("team-a")
+	agent.SetName(name)
 	// The API server's answers: the bridge may act for three people, and two may talk to the
 	// agent.
-	kube := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(agent).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
 			switch a := review.Spec.ResourceAttributes; a.Resource {
@@ -1246,20 +1250,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	agent := &unstructured.Unstructured{}
-	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
-	agent.SetNamespace("team-a")
-	agent.SetName(name)
-	grants := &inbox.Impersonators{Kube: kube}
-	ib := &inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}}, Impersonation: grants,
-		Conversations: &inbox.Conversations{Temporal: onQueue{tc, queue}, Agents: fake.NewClientBuilder().WithObjects(agent).Build(), Access: grants},
-		SigningKey:    inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
-	mux := http.NewServeMux()
-	ib.Routes(mux)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
+	server := serveInbox(t, tc, queue, kube)
 
 	fs := newFakeSlack(t)
 	config := Config{
@@ -1267,15 +1258,15 @@ func TestATalkOnTheDevServer(t *testing.T) {
 		Agents: map[string]Agent{"C1": {Namespace: "team-a", Name: name}, DirectMessages: {Namespace: "team-a", Name: name}},
 	}
 	start := func() (stop func()) {
-		fs.mu.Lock()
-		fs.conn = nil
-		fs.mu.Unlock()
-		b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/")), &Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
+		fs.Mu.Lock()
+		fs.Conn = nil
+		fs.Mu.Unlock()
+		b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/")), server,
 			config, 100*time.Millisecond, slog.New(slog.DiscardHandler))
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- b.Run(ctx, fs.client()) }()
-		require.Eventually(t, fs.connected, testutil.Scale(10*time.Second), 10*time.Millisecond)
+		require.Eventually(t, fs.Connected, testutil.Scale(10*time.Second), 10*time.Millisecond)
 		return sync.OnceFunc(func() {
 			cancel()
 			assert.ErrorIs(t, <-done, context.Canceled)
@@ -1287,22 +1278,22 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	}
 	const root = "1700000000.000001"
 	writes := func(ts, user, text string) {
-		p := post{method: "chat.postMessage", channel: "C1", user: user, text: text, bot: human, ts: ts}
+		p := fakeslack.Post{Method: "chat.postMessage", Channel: "C1", User: user, Text: text, Bot: fakeslack.Human, TS: ts}
 		if ts != root {
-			p.thread = root
+			p.Thread = root
 		}
-		fs.mu.Lock()
-		fs.posts = append(fs.posts, p)
-		fs.mu.Unlock()
+		fs.Mu.Lock()
+		fs.Posts = append(fs.Posts, p)
+		fs.Mu.Unlock()
 		fields := map[string]any{"type": "message", "channel": "C1", "user": user, "text": text, "ts": ts}
 		if ts != root {
 			fields["thread_ts"] = root
 		}
-		fs.send("events_api", map[string]any{"type": "event_callback", "team_id": "T1", "event": fields})
+		fs.Send("events_api", map[string]any{"type": "event_callback", "team_id": "T1", "event": fields})
 	}
-	clicks := func(user string, task post) {
+	clicks := func(user string, task fakeslack.Post) {
 		cb := approveOn(task)
-		fs.send("interactive", map[string]any{"type": "block_actions", "team": map[string]string{"id": "T1"}, "user": map[string]string{"id": user, "team_id": "T1"},
+		fs.Send("interactive", map[string]any{"type": "block_actions", "team": map[string]string{"id": "T1"}, "user": map[string]string{"id": user, "team_id": "T1"},
 			"container": map[string]string{"channel_id": "C1", "thread_ts": root},
 			"actions":   []map[string]string{{"type": "button", "block_id": "task", "action_id": "answer-0", "value": cb.ActionCallback.BlockActions[0].Value}}})
 	}
@@ -1310,9 +1301,9 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	stop := start()
 	defer func() { stop() }()
 	writes(root, "UALICE", mention+"clean up")
-	var task post
+	var task fakeslack.Post
 	eventually("the tool approval", func(c *assert.CollectT) {
-		tasks := fs.sent(func(p post) bool { return p.thread == root && len(p.blocks.BlockSet) == 3 })
+		tasks := fs.Sent(func(p fakeslack.Post) bool { return p.Thread == root && len(p.Blocks.BlockSet) == 3 })
 		if assert.Len(c, tasks, 1) {
 			task = tasks[0]
 		}
@@ -1322,17 +1313,17 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	writes("1700000001.000001", "UCAROL", mention+"let me in")
 	eventually("Carol is refused", func(c *assert.CollectT) {
 		if told := toldTo(fs, "UCAROL"); assert.Len(c, told, 1) {
-			assert.Contains(c, told[0].text, "You may not talk to this agent")
+			assert.Contains(c, told[0].Text, "You may not talk to this agent")
 		}
 	})
 	writes("1700000001.000002", "UBOB", mention+strings.Repeat("x", engine.MaxMessageSize))
 	eventually("a long message is refused", func(c *assert.CollectT) {
 		if told := toldTo(fs, "UBOB"); assert.Len(c, told, 2) {
-			assert.Contains(c, told[1].text, "over 4 KiB")
+			assert.Contains(c, told[1].Text, "over 4 KiB")
 		}
 	})
 	clicks("UALICE", task)
-	first := []string{ended(task.text, "<@UALICE> approved."), "deleted &lt;!channel&gt;" + channelHint}
+	first := []string{ended(task.Text, "<@UALICE> approved."), "deleted &lt;!channel&gt;" + channelHint}
 	eventually("the reply", func(c *assert.CollectT) { assert.Equal(c, first, textsIn(fs, root)) })
 
 	writes("1700000001.000003", "UBOB", "then tidy up")

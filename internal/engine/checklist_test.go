@@ -12,9 +12,9 @@ import (
 	"go.temporal.io/sdk/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // rows writes each step as "name status", with its times, its counts and what it came back from.

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -28,13 +29,13 @@ func ended(title, note string) string { return title + "\n" + note }
 // its text, and a button shows in brackets.
 func visible(fs *fakeSlack) []string {
 	var out []string
-	for _, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread != "" }) {
-		if len(p.blocks.BlockSet) == 0 {
-			out = append(out, p.text)
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Thread != "" }) {
+		if len(p.Blocks.BlockSet) == 0 {
+			out = append(out, p.Text)
 			continue
 		}
 		var parts []string
-		for _, block := range p.blocks.BlockSet {
+		for _, block := range p.Blocks.BlockSet {
 			switch block := block.(type) {
 			case *slack.SectionBlock:
 				parts = append(parts, block.Text.Text)
@@ -56,31 +57,31 @@ func visible(fs *fakeSlack) []string {
 }
 
 func (f *fakeSlack) updated() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.updates
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	return f.Updates
 }
 
 // loseAnswers has Slack take each post that keep picks, and lose its first answer.
-func (f *fakeSlack) loseAnswers(keep func(post) bool) {
+func (f *fakeSlack) loseAnswers(keep func(fakeslack.Post) bool) {
 	lost := map[string]bool{}
-	f.refuse(func(p post) bool {
-		if p.method != "chat.postMessage" || lost[p.text] || !keep(p) {
+	f.refuse(func(p fakeslack.Post) bool {
+		if p.Method != "chat.postMessage" || lost[p.Text] || !keep(p) {
 			return false
 		}
-		lost[p.text] = true
-		f.posts = append(f.posts, p)
+		lost[p.Text] = true
+		f.Posts = append(f.Posts, p)
 		return true
 	})
 }
 
 // copied is p with a timestamp still to come.
-func (p post) copied() post { p.ts = ""; return p }
+func copied(p fakeslack.Post) fakeslack.Post { p.TS = ""; return p }
 
-func (f *fakeSlack) refuse(refuse func(post) bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fail = refuse
+func (f *fakeSlack) refuse(refuse func(fakeslack.Post) bool) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.Fail = refuse
 }
 
 // atStage is an open run that is on stage for the nth time. An agent works on it, unless there
@@ -97,16 +98,16 @@ func atStage(stage string, kind ir.StepKind, times int, tasks ...inbox.TaskItem)
 func gateTask(visit int) string { return fmt.Sprintf("%s/s/approve_plan/v%d/h", stubRun, visit) }
 
 // clickOn is user clicking the nth button that the message of task had when it was posted.
-func clickOn(b *Bridge, t *testing.T, p post, user string, n int) {
+func clickOn(b *Bridge, t *testing.T, p fakeslack.Post, user string, n int) {
 	cb := approveOn(p)
-	button := p.blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[n].(*slack.ButtonBlockElement)
+	button := p.Blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[n].(*slack.ButtonBlockElement)
 	cb.User.ID, cb.ActionCallback.BlockActions[0].Value = user, button.Value
 	b.HandleInteraction(t.Context(), cb)
 }
 
-func taskMessage(t *testing.T, fs *fakeSlack, title string) post {
+func taskMessage(t *testing.T, fs *fakeSlack, title string) fakeslack.Post {
 	t.Helper()
-	all := fs.sent(func(p post) bool { return p.text == title && len(p.blocks.BlockSet) >= 2 })
+	all := fs.Sent(func(p fakeslack.Post) bool { return p.Text == title && len(p.Blocks.BlockSet) >= 2 })
 	require.NotEmpty(t, all, "no open task %q", title)
 	return all[len(all)-1]
 }
@@ -165,8 +166,8 @@ func TestAThreadFromAnOlderBridge(t *testing.T) {
 		if title != "" {
 			payload["title"] = title
 		}
-		return fs.add(post{channel: "C1", thread: root, text: text, blocks: slack.Blocks{BlockSet: blocks},
-			metadata: slack.SlackMetadata{EventType: metaType, EventPayload: payload}})
+		return fs.Add(fakeslack.Post{Channel: "C1", Thread: root, Text: text, Blocks: slack.Blocks{BlockSet: blocks},
+			Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: payload}})
 	}
 	root := old("", openKey, "", "Run `"+stubRun+"` started.")
 	old(root, "stage/approve_plan/1", "", "Stage *approve_plan*, visit 1.")
@@ -202,7 +203,7 @@ func TestAThreadFromAnOlderBridge(t *testing.T) {
 // TestAnUpdateSlackRefuses keeps a decision's note through refused updates, and posts it as a
 // message when Slack never takes one. The rest of the thread goes on.
 func TestAnUpdateSlackRefuses(t *testing.T) {
-	isUpdate := func(p post) bool { return p.method == "chat.update" }
+	isUpdate := func(p fakeslack.Post) bool { return p.Method == "chat.update" }
 	open := func(t *testing.T) (*stubInbox, *Bridge, *fakeSlack) {
 		s, b, fs, _ := newStub(t)
 		s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
@@ -265,23 +266,23 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 	t.Run("a rate limit", func(t *testing.T) {
 		s, b, fs := open(t)
 		tries := 0
-		fs.mu.Lock()
-		fs.limited = func(p post) bool {
+		fs.Mu.Lock()
+		fs.Limited = func(p fakeslack.Post) bool {
 			if isUpdate(p) {
 				tries++
 			}
 			return isUpdate(p)
 		}
-		fs.mu.Unlock()
+		fs.Mu.Unlock()
 		clickApprove(t, b, fs, "One?")
 		s.update(func() { s.details[stubRun] = atStage("ship", ir.KindAgent, 1) })
 		for range maxUpdates + 2 {
 			b.pollOnce(t.Context())
 		}
-		fs.mu.Lock()
+		fs.Mu.Lock()
 		require.Equal(t, 1, tries, "the bridge waits as long as Slack asks")
-		fs.limited = nil
-		fs.mu.Unlock()
+		fs.Limited = nil
+		fs.Mu.Unlock()
 		require.Equal(t, []string{"*One?* [Approve] [Reject]"}, visible(fs))
 		b.mu.Lock()
 		b.updateWait = time.Time{}
@@ -307,7 +308,7 @@ func TestTwoPeopleClick(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"*Plan A* <@UALICE> approved."}, visible(fs))
 	require.Equal(t, 1, fs.updated())
-	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" && p.user == "UBOB" }), 1)
+	require.Len(t, fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" && p.User == "UBOB" }), 1)
 	require.Equal(t, 1, toldAlice(fs, "This is already decided."))
 }
 
@@ -316,7 +317,7 @@ func TestTwoPeopleClick(t *testing.T) {
 func TestALostAnswerToATaskPost(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
-	fs.loseAnswers(func(p post) bool { return p.text == "One?" })
+	fs.loseAnswers(func(p fakeslack.Post) bool { return p.Text == "One?" })
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"*One?* [Approve] [Reject]"}, visible(fs))
@@ -332,11 +333,11 @@ func TestADeletedCopyOfATask(t *testing.T) {
 	d := atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
 	s.open(d)
 	b.pollOnce(t.Context())
-	fs.add(fs.sent(func(p post) bool { return p.text == "One?" })[0].copied())
-	first := fs.sent(func(p post) bool { return p.text == "One?" })[0]
+	fs.Add(copied(fs.Sent(func(p fakeslack.Post) bool { return p.Text == "One?" })[0]))
+	first := fs.Sent(func(p fakeslack.Post) bool { return p.Text == "One?" })[0]
 	b = restart(b)
 	b.pollOnce(t.Context())
-	fs.remove(first.ts)
+	fs.Remove(first.TS)
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.details[stubRun] = atStage("ship", ir.KindAgent, 1) })
 	for range maxUpdates + 2 {
@@ -460,7 +461,7 @@ func TestAFailedRunHidesItsError(t *testing.T) {
 		s.update(func() { s.details[stubRun] = end })
 		b.pollOnce(t.Context())
 		require.Len(t, visible(fs), 1)
-		require.NotContains(t, fmt.Sprint(fs.sent(func(post) bool { return true })), "secret", failure)
+		require.NotContains(t, fmt.Sprint(fs.Sent(func(fakeslack.Post) bool { return true })), "secret", failure)
 	}
 }
 
@@ -481,9 +482,9 @@ func TestAThreadSaysWhatItIsAbout(t *testing.T) {
 		restart(b).pollOnce(t.Context())
 		threads := bridgeThreads(fs)
 		require.Len(t, threads, 1)
-		require.Equal(t, "*"+escape(tt.about)+"*\nNow: *plan*.\n\n▸ plan\n\nRun ID: "+stubRun, threads[0].text)
-		require.True(t, threads[0].plain)
-		require.Equal(t, "{b:"+tt.about+"}\nNow: {b:plan}.\n\n▸ plan\n\nRun ID: {c:"+stubRun+"}", strings.TrimPrefix(drawn(threads[0].blocks.BlockSet[:1]), "text "))
+		require.Equal(t, "*"+escape(tt.about)+"*\nNow: *plan*.\n\n▸ plan\n\nRun ID: "+stubRun, threads[0].Text)
+		require.True(t, threads[0].Plain)
+		require.Equal(t, "{b:"+tt.about+"}\nNow: {b:plan}.\n\n▸ plan\n\nRun ID: {c:"+stubRun+"}", strings.TrimPrefix(drawn(threads[0].Blocks.BlockSet[:1]), "text "))
 		require.Equal(t, stubRun, stopOn(threads[0]).Value)
 	}
 }
@@ -501,11 +502,11 @@ func TestAThreadShowsDescriptions(t *testing.T) {
 		b.statuses.settle(t.Context())
 	}
 	step(atWork("plan", 1))
-	require.Equal(t, []string{"is working: Write the plan"}, fs.shownStatuses())
+	require.Equal(t, []string{"is working: Write the plan"}, fs.ShownStatuses())
 	gate := approval(gateTask(1), "Plan A")
 	gate.Step, gate.DiscussWith = "approve_plan", "plan"
 	step(atStage("approve_plan", ir.KindApproval, 1, gate))
-	hint := taskMessage(t, fs, "Plan A").blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
+	hint := taskMessage(t, fs, "Plan A").Blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
 	require.Equal(t, "Not ready to decide? Reply here with a question or a change, and I'll go back to *Write the plan*.", hint.Text)
 }
 
@@ -517,8 +518,8 @@ func TestARestartInAThreadWithTheOldWords(t *testing.T) {
 		t.Run(fmt.Sprintf("ended=%t", ended), func(t *testing.T) {
 			s, b, fs, _ := newStub(t)
 			old := func(root, key, text string) string {
-				return fs.add(post{channel: "C1", thread: root, text: text,
-					metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": key}}})
+				return fs.Add(fakeslack.Post{Channel: "C1", Thread: root, Text: text,
+					Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": key}}})
 			}
 			root := old("", openKey, "Run `"+stubRun+"` started.")
 			old(root, "stage/plan/1", "Working on *plan*.")
@@ -628,14 +629,14 @@ func TestAnOldNoteInAConversation(t *testing.T) {
 				}
 				return slack.SlackMetadata{EventType: metaType, EventPayload: payload}
 			}
-			fs.add(post{channel: "D1", thread: root, text: "Sure?", blocks: slack.Blocks{BlockSet: taskBlocks(approval(task, "Sure?"))}, metadata: ours("task/"+task, "Sure?")})
-			fs.add(post{channel: "D1", thread: root, text: "<@UALICE> approved.", metadata: ours("answer/"+task, "")})
+			fs.Add(fakeslack.Post{Channel: "D1", Thread: root, Text: "Sure?", Blocks: slack.Blocks{BlockSet: taskBlocks(approval(task, "Sure?"))}, Metadata: ours("task/"+task, "Sure?")})
+			fs.Add(fakeslack.Post{Channel: "D1", Thread: root, Text: "<@UALICE> approved.", Metadata: ours("answer/"+task, "")})
 			tries := 0
-			fs.refuse(func(p post) bool {
-				if p.method == "chat.update" {
+			fs.refuse(func(p fakeslack.Post) bool {
+				if p.Method == "chat.update" {
 					tries++
 				}
-				return refused && p.method == "chat.update"
+				return refused && p.Method == "chat.update"
 			})
 			s.end(says("Done."))
 			settle(t, b)
@@ -678,8 +679,8 @@ func TestAPollDuringAnUpdate(t *testing.T) {
 	b.pollOnce(t.Context())
 	polled := make(chan struct{})
 	first := true
-	fs.refuse(func(p post) bool {
-		if p.method == "chat.update" && first {
+	fs.refuse(func(p fakeslack.Post) bool {
+		if p.Method == "chat.update" && first {
 			first = false
 			go func() { b.pollOnce(t.Context()); close(polled) }()
 			select {
@@ -698,7 +699,7 @@ func TestAPollDuringAnUpdate(t *testing.T) {
 func TestATaskSlackNeverShowed(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
-	fs.refuse(func(p post) bool { return p.text == "One?" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Text == "One?" })
 	b.pollOnce(t.Context())
 	d := atStage("ship", ir.KindAgent, 1)
 	d.Decisions = []engine.TaskDecision{{Task: "task/1", Step: "ok", Outcome: engine.OutcomeApproved}}

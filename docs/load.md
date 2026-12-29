@@ -11,7 +11,7 @@ default flags against the Temporal that `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPA
 does not need a dev server. The Kubernetes API is envtest's `kube-apiserver` and `etcd`,
 which the test starts with `UseExistingCluster` off, so it touches no cluster. The gateway
 reads the EventSource, its Secret, the WorkflowTriggers and the Workflow from that API on
-every event, as it does in a cluster. The fake kagent is `test/fakea2a`, inside the test
+every event, as it does in a cluster. The fake kagent is `internal/fakea2a`, inside the test
 process. Each agent task stays working for `KW_LOAD_REPLY_DELAY` (2 s) and then completes.
 The engine rechecks a working task every 5 s, so an agent run takes about 5 s end to end.
 

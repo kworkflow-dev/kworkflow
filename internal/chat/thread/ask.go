@@ -99,7 +99,7 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	case t.Blind:
 		t.Unplaced = append(t.Unplaced, q)
 		return "unplaced"
-	case m.Others:
+	case q.aside():
 		return "mentions_others"
 	case t.Called.IsZero() || m.At.Before(t.Called) || m.Person.User == "":
 		// Only a thread that began with a mention of the bot is a conversation with it.

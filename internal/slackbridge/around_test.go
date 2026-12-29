@@ -11,13 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // adds stores a message in C1 that the bridge isn't told of.
 func adds(fs *fakeSlack, thread, user, text string) string {
-	return fs.add(post{channel: "C1", thread: thread, user: user, text: text, bot: human})
+	return fs.Add(fakeslack.Post{Channel: "C1", Thread: thread, User: user, Text: text, Bot: fakeslack.Human})
 }
 
 // last is the context of the last message the inbox got.
@@ -54,10 +55,10 @@ func permalink(channel, thread, ts string) string {
 
 // opened are the channel and thread of each read of a thread other than the ones in but.
 func (f *fakeSlack) opened(but ...string) [][2]string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	var out [][2]string
-	for _, r := range f.read {
+	for _, r := range f.Read {
 		if !slices.Contains(but, r[1]) {
 			out = append(out, r)
 		}
@@ -69,7 +70,7 @@ func (f *fakeSlack) opened(but ...string) [][2]string {
 // Slack's IDs, whatever the text claims.
 func TestWhoSaysWhat(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
-	alert := fs.add(post{channel: "C1", bot: "BALERTS", text: "fallback", more: map[string]any{
+	alert := fs.Add(fakeslack.Post{Channel: "C1", Bot: "BALERTS", Text: "fallback", More: map[string]any{
 		"subtype": "bot_message", "username": "alice",
 		"blocks": []any{
 			map[string]any{"type": "header", "text": map[string]any{"type": "plain_text", "text": "Disk full"}},
@@ -90,11 +91,11 @@ func TestWhoSaysWhat(t *testing.T) {
 		{"text": "", "files": []any{map[string]any{"id": "F1", "name": "graph.png"}}, "subtype": "file_share"},
 		{"text": "joined", "subtype": "channel_join"},
 	} {
-		fs.add(post{channel: "C1", thread: alert, user: "UBOB", text: "from elsewhere", bot: human, more: m})
+		fs.Add(fakeslack.Post{Channel: "C1", Thread: alert, User: "UBOB", Text: "from elsewhere", Bot: fakeslack.Human, More: m})
 	}
 	adds(fs, alert, "UALICE", "   ")
-	fs.add(post{channel: "C1", thread: alert, text: "plain bot", bot: "BCI"})
-	fs.add(post{channel: "C1", thread: alert, text: "gone", bot: tombstone})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: alert, Text: "plain bot", Bot: "BCI"})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: alert, Text: "gone", Bot: fakeslack.Tombstone})
 	asked := write(t, b, fs, "C1", alert, "UALICE", mention+"why?")
 
 	c := s.last()
@@ -132,7 +133,7 @@ func TestWhoSaysWhat(t *testing.T) {
 	require.Equal(t, []string{
 		"alice person: " + mention + "why?",
 		"kworkflow decision: *Run rm?* => " + noLongerOpen,
-		fakeBotUser + " agent: It's <full>.",
+		fakeslack.BotUser + " agent: It's <full>.",
 		"alice person: " + mention + "again",
 		"alice person: " + mention + "once more",
 	}, brief(s.last())[6:])
@@ -142,7 +143,7 @@ func TestWhoSaysWhat(t *testing.T) {
 func TestContextIsWhatCameBefore(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
 	root := adds(fs, "", "UBOB", "root")
-	ask := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: mention + "why?", bot: human})
+	ask := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: mention + "why?", Bot: fakeslack.Human})
 	adds(fs, root, "UBOB", "later")
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": mention + "why?", "ts": ask, "thread_ts": root,
 		"files": []any{map[string]any{"id": "F1", "name": "a.png"}, map[string]any{"id": "F2"}}}))
@@ -204,9 +205,9 @@ func TestALinkOpensOnlyThisChannel(t *testing.T) {
 					fmt.Sprint("L", i), link, fmt.Sprint("R", i), permalink("C1", first, reply))
 			}
 			text := strings.NewReplacer(replace...).Replace(tc.text)
-			fs.mu.Lock()
-			fs.read = nil
-			fs.mu.Unlock()
+			fs.Mu.Lock()
+			fs.Read = nil
+			fs.Mu.Unlock()
 			write(t, b, fs, "C1", root, "UALICE", text)
 
 			require.Equal(t, unescape(text), s.got()[1].text, "the link stays in the request")
@@ -224,7 +225,7 @@ func TestALinkOpensOnlyThisChannel(t *testing.T) {
 			require.Equal(t, tc.missing, slices.Equal(s.last().Missing, []string{engine.MissingLink}), s.last().Missing)
 			if tc.told {
 				require.Len(t, toldTo(fs, "UALICE"), 1)
-				require.Equal(t, talkElsewhere, toldTo(fs, "UALICE")[0].text)
+				require.Equal(t, talkElsewhere, toldTo(fs, "UALICE")[0].Text)
 			} else {
 				require.Empty(t, toldTo(fs, "UALICE"))
 			}
@@ -244,7 +245,7 @@ func TestWhoseLinksTheBridgeOpens(t *testing.T) {
 	write(t, b, fs, "C1", root, "UEVE", link)
 	write(t, b, fs, "C1", root, "UEVE", mention+link)
 	write(t, b, fs, "C1", root, "UBOB", "<@UALICE> "+link)
-	fs.add(post{channel: "C1", thread: root, text: link, bot: "BCI", more: map[string]any{"attachments": []any{map[string]any{"title_link": link, "text": link}}}})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, Text: link, Bot: "BCI", More: map[string]any{"attachments": []any{map[string]any{"title_link": link, "text": link}}}})
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "bot_id": "BCI", "text": mention + link, "ts": "1700000000.000001", "thread_ts": root}))
 	write(t, b, fs, "C1", root, "UALICE", "what do you think?")
 	require.Len(t, s.got(), 2)
@@ -271,7 +272,7 @@ func TestALinkToARun(t *testing.T) {
 	end.Decisions = []engine.TaskDecision{{Task: gateTask(1), Outcome: engine.OutcomeApproved}}
 	runs.open(end)
 	b.pollOnce(t.Context())
-	run := bridgeThreads(fs)[0].ts
+	run := bridgeThreads(fs)[0].TS
 	adds(fs, run, "UBOB", "skip the docs")
 	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", run))
 	require.Equal(t, []string{
@@ -296,7 +297,7 @@ func TestALongMessageIsCut(t *testing.T) {
 	whole := strings.Repeat("x", maxAround-size(""))
 	for name, text := range map[string]string{"fits": whole, "one over": whole + "x", "long": strings.Repeat("y", 40_000), "escapes": strings.Repeat("&lt; é", 2000), "wide": strings.Repeat("😀", 5000)} {
 		s, _, b, fs, _ := newTalkStub(t)
-		root := fs.add(post{channel: "C1", user: "UBOB", text: text, bot: human, ts: "1700000000.000001"})
+		root := fs.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: text, Bot: fakeslack.Human, TS: "1700000000.000001"})
 		write(t, b, fs, "C1", root, "UALICE", mention+"?")
 		m := s.last().Messages[0]
 		require.LessOrEqual(t, size(m.Text), maxAround, name)
@@ -353,10 +354,10 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 	gap := adds(fs, "", "UBOB", "root")
 	adds(fs, gap, "UBOB", "short")
 	long(gap, "g", 34)
-	fs.add(post{channel: "C1", thread: gap, user: "UBOB", text: "small", bot: human})
-	for i := range fs.posts {
-		if strings.HasPrefix(fs.posts[i].text, "g0 ") {
-			fs.posts[i].more = map[string]any{"edited": map[string]any{"ts": "1900000000.000000"}}
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: gap, User: "UBOB", Text: "small", Bot: fakeslack.Human})
+	for i := range fs.Posts {
+		if strings.HasPrefix(fs.Posts[i].Text, "g0 ") {
+			fs.Posts[i].More = map[string]any{"edited": map[string]any{"ts": "1900000000.000000"}}
 		}
 	}
 	write(t, b, fs, "C1", gap, "UALICE", mention+"?")
@@ -365,7 +366,7 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 
 	linked := adds(fs, "", "UBOB", "linked")
 	long(linked, "l", 100)
-	write(t, b, fs, "C1", root, "UBOB", mention+permalink("C1", linked, fs.sent(func(p post) bool { return strings.HasPrefix(p.text, "l3 ") })[0].ts))
+	write(t, b, fs, "C1", root, "UBOB", mention+permalink("C1", linked, fs.Sent(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "l3 ") })[0].TS))
 	c = s.last()
 	require.NoError(t, c.Check())
 	kept = names(c)
@@ -395,14 +396,14 @@ func TestEachMessageBringsTheWholeThread(t *testing.T) {
 	root := write(t, b, fs, "C1", "", "UBOB", mention+"deploy A")
 	s.end(says("Hi."))
 	b.followOnce(t.Context())
-	fs.mu.Lock()
-	fs.posts[0].more = map[string]any{"edited": map[string]any{"user": "UBOB", "ts": "1900000000.000000"}}
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Posts[0].More = map[string]any{"edited": map[string]any{"user": "UBOB", "ts": "1900000000.000000"}}
+	fs.Mu.Unlock()
 	edits(t, b, fs, root, mention+"deploy B")
 	reads := fs.reads()
 	write(t, b, fs, "C1", root, "UALICE", mention+"two "+permalink("C1", "", root))
 	require.Equal(t, reads+1, fs.reads())
-	require.Equal(t, []string{"bob person message: " + mention + "deploy B", "bob person: " + mention + "deploy B", fakeBotUser + " agent: Hi."}, brief(s.last()))
+	require.Equal(t, []string{"bob person message: " + mention + "deploy B", "bob person: " + mention + "deploy B", fakeslack.BotUser + " agent: Hi."}, brief(s.last()))
 	require.Equal(t, when("1900000000.000000"), s.last().Messages[0].Edited)
 }
 
@@ -414,10 +415,10 @@ func TestAMessageWhoseContextTheBridgeCantRead(t *testing.T) {
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"one")
 	b.asides[talkKey("C1", root)] = ""
 	set := func(fail, limited bool) {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
-		fs.fail = func(p post) bool { return fail && p.method == "conversations.replies" }
-		fs.limited = func(p post) bool { return limited && p.method == "conversations.replies" }
+		fs.Mu.Lock()
+		defer fs.Mu.Unlock()
+		fs.Fail = func(p fakeslack.Post) bool { return fail && p.Method == "conversations.replies" }
+		fs.Limited = func(p fakeslack.Post) bool { return limited && p.Method == "conversations.replies" }
 	}
 	set(true, false)
 	write(t, b, fs, "C1", root, "UALICE", "two "+permalink("C1", "", other))
@@ -450,15 +451,15 @@ func TestALimitOnContextHoldsUpNoReply(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
 	b.config.Agents["C3"] = Agent{Namespace: "team-a", Name: "coder", Context: contextNone}
 	other := adds(fs, "", "UBOB", "other")
-	quiet := fs.add(post{channel: "C3", user: "UALICE", text: mention + "hi", bot: human})
-	fs.mu.Lock()
-	fs.limited = func(p post) bool { return p.method == "conversations.replies" }
-	fs.mu.Unlock()
+	quiet := fs.Add(fakeslack.Post{Channel: "C3", User: "UALICE", Text: mention + "hi", Bot: fakeslack.Human})
+	fs.Mu.Lock()
+	fs.Limited = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
+	fs.Mu.Unlock()
 	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", other))
 	require.Equal(t, []string{engine.MissingLink}, s.last().Missing)
-	fs.mu.Lock()
-	fs.limited = nil
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Limited = nil
+	fs.Mu.Unlock()
 	write(t, b, fs, "C3", quiet, "UBOB", "please go on")
 	require.Len(t, s.got(), 2)
 }
@@ -470,10 +471,10 @@ func TestAForwardedMessageIsNotTheForwardersOwn(t *testing.T) {
 		return map[string]any{"attachments": []any{more}}
 	}
 	forward := share(map[string]any{"author_name": "Carol", "text": "prod is down &amp; out", "fallback": "unused", "files": []any{map[string]any{"id": "F1", "name": "graph.png"}}})
-	root := fs.add(post{channel: "C1", user: "UBOB", bot: human, more: forward})
-	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "Carol is right", bot: human, more: share(map[string]any{"fallback": "[9:00] Carol: hi"})})
-	fs.add(post{channel: "C1", thread: root, user: "UBOB", bot: human, more: share(map[string]any{})})
-	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "waves", bot: human, more: map[string]any{"subtype": "me_message", "attachments": []any{map[string]any{"text": "a preview of a link"}}}})
+	root := fs.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Bot: fakeslack.Human, More: forward})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Text: "Carol is right", Bot: fakeslack.Human, More: share(map[string]any{"fallback": "[9:00] Carol: hi"})})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Bot: fakeslack.Human, More: share(map[string]any{})})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Text: "waves", Bot: fakeslack.Human, More: map[string]any{"subtype": "me_message", "attachments": []any{map[string]any{"text": "a preview of a link"}}}})
 	thread := []string{"bob forwarded: Carol\nprod is down & out", "bob person: Carol is right", "bob forwarded: [9:00] Carol: hi", "bob forwarded: ", "bob person: waves"}
 	event := event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": mention + "and this?", "ts": "1900000000.000001", "thread_ts": root, "attachments": forward["attachments"]})
 	b.HandleEvent(t.Context(), event)
@@ -483,7 +484,7 @@ func TestAForwardedMessageIsNotTheForwardersOwn(t *testing.T) {
 	require.Equal(t, []bool{false, false, false, true, false, false}, []bool{ms[0].Cut, ms[1].Cut, ms[2].Cut, ms[3].Cut, ms[4].Cut, ms[5].Cut}, "a forwarded message without its text")
 	require.Equal(t, []string{"graph.png"}, ms[0].Files)
 
-	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: mention + "and this?", bot: human, ts: "1900000000.000001", more: forward})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: mention + "and this?", Bot: fakeslack.Human, TS: "1900000000.000001", More: forward})
 	b.HandleEvent(t.Context(), event)
 	require.Equal(t, append(thread, "alice forwarded: Carol\nprod is down & out"), brief(s.last()), "once, when the thread has it too")
 }
@@ -505,7 +506,7 @@ func TestWhatABotsBlocksSay(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, b, fs, _ := newTalkStub(t)
-			root := fs.add(post{channel: "C1", bot: "BALERTS", text: "FALLBACK", more: map[string]any{"subtype": "bot_message", "blocks": []any{json.RawMessage(tc.block)}}})
+			root := fs.Add(fakeslack.Post{Channel: "C1", Bot: "BALERTS", Text: "FALLBACK", More: map[string]any{"subtype": "bot_message", "blocks": []any{json.RawMessage(tc.block)}}})
 			write(t, b, fs, "C1", root, "UALICE", mention+"why?")
 			require.Equal(t, tc.want, s.last().Messages[0].Text)
 			require.Equal(t, tc.cut, s.last().Messages[0].Cut)

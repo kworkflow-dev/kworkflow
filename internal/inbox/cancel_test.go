@@ -17,10 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestCancelRun cancels a run that another run called, while its agent works. kagent holds the

@@ -24,10 +24,10 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -222,7 +222,7 @@ func newCallRig(t *testing.T, acts *engine.Activities, objects ...ctrlclient.Obj
 	t.Cleanup(w.Stop)
 
 	ib := &Inbox{
-		Temporal: onQueue{tc, queue}, Workflows: kube, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
+		Temporal: testutil.OnQueue{Client: tc, Queue: queue}, Workflows: kube, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
 		Tokens: Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}, "eve-token": {User: "eve"}, "carol-token": {User: "carol"}},
 		Access: readableBy{"alice": {"team-a", "team-b"}, "bob": {"team-a"}, "eve": {"team-a"}, "carol": {"team-b"}},
 	}

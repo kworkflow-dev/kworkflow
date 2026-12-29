@@ -32,6 +32,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -97,7 +98,7 @@ func (e *traced) journey() {
 	ctx := e.Context()
 	e.runs.open(running("review", approval("task/1", "hunter title")))
 	e.pollOnce(ctx)
-	if len(e.slack.sent(func(p post) bool { return p.text == "hunter title" })) > 0 {
+	if len(e.slack.Sent(func(p fakeslack.Post) bool { return p.Text == "hunter title" })) > 0 {
 		clickApprove(e.T, e.Bridge, e.slack, "hunter title")
 	}
 	write(e.T, e.Bridge, e.slack, "D1", "", "UEVE", "hunter2")
@@ -162,7 +163,7 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 	well := newTraced(t)
 	well.journey()
 	methods := slackMethods(t)
-	require.Equal(t, methods, slices.Sorted(maps.Keys(well.slack.methods)), "the journey makes each call that the code has")
+	require.Equal(t, methods, slices.Sorted(maps.Keys(well.slack.Methods)), "the journey makes each call that the code has")
 
 	says := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -177,7 +178,7 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 	}{
 		"refused":            {says(200, `{"ok":false,"error":"not_in_channel"}`), "denied", "not_in_channel"},
 		"an unknown refusal": {says(200, `{"ok":false,"error":"code 12345"}`), "refused", "other"},
-		"rate limited":       {func(w http.ResponseWriter, _ *http.Request) { tooMany(w) }, "limited", "ratelimited"},
+		"rate limited":       {func(w http.ResponseWriter, _ *http.Request) { fakeslack.TooMany(w) }, "limited", "ratelimited"},
 		"unavailable":        {says(503, "<html>"), "failed", "slack_503"},
 		"an unknown status":  {says(799, ""), "failed", "other"},
 		"redirected":         {says(302, ""), "failed", "slack_302"},
@@ -203,7 +204,7 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 					e.Bridge.slack = e.slack.web()
 					e.statuses.slack = e.Bridge.slack
 				}
-				e.slack.broken = func(called string, w http.ResponseWriter, r *http.Request) bool {
+				e.slack.Broken = func(called string, w http.ResponseWriter, r *http.Request) bool {
 					if called == method {
 						tc.answer(w, r)
 					}
@@ -229,10 +230,10 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 					e.requireLogged(spanNamed("slack command reply"))
 				default:
 					e.requireLogged(func(span sdktrace.ReadOnlySpan) bool {
-						return slices.Contains(span.Attributes(), attribute.String("url.full", e.slack.server.URL+"/api/"+method))
+						return slices.Contains(span.Attributes(), attribute.String("url.full", e.slack.URL+"/api/"+method))
 					})
 				}
-				span := []string{"POST", "error", "url.full=" + e.slack.server.URL + "/api/" + method}
+				span := []string{"POST", "error", "url.full=" + e.slack.URL + "/api/" + method}
 				if method == "response_url" {
 					span = []string{"slack command reply", "error"}
 				}
@@ -367,7 +368,7 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 	gone.Close()
 	opens := func(url string) func(e *traced) {
 		return func(e *traced) {
-			e.slack.broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
+			e.slack.Broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
 				if method == "apps.connections.open" {
 					writeJSON(w, map[string]any{"ok": true, "url": url})
 				}
@@ -379,10 +380,10 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		breaks func(e *traced)
 		cause  string
 	}{
-		"the token is refused":     {func(e *traced) { e.slack.openError = "invalid_auth" }, "error=invalid_auth"},
-		"Slack fails":              {func(e *traced) { e.slack.openError = "internal_error" }, "error=internal_error"},
+		"the token is refused":     {func(e *traced) { e.slack.OpenError = "invalid_auth" }, "error=invalid_auth"},
+		"Slack fails":              {func(e *traced) { e.slack.OpenError = "internal_error" }, "error=internal_error"},
 		"the socket is refused":    {opens("ws" + strings.TrimPrefix(gone.URL, "http")), ""},
-		"something else answers":   {func(e *traced) { opens("ws" + strings.TrimPrefix(e.slack.server.URL, "http") + "/api/auth.test")(e) }, "error=bad_handshake"},
+		"something else answers":   {func(e *traced) { opens("ws" + strings.TrimPrefix(e.slack.URL, "http") + "/api/auth.test")(e) }, "error=bad_handshake"},
 		"the answer has no socket": {opens(""), ""},
 		"the socket's URL is bad":  {opens("wss://127.0.0.1:1/%zz?ticket=hunter"), "error=url.EscapeError"},
 	} {
@@ -418,23 +419,23 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 		is(1)
 		for _, garbage := range []string{`{"type":"hologram","payload":{"text":"hunter2"}}`, "hunter2"} {
 			lost, spans := series(t, "kw_slack_gave_up_total", "kind", lostEvent), len(e.spans(envelopeSpan))
-			e.slack.mu.Lock()
-			err := e.slack.conn.WriteMessage(websocket.TextMessage, []byte(garbage))
-			e.slack.mu.Unlock()
+			e.slack.Mu.Lock()
+			err := e.slack.Conn.WriteMessage(websocket.TextMessage, []byte(garbage))
+			e.slack.Mu.Unlock()
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return len(e.spans(envelopeSpan)) == spans+1 && len(e.spans(giveUpSpan)) == spans+1 }, testutil.Scale(10*time.Second), time.Millisecond, garbage)
 			require.InDelta(t, lost+1, series(t, "kw_slack_gave_up_total", "kind", lostEvent), 0)
 		}
 		require.InDelta(t, 1, series(t, "kw_slack_connected"), 0, "the connection goes on")
 
-		opened := e.slack.connects()
-		e.slack.send("disconnect", nil)
-		require.Eventually(t, func() bool { return e.slack.connects() == opened+1 }, testutil.Scale(10*time.Second), time.Millisecond)
+		opened := e.slack.Connects()
+		e.slack.Send("disconnect", nil)
+		require.Eventually(t, func() bool { return e.slack.Connects() == opened+1 }, testutil.Scale(10*time.Second), time.Millisecond)
 		is(1)
-		e.slack.mu.Lock()
-		e.slack.openError = "internal_error"
-		e.slack.mu.Unlock()
-		e.slack.send("disconnect", nil)
+		e.slack.Mu.Lock()
+		e.slack.OpenError = "internal_error"
+		e.slack.Mu.Unlock()
+		e.slack.Send("disconnect", nil)
 		is(0)
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
@@ -446,11 +447,11 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 
 	for reason, lose := range map[string]func(e *traced){
 		"closed": func(e *traced) {
-			_ = e.slack.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""), time.Now().Add(time.Second))
+			_ = e.slack.Conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""), time.Now().Add(time.Second))
 		},
 		"connection": func(e *traced) {
 			// A frame that no server may send.
-			_, _ = e.slack.conn.NetConn().Write([]byte{0xff, 0xff})
+			_, _ = e.slack.Conn.NetConn().Write([]byte{0xff, 0xff})
 		},
 		"ping_timeout": nil,
 	} {
@@ -468,9 +469,9 @@ func TestTheSocketShowsItsFailures(t *testing.T) {
 			go func() { done <- e.Bridge.Run(ctx, sm) }()
 			require.Eventually(t, func() bool { return e.has(connectSpan) }, testutil.Scale(10*time.Second), time.Millisecond)
 			if lose != nil {
-				e.slack.mu.Lock()
+				e.slack.Mu.Lock()
 				lose(e)
-				e.slack.mu.Unlock()
+				e.slack.Mu.Unlock()
 			}
 			require.Eventually(t, func() bool { return series(t, "kw_slack_calls_total", labels...) > before }, testutil.Scale(10*time.Second), time.Millisecond)
 			cancel()
@@ -509,7 +510,7 @@ func TestWhatNobodySawIsCounted(t *testing.T) {
 		kind string
 	}{
 		"a message, when Slack doesn't name the bot": {func(e *traced) {
-			e.slack.broken = func(_ string, w http.ResponseWriter, _ *http.Request) bool { tooMany(w); return true }
+			e.slack.Broken = func(_ string, w http.ResponseWriter, _ *http.Request) bool { fakeslack.TooMany(w); return true }
 			write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
 		}, lostEvent},
 		"a reply, when Slack doesn't show its thread": {func(e *traced) {
@@ -522,7 +523,7 @@ func TestWhatNobodySawIsCounted(t *testing.T) {
 			write(e.T, e.Bridge, e.slack, "D1", "", "UEVE", "hunter2")
 		}, lostPrivate},
 		"an answer to a command": {func(e *traced) {
-			e.slack.broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
+			e.slack.Broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
 				w.WriteHeader(http.StatusNotFound)
 				return true
 			}
@@ -571,8 +572,8 @@ func TestATaskSlackNeverTook(t *testing.T) {
 	for _, taken := range []bool{true, false} {
 		t.Run(fmt.Sprintf("taken=%t", taken), func(t *testing.T) {
 			e := newTraced(t)
-			e.slack.refusal = func(p post) string {
-				if key, _ := p.metadata.EventPayload["key"].(string); !taken && strings.HasPrefix(key, "task/") {
+			e.slack.Refusal = func(p fakeslack.Post) string {
+				if key, _ := p.Metadata.EventPayload["key"].(string); !taken && strings.HasPrefix(key, "task/") {
 					return "not_in_channel"
 				}
 				return ""

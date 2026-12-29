@@ -20,7 +20,9 @@ code:
   - charts/*/files/**
   - "!**/*_test.go"
   - "!**/testdata/**"
+  - "!internal/fakea2a/**"
   - "!internal/fakegithub/**"
+  - "!internal/fakeslack/**"
   - "!internal/metrics/metricstest/**"
 
 docs:

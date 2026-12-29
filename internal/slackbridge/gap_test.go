@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
@@ -55,20 +56,20 @@ func (c *connects) run(away func()) (stop func()) {
 		assert.ErrorIs(c, <-done, context.Canceled)
 	})
 	c.Cleanup(stop)
-	c.eventually("a connection", c.slack.connected)
+	c.eventually("a connection", c.slack.Connected)
 	return stop
 }
 
 // away has do happen when the bridge next asks for a connection, while it has none.
 func (c *connects) away(do func()) {
-	c.slack.mu.Lock()
-	defer c.slack.mu.Unlock()
-	c.slack.conn = nil
-	c.slack.broken = func(method string, _ http.ResponseWriter, _ *http.Request) bool {
+	c.slack.Mu.Lock()
+	defer c.slack.Mu.Unlock()
+	c.slack.Conn = nil
+	c.slack.Broken = func(method string, _ http.ResponseWriter, _ *http.Request) bool {
 		if method == "apps.connections.open" {
-			c.slack.mu.Lock()
-			c.slack.broken = nil
-			c.slack.mu.Unlock()
+			c.slack.Mu.Lock()
+			c.slack.Broken = nil
+			c.slack.Mu.Unlock()
 			do()
 		}
 		return false
@@ -78,15 +79,15 @@ func (c *connects) away(do func()) {
 // reconnect has Slack ask for a new connection, as it does every few hours. away happens in between.
 func (c *connects) reconnect(away func()) {
 	c.Helper()
-	c.slack.mu.Lock()
-	conn := c.slack.conn
-	c.slack.mu.Unlock()
+	c.slack.Mu.Lock()
+	conn := c.slack.Conn
+	c.slack.Mu.Unlock()
 	c.away(away)
-	c.slack.mu.Lock()
+	c.slack.Mu.Lock()
 	err := conn.WriteJSON(map[string]any{"type": "disconnect", "reason": "refresh_requested"})
-	c.slack.mu.Unlock()
+	c.slack.Mu.Unlock()
 	require.NoError(c, err)
-	c.eventually("a new connection", c.slack.connected)
+	c.eventually("a new connection", c.slack.Connected)
 }
 
 // polled waits for n whole polls.
@@ -98,12 +99,12 @@ func (c *connects) polled(n int32) {
 
 // unheard is user writing text in the thread at root of C1. Slack sends no event.
 func (c *connects) unheard(root, user, text string) string {
-	return c.slack.add(post{channel: "C1", thread: root, user: user, text: text, bot: human})
+	return c.slack.Add(fakeslack.Post{Channel: "C1", Thread: root, User: user, Text: text, Bot: fakeslack.Human})
 }
 
 // late sends the event for a message that unheard wrote.
 func (c *connects) late(root, ts, user, text string) {
-	c.slack.send("events_api", map[string]any{"type": "event_callback", "team_id": "T1",
+	c.slack.Send("events_api", map[string]any{"type": "event_callback", "team_id": "T1",
 		"event": map[string]any{"type": "message", "channel": "C1", "user": user, "text": text, "ts": ts, "thread_ts": root}})
 }
 
@@ -148,7 +149,7 @@ func (c *connects) idle() string {
 
 // old is user having written text in the thread at root of C1 that long ago. Slack sent no event.
 func (c *connects) old(root, user, text string, ago time.Duration) {
-	c.slack.add(post{channel: "C1", thread: root, user: user, text: text, bot: human, ts: fmt.Sprintf("%d.000000", time.Now().Add(-ago).Unix())})
+	c.slack.Add(fakeslack.Post{Channel: "C1", Thread: root, User: user, Text: text, Bot: fakeslack.Human, TS: fmt.Sprintf("%d.000000", time.Now().Add(-ago).Unix())})
 }
 
 const missedText = "skip the docs"
@@ -159,7 +160,7 @@ func TestAReplyWithoutAConnection(t *testing.T) {
 	aRun := func(c *connects) string {
 		c.runs.open(atWork("implement", 1))
 		c.pollOnce(c.Context())
-		return bridgeThreads(c.slack)[0].ts
+		return bridgeThreads(c.slack)[0].TS
 	}
 	aTalk := func(c *connects) string { return write(c.T, c.Bridge, c.slack, "C1", "", "UALICE", mention+"hello") }
 	for name, begin := range map[string]func(c *connects) string{
@@ -208,7 +209,7 @@ func TestARunEndsWithoutAConnection(t *testing.T) {
 	c.runs.open(atWork("implement", 1))
 	c.run(nothing)
 	c.polled(2)
-	root := bridgeThreads(c.slack)[0].ts
+	root := bridgeThreads(c.slack)[0].TS
 	var word, reply string
 	c.reconnect(func() {
 		word = c.unheard(root, "UALICE", "status")
@@ -240,16 +241,16 @@ func TestManyThreadsAfterAReconnect(t *testing.T) {
 	c.polled(2)
 	c.reconnect(func() {
 		for _, p := range bridgeThreads(c.slack) {
-			c.unheard(p.ts, "UALICE", missedText)
+			c.unheard(p.TS, "UALICE", missedText)
 		}
-		c.slack.mu.Lock()
-		defer c.slack.mu.Unlock()
+		c.slack.Mu.Lock()
+		defer c.slack.Mu.Unlock()
 		var until time.Time
 		left := 5
 		// The fake calls limited with its lock held.
-		c.slack.limited = func(p post) bool {
+		c.slack.Limited = func(p fakeslack.Post) bool {
 			switch now := time.Now(); {
-			case p.method != "conversations.replies":
+			case p.Method != "conversations.replies":
 				return false
 			case now.Before(until):
 				c.Errorf("a read %s before Slack's wait is over", until.Sub(now))
@@ -279,7 +280,7 @@ func TestManyReconnects(t *testing.T) {
 	c.runs.open(atWork("implement", 1))
 	c.run(nothing)
 	c.polled(2)
-	root := bridgeThreads(c.slack)[0].ts
+	root := bridgeThreads(c.slack)[0].TS
 	talk := write(t, c.Bridge, c.slack, "C1", "", "UALICE", mention+"hello")
 	c.talks.end(says("Hi."))
 	c.eventually("the agent's reply", func() bool { return len(textsIn(c.slack, talk)) == 1 })
@@ -288,7 +289,7 @@ func TestManyReconnects(t *testing.T) {
 	c.refuseBob()
 	write(t, c.Bridge, c.slack, "C1", talk, "UBOB", mention+"let me in")
 	c.polled(3)
-	texts, notes, sent := threadTexts(c.slack), len(c.slack.sent(func(p post) bool { return p.method == "chat.postEphemeral" })), len(c.talks.got())
+	texts, notes, sent := threadTexts(c.slack), len(c.slack.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" })), len(c.talks.got())
 	before := c.slack.reads()
 	const n = 5
 	for range n {
@@ -302,7 +303,7 @@ func TestManyReconnects(t *testing.T) {
 	require.Equal(t, reads, c.slack.reads()-before, "a poll without a new connection reads no thread")
 	require.Equal(t, texts, threadTexts(c.slack))
 	require.Equal(t, []string{talk, heard}, answered(c.slack))
-	require.Len(t, c.slack.sent(func(p post) bool { return p.method == "chat.postEphemeral" }), notes)
+	require.Len(t, c.slack.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" }), notes)
 	require.Len(t, c.talks.got(), sent)
 }
 
@@ -348,8 +349,8 @@ func TestAMissedReplyNeedsOneRead(t *testing.T) {
 	settle(t, c.Bridge)
 	c.unheard(root, "UALICE", missedText)
 	b, before := restart(c.Bridge), c.slack.reads()
-	c.slack.limited = func(p post) bool {
-		return p.method == "conversations.replies" && c.slack.calls["/api/conversations.replies"] > before+1
+	c.slack.Limited = func(p fakeslack.Post) bool {
+		return p.Method == "conversations.replies" && c.slack.Calls["/api/conversations.replies"] > before+1
 	}
 	b.reconnected(time.Now())
 	b.pollOnce(t.Context())
@@ -387,10 +388,10 @@ func TestTheEventDuringTheRead(t *testing.T) {
 	c.reconnect(func() {
 		ts = c.unheard(root, "UALICE", missedText)
 		var once sync.Once
-		c.slack.mu.Lock()
-		defer c.slack.mu.Unlock()
-		c.slack.limited = func(p post) bool {
-			if p.method == "conversations.replies" {
+		c.slack.Mu.Lock()
+		defer c.slack.Mu.Unlock()
+		c.slack.Limited = func(p fakeslack.Post) bool {
+			if p.Method == "conversations.replies" {
 				once.Do(func() { go c.late(root, ts, "UALICE", missedText) })
 			}
 			return false
@@ -432,7 +433,7 @@ func TestAWordFromBeforeARestart(t *testing.T) {
 	c := newConnects(t)
 	c.runs.open(atWork("implement", 1))
 	c.pollOnce(t.Context())
-	root := bridgeThreads(c.slack)[0].ts
+	root := bridgeThreads(c.slack)[0].TS
 	write(t, c.Bridge, c.slack, "C1", root, "UALICE", "status")
 	write(t, c.Bridge, c.slack, "C1", root, "UALICE", missedText)
 	c.pollOnce(t.Context())
@@ -452,7 +453,7 @@ func TestOldRepliesStayUntaken(t *testing.T) {
 	root := c.idle()
 	c.runs.open(atWork("implement", 1))
 	c.pollOnce(t.Context())
-	run := bridgeThreads(c.slack)[0].ts
+	run := bridgeThreads(c.slack)[0].TS
 	c.old(root, "UALICE", "an old one", 10*time.Minute)
 	c.old(root, "UALICE", "a recent one", time.Minute)
 	c.old(run, "UOLD", "an old one", 10*time.Minute)
@@ -473,13 +474,13 @@ func TestAStrangerWithoutAConnection(t *testing.T) {
 	c.runs.open(atWork("implement", 1))
 	c.run(nothing)
 	c.polled(2)
-	root := bridgeThreads(c.slack)[0].ts
+	root := bridgeThreads(c.slack)[0].TS
 	var ts string
 	c.reconnect(func() { ts = c.unheard(root, "UNOBODY", missedText) })
 	c.eventually("a note", func() bool { return len(toldTo(c.slack, "UNOBODY")) == 1 })
 	c.late(root, ts, "UNOBODY", missedText)
 	c.eventually("the late event", func() bool { return c.has("slack event", "slack.message="+ts, "slack.reason=already_heard") })
-	require.Equal(t, runUnmapped, toldTo(c.slack, "UNOBODY")[0].text)
+	require.Equal(t, runUnmapped, toldTo(c.slack, "UNOBODY")[0].Text)
 	require.Len(t, toldTo(c.slack, "UNOBODY"), 1)
 	require.Empty(t, c.taken(root))
 }
@@ -532,7 +533,7 @@ func TestAFailingRereadSlowsDown(t *testing.T) {
 			for range 5 {
 				write(t, c.Bridge, c.slack, "C1", "", "UALICE", mention+"hello")
 			}
-			c.slack.limited = func(p post) bool { return limited && p.method == "conversations.replies" }
+			c.slack.Limited = func(p fakeslack.Post) bool { return limited && p.Method == "conversations.replies" }
 			if !limited {
 				c.refuse("conversations.replies")
 			}
@@ -542,7 +543,7 @@ func TestAFailingRereadSlowsDown(t *testing.T) {
 				c.pollOnce(t.Context())
 			}
 			require.Equal(t, 1, c.slack.reads()-before)
-			c.slack.limited = nil
+			c.slack.Limited = nil
 			c.refuse()
 			write(t, c.Bridge, c.slack, "C1", root, "UALICE", "and?")
 			c.talks.update(func() {
@@ -608,7 +609,7 @@ func TestARunStartsBeforeTheRead(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "<@UBOB> lunch?")
 	write(t, b, fs, "C1", root, "UALICE", "fix issue 78")
 	require.Len(t, runs.began(), 1)
-	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: missedText, bot: human})
+	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: missedText, Bot: fakeslack.Human})
 	b.reconnected(time.Now())
 	for range 3 {
 		b.pollOnce(t.Context())

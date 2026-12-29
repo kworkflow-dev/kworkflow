@@ -17,6 +17,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -31,7 +32,7 @@ type slackRoom struct {
 
 func newRoom(t *testing.T) *slackRoom {
 	talks, runs, b, fs, _ := newTalkStub(t)
-	fs.gone = true
+	fs.Gone = true
 	return &slackRoom{b.Chat(), t, fs, runs, talks}
 }
 
@@ -69,9 +70,9 @@ func (r *slackRoom) event(msg map[string]any) []chat.Event {
 	return got.events
 }
 
-func (r *slackRoom) post(id string) post {
+func (r *slackRoom) post(id string) fakeslack.Post {
 	r.t.Helper()
-	got := r.fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.ts == id })
+	got := r.fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.TS == id })
 	require.Len(r.t, got, 1)
 	return got[0]
 }
@@ -87,8 +88,8 @@ func (r *slackRoom) Say(place chat.Place, person chat.Person, text string) chat.
 }
 
 func (r *slackRoom) say(place chat.Place, person chat.Person, text string) []chat.Event {
-	id := r.fs.add(post{channel: place.Channel, thread: place.Thread, user: person.ID, text: typedIn(text), bot: human})
-	msg := message(r.post(id), false)
+	id := r.fs.Add(fakeslack.Post{Channel: place.Channel, Thread: place.Thread, User: person.ID, Text: typedIn(text), Bot: fakeslack.Human})
+	msg := fakeslack.Message(r.post(id), false)
 	msg["channel"] = place.Channel
 	return r.event(msg)
 }
@@ -101,22 +102,22 @@ func typedIn(text string) string {
 }
 
 func (r *slackRoom) Edit(e chat.Event, text string) chat.Event {
-	before := message(r.post(e.Message.ID), false)
-	r.fs.mu.Lock()
-	for i := range r.fs.posts {
-		if p := &r.fs.posts[i]; p.ts == e.Message.ID {
-			p.text, p.more = typedIn(text), map[string]any{"edited": map[string]any{"user": p.user, "ts": fmt.Sprintf("%d.000000", time.Now().Unix())}}
+	before := fakeslack.Message(r.post(e.Message.ID), false)
+	r.fs.Mu.Lock()
+	for i := range r.fs.Posts {
+		if p := &r.fs.Posts[i]; p.TS == e.Message.ID {
+			p.Text, p.More = typedIn(text), map[string]any{"edited": map[string]any{"user": p.User, "ts": fmt.Sprintf("%d.000000", time.Now().Unix())}}
 		}
 	}
-	r.fs.mu.Unlock()
-	return only(r.t, r.event(map[string]any{"subtype": "message_changed", "channel": e.Place.Channel, "message": message(r.post(e.Message.ID), false), "previous_message": before}))
+	r.fs.Mu.Unlock()
+	return only(r.t, r.event(map[string]any{"subtype": "message_changed", "channel": e.Place.Channel, "message": fakeslack.Message(r.post(e.Message.ID), false), "previous_message": before}))
 }
 
 func (r *slackRoom) Delete(place chat.Place, id string) chat.Event {
 	before := r.post(id)
-	r.fs.remove(id)
-	events := r.event(map[string]any{"subtype": "message_deleted", "channel": place.Channel, "deleted_ts": id, "previous_message": message(before, false)})
-	if before.bot != human {
+	r.fs.Remove(id)
+	events := r.event(map[string]any{"subtype": "message_deleted", "channel": place.Channel, "deleted_ts": id, "previous_message": fakeslack.Message(before, false)})
+	if before.Bot != fakeslack.Human {
 		require.Empty(r.t, events)
 		return chat.Event{}
 	}
@@ -125,12 +126,12 @@ func (r *slackRoom) Delete(place chat.Place, id string) chat.Event {
 
 func (r *slackRoom) Shown(id string) string {
 	p := r.post(id)
-	if len(p.blocks.BlockSet) == 0 {
-		return unescape(p.text)
+	if len(p.Blocks.BlockSet) == 0 {
+		return unescape(p.Text)
 	}
-	text, _ := flatten(p.blocks)
+	text, _ := flatten(p.Blocks)
 	out := []string{text}
-	for _, block := range p.blocks.BlockSet {
+	for _, block := range p.Blocks.BlockSet {
 		actions, ok := block.(*slack.ActionBlock)
 		if !ok {
 			continue
@@ -181,8 +182,8 @@ func (r *slackRoom) Mentioned(id string) (out []string) {
 			}
 		}
 	}
-	look(p.text)
-	encoded, err := json.Marshal(p.blocks)
+	look(p.Text)
+	encoded, err := json.Marshal(p.Blocks)
 	require.NoError(r.t, err)
 	var blocks any
 	require.NoError(r.t, json.Unmarshal(encoded, &blocks))
@@ -202,7 +203,7 @@ func (r *slackRoom) Marked(id string) bool {
 
 func (r *slackRoom) Notes(person string) (out []string) {
 	for _, p := range toldTo(r.fs, person) {
-		out = append(out, p.text)
+		out = append(out, p.Text)
 	}
 	return out
 }

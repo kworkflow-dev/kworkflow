@@ -49,12 +49,14 @@ import (
 	chatthread "github.com/kworkflow-dev/kworkflow/internal/chat/thread"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/wiring"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -65,6 +67,7 @@ type wholePath struct {
 	fs     *fakeSlack
 	client client.Client
 	queue  string
+	kube   ctrlclient.Client
 	// workflow is the name of the Workflow whose runs people ask for with "ship <issue>".
 	workflow string
 	// working is the Workflow whose agent works before somebody ships, and agent the agent of both the
@@ -165,21 +168,22 @@ spec:
 	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
 	agent.SetNamespace("team-a")
 	agent.SetName(p.workflow)
-	grants := &inbox.Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
-		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
-			review := obj.(*authorizationv1.SubjectAccessReview)
+	p.kube = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, agent).WithStatusSubresource(&v1alpha1.EventSource{}).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, kube ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			review, ok := obj.(*authorizationv1.SubjectAccessReview)
+			if !ok {
+				return kube.Create(ctx, obj, opts...)
+			}
 			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				review.Spec.User == "alice" && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
 		},
-	}).Build()}
-	ib := &inbox.Inbox{Temporal: onQueue{p.client, p.queue}, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}}, Impersonation: grants,
-		Workflows: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(), SigningKey: inboxkey.Key, Logger: p.logger(),
-		Conversations: &inbox.Conversations{Temporal: onQueue{p.client, p.queue}, Agents: fake.NewClientBuilder().WithObjects(agent).Build(), Access: grants}}
+	}).Build()
 	mux := http.NewServeMux()
-	ib.Routes(mux)
-	(&intake.Handler{Callers: ib, Grants: grants, Threads: p.threads(), Logger: p.logger()}).Routes(mux)
+	server := wiring.NewServer(p.onQueue(), p.queue, p.kube, inboxkey.Key, p.logger())
+	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}, "alice-token": {User: "alice", Accounts: map[string]string{"github": "alice"}}}
+	server.Routes(mux)
 	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.asked = append(p.asked, r.URL.Path)
@@ -202,11 +206,10 @@ spec:
 		}
 		mux.ServeHTTP(w, r)
 	}), "server")
-	p.token = filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(p.token, []byte("bridge-token"), 0o600))
+	p.token = tokenFile(t)
 	p.address = "127.0.0.1:0"
 	p.fs = newFakeSlack(t)
-	p.fs.next = int(wholePaths.Add(1)) * 10_000
+	p.fs.Next = int(wholePaths.Add(1)) * 10_000
 	return p
 }
 
@@ -222,6 +225,10 @@ func (p *wholePath) run(name string, part func(t *testing.T)) {
 
 func (p *wholePath) logger() *slog.Logger {
 	return slog.New(tracing.LogHandler(slog.NewJSONHandler(&p.logs, nil)))
+}
+
+func (p *wholePath) onQueue() testutil.OnQueue {
+	return testutil.OnQueue{Client: p.client, Queue: p.queue}
 }
 
 func (p *wholePath) threads() chatthread.Threads {
@@ -242,7 +249,7 @@ func (p *wholePath) serve() (stop func()) {
 // connect starts a bridge, and returns how the worker reaches it.
 func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
-	before := p.fs.connects()
+	before := p.fs.Connects()
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
 		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
@@ -254,15 +261,15 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	ctx, cancel := context.WithCancel(p.t.Context())
 	done := make(chan error, 1)
 	go func() { done <- b.Run(ctx, p.fs.client()) }()
-	p.eventually("a connection", func() bool { return p.fs.connects() > before && p.fs.connected() })
+	p.eventually("a connection", func() bool { return p.fs.Connects() > before && p.fs.Connected() })
 	return chat.NewClient(srv.URL, p.token, time.Minute, p.logger()), func() { cancel(); <-done; srv.Close() }
 }
 
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
 	p.t.Helper()
 	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
-	engine.Register(w, &engine.Activities{ChatThreads: true, Temporal: onQueue{p.client, p.queue}, Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys)
-	chatthread.Register(w, &chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
+	wiring.Register(w, &engine.Activities{Temporal: p.onQueue(), Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys,
+		&chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
 	require.NoError(p.t, w.Start())
 	return sync.OnceFunc(w.Stop)
 }
@@ -293,11 +300,11 @@ func (p *wholePath) say(thread, user, text string) humanSaid {
 
 func (p *wholePath) sayIn(channel, thread, user, text string) humanSaid {
 	p.t.Helper()
-	m := humanSaid{ts: p.fs.add(post{channel: channel, thread: thread, user: user, text: text, bot: human})}
-	msg := message(p.fs.sent(func(q post) bool { return q.ts == m.ts })[0], false)
+	m := humanSaid{ts: p.fs.Add(fakeslack.Post{Channel: channel, Thread: thread, User: user, Text: text, Bot: fakeslack.Human})}
+	msg := fakeslack.Message(p.fs.Sent(func(q fakeslack.Post) bool { return q.TS == m.ts })[0], false)
 	msg["channel"] = channel
 	m.payload = map[string]any{"type": "event_callback", "team_id": "T1", "event": msg}
-	m.envelope = p.fs.send("events_api", m.payload)
+	m.envelope = p.fs.Send("events_api", m.payload)
 	return m
 }
 
@@ -305,7 +312,7 @@ func (p *wholePath) sayIn(channel, thread, user, text string) humanSaid {
 func (p *wholePath) ask() humanSaid {
 	p.t.Helper()
 	p.issue++
-	return p.say("", "UALICE", fmt.Sprintf("<@%s> ship %d", fakeBotUser, p.issue))
+	return p.say("", "UALICE", fmt.Sprintf("<@%s> ship %d", fakeslack.BotUser, p.issue))
 }
 
 // untilAcked sends m again, as Slack does with what nobody acknowledged in three seconds.
@@ -317,14 +324,14 @@ func (p *wholePath) untilAcked(m humanSaid) {
 			next = time.Now().Add(3 * time.Second)
 			p.again(m, m.envelope, 1)
 		}
-		return p.fs.acked(m.envelope)
+		return p.fs.Acked(m.envelope)
 	})
 }
 
 func (p *wholePath) again(m humanSaid, envelope string, attempt int) {
-	p.fs.mu.Lock()
-	defer p.fs.mu.Unlock()
-	p.fs.push(p.fs.conn, envelope, "events_api", m.payload, attempt)
+	p.fs.Mu.Lock()
+	defer p.fs.Mu.Unlock()
+	p.fs.Push(p.fs.Conn, envelope, "events_api", m.payload, attempt)
 }
 
 func (p *wholePath) place(ts string) chat.Place {
@@ -332,13 +339,13 @@ func (p *wholePath) place(ts string) chat.Place {
 }
 
 // shown waits for the task of the run that m asked for, and wants the thread to show one run and one task.
-func (p *wholePath) shown(m humanSaid) post {
+func (p *wholePath) shown(m humanSaid) fakeslack.Post {
 	p.t.Helper()
-	var runs, tasks []post
+	var runs, tasks []fakeslack.Post
 	p.eventually("a task in the thread of "+m.ts, func() bool {
-		in := p.fs.sent(func(q post) bool { return q.method == "chat.postMessage" && q.bot == "" && q.thread == m.ts })
-		runs = slices.DeleteFunc(slices.Clone(in), func(q post) bool { return !strings.Contains(q.text, "Run ID: ") })
-		tasks = slices.DeleteFunc(in, func(q post) bool { return !strings.HasPrefix(q.text, "Ship ") })
+		in := p.fs.Sent(func(q fakeslack.Post) bool { return q.Method == "chat.postMessage" && q.Bot == "" && q.Thread == m.ts })
+		runs = slices.DeleteFunc(slices.Clone(in), func(q fakeslack.Post) bool { return !strings.Contains(q.Text, "Run ID: ") })
+		tasks = slices.DeleteFunc(in, func(q fakeslack.Post) bool { return !strings.HasPrefix(q.Text, "Ship ") })
 		return len(tasks) > 0
 	})
 	require.Len(p.t, runs, 1)
@@ -386,8 +393,8 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		card := p.shown(m)
 		raw, err := json.Marshal(pressed(t, card, "UALICE", "Approve"))
 		require.NoError(t, err)
-		click := p.fs.send("interactive", json.RawMessage(raw))
-		p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+		click := p.fs.Send("interactive", json.RawMessage(raw))
+		p.eventually("an acknowledged click", func() bool { return p.fs.Acked(click) })
 		p.handled(m, 2, "the message and the click")
 		p.oneTrace(t, m)
 	})
@@ -418,9 +425,9 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		m := p.ask()
 		p.untilAcked(m)
 		p.shown(m)
-		p.fs.mu.Lock()
-		p.fs.acks[m.envelope] = false
-		p.fs.mu.Unlock()
+		p.fs.Mu.Lock()
+		p.fs.Acks[m.envelope] = false
+		p.fs.Mu.Unlock()
 		p.again(m, m.envelope, 1)
 		p.untilAcked(m)
 		p.handled(m, 2, "the same message twice")
@@ -475,11 +482,13 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 			return true
 		}))
 		defer p.broken.Store(nil)
-		click := p.fs.send("interactive", json.RawMessage(raw))
+		click := p.fs.Send("interactive", json.RawMessage(raw))
 		p.eventually("a note that nobody knows", func() bool {
-			return len(p.fs.sent(func(q post) bool { return q.thread == m.ts && q.user == "UALICE" && q.text == answerUnconfirmed })) == 1
+			return len(p.fs.Sent(func(q fakeslack.Post) bool {
+				return q.Thread == m.ts && q.User == "UALICE" && q.Text == answerUnconfirmed
+			})) == 1
 		})
-		p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+		p.eventually("an acknowledged click", func() bool { return p.fs.Acked(click) })
 	})
 
 	p.run("a click whose event comes late", func(t *testing.T) {
@@ -488,9 +497,9 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 			p.untilAcked(m)
 			on := p.shown(m)
 			if label == "Stop" {
-				on = p.fs.sent(func(q post) bool { return q.thread == m.ts && strings.Contains(q.text, "Run ID: ") })[0]
+				on = p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == m.ts && strings.Contains(q.Text, "Run ID: ") })[0]
 			}
-			_, id, _ := strings.Cut(p.fs.sent(func(q post) bool { return q.thread == m.ts && strings.Contains(q.text, "Run ID: ") })[0].text, "Run ID: ")
+			_, id, _ := strings.Cut(p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == m.ts && strings.Contains(q.Text, "Run ID: ") })[0].Text, "Run ID: ")
 			raw, err := json.Marshal(pressed(t, on, "UALICE", label))
 			require.NoError(t, err)
 			p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
@@ -501,8 +510,8 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 				return true
 			}))
 			sent := time.Now()
-			click := p.fs.send("interactive", json.RawMessage(raw))
-			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			click := p.fs.Send("interactive", json.RawMessage(raw))
+			p.eventually("an acknowledged click", func() bool { return p.fs.Acked(click) })
 			require.GreaterOrEqual(t, time.Since(sent), ackWithin)
 			p.eventually("the end of the run", func() bool {
 				run, err := p.client.DescribeWorkflow(t.Context(), strings.Fields(id)[0], "")
@@ -526,10 +535,10 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	})
 
 	p.run("what people write stays out of telemetry", func(t *testing.T) {
-		m := p.say("", "UALICE", "<@"+fakeBotUser+"> hunter lunch?")
+		m := p.say("", "UALICE", "<@"+fakeslack.BotUser+"> hunter lunch?")
 		p.untilAcked(m)
 		p.eventually("an answer", func() bool {
-			return len(p.fs.sent(func(q post) bool { return q.bot == "" && (q.thread == m.ts || q.user == "UALICE") })) > 0
+			return len(p.fs.Sent(func(q fakeslack.Post) bool { return q.Bot == "" && (q.Thread == m.ts || q.User == "UALICE") })) > 0
 		})
 		require.NotContains(t, p.logs.String(), "hunter")
 		for _, s := range p.spans.Ended() {
@@ -542,27 +551,27 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		id := "run/team-a/" + p.working.Name + "/nightly"
 		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: p.working, Input: map[string]any{}})
 		require.NoError(t, err)
-		var first []post
+		var first []fakeslack.Post
 		p.soon("the run's thread", func() bool {
-			first = p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) })
+			first = p.fs.Sent(func(q fakeslack.Post) bool { return strings.Contains(q.Text, "Run ID: "+id) })
 			return len(first) > 0 && len(p.agent.Opens()) > 0
 		})
-		require.Empty(t, first[0].thread)
-		in := func(says string) []post {
-			return p.fs.sent(func(q post) bool {
-				return q.method == "chat.postMessage" && q.thread == first[0].ts && strings.Contains(q.text, says)
+		require.Empty(t, first[0].Thread)
+		in := func(says string) []fakeslack.Post {
+			return p.fs.Sent(func(q fakeslack.Post) bool {
+				return q.Method == "chat.postMessage" && q.Thread == first[0].TS && strings.Contains(q.Text, says)
 			})
 		}
 		p.ready.Store(true)
 		p.soon("the task after the agent's step", func() bool { return len(in("Ship it?")) > 0 })
 		raw, err := json.Marshal(pressed(t, in("Ship it?")[0], "UALICE", "Approve"))
 		require.NoError(t, err)
-		p.fs.send("interactive", json.RawMessage(raw))
+		p.fs.Send("interactive", json.RawMessage(raw))
 		require.NoError(t, run.Get(t.Context(), nil))
 		p.soon("the end", func() bool { return len(in("done")) > 0 })
 		require.Len(t, first, 1)
 		require.Len(t, in("Ship it?"), 1)
-		p.followsTheRun(t, id, first[0].ts)
+		p.followsTheRun(t, id, first[0].TS)
 	})
 
 	p.run("a person interrupts the run's agent", func(t *testing.T) {
@@ -573,22 +582,22 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		id := "run/team-a/" + p.working.Name + "/interrupted"
 		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{}})
 		require.NoError(t, err)
-		var first []post
+		var first []fakeslack.Post
 		p.soon("the run's thread", func() bool {
-			first = p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) })
+			first = p.fs.Sent(func(q fakeslack.Post) bool { return strings.Contains(q.Text, "Run ID: "+id) })
 			return len(first) > 0 && len(p.agent.Opens()) == opens+1
 		})
-		m := p.sayIn("CREVIEW", first[0].ts, "UALICE", "Use a channel.")
+		m := p.sayIn("CREVIEW", first[0].TS, "UALICE", "Use a channel.")
 		p.untilAcked(m)
-		told := func(says string) []post {
-			return p.fs.sent(func(q post) bool {
-				return q.user == "UALICE" && q.thread == first[0].ts && strings.Contains(q.text, says)
+		told := func(says string) []fakeslack.Post {
+			return p.fs.Sent(func(q fakeslack.Post) bool {
+				return q.User == "UALICE" && q.Thread == first[0].TS && strings.Contains(q.Text, says)
 			})
 		}
 		p.soon("the button", func() bool { return len(told("If you interrupt me")) == 1 })
 		raw, err := json.Marshal(pressed(t, told("If you interrupt me")[0], "UALICE", "Interrupt now"))
 		require.NoError(t, err)
-		p.fs.send("interactive", json.RawMessage(raw))
+		p.fs.Send("interactive", json.RawMessage(raw))
 		p.soon("the agent's next turn", func() bool { return len(p.agent.Opens()) == opens+2 })
 		require.Len(t, p.agent.Cancels(), cancels+1)
 		require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "Use a channel.")
@@ -611,14 +620,14 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{}})
 		require.NoError(t, err)
 		root := ""
-		in := func(says string) []post {
-			return p.fs.sent(func(q post) bool {
-				return q.method == "chat.postMessage" && q.bot == "" && q.thread == root && strings.Contains(q.text, says)
+		in := func(says string) []fakeslack.Post {
+			return p.fs.Sent(func(q fakeslack.Post) bool {
+				return q.Method == "chat.postMessage" && q.Bot == "" && q.Thread == root && strings.Contains(q.Text, says)
 			})
 		}
 		p.soon("the decision", func() bool {
-			for _, q := range p.fs.sent(func(q post) bool { return strings.Contains(q.text, "Run ID: "+id) }) {
-				root = q.ts
+			for _, q := range p.fs.Sent(func(q fakeslack.Post) bool { return strings.Contains(q.Text, "Run ID: "+id) }) {
+				root = q.TS
 			}
 			return root != "" && len(in("Ship it?")) == 1
 		})
@@ -634,13 +643,13 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		})
 		require.NotContains(t, fmt.Sprint(in("message")), "Send my message")
 		p.again(m, "again-"+m.envelope, 1)
-		p.eventually("an acknowledgement of the same message", func() bool { return p.fs.acked("again-" + m.envelope) })
+		p.eventually("an acknowledgement of the same message", func() bool { return p.fs.Acked("again-" + m.envelope) })
 
 		p.ready.Store(true)
 		p.soon("the next decision", func() bool { return len(in("Ship it?")) == 2 })
 		raw, err := json.Marshal(pressed(t, in("Ship it?")[1], "UALICE", "Approve"))
 		require.NoError(t, err)
-		p.fs.send("interactive", json.RawMessage(raw))
+		p.fs.Send("interactive", json.RawMessage(raw))
 		require.NoError(t, run.Get(t.Context(), nil))
 		p.soon("the end", func() bool { return len(in("done")) > 0 })
 		require.Len(t, p.agent.Opens(), opens+2, "the planner has the reply once")
@@ -652,15 +661,15 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	p.run("an agent's answer", func(t *testing.T) {
 		p.ready.Store(false)
 		opens := len(p.agent.Opens())
-		m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+		m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeslack.BotUser+"> why is it red?")
 		p.untilAcked(m)
 		p.eventually("the agent to work", func() bool { return len(p.agent.Opens()) == opens+1 })
 		// The thread has read the open turn, and reads it again in minutes, unless the conversation signals.
 		time.Sleep(2 * time.Second)
 		p.ready.Store(true)
-		answers := func() []post {
-			return p.fs.sent(func(q post) bool {
-				return q.method == "chat.postMessage" && q.thread == m.ts && strings.Contains(q.text, "The budget test fails.")
+		answers := func() []fakeslack.Post {
+			return p.fs.Sent(func(q fakeslack.Post) bool {
+				return q.Method == "chat.postMessage" && q.Thread == m.ts && strings.Contains(q.Text, "The budget test fails.")
 			})
 		}
 		p.soon("the answer", func() bool { return len(answers()) > 0 })
@@ -673,10 +682,10 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		defer stop()
 		p.eventually("a second connection", func() bool { return p.conn() != first })
 		m := p.ask()
-		p.fs.mu.Lock()
-		p.fs.push(first, "to-the-first", "events_api", m.payload, 0)
-		p.fs.mu.Unlock()
-		p.eventually("both acknowledge", func() bool { return p.fs.acked("to-the-first") && p.fs.acked(m.envelope) })
+		p.fs.Mu.Lock()
+		p.fs.Push(first, "to-the-first", "events_api", m.payload, 0)
+		p.fs.Mu.Unlock()
+		p.eventually("both acknowledge", func() bool { return p.fs.Acked("to-the-first") && p.fs.Acked(m.envelope) })
 		p.handled(m, 2, "the message from both bridges")
 		p.shown(m)
 	})
@@ -687,9 +696,9 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 }
 
 func (p *wholePath) conn() *websocket.Conn {
-	p.fs.mu.Lock()
-	defer p.fs.mu.Unlock()
-	return p.fs.conn
+	p.fs.Mu.Lock()
+	defer p.fs.Mu.Unlock()
+	return p.fs.Conn
 }
 
 // unstored waits until the bridge has given up on m, and wants no acknowledgement.
@@ -705,7 +714,7 @@ func (p *wholePath) unstored(m humanSaid) {
 		return span != ""
 	})
 	require.Equal(p.t, failed, span)
-	require.False(p.t, p.fs.acked(m.envelope))
+	require.False(p.t, p.fs.Acked(m.envelope))
 }
 
 func attrsOf(s sdktrace.ReadOnlySpan) map[string]string {
@@ -736,11 +745,11 @@ func (p *wholePath) oneTrace(t *testing.T, m humanSaid) {
 	for _, name := range []string{"slack event", "POST " + intake.EventsPath, "chat event", "RunActivity:PostMessage", "chat serve post"} {
 		require.True(t, names[name], "%s isn't in the trace, which has %v", name, names)
 	}
-	p.fs.mu.Lock()
-	posted := slices.ContainsFunc(p.fs.traceparents, func(c string) bool {
+	p.fs.Mu.Lock()
+	posted := slices.ContainsFunc(p.fs.Traceparents, func(c string) bool {
 		return strings.HasPrefix(c, "/api/chat.postMessage ") && strings.Contains(c, trace)
 	})
-	p.fs.mu.Unlock()
+	p.fs.Mu.Unlock()
 	require.True(t, posted, "the post is in another trace")
 	require.True(t, slices.ContainsFunc(strings.Split(p.logs.String(), "\n"), func(line string) bool {
 		return strings.Contains(line, `"msg":"chat event"`) && strings.Contains(line, m.ts) && strings.Contains(line, trace)
@@ -809,9 +818,9 @@ func TestAMessageThatNoThreadTakes(t *testing.T) {
 	defer stopBridge()
 	defer p.work(bridge)()
 	gaveUp := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
-	bot := "<@" + fakeBotUser + "> "
-	told := func(text string) []post {
-		return p.fs.sent(func(q post) bool { return q.method == "chat.postEphemeral" && q.text == text })
+	bot := "<@" + fakeslack.BotUser + "> "
+	told := func(text string) []fakeslack.Post {
+		return p.fs.Sent(func(q fakeslack.Post) bool { return q.Method == "chat.postEphemeral" && q.Text == text })
 	}
 	for _, c := range []string{"&lt;", "&amp;", `"`, `\`, "\x01", "\U0001F600"} {
 		m := p.say("", "UALICE", bot+strings.Repeat(c, 39_980))
@@ -824,7 +833,7 @@ func TestAMessageThatNoThreadTakes(t *testing.T) {
 	require.Empty(t, told(tooLong), "it isn't for the bot")
 	p.untilAcked(p.say("", "UALICE", bot+strings.Repeat("\x01", 50_000)))
 	require.Len(t, told(tooLong), 1)
-	require.Equal(t, "UALICE", told(tooLong)[0].user)
+	require.Equal(t, "UALICE", told(tooLong)[0].User)
 	require.InDelta(t, gaveUp, series(t, "kw_slack_gave_up_total", "kind", lostEvent), 0)
 }
 
@@ -843,17 +852,17 @@ func TestAClickThatTheInboxTakesSlowly(t *testing.T) {
 			p.untilAcked(m)
 			card := p.shown(m)
 			if label == "Stop" {
-				card = p.fs.sent(func(q post) bool { return q.thread == m.ts && strings.Contains(q.text, "Run ID: ") })[0]
+				card = p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == m.ts && strings.Contains(q.Text, "Run ID: ") })[0]
 			}
 			raw, err := json.Marshal(pressed(t, card, "UALICE", label))
 			require.NoError(t, err)
 			p.slow.Store(true)
-			click := p.fs.send("interactive", json.RawMessage(raw))
-			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			click := p.fs.Send("interactive", json.RawMessage(raw))
+			p.eventually("an acknowledged click", func() bool { return p.fs.Acked(click) })
 			p.slow.Store(false)
 			p.soon("who clicked "+label, func() bool {
-				return len(p.fs.sent(func(q post) bool {
-					return q.thread == m.ts && strings.Contains(q.text, "<@UALICE>")
+				return len(p.fs.Sent(func(q fakeslack.Post) bool {
+					return q.Thread == m.ts && strings.Contains(q.Text, "<@UALICE>")
 				})) > 0
 			})
 		})
@@ -874,7 +883,7 @@ func TestABridgeThatStopsDuringAClick(t *testing.T) {
 	require.NoError(t, err)
 	p.slow.Store(true)
 	gaveUp := strings.Count(p.logs.String(), `"msg":"gave up"`)
-	p.fs.send("interactive", json.RawMessage(raw))
+	p.fs.Send("interactive", json.RawMessage(raw))
 	p.eventually("the click in the inbox", func() bool { return p.clicks.Load() == 1 })
 	stopBridge()
 	stopWork()
@@ -884,6 +893,6 @@ func TestABridgeThatStopsDuringAClick(t *testing.T) {
 	defer stopBridge()
 	defer p.work(bridge)()
 	p.eventually("the answer", func() bool {
-		return slices.ContainsFunc(p.fs.sent(func(q post) bool { return q.ts == card.ts || q.thread == m.ts }), func(q post) bool { return strings.Contains(q.text, "pproved") })
+		return slices.ContainsFunc(p.fs.Sent(func(q fakeslack.Post) bool { return q.TS == card.TS || q.Thread == m.ts }), func(q fakeslack.Post) bool { return strings.Contains(q.Text, "pproved") })
 	})
 }

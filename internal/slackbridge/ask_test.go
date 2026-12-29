@@ -19,10 +19,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
-const bot = "<@" + fakeBotUser + "> "
+const bot = "<@" + fakeslack.BotUser + "> "
 
 // newAskStub is newTalkStub where alice may start fix and audit, and bob may start audit.
 func newAskStub(t *testing.T) (*stubTalks, *stubInbox, *Bridge, *fakeSlack) {
@@ -63,12 +64,12 @@ func lose(t *testing.T, b *Bridge, n int) {
 }
 
 // cards are the bridge's messages with a Start button, as Slack shows them now.
-func cards(fs *fakeSlack) []post {
-	return fs.sent(func(p post) bool { return cardButton(p, startAction) != nil })
+func cards(fs *fakeSlack) []fakeslack.Post {
+	return fs.Sent(func(p fakeslack.Post) bool { return cardButton(p, startAction) != nil })
 }
 
-func cardButton(p post, action string) *slack.ButtonBlockElement {
-	for _, block := range p.blocks.BlockSet {
+func cardButton(p fakeslack.Post, action string) *slack.ButtonBlockElement {
+	for _, block := range p.Blocks.BlockSet {
 		if actions, ok := block.(*slack.ActionBlock); ok {
 			for _, e := range actions.Elements.ElementSet {
 				if button, ok := e.(*slack.ButtonBlockElement); ok && button.ActionID == action {
@@ -81,23 +82,23 @@ func cardButton(p post, action string) *slack.ButtonBlockElement {
 }
 
 // press is user pressing a button of card, which can be from an old screen.
-func press(t *testing.T, b *Bridge, fs *fakeSlack, card post, user, action string) {
+func press(t *testing.T, b *Bridge, fs *fakeSlack, card fakeslack.Post, user, action string) {
 	button := cardButton(card, action)
-	fs.mu.Lock()
-	fs.next++
-	at := fs.stamp()
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Next++
+	at := fs.Stamp()
+	fs.Mu.Unlock()
 	var cb slack.InteractionCallback
 	cb.Type, cb.Team.ID, cb.User.ID = slack.InteractionTypeBlockActions, "T1", user
-	cb.Container.ChannelID, cb.Container.MessageTs, cb.Container.ThreadTs = card.channel, card.ts, card.thread
+	cb.Container.ChannelID, cb.Container.MessageTs, cb.Container.ThreadTs = card.Channel, card.TS, card.Thread
 	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: action, Value: button.Value, ActionTs: at}}
 	b.HandleInteraction(t.Context(), cb)
 }
 
 // firstMessages are the bridge's first messages of runs, by where they are.
-func firstMessages(fs *fakeSlack) []post {
-	return fs.sent(func(p post) bool {
-		return p.method == "chat.postMessage" && p.bot == "" && p.metadata.EventPayload["key"] == openKey
+func firstMessages(fs *fakeSlack) []fakeslack.Post {
+	return fs.Sent(func(p fakeslack.Post) bool {
+		return p.Method == "chat.postMessage" && p.Bot == "" && p.Metadata.EventPayload["key"] == openKey
 	})
 }
 
@@ -105,7 +106,7 @@ func firstMessages(fs *fakeSlack) []post {
 func lastTold(t *testing.T, fs *fakeSlack, user string) string {
 	told := toldTo(fs, user)
 	require.NotEmpty(t, told)
-	return told[len(told)-1].text
+	return told[len(told)-1].Text
 }
 
 func TestAClearRequestStartsARun(t *testing.T) {
@@ -122,7 +123,7 @@ func TestAClearRequestStartsARun(t *testing.T) {
 	b.pollOnce(t.Context())
 	first := firstMessages(fs)
 	require.Len(t, first, 1)
-	require.Equal(t, root, first[0].thread, "the checklist is in the thread where alice asked")
+	require.Equal(t, root, first[0].Thread, "the checklist is in the thread where alice asked")
 	require.NotContains(t, textsIn(fs, root), joined, "nobody else used the thread")
 	require.Empty(t, runs.texts, "the request isn't a message to the run")
 
@@ -139,13 +140,13 @@ func TestAClearRequestStartsARun(t *testing.T) {
 	b.settleUpdates(t)
 	first = firstMessages(fs)
 	require.Len(t, first, 1)
-	require.Contains(t, first[0].text, "issue #78", "the bridge changes the checklist and not alice's message")
+	require.Contains(t, first[0].Text, "issue #78", "the bridge changes the checklist and not alice's message")
 	require.Contains(t, last(textsIn(fs, root)), "I'll pass your message to the next agent that starts.")
 }
 
 func statusesNow(t *testing.T, b *Bridge, fs *fakeSlack) []string {
 	b.statuses.settle(t.Context())
-	return fs.shownStatuses()
+	return fs.ShownStatuses()
 }
 
 func TestACardStartsWhatItShows(t *testing.T) {
@@ -154,10 +155,10 @@ func TestACardStartsWhatItShows(t *testing.T) {
 	require.Empty(t, runs.began(), "the request says more than the phrase")
 	shown := cards(fs)
 	require.Len(t, shown, 1)
-	require.Equal(t, root, shown[0].thread)
-	require.Equal(t, "<@UALICE>, shall I start this?\nteam-a/fix\nissue: 78\nrepo: a/b", shown[0].text)
+	require.Equal(t, root, shown[0].Thread)
+	require.Equal(t, "<@UALICE>, shall I start this?\nteam-a/fix\nissue: 78\nrepo: a/b", shown[0].Text)
 	require.Equal(t, `Left out: "the plan is in https://example.com/1". Once it has started, reply here with anything it should know.`,
-		shown[0].blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject).Text)
+		shown[0].Blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject).Text)
 
 	press(t, b, fs, shown[0], "UBOB", startAction)
 	press(t, b, fs, shown[0], "UBOB", cancelAction)
@@ -171,7 +172,7 @@ func TestACardStartsWhatItShows(t *testing.T) {
 	require.Equal(t, map[string]any{"issue": 78.0, "repo": "a/b"}, began[0].Input)
 	require.Empty(t, cards(fs))
 	b.pollOnce(t.Context())
-	require.Equal(t, root, firstMessages(fs)[0].thread)
+	require.Equal(t, root, firstMessages(fs)[0].Thread)
 	require.Contains(t, textsIn(fs, root), "<@UALICE> started this.")
 	require.Empty(t, runs.texts, "what alice wrote before the run isn't a message to it")
 }
@@ -249,7 +250,7 @@ func TestOneAskStartsOneRun(t *testing.T) {
 
 	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 79?")
 	card := cards(fs)[0]
-	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": bot + "can you fix issue 79?", "ts": card.thread}))
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": bot + "can you fix issue 79?", "ts": card.Thread}))
 	require.Len(t, cards(fs), 1, "Slack delivered the message again")
 	var clicks sync.WaitGroup
 	for range 2 {
@@ -271,7 +272,7 @@ func TestABridgeStopsAfterTheStart(t *testing.T) {
 	settle(t, b)
 	write(t, b, fs, "C1", root, "UALICE", "can you fix issue 78?")
 	card := cards(fs)[0]
-	fs.refuse(func(p post) bool { return p.method == "chat.update" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Method == "chat.update" })
 	press(t, b, fs, card, "UALICE", startAction)
 	fs.refuse(nil)
 	require.Len(t, runs.began(), 1)
@@ -282,7 +283,7 @@ func TestABridgeStopsAfterTheStart(t *testing.T) {
 	b.pollOnce(t.Context())
 	first := firstMessages(fs)
 	require.Len(t, first, 1)
-	require.Equal(t, root, first[0].thread)
+	require.Equal(t, root, first[0].Thread)
 	require.Contains(t, textsIn(fs, root), joined)
 	for _, texts := range runs.texts {
 		require.Len(t, texts, 1, "the run gets what was said since the click, and not the conversation")
@@ -366,7 +367,7 @@ func TestAskingWhereARunStarted(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
-	require.Contains(t, firstMessages(fs)[0].text, "Done")
+	require.Contains(t, firstMessages(fs)[0].Text, "Done")
 	require.Contains(t, textsIn(fs, root), replyRemoved+under)
 	require.Len(t, firstMessages(fs), 1)
 	require.Len(t, toldTo(fs, "UALICE"), 2, "the restart repeated the note, because no post came after it")
@@ -437,12 +438,12 @@ func TestACardWhoseMessageIsGoneStartsNothing(t *testing.T) {
 	_, runs, b, fs := newAskStub(t)
 	ask := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78, the key is hunter2")
 	card := cards(fs)[0]
-	limit := func(f func(post) bool) {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
-		fs.limited = f
+	limit := func(f func(fakeslack.Post) bool) {
+		fs.Mu.Lock()
+		defer fs.Mu.Unlock()
+		fs.Limited = f
 	}
-	limit(func(p post) bool { return p.method == "conversations.replies" })
+	limit(func(p fakeslack.Post) bool { return p.Method == "conversations.replies" })
 	fs.change(t, b, ask, "")
 	require.Len(t, cards(fs), 1)
 	limit(nil)
@@ -468,14 +469,14 @@ func TestAChangeWithoutACardReadsNothing(t *testing.T) {
 	_, _, b, fs := newAskStub(t)
 	root := write(t, b, fs, "C1", "", "UBOB", "the build is red")
 	reads := func() int {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
-		return len(fs.read)
+		fs.Mu.Lock()
+		defer fs.Mu.Unlock()
+		return len(fs.Read)
 	}
 	before := reads()
 	fs.change(t, b, root, "the build is green")
 	own := func(text string) map[string]any {
-		return map[string]any{"type": "message", "bot_id": fakeBot, "user": fakeBotUser, "text": text, "ts": "1.2", "thread_ts": root}
+		return map[string]any{"type": "message", "bot_id": fakeslack.Bot, "user": fakeslack.BotUser, "text": text, "ts": "1.2", "thread_ts": root}
 	}
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "subtype": "message_changed", "channel": "C1", "ts": "1.3", "message": own("Two"), "previous_message": own("One")}))
 	require.Equal(t, before, reads())
@@ -533,7 +534,7 @@ func TestAStartNobodyConfirmed(t *testing.T) {
 			require.Contains(t, textsIn(fs, root), tt.card)
 			b.pollOnce(t.Context())
 			require.Len(t, runs.began(), 1)
-			require.Equal(t, root, firstMessages(fs)[0].thread)
+			require.Equal(t, root, firstMessages(fs)[0].Thread)
 		})
 	}
 }
@@ -564,9 +565,9 @@ func TestAThreadOutlivesItsRun(t *testing.T) {
 func TestTheAskIsDeleted(t *testing.T) {
 	_, runs, b, fs := newAskStub(t)
 	ask := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
-	fs.mu.Lock()
-	fs.posts = slices.DeleteFunc(fs.posts, func(p post) bool { return p.ts == ask })
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Posts = slices.DeleteFunc(fs.Posts, func(p fakeslack.Post) bool { return p.TS == ask })
+	fs.Mu.Unlock()
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	b = restart(b)
@@ -575,7 +576,7 @@ func TestTheAskIsDeleted(t *testing.T) {
 	require.Len(t, runs.began(), 1)
 	first := firstMessages(fs)
 	require.Len(t, first, 1)
-	require.Empty(t, first[0].thread)
+	require.Empty(t, first[0].Thread)
 }
 
 // TestAnAskIsOneTrace follows an ask and a press from the bridge's span to its calls, and finds
@@ -668,7 +669,7 @@ func TestOneThreadKeepsOneRunAfterALostAnswer(t *testing.T) {
 	require.Len(t, toldTo(fs, "UALICE"), 1, "a note that it didn't start would be false")
 	b.pollOnce(t.Context())
 	require.Len(t, runs.began(), 1)
-	require.Equal(t, root, firstMessages(fs)[0].thread)
+	require.Equal(t, root, firstMessages(fs)[0].Thread)
 	require.Len(t, toldTo(fs, "UBOB"), 2, "one note for each of bob's messages")
 	require.Empty(t, runs.texts, "bob was told that his requests went nowhere")
 }
@@ -739,10 +740,10 @@ func TestASecondAskGetsTheOpenRun(t *testing.T) {
 	require.Len(t, runs.began(), 1)
 	require.Len(t, firstMessages(fs), 1)
 	var cmd slack.SlashCommand
-	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", `start team-a/fix {"issue": 78, "repo": "a/b"}`, "/kw", fs.server.URL+"/response"
+	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", `start team-a/fix {"issue": 78, "repo": "a/b"}`, "/kw", fs.URL+"/response"
 	runs.update(func() { runs.requests["alice"][0].Version = "" })
 	b.HandleCommand(t.Context(), cmd)
-	require.Contains(t, last(fs.commandReplies()), link)
+	require.Contains(t, last(fs.CommandReplies()), link)
 	runs.update(func() { runs.requests["alice"][0].Version = "v1" })
 
 	// The second thread isn't the run's.
@@ -837,7 +838,7 @@ func TestARequestWhereATriggerStartedTheRun(t *testing.T) {
 				runs.details[tt.run] = d
 			})
 			b.pollOnce(t.Context())
-			write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", tt.text)
+			write(t, b, fs, "C1", bridgeThreads(fs)[0].TS, "UALICE", tt.text)
 			if tt.pass {
 				require.Len(t, runs.texts[tt.run], 1)
 				require.Empty(t, toldTo(fs, "UALICE"))
@@ -858,7 +859,7 @@ func TestAReplyGoesToTheRunWhenItCantBeRead(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	runs.update(func() { runs.unreadable = true })
-	write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", "fix issue 78 with fewer changes")
+	write(t, b, fs, "C1", bridgeThreads(fs)[0].TS, "UALICE", "fix issue 78 with fewer changes")
 	require.Len(t, runs.texts[run], 1)
 	require.Empty(t, toldTo(fs, "UALICE"))
 }

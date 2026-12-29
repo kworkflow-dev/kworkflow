@@ -16,17 +16,19 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // feedbackExample is examples/pull-request-feedback.
@@ -40,13 +42,12 @@ func feedbackExample(t *testing.T) (source v1alpha1.EventSource, wf v1alpha1.Wor
 	return source, wf
 }
 
-// github sends webhooks to a gateway that has source.
+// github gives the server source, and sends webhooks to it.
 func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string, body map[string]any)) {
 	secret := &corev1.Secret{Namespace: source.Namespace, Name: "github-hook",
 		Annotations: map[string]string{"kworkflow.dev/event-sources": source.Name}, Data: map[string][]byte{"current": []byte("key")}}
-	mux := http.NewServeMux()
-	(&gateway.Gateway{Kube: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(&source, secret).WithStatusSubresource(&v1alpha1.EventSource{}).Build(),
-		Temporal: onQueue{p.client, p.queue}, Logger: p.logger()}).Routes(mux)
+	require.NoError(p.t, p.kube.Create(p.t.Context(), &source))
+	require.NoError(p.t, p.kube.Create(p.t.Context(), secret))
 	return func(event string, body map[string]any) {
 		p.t.Helper()
 		body["repository"], body["pull_request"] = map[string]any{"full_name": p.workflow}, map[string]any{"number": 7}
@@ -66,12 +67,18 @@ func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string,
 		r.Header.Set("X-GitHub-Event", event)
 		r.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
+		p.server.ServeHTTP(w, r)
 		require.Equal(p.t, http.StatusAccepted, w.Code, w.Body)
 		var res gateway.Result
 		require.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &res))
 		// Events sent close together can overtake each other on the way to the mailbox.
-		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID)), "").Get(p.t.Context(), nil))
+		id := fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID))
+		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), id, "").Get(p.t.Context(), nil))
+		started, err := p.client.GetWorkflowHistory(p.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT).Next()
+		require.NoError(p.t, err)
+		var in engine.DispatchInput
+		require.NoError(p.t, engine.DataConverter().FromPayloads(started.GetWorkflowExecutionStartedEventAttributes().GetInput(), &in))
+		require.False(p.t, in.InitiatorUnmapped, "the gateway knows that the inbox maps GitHub accounts")
 	}
 }
 
@@ -117,8 +124,8 @@ next: [{to: feedback}]
 	first := p.threadOf(run.GetID())
 	posts := func(says string) []string {
 		var out []string
-		for _, q := range p.in(first.ts, says) {
-			out = append(out, drawn(q.blocks.BlockSet))
+		for _, q := range p.in(first.TS, says) {
+			out = append(out, drawn(q.Blocks.BlockSet))
 		}
 		return out
 	}
@@ -144,7 +151,7 @@ next: [{to: feedback}]
 			"text And on " + link + "3>:\n/\nquote Use a *map* here.\n/\ntext And on " + link + "4>:\n/\nquote And <here>.",
 	}, posts("alice wrote on github"))
 	require.Equal(t, []string{"text {b:mallory} wrote on " + link + "7> (I'm not acting on this):\n/\nquote " + strings.ReplaceAll(hostile, "\n", " ")}, posts("mallory"))
-	require.NotContains(t, p.in(first.ts, "mallory")[0].text, "<!channel>")
+	require.NotContains(t, p.in(first.TS, "mallory")[0].Text, "<!channel>")
 
 	// The agent has the first comment, so what alice makes of it now is news to people alone.
 	send("issue_comment", githubSaid("edited", "comment", 1, "alice", map[string]any{"body": "Please don't rebase."}))
@@ -197,11 +204,11 @@ next: [{to: feedback}]
 
 	// An agent that reads the thread gets none of the posts, whatever strangers wrote.
 	e, c, place := chatting(t)
-	for _, q := range p.in(first.ts, "") {
-		q.channel, q.thread, q.ts = place.Channel, place.Thread, ""
-		e.slack.add(q)
+	for _, q := range p.in(first.TS, "") {
+		q.Channel, q.Thread, q.TS = place.Channel, place.Thread, ""
+		e.slack.Add(q)
 	}
-	last := e.slack.add(post{channel: place.Channel, thread: place.Thread, user: "UALICE", text: "so?", bot: human})
+	last := e.slack.Add(fakeslack.Post{Channel: place.Channel, Thread: place.Thread, User: "UALICE", Text: "so?", Bot: fakeslack.Human})
 	require.Equal(t, chat.Done, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: last, Text: "so?"}).Outcome)
 	read := fmt.Sprint(brief(e.talks.last()))
 	require.Contains(t, read, "The budget test fails.")
@@ -294,10 +301,10 @@ stages:
 		p.soon("the next round", func() bool { return len(p.agent.Opens()) == 2*n+3 })
 	}
 	p.broken.Store(nil)
-	p.soon("both reports", func() bool { return len(p.in(first.ts, "Round 2.")) > 0 })
-	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.ts, "Change 2.")) > 0 })
-	for _, q := range p.in(first.ts, "") {
-		all = append(all, drawn(q.blocks.BlockSet))
+	p.soon("both reports", func() bool { return len(p.in(first.TS, "Round 2.")) > 0 })
+	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.TS, "Change 2.")) > 0 })
+	for _, q := range p.in(first.TS, "") {
+		all = append(all, drawn(q.Blocks.BlockSet))
 	}
 	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
 	require.Error(t, run.Get(t.Context(), nil))

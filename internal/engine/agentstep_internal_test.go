@@ -9,13 +9,14 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // A question read after the step's deadline times the step out. It opens no human task,
 // which would otherwise wait for the policy deadline or the session budget.
 func TestAQuestionAfterTheStepDeadlineTimesTheStepOut(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
-	env := suite.NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(&suite)
 	asked := false
 	env.RegisterWorkflowWithOptions(func(workflow.Context, TaskInput) (*Decision, error) {
 		asked = true

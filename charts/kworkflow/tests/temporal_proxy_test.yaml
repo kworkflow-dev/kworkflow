@@ -120,14 +120,12 @@ tests:
               matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: temporal-proxy}
         documentSelector: {path: kind, value: Deployment}
 
-  - it: renders no PodDisruptionBudget for one replica
+  - it: runs one pod when the replicas value is missing
     set:
-      temporal.proxy.replicas: 1
+      temporal.proxy.replicas: null
     asserts:
-      - containsDocument:
-          kind: PodDisruptionBudget
-          apiVersion: policy/v1
-        not: true
+      - equal: {path: spec.replicas, value: 1}
+        documentSelector: {path: kind, value: Deployment}
 
   - it: mounts the certificate cert-manager issues for it
     asserts:

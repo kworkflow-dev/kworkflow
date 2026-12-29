@@ -189,8 +189,7 @@ func TestEventDispatchHistoryReplays(t *testing.T) {
 	if !heldBack {
 		t.Error("every activity was scheduled before any finished, so the in-flight bound held nothing back")
 	}
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(t, &engine.Activities{})
 	if err := r.ReplayWorkflowHistory(nil, hist); err != nil {
 		t.Fatalf("the dispatch can't replay: %v", err)
 	}

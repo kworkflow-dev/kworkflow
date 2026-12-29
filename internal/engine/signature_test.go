@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -89,7 +90,7 @@ func TestResponsesSignedWithEitherTrustedKeyDecide(t *testing.T) {
 		"an untrusted key": {other, engine.ErrUnsigned},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := newSuite().NewTestWorkflowEnvironment()
+			env := testutil.WorkflowEnv(newSuite())
 			engine.Register(env, &engine.Activities{}, trusted)
 			got := respondUnsigned(env, time.Minute, engine.SignResponse(tt.key, testTask, engine.Response{Responder: "alice", Answers: [][]string{{"A"}}}))
 			env.ExecuteWorkflow(engine.HumanTaskWorkflowName, question())

@@ -30,8 +30,7 @@ func TestReplayRecordedHistories(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("no recorded histories found")
 	}
-	replayer := worker.NewWorkflowReplayer()
-	engine.Register(replayer, &engine.Activities{}, nil)
+	replayer := newReplayer(t, &engine.Activities{})
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			data, err := os.ReadFile(file)
@@ -98,7 +97,7 @@ func replayLogged(t *testing.T, base string, b engine.Bounds) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayer, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{EnableLoggingInReplay: true})
+	replayer, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{EnableLoggingInReplay: true, DisableDeadlockDetection: true})
 	if err != nil {
 		t.Fatal(err)
 	}

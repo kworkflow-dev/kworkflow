@@ -12,6 +12,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // TestReplayRecordedThreads replays histories of real runs of the workflows. A change to the commands that
@@ -22,7 +23,7 @@ func TestReplayRecordedThreads(t *testing.T) {
 	require.Len(t, files, 9)
 	events := func() float64 { return metricstest.Value(t, "kw_chat_thread_events_total", nil) }
 	before := events()
-	replayer := worker.NewWorkflowReplayer()
+	replayer := testutil.Replayer(t)
 	registerWorkflows(replayer)
 	for _, file := range files {
 		data, err := os.Open(file)

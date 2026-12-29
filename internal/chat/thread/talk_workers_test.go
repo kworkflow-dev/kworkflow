@@ -30,7 +30,7 @@ import (
 // replays replays each execution of the thread at place from its history, and returns how many continued another.
 func (s *service) replays(place chat.Place) (continued int) {
 	s.t.Helper()
-	replayer := worker.NewWorkflowReplayer()
+	replayer := testutil.Replayer(s.t)
 	registerWorkflows(replayer)
 	for run := s.runID(place); run != ""; {
 		h := s.history(place.ThreadID(), run)

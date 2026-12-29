@@ -343,7 +343,7 @@ GAVE_UP = '{__name__=~"kw_slack_gave_up_total|kw_chat_gave_up_total"}'
 BRIDGE = 'resource.service.name = "kworkflow-slack"'
 slack = dashboard("kw-slack", "kworkflow / Slack", [
     stat("Connected to Slack", 0, 0, "max(kw_slack_connected)",
-         desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection.",
+         desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection. The panel for Slack's requests shows what arrives there.",
          steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}),
     stat("Last progress", 6, 0, "max(time() - kw_slack_loop_progress_timestamp_seconds)", "s",
          "How long ago the slower of the bridge's loops got something done. Empty, because the bridge has no loops any more.",
@@ -365,7 +365,10 @@ slack = dashboard("kw-slack", "kworkflow / Slack", [
     series("Failed calls to the inbox", 12, 12, 12, 8,
            [target(counted("acting_for, error", "1h", INBOX_CALLS), "{{acting_for}} {{error}}")],
            desc="Per hour. acting_for is reader for the bridge's own reads, and person when it acts for one, who may not be allowed what they asked for."),
-    series("Failed calls of the worker to the bridge", 0, 20, 24, 8,
+    series("Slack's requests in webhook mode", 12, 20, 12, 8,
+           [target('sum by (kind, outcome, reason) (rate(kw_slack_requests_total[5m]))', "{{kind}} {{outcome}} {{reason}}")], "reqps",
+           desc="What Slack, or anyone else, sent to the bridges' URL. unsigned has no signature that holds, which anyone can cause and a wrong signing secret causes for all of Slack's. failed got a 503, after which Slack sends an event again. Empty over Socket Mode."),
+    series("Failed calls of the worker to the bridge", 0, 20, 12, 8,
            [target(counted("call, reason", "1h", 'kw_chat_calls_total{outcome!="done"}'), "{{call}} {{reason}}")],
            desc="Per hour, for the threads that Temporal keeps. no_answer, unavailable and caller mean that the bridge is down, or can't reach Slack or the inbox, or doesn't take the worker's calls. An alert fires on those."),
     traces("Recent errors", 0, 28, 24, 10,

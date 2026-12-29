@@ -481,12 +481,13 @@ slack:
   mode: socket
   webhook:
     # -- Bridge pods in webhook mode. Any of them takes any request, and Slack sends an event again
-    # that one of them failed. Unused with mode socket.
+    # that one of them failed. With mode socket, any other value than 2 fails the install.
     replicas: 2
   # -- The Secret holding the Slack app's bot token under botToken (xoxb-). With mode socket it also
   # holds the app-level token with connections:write under appToken (xapp-). With mode webhook it
   # holds the app's signing secret under signingSecret instead. The bridge reads the signing secret
-  # for each request, so a changed Secret needs no restart.
+  # for each request, so a changed Secret needs no restart. A bridge that finds none at its start
+  # doesn't start.
   tokensSecret: ""
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
@@ -509,10 +510,12 @@ slack:
   # and Temporal and kagent keep copies of it. With none, it gets only the messages sent to it.
   # See docs/slack.md.
   agents: {}
-  # -- The bridge's container resources.
+  # -- The bridge's container resources. In webhook mode the bridge keeps up to 16 MiB for
+  # requests that nobody signed and takes 256 connections at a time. Floods of unsigned requests
+  # took one bridge process to 177 MiB at most, measured on a Mac and not in a container.
   resources:
     requests: {cpu: 10m, memory: 32Mi}
-    limits: {memory: 128Mi}
+    limits: {memory: 256Mi}
 
 tools:
   # -- Runs the process that calls MCP tools for the worker. No step uses it yet. The worker's

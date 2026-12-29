@@ -348,10 +348,18 @@ tests:
           path: spec.template.spec.volumes
           count: 3
 
-  - it: runs one bridge over Socket Mode, whatever webhook.replicas says
+  - it: refuses webhook.replicas over Socket Mode
     set:
       slack.enabled: true
       slack.webhook.replicas: 3
+    asserts:
+      - failedTemplate:
+          errorMessage: slack.webhook.replicas counts only with slack.mode webhook. Over Socket Mode the chart runs one bridge. Set slack.mode to webhook, or take slack.webhook.replicas out
+
+  - it: runs one bridge over Socket Mode, also when slack.mode is empty
+    set:
+      slack.enabled: true
+      slack.mode: ""
     asserts:
       - equal: {path: spec.replicas, value: 1}
         documentSelector: {path: kind, value: Deployment}
@@ -376,6 +384,10 @@ tests:
       slack.mode: webhook
     asserts:
       - equal: {path: spec.replicas, value: 2}
+        documentSelector: {path: kind, value: Deployment}
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: slack, containerPort: 8081}
         documentSelector: {path: kind, value: Deployment}
       - notExists: {path: spec.strategy}
         documentSelector: {path: kind, value: Deployment}

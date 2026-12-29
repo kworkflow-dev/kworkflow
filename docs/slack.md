@@ -882,11 +882,12 @@ production. Use webhook mode to run more than one bridge. Any bridge can take an
 event that one bridge fails goes to another on Slack's next try. Webhook mode needs a public HTTPS
 address with a valid certificate. Socket Mode needs none, and is the simpler start.
 
-To set it up, follow [Set it up](#set-it-up) with these changes:
+To set it up, follow [Set it up](#set-it-up) with these changes. Nobody has followed these steps
+against the real Slack yet. Where a step rests on our reading of Slack's pages, it says so.
 
 1. Create the app from [slack-app-manifest-webhook.yaml](slack-app-manifest-webhook.yaml), with
-   your host in the three URLs. For an app that used Socket Mode, paste the manifest under **App
-   Manifest**. Slack can't reach the URL yet and may say so.
+   your host in the three URLs. Slack can't reach the URL yet and may say so. Skip the step that
+   makes an app-level token. Webhook mode has none.
 2. Put the app's signing secret in the Secret in place of the app-level token. It is under **Basic
    Information**, in **App Credentials**:
 
@@ -915,7 +916,25 @@ To set it up, follow [Set it up](#set-it-up) with these changes:
    ```
 
 5. In the app's settings, under **Event Subscriptions**, have Slack check the URL again. The bridge
-   answers the check once the signature is right, and Slack shows the URL as verified.
+   answers the check once its signature is right, and Slack shows the URL as verified. Slack's page
+   on the check says to verify the request and doesn't say that Slack signs it. We read it as
+   signed like every other request. If it isn't, this step fails with a 401 in
+   `kw_slack_requests_total`, and webhook mode can't be set up.
+
+To move an app from Socket Mode, keep the time short in which neither way works:
+
+1. Add `signingSecret` to the Secret. It can hold `appToken` too.
+2. Set `slack.mode: webhook` and upgrade. From here the bridges have no Socket Mode connection, and
+   Slack still expects one, so what people do in Slack reaches nobody.
+3. Route the host to the Service, then paste the webhook manifest under **App Manifest** and save.
+   Slack checks the URL and sends to it from then on.
+
+A reply in a thread from the time between is found by the look for missed messages, an hour
+later at most. A mention outside of a thread, a click or a `/kw` from that time is lost. Pasting the
+manifest first is worse, because it cuts Socket Mode off before the bridges take requests.
+
+A bridge in webhook mode whose `signingSecret` is missing or empty doesn't start, and its log names
+the file. A rollout then stops at the first new pod, and the old pods go on.
 
 The chart's NetworkPolicy lets every pod in the cluster reach the bridges' port for Slack's
 requests, because it can't know where your ingress controller runs. The bridge takes only what Slack

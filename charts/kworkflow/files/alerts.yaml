@@ -417,24 +417,32 @@ groups:
             says why in its log. See "Slack alerts" in docs/operations.md.
 
       - alert: KworkflowSlackRequestsRefused
-        # Anyone can send a request with a wrong signature, so this waits until Slack's own don't pass
-        # either.
+        # Anyone can send a request that isn't signed, so this is a warning and stays silent while
+        # Slack's own requests pass. The first line wants more than a scanner sends. The second is for
+        # a wrong secret in a quiet workspace: a signature of the right form that doesn't fit, and
+        # nothing taken since the bridges started. The third is a secret file that went away, which
+        # stops all of Slack's requests.
         expr: >-
-          sum(increase(kw_slack_requests_total{outcome="refused", reason=~"bad_signature|stale"}[15m])) > 0
-          unless sum(increase(kw_slack_requests_total{outcome="taken"}[15m])) > 0
-        for: 5m
+          (sum(increase(kw_slack_requests_total{outcome="unsigned"}[15m])) > 20
+          unless sum(increase(kw_slack_requests_total{outcome="taken"}[15m])) > 0)
+          or (sum(kw_slack_requests_total{outcome="unsigned", reason="bad_signature"}) > 0
+          unless sum(kw_slack_requests_total{outcome="taken"}) > 0)
+          or (sum(kw_slack_requests_total{outcome="unsigned", reason="no_secret"}) > 0
+          unless sum(increase(kw_slack_requests_total{outcome="taken"}[15m])) > 0)
+        for: 15m
         labels:
-          severity: critical
+          severity: warning
         annotations:
-          summary: The Slack bridge refuses every request it gets
+          summary: The Slack bridge takes none of the requests it gets
           description: >-
-            Messages, buttons and /kw do nothing in Slack if these requests are Slack's. Compare
-            the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. In
-            Tempo, search { name = "slack request" && status = error }. See "Slack alerts" in
-            docs/operations.md.
+            If these requests are Slack's, messages, buttons and /kw do nothing in Slack. Compare
+            the signing secret in slack.tokensSecret with the app's, and check the pods' clocks.
+            Someone else can cause this with requests of their own, and then Slack works. See
+            "Slack alerts" in docs/operations.md.
 
       - alert: KworkflowSlackRequestsFailing
-        # More than 3, so that one event which fails twice in a quiet hour stays silent.
+        # More than 3, so that one event which fails twice in a quiet hour stays silent. Only a request
+        # that Slack signed counts as failed, so nobody else can fire this.
         expr: >-
           (sum(increase(kw_slack_requests_total{outcome="failed"}[15m])) > 3)
           > sum(increase(kw_slack_requests_total{outcome="taken"}[15m]))
@@ -446,9 +454,8 @@ groups:
           description: >-
             Messages reach nobody until Slack sends them again, and Slack gives up after 6 minutes.
             Above 1,000 events an hour, Slack switches an app's events off when over 95 % fail. The
-            reason label of kw_slack_requests_total says why: not_stored is a server that is away
-            or slow, no_secret a signing secret that the bridge can't read. See "Slack alerts" in
-            docs/operations.md.
+            reason label of kw_slack_requests_total says why. With not_stored, the server is away or
+            slow. See "Slack alerts" in docs/operations.md.
 
       - alert: KworkflowSlackConnectionUnstable
         # The bridge connects again within seconds, so kw_slack_connected is 1 at most scrapes. A

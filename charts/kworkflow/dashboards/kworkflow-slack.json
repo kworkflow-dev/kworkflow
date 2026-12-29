@@ -98,7 +98,7 @@
           "range": false
         }
       ],
-      "description": "1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection.",
+      "description": "1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection. The panel for Slack's requests shows what arrives there.",
       "options": {
         "reduceOptions": {
           "calcs": [
@@ -410,11 +410,43 @@
     },
     {
       "type": "timeseries",
+      "title": "Slack's requests in webhook mode",
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (kind, outcome, reason) (rate(kw_slack_requests_total[5m]))",
+          "refId": "A",
+          "legendFormat": "{{kind}} {{outcome}} {{reason}}"
+        }
+      ],
+      "description": "What Slack, or anyone else, sent to the bridges' URL. unsigned has no signature that holds, which anyone can cause and a wrong signing secret causes for all of Slack's. failed got a 503, after which Slack sends an event again. Empty over Socket Mode.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
       "title": "Failed calls of the worker to the bridge",
       "gridPos": {
         "x": 0,
         "y": 20,
-        "w": 24,
+        "w": 12,
         "h": 8
       },
       "datasource": {

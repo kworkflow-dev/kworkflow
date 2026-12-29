@@ -8,6 +8,9 @@
 {{- fail "slack.mode must be socket or webhook" }}
 {{- end }}
 {{- $webhook := eq $mode "webhook" }}
+{{- if and (not $webhook) (ne (toString ($slack.webhook | default dict).replicas) "2") }}
+{{- fail "slack.webhook.replicas counts only with slack.mode webhook. Over Socket Mode the chart runs one bridge. Set slack.mode to webhook, or take slack.webhook.replicas out" }}
+{{- end }}
 {{- $replicas := ternary ($slack.webhook | default dict).replicas 1 $webhook }}
 {{- if not $slack.tokensSecret }}
 {{- fail "set slack.tokensSecret to the Secret with the Slack app's botToken, and its appToken or, with slack.mode webhook, its signingSecret" }}

@@ -1228,6 +1228,12 @@ deadline, even when the worker is down and handles it later. The inbox stamps th
 itself and ignores the client's clock. A response it receives at or after the deadline
 returns 409 with `the deadline passed`.
 
+The inbox gives up on a request after 20 seconds, such as when no worker runs, and answers 503. Temporal can still
+have the response, and the worker applies it when it comes back. So send the same response again. It counts once,
+and the answer is the decision. A different response, or one from someone else, gets 409 with who decided. If Temporal
+restarts before a worker comes back, the response is gone, and the next one counts. Test:
+`TestAnAnswerWithoutAWorker`.
+
 One case can still refuse a response the inbox received in time. When the timer closes the
 task while the response is on its way from the inbox to Temporal, the response is refused.
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
@@ -1827,7 +1833,7 @@ person needs.
 | 413 | The message is over 4 KiB as JSON. |
 | 422 | The message is blank, or its `context` is over 32 KiB as JSON or not in the form below, or its `place` lacks a part. |
 | 429 | 200 messages wait. Send the message again once a turn finishes. |
-| 503 | A retry may succeed. Send the same `id`, because the conversation may have taken the message. The inbox gives up after 20 seconds, such as when no worker runs. |
+| 503 | A retry may succeed. Send the same `id`, because the conversation may have taken the message. The inbox [gives up](#the-inbox-list) after 20 seconds, such as when no worker runs. |
 
 ### Context from a bridge
 

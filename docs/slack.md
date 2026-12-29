@@ -36,7 +36,7 @@ What the bridge does:
   inbox. Once the task is over, the bridge changes the task's message. The title stays, and
   one line replaces the buttons and says how the task ended. When the inbox fails before it
   confirms a click's answer, the bridge tells the person who clicked that it doesn't know
-  whether the answer went through. An approval's `body` shows as Markdown under the title, with a quote bar. The
+  whether the answer went through. They can answer the same way again, and it counts once. An approval's `body` shows as Markdown under the title, with a quote bar. The
   thread shows at most 700 characters of a body over 1,000, up to the end of a paragraph where it can. Above the buttons it then says "This is only
   the start. Read the rest in the inbox before you decide." Once the task is over, a body over 500 characters is cut to
   350, and the post still says when people saw only the start. Test:

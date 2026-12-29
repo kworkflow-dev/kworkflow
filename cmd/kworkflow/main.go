@@ -49,7 +49,6 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
-	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
@@ -64,6 +63,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/tools"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
+	"github.com/kworkflow-dev/kworkflow/internal/wiring"
 )
 
 func main() {
@@ -557,7 +557,6 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		NotifyURL:       f.notifyURL,
 		InboxURL:        f.inboxURL,
 		ExternalStorage: f.bucket != "",
-		ChatThreads:     len(bridges) > 0,
 	}
 	if kube != nil {
 		activities.LoadWorkflow = func(ctx context.Context, ns, name string, idleBudget time.Duration) (*ir.Definition, error) {
@@ -592,16 +591,17 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		DeadlockDetectionTimeout: 5 * time.Second,
 		WorkerStopTimeout:        engine.WorkerStopTimeout,
 	})
-	engine.Register(w, activities, keys)
-	if f.authoringNamespace != "" {
-		authoring.Register(w, &authoring.Activities{Kube: kube, Temporal: tc, Logger: logger, Namespace: f.authoringNamespace})
-		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
-	}
+	var threads *thread.Activities
 	if len(bridges) > 0 {
-		if err := registerChat(ctx, logger, w, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
+		if threads, err = chatThreads(ctx, logger, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
 			return err
 		}
 		logger.InfoContext(ctx, "running chat threads", "bridges", f.chatBridges)
+	}
+	wiring.Register(w, activities, keys, threads)
+	if f.authoringNamespace != "" {
+		authoring.Register(w, &authoring.Activities{Kube: kube, Temporal: tc, Logger: logger, Namespace: f.authoringNamespace})
+		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	// A stopping worker answers its probes and scrapes until its activities are over
@@ -615,19 +615,18 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	return g.Wait()
 }
 
-// registerChat has w run the chat threads of bridges, the URL of each chat service's bridge.
-func registerChat(ctx context.Context, logger *slog.Logger, w worker.Registry, tc client.Client, namespace string, bridges map[string]string, tokenFile string) error {
+// chatThreads run the threads of bridges, the URL of each chat service's bridge.
+func chatThreads(ctx context.Context, logger *slog.Logger, tc client.Client, namespace string, bridges map[string]string, tokenFile string) (*thread.Activities, error) {
 	ns, err := tc.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: namespace})
 	if err != nil {
-		return fmt.Errorf("read the retention of temporal namespace %q: %w", namespace, err)
+		return nil, fmt.Errorf("read the retention of temporal namespace %q: %w", namespace, err)
 	}
 	clients := map[string]*chat.Client{}
 	for service, url := range bridges {
 		clients[service] = chat.NewClient(url, tokenFile, time.Minute, logger)
 	}
-	thread.Register(w, &thread.Activities{Bridges: clients, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue},
-		Retention: ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()})
-	return nil
+	return &thread.Activities{Bridges: clients, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue},
+		Retention: ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()}, nil
 }
 
 type serverFlags struct {
@@ -735,13 +734,12 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	gw := &gateway.Gateway{Kube: kube, Cache: triggers, Temporal: tc, Logger: logger, SessionIdleBudget: f.idleBudget,
-		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience, Keys: keys}}
-	gw.Routes(mux)
+	server := wiring.NewServer(tc, engine.TaskQueue, kube, key, logger)
+	gw, ib := server.Gateway, server.Inbox
+	gw.Cache, gw.Callers = triggers, &gateway.Callers{Kube: kube, Audience: f.eventAudience, Keys: keys}
+	gw.SessionIdleBudget, ib.SessionIdleBudget = f.idleBudget, f.idleBudget
+	ib.DataConverter = opts.DataConverter
 	consumers := &gateway.Consumers{Gateway: gw, Status: kube.Status(), Namespaces: commaList(f.eventNamespaces), Interval: 15 * time.Second}
-	grants := &inbox.Impersonators{Kube: kube}
-	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: grants,
-		Conversations: &inbox.Conversations{Temporal: tc, Agents: kube, Access: grants}, Workflows: kube, SessionIdleBudget: f.idleBudget}
 	if f.tokensFile != "" {
 		if ib.Tokens, err = inbox.WatchTokens(ctx, f.tokensFile, logger); err != nil {
 			return err
@@ -758,12 +756,10 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.inboxAudience != "" {
 		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
 	}
-	gw.Maps = ib.Maps
 	if f.tenancy {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}
 	}
-	ib.Routes(mux)
-	(&intake.Handler{Callers: ib, Grants: grants, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue}, Logger: logger}).Routes(mux)
+	server.Routes(mux)
 	if f.codec != nil {
 		var allow ir.Policy
 		if f.codecAccess != "" {

@@ -222,7 +222,7 @@ func newCallRig(t *testing.T, acts *engine.Activities, objects ...ctrlclient.Obj
 	t.Cleanup(w.Stop)
 
 	ib := &Inbox{
-		Temporal: onQueue{tc, queue}, Workflows: kube, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
+		Temporal: testutil.OnQueue{Client: tc, Queue: queue}, Workflows: kube, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
 		Tokens: Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}, "eve-token": {User: "eve"}, "carol-token": {User: "carol"}},
 		Access: readableBy{"alice": {"team-a", "team-b"}, "bob": {"team-a"}, "eve": {"team-a"}, "carol": {"team-b"}},
 	}

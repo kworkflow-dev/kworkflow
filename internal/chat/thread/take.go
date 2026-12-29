@@ -104,7 +104,7 @@ func (t *thread) canGoOn() bool { return len(t.Queue) > 0 && t.ready(t.Queue[0])
 // others are for.
 func (t *thread) waitsLongest() Queued {
 	i := slices.IndexFunc(t.Queue, func(q Queued) bool {
-		return q.Click != nil || q.Kind == chat.Written && q.Message.Person != nil && q.Message.Person.User != "" && (t.Run != "" || q.Direct || q.Message.Mention)
+		return q.Click != nil || q.Kind == chat.Written && q.Message.Person != nil && q.Message.Person.User != "" && (t.Run != "" && !q.aside() || q.Direct || q.Message.Mention)
 	})
 	if i < 0 {
 		return Queued{}
@@ -372,6 +372,10 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 	}
 	if m.At.After(t.Wrote) {
 		t.Wrote = m.At
+	}
+	// The run can have one that the thread took before its writer changed it (TestAnEditAfterALostAnswer).
+	if q.aside() && !q.First {
+		return "mentions_others"
 	}
 	if m.Person.User == "" {
 		t.tellWriter(ctx, q, line{raw(unmapped)})

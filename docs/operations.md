@@ -1391,6 +1391,11 @@ keeps up. It can't replay the open threads of an older release, and an older rel
 each open `ChatThread_v1` workflow end, or terminate it with the command above. Open runs replay and go on. To bring back the
 thread of an open run, mention the bot in it.
 
+The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone when it
+[mentions someone else and not the bot](slack.md#talk-to-each-other-in-a-runs-thread). It can't replay an open thread
+that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
+with the command above. Open runs replay and go on.
+
 The first release that evaluates an expression with a line break also refuses a `${{` without its own `}}`. Older
 releases passed both on as text. A Workflow, trigger or correlation key with either can stop compiling after the
 upgrade, so run the new release's `kworkflow compile -f` on yours first. For the text `${{`, write `${{ '$' }}{{`.
@@ -1565,7 +1570,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
 | `kw_tool_call_seconds` | histogram | as `kw_tool_calls_total` | Time from the request to its answer. |
 | `kw_chat_calls_total` | counter | `call`, `outcome`, `reason` | The worker's calls to the Slack bridge, each try counted. `call`, `outcome` and `reason` are as for `kw_chat_served_total`. `reason` is `unavailable` or `no_answer` when no answer of the bridge comes, and then the worker logs `call a chat bridge` with the cause. |
-| `kw_chat_thread_events_total` | counter | `kind`, `outcome` | What people did in threads that Temporal keeps, counted by the worker once the thread has acted on it. `kind` is as for `kw_chat_events_total`, without `unknown`. `outcome` is `taken` (the thread passed it on or answered it), `started` (it started a run) or why nothing was done, such as `not_mentioned`, `no_text`, `unmapped`, `refused` or `unconfirmed`. |
+| `kw_chat_thread_events_total` | counter | `kind`, `outcome` | What people did in threads that Temporal keeps, counted by the worker once the thread has acted on it. `kind` is as for `kw_chat_events_total`, without `unknown`. `outcome` is `taken` (the thread passed it on or answered it), `started` (it started a run) or why nothing was done, such as `not_mentioned`, `mentions_others`, `no_text`, `unmapped`, `refused` or `unconfirmed`. |
 | `kw_chat_run_answers_total` | counter | `outcome` | Replies that a run's [agent](slack.md#an-agent-that-answers) was asked to answer, in threads that Temporal keeps. `outcome` is `answered`, `quiet` when the agent had nothing to say or an agent that the writer interrupted got the message, or `fixed` when the thread got the fixed answer. |
 | `kw_chat_agent_replies_total` | counter | `outcome` | Messages to a channel's agent that got an answer, in threads that Temporal keeps. `outcome` is `replied`, `no_reply` (the turn ended without words) or `failed_turn`. In the last two cases the thread says so. |
 | `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person who is in `slack.people`) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |

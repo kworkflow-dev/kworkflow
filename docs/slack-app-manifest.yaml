@@ -1,6 +1,6 @@
 # The Slack app for the kworkflow bridge. Create the app from this manifest, as
 # docs/slack.md describes. Socket Mode carries every event, click and command, so the app
-# needs no request URL.
+# needs no request URL. For webhook mode, use slack-app-manifest-webhook.yaml.
 display_information:
   name: kworkflow
   description: Talk to agents, follow kworkflow runs, reply to them and answer their approvals.

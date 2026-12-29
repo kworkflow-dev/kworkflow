@@ -68,7 +68,10 @@ func (p *wholePath) press(on fakeslack.Post, label string) {
 
 // TestABridgeThatRestartsBeforeItAcknowledges an event that the server has. Slack sends it to the next bridge.
 func TestABridgeThatRestartsBeforeItAcknowledges(t *testing.T) {
-	p := newWholePath(t)
+	onBothTransports(t, aBridgeThatRestartsBeforeItAcknowledges)
+}
+
+func aBridgeThatRestartsBeforeItAcknowledges(t *testing.T, p *wholePath) {
 	defer p.serve()()
 	stored, stopped := make(chan struct{}, 1), make(chan struct{})
 	inbox := p.server
@@ -178,8 +181,9 @@ spec:
 }
 
 // TestACommandForAnOpenRun gets a link to the run's thread, which only the server knows.
-func TestACommandForAnOpenRun(t *testing.T) {
-	p := newWholePath(t)
+func TestACommandForAnOpenRun(t *testing.T) { onBothTransports(t, aCommandForAnOpenRun) }
+
+func aCommandForAnOpenRun(t *testing.T, p *wholePath) {
 	defer p.serve()()
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
@@ -216,8 +220,9 @@ func TestACommandForAnOpenRun(t *testing.T) {
 
 // TestAReplyThatNoEventBrings is one that Slack sends no event for, because no bridge had a connection. A bridge
 // finds it once it connects and the server is there again.
-func TestAReplyThatNoEventBrings(t *testing.T) {
-	p := newWholePath(t)
+func TestAReplyThatNoEventBrings(t *testing.T) { onBothTransports(t, aReplyThatNoEventBrings) }
+
+func aReplyThatNoEventBrings(t *testing.T, p *wholePath) {
 	stopServer := p.serve()
 	bridge, stopBridge := p.connect()
 	stopWorker := p.work(bridge)
@@ -305,8 +310,9 @@ func TestAConversationFromAnOlderBridge(t *testing.T) {
 
 // TestAReplyWhileTheServerIsDown is one that no try of Slack's gets to the server. The bridge, whose connection stays,
 // finds it once the server is there again, so its writer hears nothing and it doesn't count as lost.
-func TestAReplyWhileTheServerIsDown(t *testing.T) {
-	p := newWholePath(t)
+func TestAReplyWhileTheServerIsDown(t *testing.T) { onBothTransports(t, aReplyWhileTheServerIsDown) }
+
+func aReplyWhileTheServerIsDown(t *testing.T, p *wholePath) {
 	stopServer := p.serve()
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
@@ -339,7 +345,10 @@ func TestAReplyWhileTheServerIsDown(t *testing.T) {
 // in a thread of people is the same, because the server doesn't know the thread. Someone who isn't in the config gets no
 // note, and their message doesn't count.
 func TestAMentionWhileTheServerIsDown(t *testing.T) {
-	p := newWholePath(t)
+	onBothTransports(t, aMentionWhileTheServerIsDown)
+}
+
+func aMentionWhileTheServerIsDown(t *testing.T, p *wholePath) {
 	stopServer := p.serve()
 	_, stopBridge := p.connect()
 	defer stopBridge()

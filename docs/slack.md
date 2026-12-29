@@ -879,6 +879,86 @@ channels, because both use the scopes and events it has. Direct messages need mo
 Until you reinstall, Slack sends the bridge no direct messages, and the bridge does everything
 else as before.
 
+## Webhook mode
+
+The bridge takes what people do in Slack in one of two ways. Over Socket Mode, the bridge opens a
+connection to Slack, and Slack needs no way in. In webhook mode, Slack sends each event, click and
+command as an HTTPS request to a URL of the bridge. An app uses one of the two, not both.
+
+Slack [recommends](https://docs.slack.dev/apis/events-api/comparing-http-socket-mode) request URLs for
+production. Use webhook mode to run more than one bridge. Any bridge can take any request, and an
+event that one bridge fails goes to another on Slack's next try. Webhook mode needs a public HTTPS
+address with a valid certificate. Socket Mode needs none, and is the simpler start.
+
+`kworkflow slack` runs in webhook mode when `--slack-signing-secret` names a file with the app's
+signing secret, and `--slack-app-token` is left out. It then listens on `--slack-requests-listen`,
+`:8081` by default, and takes all three kinds of request at `POST /slack/events`. Its port 8080 stays
+the worker's alone. Create the app from
+[slack-app-manifest-webhook.yaml](slack-app-manifest-webhook.yaml), with your host in the three
+URLs. The signing secret is under **Basic Information**, in **App Credentials**. Slack checks the
+URL when you save the manifest, so the bridge has to run first.
+
+What the bridge does with a request:
+
+- **It checks the signature first.** It reads no body before the headers have a signature and a
+  timestamp less than five minutes off. Then it reads at most 1 MiB, and checks Slack's
+  [signature](https://docs.slack.dev/authentication/verifying-requests-from-slack) over the raw body
+  and the timestamp before it parses anything. A request that fails gets a 401 with no body and no
+  span, and counts with the outcome `unsigned`, which feeds no critical alert because anyone can
+  cause it. The log line names the reason and nothing of the request. A signed request that the bridge
+  can't read gets a 400 that tells Slack not to send it again. Test:
+  `TestARequestThatSlackDidNotSign`.
+- **Bodies that nobody signed share 16 MiB.** A body arrives in one of 192 buffers of 64 KiB that
+  the bridge keeps. One that outgrows its buffer moves to one of 4 buffers of 1 MiB. With every
+  buffer of a size taken, one more body cuts off the oldest sender of that size and waits up to
+  2 seconds. A body has 3 seconds to arrive, because Slack gives up then. Up to about 100 hostile
+  connections leave Slack's requests alone, also when a body comes 100 ms after its headers. A
+  signed body over 64 KiB can fail while unsigned senders hold the 4 large buffers. Test:
+  `TestSlowBodiesDontKeepSlackOut`.
+- **256 connections at a time.** The listener for Slack's requests takes no more, and one more
+  waits until another closes. That bounds what connections cost before a request is read, at up to
+  64 KiB of headers each. Three floods took one bridge process to 177 MiB at most, under a Go
+  memory limit of 230 MiB: 100 clients without a signature that reconnect at once, 400 stalled
+  bodies, and 3,000 connections with large headers. That was on a Mac and not in a container.
+  Port 8080 for the worker and the port for probes and metrics have no such bound.
+- **More than that is the ingress's job.** Whoever holds 256 connections open keeps Slack out for
+  as long, and with more than 192 slow senders the bridge cuts off whoever is oldest, which can be
+  Slack. Set two things at
+  your ingress or load balancer. Have it buffer a request before it passes it on, so that a slow
+  body never reaches the bridge. NGINX does that by default (`proxy_request_buffering on`). And
+  limit the connections from one address, with `limit_conn` in NGINX or the same in yours.
+- **An event gets its 200 once the server has it.** Over Socket Mode the bridge acknowledges an
+  event at the same point. When the server doesn't take the event within 2.5 seconds, the bridge
+  answers 503. Slack then sends the event again, at once, after a minute and after five minutes.
+- **A click gets its 200 within 2.5 seconds.** The bridge goes on with it when the inbox takes
+  longer. `/kw` gets its 200 at once. Slack's pages name no retry for a click or a command. We read
+  that as "sent once", and nobody has watched the real Slack for it yet.
+- **The same request twice has one effect.** That holds for Slack's retries, for two bridges and
+  for a replay inside the five minutes. The server takes each event once, an answered task takes no
+  second answer, and a start by `/kw` keeps its run. Test: `TestTheSameRequestAtTwoBridges`.
+- **It reads the signing secret for each request.** To change the secret, press **Regenerate** in
+  Slack and update the file. Slack's page names no time in which the old secret still works, so
+  expect refused requests until the file has the new one. Slack sends the events again. A click or
+  a command in that time is lost, and the person sees Slack's error. Test:
+  `TestASigningSecretThatChanges`.
+
+Webhook mode has no connection, so the bridge can't see that Slack doesn't reach it.
+`kw_slack_requests_total` counts what arrives, by `kind`, `outcome` and `reason`. When more than 95 %
+of an app's events fail within an hour, and there were more than 1,000, Slack
+[switches the events off](https://docs.slack.dev/apis/events-api/) and mails the app's owner.
+
+Over Socket Mode, the bridge has the server's threads look for missed messages each time it
+connects, which finds a reply within about 20 seconds of the way back. A bridge in webhook mode
+can't see that Slack doesn't reach it. It asks at its start and after an event that nobody stored.
+It asks when Slack sends any request again, at most once in 10 minutes, because Slack then failed
+to deliver something (`TestARetryStartsALook`). And it asks every hour, for a reply that Slack gave
+up on while nothing else came (`TestAQuietBridgeLooksForMissedMessages`). So such a reply can wait
+up to an hour. It isn't more often because a look has every thread of the last day read its replies
+once, with one `conversations.replies` call and one workflow run each. Slack allows an internal app
+50 or more of those calls a minute. Two bridges ask at the same minute, so a thread that gets both
+reads once. A message to the bot outside
+of a thread that Slack gave up on is lost in both modes.
+
 ## How runs find their channel
 
 A run's ID is `run/<namespace>/<name>/<suffix>`. `<name>` is the WorkflowTrigger that started
@@ -1302,7 +1382,7 @@ timestamp.
 | Asking for a run started nothing, or a card's button did nothing | `{ name =~ "slack event\|slack interaction" && span.slack.message = "<timestamp>" }`. `slack.reason` says why |
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
-| The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
+| The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }`. In [webhook mode](#webhook-mode), `{ name = "slack request" && status = error }` |
 | The bridge stopped trying something | `{ name =~ "slack give up\|chat give up" }`. `slack.gave_up` or `chat.gave_up` is [what](operations.md#slack-alerts) |
 | The bridge crashed | `{ name = "slack panic" }` |
 
@@ -1506,9 +1586,8 @@ arrive either.
   is only for apps with the setting, and can't say what the agent works on.
 - **One replica.** Two bridges would each open a thread for every run. The chart runs one,
   and stops the old pod before it starts a new one.
-- **Socket Mode only.** The bridge's handlers take events, clicks and commands from any
-  transport, and the Socket Mode client acknowledges each one before it hands it over. An
-  HTTP mode that verifies Slack's signing secret could feed the same handlers. It isn't built.
+- **Webhook mode without the chart.** The binary has [webhook mode](#webhook-mode), and the chart
+  doesn't set it up yet.
 - **Changing a message.** The bridge changes its own messages with
   [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
   `chat:write` scope the app has. Slack allows at least 50 changes a minute for the whole app. The bridge

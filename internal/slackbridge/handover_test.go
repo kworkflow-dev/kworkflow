@@ -93,8 +93,51 @@ type wholePath struct {
 	clicks atomic.Int32
 	// issue makes each ask one for its own run.
 	issue int
+	// secretFile, when set, has the bridges take Slack's requests in webhook mode, signed with webhookSecret.
+	secretFile string
+	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
+	lookEvery time.Duration
+	bridge    *Bridge
 	// people answers for the Person records, which are none until a test stores an answer.
 	people atomic.Pointer[people.Answer]
+}
+
+const webhookSecret = "hunter2-signing-secret"
+
+// onBothTransports runs test once over Socket Mode and once in webhook mode.
+func onBothTransports(t *testing.T, test func(t *testing.T, p *wholePath)) {
+	t.Run("socket", func(t *testing.T) { test(t, newWholePath(t)) })
+	t.Run("webhook", func(t *testing.T) { test(t, newWebhookPath(t)) })
+}
+
+func newWebhookPath(t *testing.T) *wholePath {
+	p := newWholePath(t)
+	p.secretFile = filepath.Join(t.TempDir(), "signing-secret")
+	require.NoError(t, os.WriteFile(p.secretFile, []byte(webhookSecret+"\n"), 0o600))
+	return p
+}
+
+// reach is how the fake Slack reaches one bridge: its Socket Mode connection, or its URL in webhook mode.
+type reach struct {
+	conn *websocket.Conn
+	url  string
+}
+
+func (p *wholePath) reach() reach {
+	p.fs.Mu.Lock()
+	defer p.fs.Mu.Unlock()
+	return reach{p.fs.Conn, p.fs.RequestURL}
+}
+
+// pushTo sends m to the bridge at r alone, in an envelope with id.
+func (p *wholePath) pushTo(r reach, id string, m humanSaid) {
+	if r.url != "" {
+		go p.fs.Post(r.url, webhookSecret, id, "events_api", m.payload, 0)
+		return
+	}
+	p.fs.Mu.Lock()
+	defer p.fs.Mu.Unlock()
+	p.fs.Push(r.conn, id, "events_api", m.payload, 0)
 }
 
 type lockedBuffer struct {
@@ -273,9 +316,21 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
 	}, 100*time.Millisecond, p.logger())
 	b.ServerThreads = true
+	if p.lookEvery > 0 {
+		b.lookEvery = p.lookEvery
+	}
+	p.bridge = b
 	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())
 	ctx, cancel := context.WithCancel(p.t.Context())
 	done := make(chan error, 1)
+	if p.secretFile != "" {
+		requests := httptest.NewServer(b.Requests(p.secretFile))
+		p.fs.Mu.Lock()
+		p.fs.RequestURL, p.fs.SigningSecret = requests.URL, webhookSecret
+		p.fs.Mu.Unlock()
+		go func() { done <- b.Run(ctx, nil) }()
+		return chat.NewClient(srv.URL, p.token, time.Minute, p.logger()), func() { cancel(); <-done; srv.Close(); requests.Close() }
+	}
 	go func() { done <- b.Run(ctx, p.fs.client()) }()
 	p.eventually("a connection", func() bool { return p.fs.Connects() > before && p.fs.Connected() })
 	return chat.NewClient(srv.URL, p.token, time.Minute, p.logger()), func() { cancel(); <-done; srv.Close() }
@@ -344,6 +399,18 @@ func (p *wholePath) untilAcked(m humanSaid) {
 	})
 }
 
+// looks is how often a bridge had the server's threads look for missed messages.
+func (p *wholePath) looks() (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, path := range p.asked {
+		if path == intake.MissedPath {
+			n++
+		}
+	}
+	return n
+}
+
 func (p *wholePath) again(m humanSaid, envelope string, attempt int) {
 	p.fs.Mu.Lock()
 	defer p.fs.Mu.Unlock()
@@ -395,7 +462,10 @@ func (p *wholePath) handled(m humanSaid, n int, what string) {
 // TestWhatPeopleDoInSlackIsNotLost goes from Slack through the bridge and the server to a thread's workflow,
 // and back through the worker and the bridge, while each of them fails.
 func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
-	p := newWholePath(t)
+	onBothTransports(t, whatPeopleDoInSlackIsNotLost)
+}
+
+func whatPeopleDoInSlackIsNotLost(t *testing.T, p *wholePath) {
 	stopServer := p.serve()
 	defer func() { stopServer() }()
 	bridge, stopBridge := p.connect()
@@ -693,14 +763,12 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	})
 
 	p.run("two bridges", func(t *testing.T) {
-		first := p.conn()
+		first := p.reach()
 		_, stop := p.connect()
 		defer stop()
-		p.eventually("a second connection", func() bool { return p.conn() != first })
+		p.eventually("a second connection", func() bool { return p.reach() != first })
 		m := p.ask()
-		p.fs.Mu.Lock()
-		p.fs.Push(first, "to-the-first", "events_api", m.payload, 0)
-		p.fs.Mu.Unlock()
+		p.pushTo(first, "to-the-first", m)
 		p.eventually("both acknowledge", func() bool { return p.fs.Acked("to-the-first") && p.fs.Acked(m.envelope) })
 		p.handled(m, 2, "the message from both bridges")
 		p.shown(m)
@@ -709,12 +777,6 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	require.NotContains(t, p.asked, "/v1/runs", "the bridge still looks for runs itself")
-}
-
-func (p *wholePath) conn() *websocket.Conn {
-	p.fs.Mu.Lock()
-	defer p.fs.Mu.Unlock()
-	return p.fs.Conn
 }
 
 // unstored waits until the bridge has given up on m, and wants no acknowledgement.

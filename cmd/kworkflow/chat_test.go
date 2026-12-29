@@ -41,6 +41,16 @@ func TestABridgeThatKnowsNoWorker(t *testing.T) {
 	require.ErrorContains(t, run(t.Context(), slog.New(slog.DiscardHandler), "slack", args), "--chat-caller are required")
 }
 
+// TestABridgeWithoutItsSigningSecret doesn't start, so a rollout keeps the pods that work.
+func TestABridgeWithoutItsSigningSecret(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "signingSecret")
+	require.NoError(t, os.WriteFile(empty, []byte("\n"), 0o600))
+	for _, file := range []string{empty, filepath.Join(t.TempDir(), "none")} {
+		args := []string{"--inbox-url", "http://127.0.0.1:1", "--inbox-token", "a", "--slack-bot-token", "a", "--slack-signing-secret", file, "--slack-config", "a", "--chat-caller", "a"}
+		require.ErrorContains(t, run(t.Context(), slog.New(slog.DiscardHandler), "slack", args), "no signing secret in "+file)
+	}
+}
+
 // TestTheBridgeServesOnlyTheWorker checks callers' tokens as the bridge's ServiceAccount, with the access that
 // the chart gives it, and what the server lets the bridge say.
 func TestTheBridgeServesOnlyTheWorker(t *testing.T) {

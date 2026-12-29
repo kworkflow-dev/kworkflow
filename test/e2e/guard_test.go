@@ -133,7 +133,7 @@ func TestABinaryNeverInheritsKUBECONFIG(t *testing.T) {
 	t.Cleanup(server.crash)
 	server.waitFor(30*time.Second, "the server to reach for a cluster", func() bool {
 		log, err := os.ReadFile(server.log)
-		return err == nil && strings.Contains(string(log), "list event sources")
+		return err == nil && strings.Contains(string(log), `"msg":"watch people"`)
 	})
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("the cluster in the test's KUBECONFIG got %d requests from the server", n)

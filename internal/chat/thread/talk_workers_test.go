@@ -60,10 +60,8 @@ func TestTwoWorkersOfOneTalk(t *testing.T) {
 	place := s.converses(30, func(place chat.Place) {
 		stop()
 		t.Cleanup(s.work())
-		// Temporal can give a task to a worker that stops. The next worker gets it only when it times out, and until then
-		// Temporal can refuse new messages too. A post waits longest, until the lost try can no longer show up.
-		require.Eventually(t, func() bool { return s.answered() == 15 && testutil.Idle(t.Context(), s.Client, place.ThreadID()) },
-			sendFor+settleFor+testutil.Scale(30*time.Second), 20*time.Millisecond)
+		// Temporal can refuse new messages until the lost tasks are done.
+		s.eventually(func() bool { return s.answered() == 15 && testutil.Idle(t.Context(), s.Client, place.ThreadID()) })
 	})
 	require.Positive(t, s.replays(place), "it continued as new")
 }

@@ -40,6 +40,8 @@ type service struct {
 	channel chat.Place
 	// retention is what the workers take for Temporal's.
 	retention time.Duration
+	// lost is how much longer the thread may take because a worker stopped or died.
+	lost time.Duration
 }
 
 // work starts a worker, and returns what stops it.
@@ -51,7 +53,10 @@ func (s *service) workWith(options worker.Options) (stop func()) {
 	w := testutil.Worker(s.Client, s.Queue, options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: s.retention})
 	require.NoError(s.t, w.Start())
-	return w.Stop
+	return func() {
+		w.Stop()
+		s.losesTasks()
+	}
 }
 
 func newService(t *testing.T, continueAfter int) *service {
@@ -89,16 +94,20 @@ func (s *service) begin(run inbox.RunDetail) chat.Place {
 
 func (s *service) eventually(is func() bool) {
 	s.t.Helper()
-	require.Eventually(s.t, is, testutil.Scale(30*time.Second), 20*time.Millisecond)
+	require.Eventually(s.t, is, s.lost+testutil.Scale(30*time.Second), 20*time.Millisecond)
 }
 
-// reaches waits until count is n, as long as eventually for each step and 3 minutes in all.
+// losesTasks makes eventually wait for tasks that a stopped worker lost. Temporal gives a lost activity to the next worker
+// only when it times out. A post takes longest, because the thread waits until the lost try can no longer show up.
+func (s *service) losesTasks() { s.lost = sendFor + settleFor }
+
+// reaches waits until count is n, as long as eventually for each step and 3 minutes in all without lost tasks.
 func (s *service) reaches(n int, count func() int) {
 	s.t.Helper()
 	began := time.Now()
 	for i := range n {
 		s.eventually(func() bool { return count() > i })
-		require.Less(s.t, time.Since(began), testutil.Scale(3*time.Minute), "%d of %d came", i+1, n)
+		require.Less(s.t, time.Since(began), s.lost+testutil.Scale(3*time.Minute), "%d of %d came", i+1, n)
 	}
 	require.Equal(s.t, n, count())
 }

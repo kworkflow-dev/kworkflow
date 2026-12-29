@@ -26,6 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // Register adds every workflow and activity to a worker. Human tasks accept responses
@@ -425,10 +426,9 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage, chat bool, 
 	return result, nil
 }
 
-// count adds one to a counter. The workflow handler is replay-aware, so a replayed run
-// doesn't count twice.
 func count(ctx workflow.Context, name string, tags map[string]string) {
-	workflow.GetMetricsHandler(ctx).WithTags(tags).Counter(name).Inc(1)
+	counter := workflow.GetMetricsHandler(ctx).WithTags(tags).Counter(name)
+	metrics.InWorkflow(ctx, func() { counter.Inc(1) })
 }
 
 type runner struct {
@@ -661,9 +661,11 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		}
 		status := r.record(ctx, sc, step, began, sr, err)
 		if status != string(StatusSkipped) && status != string(StatusCanceled) {
-			workflow.GetMetricsHandler(ctx).WithTags(map[string]string{
+			took := workflow.Now(ctx).Sub(began)
+			timer := workflow.GetMetricsHandler(ctx).WithTags(map[string]string{
 				"namespace": r.in.Definition.Namespace, "workflow": r.in.Definition.Name, "step": step.Name, "kind": string(step.Kind),
-			}).Timer("kw_step_seconds").Record(workflow.Now(ctx).Sub(began))
+			}).Timer("kw_step_seconds")
+			metrics.InWorkflow(ctx, func() { timer.Record(took) })
 		}
 		if err != nil {
 			if sr.Output == nil {

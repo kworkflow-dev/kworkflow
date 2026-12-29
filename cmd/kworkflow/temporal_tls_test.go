@@ -16,16 +16,22 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // testCA signs certificates for a Temporal frontend that requires mutual TLS.
@@ -225,6 +231,31 @@ func TestADialWaitsForASlowTemporal(t *testing.T) {
 	tc, err := dial(opts)
 	require.NoError(t, err)
 	tc.Close()
+}
+
+func TestAWorkerCountsOnceTemporalHasTheResult(t *testing.T) {
+	testutil.Temporal(t, client.Options{Namespace: testNamespace})
+	c := commonFlags{address: os.Getenv("TEMPORAL_ADDRESS"), namespace: testNamespace}
+	opts, err := c.temporal(t.Context(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	tc, err := dial(opts)
+	require.NoError(t, err)
+	t.Cleanup(tc.Close)
+	queue := testutil.Queue(t)
+	var counted atomic.Bool
+	w := testutil.Worker(tc, queue, worker.Options{})
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context) (bool, error) {
+		metrics.InWorkflow(ctx, func() { counted.Store(true) })
+		return counted.Load(), nil
+	}, workflow.RegisterOptions{Name: "counts"})
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: queue, TaskQueue: queue}, "counts")
+	require.NoError(t, err)
+	var early bool
+	require.NoError(t, run.Get(t.Context(), &early))
+	require.False(t, early, "it counted while the task still ran")
+	require.Eventually(t, counted.Load, testutil.Scale(5*time.Second), 10*time.Millisecond)
 }
 
 func checkHealth(t *testing.T, tc client.Client) error {

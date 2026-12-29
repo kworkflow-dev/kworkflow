@@ -1610,7 +1610,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `group` is `<agent>/<group>` for an agent-authored trigger or Workflow. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
-| `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. A workflow task that counted a drop and then failed is retried, and the retry counts and logs the drop again, so the counter can read more than the drops. A retry never hides a drop. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
+| `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. [A count can come twice](#a-count-that-comes-twice), so the counter can read more than the drops. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_shown_events_total` | counter | `namespace`, `workflow`, `outcome` | Events that a wait with [`show`](runtime.md#waiting-for-events) got. `shown` is a new one in the run's thread, and `changed` a new text for one that is there. `counted` was over a limit, so the thread only counts it. The others don't show: `filtered` (`show.filter` refused it), `empty` (no text), `duplicate`, `old` (a change of one that left the run's last 30 posts, or an event that came after a later change of it) and `failed` (an expression failed, or the run ended before it was evaluated). |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
@@ -1654,9 +1654,23 @@ a new series. So these start at 0: `unavailable` on each inbox route, and `refus
 The worker emits its series through Temporal's metrics handler, which adds the labels
 `workflow_type`, `task_queue`, `activity_type`, `worker_type` and `client_name`. On
 `kw_kagent_calls_total` and `kw_kagent_call_seconds`, `namespace` is Temporal's namespace, not the Kubernetes one.
-A replayed history counts nothing. Temporal can refuse a workflow task when a signal or a
-cancel arrives while the worker runs it. The worker then runs the task again, and what the task
-counted or logged appears twice.
+A replayed history counts nothing.
+
+#### A count that comes twice
+
+Temporal can refuse the result of a workflow task, for example when a signal or a cancel arrives
+while the worker runs it. The task then runs again. The worker counts what a workflow task did only
+once Temporal has its result, and drops the counts when Temporal refuses it. Tests:
+`TestARunWhoseLastTaskRunsAgainCountsOnce`, `TestATryThatPanicsCountsNothing`. These aren't exact:
+
+- When the worker can't tell whether Temporal has the result, for example because the connection
+  fails, it counts at once. If the task then runs again, the worker counts twice.
+- When a workflow task runs for longer than twice its timeout, which is 10 seconds by default, Temporal
+  refuses the results of the first two tries. The second try counts at once, so the counts can come twice.
+- A worker that stops loses the counts that Prometheus hasn't scraped yet. If it stops just after
+  Temporal got a result, it may never count what that task did.
+- What a refused try logged stays in the log, so a line such as `run failed` can appear twice, or
+  for a run that then ended `Canceled`. The same goes for spans that a workflow adds, such as `step failed`.
 
 #### Event outcomes
 

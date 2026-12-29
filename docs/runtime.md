@@ -652,9 +652,9 @@ A run that you cancel this way or with `temporal workflow cancel`, or that a lan
 succeeded, while the run is still open. `kw_steps_total` can still count that step as
 `timed_out`, `failed` or `succeeded`. Test: `TestACancelledRunEndsCanceled`.
 
-If the cancel arrives in the few milliseconds in which the worker closes a failed run,
-`kw_runs_total` can count the run as `failed` too, and `KworkflowRunsFailing` can fire.
-[Metrics](operations.md#metrics) says why.
+If the cancel arrives in the few milliseconds in which the worker closes a failed run, the worker's
+log can still say `run failed`. [A count that comes twice](operations.md#a-count-that-comes-twice)
+says why. Test: `TestARunWhoseLastTaskRunsAgainCountsOnce`.
 
 From the cancel on, the run takes no messages, and the inbox answers 409. The messages it already
 holds keep waiting, and [`waiting`](#where-a-run-is) lists them.

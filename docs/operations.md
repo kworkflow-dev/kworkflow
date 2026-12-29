@@ -63,6 +63,9 @@ least two worker nodes, and the parts that kworkflow depends on must survive a f
 | `slack` with `slack.mode: webhook` | `slack.webhook.replicas`, 2 by default | The others take Slack's requests and the worker's posts. Slack sends an event again that the pod had in hand. A click can fail, and the person sees Slack's error |
 | `slack` with `slack.mode: socket`, the default | Always 1 | Slack gets no news and no answers until the pod is back. Use [webhook mode](slack.md#webhook-mode) to run more |
 
+`TestRunsSurviveTheDeathOfAServerAndAWorker` kills a server, a worker and a controller with
+`SIGKILL` and checks their rows.
+
 A process with one pod is away for seconds when it crashes. When its node dies, it is away for over 5
 minutes, because Kubernetes waits
 [300 seconds](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/#taint-based-evictions)

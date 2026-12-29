@@ -67,12 +67,12 @@ func TestATalkOnTheDevServer(t *testing.T) {
 // that answers at once. Each gets to the agent once and gets one answer, in order.
 func TestMessagesWhileATalkEnds(t *testing.T) {
 	t.Parallel()
-	newTalkService(t).converses(40, func() {})
+	newTalkService(t).converses(40, func(chat.Place) {})
 }
 
 // converses has two people write messages, and an agent answer each at once. midway comes after half of them. It
 // returns the thread's place once all is said.
-func (s *service) converses(messages int, midway func()) chat.Place {
+func (s *service) converses(messages int, midway func(place chat.Place)) chat.Place {
 	t := s.t
 	t.Helper()
 	e := s.write(s.channel, alice, bot+"0")
@@ -92,7 +92,7 @@ func (s *service) converses(messages int, midway func()) chat.Place {
 	defer stop()
 	for i := 1; i < messages; i++ {
 		if i == messages/2 {
-			midway()
+			midway(e.Place)
 		}
 		s.write(e.Place, []chat.Person{alice, bob}[i%2], fmt.Sprint(i))
 	}

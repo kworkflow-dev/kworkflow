@@ -491,8 +491,8 @@ slack:
   # -- How Slack reaches the bridge. With socket, the bridge opens a Socket Mode connection to Slack,
   # nothing needs a way in, and one bridge pod runs. Slack would take up to 10 connections and send
   # each event to any of them. The chart runs one, because nobody has tried more in a real
-  # workspace. With webhook, Slack sends HTTPS requests to the bridge, and more than one pod can
-  # run. A Slack app uses one of the two. See "Webhook mode" in docs/slack.md.
+  # workspace. With webhook, Slack sends HTTPS requests to the bridge, and two pods run by
+  # default. A Slack app uses one of the two. See "Webhook mode" in docs/slack.md.
   mode: socket
   webhook:
     # -- Bridge pods in webhook mode. Any of them takes any request, and Slack sends an event again

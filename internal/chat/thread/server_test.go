@@ -92,12 +92,15 @@ func (s *service) eventually(is func() bool) {
 	require.Eventually(s.t, is, testutil.Scale(30*time.Second), 20*time.Millisecond)
 }
 
-// reaches waits until count is n, and as long as eventually for each step. Many long messages take longer than that in all.
+// reaches waits until count is n, as long as eventually for each step and 3 minutes in all.
 func (s *service) reaches(n int, count func() int) {
 	s.t.Helper()
+	began := time.Now()
 	for i := range n {
 		s.eventually(func() bool { return count() > i })
+		require.Less(s.t, time.Since(began), testutil.Scale(3*time.Minute), "%d of %d came", i+1, n)
 	}
+	require.Equal(s.t, n, count())
 }
 
 func (s *service) idle(place chat.Place) {

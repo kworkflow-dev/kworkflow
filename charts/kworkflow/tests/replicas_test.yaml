@@ -67,18 +67,26 @@ tests:
     set:
       server.replicas: 2.7
     asserts:
-      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "2.7"'}
+      - failedTemplate: {errorMessage: 'replicas must be a whole number from 0 to 999999999, not "2.7"'}
 
   - it: refuses text
     template: templates/worker.yaml
     set:
       worker.replicas: two
     asserts:
-      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "two"'}
+      - failedTemplate: {errorMessage: 'replicas must be a whole number from 0 to 999999999, not "two"'}
 
   - it: refuses a negative number
     template: templates/controller.yaml
     set:
       controller.replicas: -1
     asserts:
-      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "-1"'}
+      - failedTemplate: {errorMessage: 'replicas must be a whole number from 0 to 999999999, not "-1"'}
+
+  # Helm's int function reads a number past 64 bits as 0, which would run no pod.
+  - it: refuses a number that is too large
+    template: templates/server.yaml
+    set:
+      server.replicas: "9223372036854775808"
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number from 0 to 999999999, not "9223372036854775808"'}

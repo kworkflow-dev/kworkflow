@@ -1574,11 +1574,13 @@ A replayed history counts nothing.
 
 Temporal can refuse the result of a workflow task, for example when a signal or a cancel arrives
 while the worker runs it. The task then runs again. The worker counts what a workflow task did only
-once Temporal has its result, so a refused try counts nothing. Test:
-`TestARunWhoseLastTaskRunsAgainCountsOnce`. These aren't exact:
+once Temporal has its result, and drops the counts when Temporal refuses it. Tests:
+`TestARunWhoseLastTaskRunsAgainCountsOnce`, `TestATryThatPanicsCountsNothing`. These aren't exact:
 
-- When the connection to Temporal fails as the worker sends the result, the worker can't tell
-  whether Temporal has it, so it counts at once. If the task then runs again, the worker counts twice.
+- When the worker can't tell whether Temporal has the result, for example because the connection
+  fails, it counts at once. If the task then runs again, the worker counts twice.
+- When a workflow task runs for longer than twice its timeout, which is 10 seconds by default, Temporal
+  refuses the results of the first two tries. The second try counts at once, so the counts can come twice.
 - A worker that stops loses the counts that Prometheus hasn't scraped yet. If it stops just after
   Temporal got a result, it may never count what that task did.
 - What a refused try logged stays in the log, so a line such as `run failed` can appear twice, or

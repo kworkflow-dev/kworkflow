@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	commandpb "go.temporal.io/api/command/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -30,20 +31,36 @@ func TestARunWhoseLastTaskRunsAgainCountsOnce(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name string
-		last func(cancel, send func() error) error
+		// last answers a try of the last workflow task's result, counted from 1.
+		last func(try int32, cancel, send func() error) error
 		run  string
 	}{
-		{"a cancel arrives, and Temporal refuses the task", func(cancel, send func() error) error {
+		{"a cancel arrives, and Temporal refuses the task", func(try int32, cancel, send func() error) error {
+			if try > 1 {
+				return send()
+			}
 			if err := cancel(); err != nil {
 				return err
 			}
 			return send()
 		}, "canceled"},
-		{"the task times out", func(_, _ func() error) error {
+		{"the task times out", func(try int32, _, send func() error) error {
+			if try > 1 {
+				return send()
+			}
 			return status.Error(codes.NotFound, "workflow task not found")
 		}, "failed"},
-		{"the reply is lost", func(_, send func() error) error {
-			if err := send(); err != nil {
+		{"Temporal throttles the worker, and the task times out", func(try int32, _, send func() error) error {
+			switch try {
+			case 1:
+				return status.Error(codes.ResourceExhausted, "namespace rate limit exceeded")
+			case 2:
+				return status.Error(codes.NotFound, "workflow task not found")
+			}
+			return send()
+		}, "failed"},
+		{"the reply is lost", func(try int32, _, send func() error) error {
+			if err := send(); err != nil || try > 1 {
 				return err
 			}
 			return status.Error(codes.Unavailable, "connection reset")
@@ -66,10 +83,10 @@ func TestARunWhoseLastTaskRunsAgainCountsOnce(t *testing.T) {
 						done, ok := req.(*workflowservice.RespondWorkflowTaskCompletedRequest)
 						if !ok || done.GetResourceId() != "workflow:"+id || !slices.ContainsFunc(done.GetCommands(), func(c *commandpb.Command) bool {
 							return c.GetCommandType() == enumspb.COMMAND_TYPE_FAIL_WORKFLOW_EXECUTION || c.GetCommandType() == enumspb.COMMAND_TYPE_CANCEL_WORKFLOW_EXECUTION
-						}) || lasts.Add(1) > 1 {
+						}) {
 							return send()
 						}
-						return tt.last(func() error { return c.CancelWorkflow(ctx, id, "") }, send)
+						return tt.last(lasts.Add(1), func() error { return c.CancelWorkflow(ctx, id, "") }, send)
 					})}},
 			})
 			if err := engine.RegisterSearchAttributes(t.Context(), c.OperatorService(), liveNamespace()); err != nil {
@@ -77,7 +94,7 @@ func TestARunWhoseLastTaskRunsAgainCountsOnce(t *testing.T) {
 			}
 			fake := fakea2a.New(always(fakea2a.Stage{State: failed}))
 			t.Cleanup(fake.Close)
-			w := worker.New(c, queue, worker.Options{})
+			w := worker.New(c, queue, worker.Options{WorkerStopTimeout: testutil.Scale(10 * time.Second)})
 			engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)
@@ -98,10 +115,12 @@ func TestARunWhoseLastTaskRunsAgainCountsOnce(t *testing.T) {
 				t.Error("the run succeeded")
 			}
 			eventually(t, "the last task to end twice", func() bool { return lasts.Load() > 1 })
-			wantCount(t, "runs "+tt.run, ended, 1)
-			wantCount(t, "runs", runs, 1)
-			wantCount(t, "failed steps", steps, 1)
-			wantCount(t, "step times", took, 1)
+			w.Stop()
+			for what, got := range map[string]func() float64{"runs " + tt.run: ended, "runs": runs, "failed steps": steps, "step times": took} {
+				if n := got(); n != 1 {
+					t.Errorf("counted %v %s, want 1", n, what)
+				}
+			}
 		})
 	}
 }

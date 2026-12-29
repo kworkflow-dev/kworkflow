@@ -17,7 +17,8 @@ func growth(t *testing.T, name string, labels map[string]string) func() float64 
 }
 
 // wantCount waits for a count, because a worker counts just after Temporal has the workflow task's result, and the
-// caller can see that result first.
+// caller can see that result first. It doesn't see a second count that comes later. A test that looks for one stops
+// its worker first, with a WorkerStopTimeout, and then reads the count.
 func wantCount(t *testing.T, what string, got func() float64, want float64) {
 	t.Helper()
 	for deadline := time.Now().Add(testutil.Scale(5 * time.Second)); got() < want && time.Now().Before(deadline); {

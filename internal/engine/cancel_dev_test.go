@@ -40,7 +40,7 @@ func (w withoutRuns) RegisterWorkflowWithOptions(f any, o workflow.RegisterOptio
 
 func (c liveTemporal) startWorkflowsOnly(queue string, runs bool) (stop func()) {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true})
+	w := worker.New(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true, WorkerStopTimeout: testutil.Scale(10 * time.Second)})
 	var reg engine.Registry = w
 	if !runs {
 		reg = withoutRuns{w}
@@ -355,19 +355,27 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 					cancel(run.GetID())
 				}
 				stopSteps()
-				c.startWorkflowsOnly(queue, true)
+				stop = c.startWorkflowsOnly(queue, true)
 			}
 
 			err = run.Get(t.Context(), nil)
 			if canceled := temporal.IsCanceledError(err); canceled != (tt.run == "canceled") || !canceled && engine.ErrorType(err) != tt.kind {
 				t.Errorf("the run ended with %v, want %s %s", err, tt.run, tt.kind)
 			}
-			wantCount(t, "runs "+tt.run, runs[tt.run], 1)
-			delete(runs, tt.run)
+			// The worker has counted everything once its last tries are over.
+			stop()
 			for status, n := range runs {
-				wantCount(t, "runs "+status, n, 0)
+				want := 0.0
+				if status == tt.run {
+					want = 1
+				}
+				if n() != want {
+					t.Errorf("kw_runs_total for %s = %v, want %v", status, n(), want)
+				}
 			}
-			wantCount(t, "steps "+tt.status, steps, 1)
+			if n := steps(); n != 1 {
+				t.Errorf("kw_steps_total for %s = %v, want 1", tt.status, n)
+			}
 			opens := 1
 			if kind := tt.steps[0].Kind; kind == ir.KindApproval || kind == ir.KindWaitEvent {
 				opens = 0

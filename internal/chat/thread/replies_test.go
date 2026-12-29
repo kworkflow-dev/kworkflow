@@ -372,17 +372,38 @@ func TestAReplyGoesToTheAgentOfTheDecision(t *testing.T) {
 	}
 }
 
-// TestAnAnswerNeedsNoQuote when only the bot wrote after the message, because one sentence says what becomes of it.
+// TestAnAnswerNeedsNoQuote when only the bot wrote after the message, because one sentence says what becomes of it. It
+// needs one when bob wrote to alice in between.
 func TestAnAnswerNeedsNoQuote(t *testing.T) {
-	run := deciding("lead")
-	run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
-	w := newWorld(t, deciding("lead"))
-	w.begins()
-	w.then(func() { w.Lag(5 * time.Second); w.show(run) })
-	w.after(time.Second, func() { w.say(alice, "make it smaller") })
-	w.then(func() { require.Contains(t, w.shown(), discussing) })
-	w.then(w.close)
-	w.lives()
+	for name, tt := range map[string]struct {
+		aside, want string
+	}{
+		"only the bot":         {"", discussing},
+		"a message left alone": {"@alice good idea", "~ <@UALICE>: \"make it smaller\"\n" + discussing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := deciding("lead")
+			run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+			w := newWorld(t, deciding("lead"))
+			w.begins()
+			w.then(func() { w.Lag(5 * time.Second); w.show(run) })
+			w.after(time.Second, func() {
+				if tt.aside != "" {
+					w.Fail("ReadRun", chattest.Limited(5*time.Second)) // Otherwise the answer comes before bob writes.
+				}
+				w.say(alice, "make it smaller")
+			})
+			w.after(time.Second, func() {
+				if tt.aside != "" {
+					w.say(bob, tt.aside)
+				}
+			})
+			w.then(func() { require.Contains(t, w.shown(), tt.want) })
+			w.then(w.close)
+			w.lives()
+			require.Equal(t, []string{"make it smaller"}, w.Sent(stubRun))
+		})
+	}
 }
 
 // TestAReplyThatLosesToADecision comes just as somebody presses Approve, so the message goes to the next agent.

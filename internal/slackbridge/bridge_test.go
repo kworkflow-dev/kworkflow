@@ -39,24 +39,9 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/internal/wiring"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
-
-// onQueue starts every workflow on the test's own task queue.
-type onQueue struct {
-	client.Client
-	queue string
-}
-
-func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
-	o.TaskQueue = c.queue
-	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
-}
-
-func (c onQueue) NewWithStartWorkflowOperation(o client.StartWorkflowOptions, wf any, args ...any) client.WithStartWorkflowOperation {
-	o.TaskQueue = c.queue
-	return c.Client.NewWithStartWorkflowOperation(o, wf, args...)
-}
 
 // testNamespace is this package's Temporal namespace. The inbox lists one page of running
 // runs, as TestListRunsReadsRunningAndRecentlyClosedRuns shows. The bridge opens no thread
@@ -67,9 +52,9 @@ const bridgeUser = "system:serviceaccount:kw:slack-bridge"
 
 // grant is the bridge's impersonate grant: the people and peoplegroups it names by
 // resourceNames, as the chart renders it. The fake API server answers each
-// SubjectAccessReview from it.
-func grant(people, groups []string) ctrlclient.Client {
-	return fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+// SubjectAccessReview from it, and holds objects.
+func grant(people, groups []string, objects ...ctrlclient.Object) ctrlclient.Client {
+	return fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
 			attrs := review.Spec.ResourceAttributes
@@ -79,6 +64,24 @@ func grant(people, groups []string) ctrlclient.Client {
 			return nil
 		},
 	}).Build()
+}
+
+// tokenFile holds the bridge's token for the inbox.
+func tokenFile(t *testing.T) string {
+	name := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(name, []byte("bridge-token\n"), 0o600))
+	return name
+}
+
+// serveInbox starts a server with what kube holds, and returns how the bridge calls it.
+func serveInbox(t *testing.T, tc client.Client, queue string, kube ctrlclient.Client) *Inbox {
+	s := wiring.NewServer(testutil.OnQueue{Client: tc, Queue: queue}, queue, kube, inboxkey.Key, slog.New(slog.DiscardHandler))
+	s.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}}
+	mux := http.NewServeMux()
+	s.Routes(mux)
+	srv := httptest.NewServer(otelhttp.NewHandler(mux, "inbox"))
+	t.Cleanup(srv.Close)
+	return &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}
 }
 
 // TestBridge runs the bridge against a fake Slack and the real inbox handler on the Temporal
@@ -110,20 +113,7 @@ spec:
       next: [{to: end}]
 `), wf))
 	wf.Namespace, wf.Name = "team-a", name
-	ib := &inbox.Inbox{
-		Temporal:      onQueue{tc, queue},
-		Tokens:        inbox.Tokens{"bridge-token": {User: bridgeUser}},
-		Impersonation: &inbox.Impersonators{Kube: grant([]string{"alice", "bob", "watcher"}, []string{"reviewers"})},
-		Workflows:     fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(),
-		SigningKey:    inboxkey.Key,
-		Logger:        slog.New(slog.DiscardHandler),
-	}
-	mux := http.NewServeMux()
-	ib.Routes(mux)
-	inboxServer := httptest.NewServer(mux)
-	t.Cleanup(inboxServer.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token\n"), 0o600))
+	server := serveInbox(t, tc, queue, grant([]string{"alice", "bob", "watcher"}, []string{"reviewers"}, wf))
 
 	const team, alice, bob, mallory, eve = "T1", "UALICE", "UBOB", "UMALLORY", "UEVE"
 	config := Config{
@@ -140,7 +130,7 @@ spec:
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	bridge := New(slack.New("xoxb-test", slack.OptionAPIURL(slackFake.URL+"/api/")),
-		&Inbox{URL: inboxServer.URL, TokenFile: tokenFile, HTTP: inboxServer.Client()}, config, 100*time.Millisecond, slog.New(slog.DiscardHandler))
+		server, config, 100*time.Millisecond, slog.New(slog.DiscardHandler))
 	go func() { done <- bridge.Run(ctx, slackFake.client()) }()
 	t.Cleanup(func() {
 		cancel()
@@ -363,18 +353,9 @@ func onInbox(t *testing.T, acts *engine.Activities, messagesTo []string, stages 
 	t.Cleanup(w.Stop)
 
 	name := strings.ToLower(queue)
-	ib := &inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}},
-		Impersonation: &inbox.Impersonators{Kube: grant([]string{"alice", "watcher"}, nil)},
-		SigningKey:    inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
-	mux := http.NewServeMux()
-	ib.Routes(mux)
-	srv := httptest.NewServer(otelhttp.NewHandler(mux, "inbox"))
-	t.Cleanup(srv.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
 	fs := newFakeSlack(t)
 	b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/")),
-		&Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
+		serveInbox(t, tc, queue, grant([]string{"alice", "watcher"}, nil)),
 		Config{People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
 			Channels: []Channel{{Namespace: "team-a", Name: name, Channel: "C1", Reader: Person{User: "watcher"}}}},
 		time.Second, slog.New(slog.DiscardHandler))

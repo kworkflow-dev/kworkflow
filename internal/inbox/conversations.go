@@ -30,13 +30,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
-const (
-	maxConversationKey = 256
-	// conversationTimeout covers a whole request, its access reviews included. It is under the
-	// Slack bridge's 30-second limit on a call to the inbox. A message and a read each wait for a
-	// worker, and none may be running.
-	conversationTimeout = 20 * time.Second
-)
+const maxConversationKey = 256
 
 // Verbs of a grant on conversations in inboxGroup.
 const (
@@ -76,15 +70,6 @@ func conversationKey(person Identity, via, key string) string {
 		return fmt.Sprintf("%q", []string{"via", via, key})
 	}
 	return fmt.Sprintf("%q", []string{"user", person.User, key})
-}
-
-// within gives next's request d to finish.
-func within(d time.Duration, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), d)
-		defer cancel()
-		next(w, r.WithContext(ctx))
-	}
 }
 
 // conversation is the conversation r's path names, once person may use verb on it.
@@ -178,7 +163,7 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 			}
 		}
 		b.Logger.ErrorContext(ctx, "send conversation message", "conversation", k.ID(), "sender", person.User, "via", via, "error", err)
-		return errUnavailable
+		return unconfirmed(err)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.turn", turn))
 	b.Logger.InfoContext(ctx, "conversation message", "conversation", k.ID(), "turn", turn, "sender", person.User, "via", via)

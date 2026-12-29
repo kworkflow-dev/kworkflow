@@ -284,9 +284,9 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor("requests", b.listRequests))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor("start", b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actOnRun())
-	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor("converse", b.converse)))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", within(conversationTimeout, b.actingFor("conversations", b.listConversations)))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor("conversation", b.getConversation)))
+	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", b.actingFor("converse", b.converse))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", b.actingFor("conversations", b.listConversations))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", b.actingFor("conversation", b.getConversation))
 }
 
 // waiting is a gauge of what waits in Temporal.
@@ -394,6 +394,12 @@ func (b *Inbox) Admit(ctx context.Context, user string) error {
 	return nil
 }
 
+// requestTimeout covers a whole request, its access reviews included. It is under the Slack bridge's
+// 30-second limit on a call to the inbox. An update waits that long for a worker. A query fails after the
+// Temporal SDK's own 10 seconds, so an update that follows a query waits only when the worker dies in between.
+// TestARequestEndsBeforeTheBridgeGivesUp checks the 20 seconds and the 10.
+const requestTimeout = 20 * time.Second
+
 // actingFor passes next the person the caller acts for, and via, the caller when that is
 // someone else. It counts each request, those it refuses included, under route.
 func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Request, Identity, string) error) http.HandlerFunc {
@@ -402,7 +408,9 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 	}
 	count(context.Background(), 0, "unavailable") // so that increase() sees the first one
 	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
-		ctx := r.Context()
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
 		err := httpx.Recover(ctx, b.Logger, func() error {
 			caller, err := b.identify(r)
 			if err != nil {
@@ -728,6 +736,19 @@ func classify(err error) *httpx.StatusError {
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
 		return errNoTask
+	}
+	return unconfirmed(err)
+}
+
+// errUnanswered is for an update that the inbox sent and gave up on. A worker that comes back can still apply it
+// (TestAnAnswerWithoutAWorker), or it is lost (TestAnAnswerWhoseWorkerDies).
+var errUnanswered = httpx.Error(http.StatusServiceUnavailable,
+	"kworkflow didn't answer in time. What you sent may still go through. Exactly the same answer again, or a message with the same id, counts once")
+
+// unconfirmed is what the sender of an update that failed with err is told.
+func unconfirmed(err error) *httpx.StatusError {
+	if _, gaveUp := errors.AsType[*client.WorkflowUpdateServiceTimeoutOrCanceledError](err); gaveUp {
+		return errUnanswered
 	}
 	return errUnavailable
 }

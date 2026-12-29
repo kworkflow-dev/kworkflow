@@ -1778,7 +1778,7 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 }
 
 // answerUnconfirmed tells a person the inbox failed before it said whether it took their answer.
-const answerUnconfirmed = "I don't know whether your answer went through. Check in the inbox."
+const answerUnconfirmed = "I don't know whether your answer went through. You can answer the same way again. It counts once."
 
 // rejected ends the note on a task that a person rejected from the thread.
 const rejected = " rejected."

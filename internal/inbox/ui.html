@@ -24,6 +24,7 @@
   <button class="primary" id="signin">Sign in</button>
 </div>
 <div id="error" class="error" role="alert"></div>
+<div id="refused" class="error" role="alert"></div>
 <div id="app" hidden>
   <div class="meta" id="who"></div>
   <h2>Waiting for you</h2>
@@ -107,8 +108,10 @@ function renderTask(task) {
       `Not ready to decide? Send this run a message to ask the ${task.discussWith} agent a question or request changes.` })] : []),
     form);
   const send = async body => {
-    try { await api('/v1/tasks/respond', { method: 'POST', body: JSON.stringify({ id: task.id, ...body }) }); $('error').textContent = ''; }
-    catch (e) { $('error').textContent = e.message; }
+    // Apart from #error, which refresh clears.
+    $('refused').textContent = '';
+    try { await api('/v1/tasks/respond', { method: 'POST', body: JSON.stringify({ id: task.id, ...body }) }); }
+    catch (e) { $('refused').textContent = `${task.title}: ${e.message}`; }
     refresh();
   };
   form.onsubmit = e => e.preventDefault();

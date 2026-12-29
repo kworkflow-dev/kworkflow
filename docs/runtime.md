@@ -1228,6 +1228,13 @@ deadline, even when the worker is down and handles it later. The inbox stamps th
 itself and ignores the client's clock. A response it receives at or after the deadline
 returns 409 with `the deadline passed`.
 
+The inbox gives up on a response after 20 seconds, such as when no worker runs, and answers 503. The
+response may still count, because Temporal gives it to the next worker. So send exactly the same response again, through
+the same client. It counts once, and the inbox answers with the decision. Once a response counts, any other one gets
+409. A space more in the reason, or the same choices in another order, makes it another response. Temporal can also
+lose the response, when it restarts before a worker comes back, or when a dying worker still took it. Then the
+next response counts. Tests: `TestAnAnswerWithoutAWorker`, `TestAnAnswerWhoseWorkerDies`.
+
 One case can still refuse a response the inbox received in time. When the timer closes the
 task while the response is on its way from the inbox to Temporal, the response is refused.
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock

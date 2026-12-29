@@ -252,9 +252,13 @@ func TestRunsSurviveTheDeathOfAServerAndAWorker(t *testing.T) {
 	}
 
 	alice := inboxClient{t, "http://" + servers[<-survivor].addr("http"), aliceToken}
-	if status, body := alice.Respond(approval.ID, map[string]any{"approved": true}); status != http.StatusOK {
-		t.Fatalf("alice approves after the deaths: %d %s", status, body)
-	}
+	waitFor(t, soon, "an answer to alice's approval", func() bool {
+		status, body := alice.Respond(approval.ID, map[string]any{"approved": true})
+		if status != http.StatusOK && status != http.StatusServiceUnavailable {
+			t.Fatalf("alice approves after the deaths: %d %s", status, body)
+		}
+		return status == http.StatusOK
+	})
 	waitFor(t, soon, "the approved run to finish", func() bool {
 		d, err := tc.DescribeWorkflow(ctx, approved, "")
 		return err == nil && d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED

@@ -491,7 +491,6 @@ func signedWebhook(t *testing.T, url, delivery, body string) *http.Request {
 
 func do(t *testing.T, req *http.Request) (int, string) {
 	t.Helper()
-	// An answer to a task waits for as long as no worker runs.
 	resp, err := (&http.Client{Timeout: testutil.Scale(2 * time.Minute)}).Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", req.Method, req.URL, err)

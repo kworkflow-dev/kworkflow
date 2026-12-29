@@ -2,6 +2,8 @@ apiVersion: v2
 name: kworkflow
 description: Declarative workflows across kagent agents and humans, run on Temporal.
 type: application
+# The sleep in kworkflow.container is on by default from 1.30, and so is server.credentialsPolicy's API.
+kubeVersion: ">=1.30.0-0"
 home: https://github.com/kworkflow-dev/kworkflow
 annotations:
   artifacthub.io/license: Apache-2.0

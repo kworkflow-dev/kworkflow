@@ -1,15 +1,15 @@
 {{- if .Values.prometheusRule.enabled }}
 {{- $v := .Values }}
 {{- $runs := dict
-  "controller" $v.controller.enabled
-  "server" $v.server.enabled
-  "worker" (and $v.worker.enabled (ne (toString $v.worker.replicas) "0"))
-  "authoring" (or $v.authoring.enabled $v.authoring.gitops.enabled)
-  "slack" $v.slack.enabled
-  "tools" $v.tools.enabled }}
+  "controller" (ternary $v.controller.replicas 0 $v.controller.enabled)
+  "server" (ternary $v.server.replicas 0 $v.server.enabled)
+  "worker" (ternary $v.worker.replicas 0 $v.worker.enabled)
+  "authoring" (ternary 1 (ternary $v.authoring.gitops.replicas 0 $v.authoring.gitops.enabled) $v.authoring.enabled)
+  "slack" (ternary 1 0 $v.slack.enabled)
+  "tools" (ternary $v.tools.replicas 0 $v.tools.enabled) }}
 {{- $absent := "" }}
-{{- range $process, $on := $runs }}
-{{- if $on }}
+{{- range $process, $replicas := $runs }}
+{{- if ne (include "kworkflow.replicas" (dict "root" $ "replicas" $replicas)) "0" }}
 {{- $absent = printf "%s\n          or absent(up{job=\"kworkflow\", namespace=%q, container=%q})" $absent $.Release.Namespace $process }}
 {{- end }}
 {{- end }}

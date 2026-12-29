@@ -282,6 +282,10 @@ func terminateTree(tc client.Client, id string) {
 	}
 }
 
+func TestTheWorkersOfTestsGetTheProductsLimit(t *testing.T) {
+	require.Equal(t, deadlockTimeout, testutil.DeadlockTimeout)
+}
+
 const prompt = "summarise the incident for the on-call channel"
 
 // startRun runs one agent step whose agent reaches stage, on a client from bucketClient.

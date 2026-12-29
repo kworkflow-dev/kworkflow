@@ -65,8 +65,10 @@ type Identity struct {
 // Tokens maps static bearer tokens to people, for development and machines.
 type Tokens map[string]Identity
 
-// LoadTokens reads a JSON tokens file.
-func LoadTokens(path string) (Tokens, error) {
+// LoadTokens reads a JSON tokens file. It logs an account that it can't use and loads the
+// rest, because a file that fails to load signs out everyone in it
+// (TestABadAccountInATokensFileIsLoggedAndLeftOut).
+func LoadTokens(ctx context.Context, path string, logger *slog.Logger) (Tokens, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -85,8 +87,13 @@ func LoadTokens(path string) (Tokens, error) {
 			return nil, fmt.Errorf("%s: the user %q or one of its groups starts with system:, kworkflow: or machine:, which are reserved", path, id.User)
 		}
 		id.Accounts = map[string]string{}
-		for system, account := range entry.Accounts {
-			id.Accounts[system] = accountFrom(system, account)
+		for system, v := range entry.Accounts {
+			account := accountFrom(system, v)
+			if _, text := v.(string); account == "" && (!text || system == engine.GitHubIDAccount) {
+				logger.ErrorContext(ctx, "inbox token's account left out", "user", id.User, "account", system)
+				continue
+			}
+			id.Accounts[system] = account
 		}
 		tokens[token] = id
 	}
@@ -123,7 +130,7 @@ func WatchTokens(ctx context.Context, path string, logger *slog.Logger) (*Tokens
 		_ = watcher.Close()
 		return nil, fmt.Errorf("watch %s: %w", path, err)
 	}
-	tokens, err := LoadTokens(path)
+	tokens, err := LoadTokens(ctx, path, logger)
 	if err != nil {
 		_ = watcher.Close()
 		return nil, err
@@ -159,7 +166,7 @@ func (f *TokensFile) watch(ctx context.Context, events <-chan fsnotify.Event, er
 			settled = time.After(tokensSettle)
 		case <-settled:
 			settled = nil
-			tokens, err := LoadTokens(f.path)
+			tokens, err := LoadTokens(ctx, f.path, f.logger)
 			if err != nil {
 				f.logger.ErrorContext(ctx, "load inbox tokens", "error", err)
 				settled = time.After(f.retry)

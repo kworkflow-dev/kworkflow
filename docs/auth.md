@@ -666,8 +666,10 @@ has the other, the person can approve a run they started. That includes a run wi
 Someone who takes the old login counts as the person who had it. So give every person a
 `githubID`. `gh api users/octocat --jq .id` prints it. A claim or `tokens.json` may hold it as a
 number or as text of 1 to 19 digits with no leading zero. In any other form, such as `0583231`,
-it counts as no ID, and the server logs nothing about it. Tests:
-`TestOIDCReadsAccountsInOtherSystemsFromTheirClaims` and `TestATokensFileNamesAGitHubID`.
+it counts as no ID. For `tokens.json` the server then logs `inbox token's account left out` with
+the user and the account's key, and loads the rest of the file. For a claim it logs nothing, and
+the refusal says why. Tests: `TestOIDCReadsAccountsInOtherSystemsFromTheirClaims`,
+`TestATokensFileNamesAGitHubID` and `TestABadAccountInATokensFileIsLoggedAndLeftOut`.
 
 A person who acts through the Slack bridge has neither, because `slack.people` names only a user
 and groups.

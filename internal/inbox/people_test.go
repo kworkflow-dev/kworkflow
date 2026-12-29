@@ -113,7 +113,7 @@ func TestLoadTokensRefusesReservedNames(t *testing.T) {
 	} {
 		path := filepath.Join(t.TempDir(), "tokens.json")
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-		_, err := LoadTokens(path)
+		_, err := LoadTokens(t.Context(), path, slog.New(slog.DiscardHandler))
 		require.ErrorContains(t, err, "reserved", content)
 	}
 }

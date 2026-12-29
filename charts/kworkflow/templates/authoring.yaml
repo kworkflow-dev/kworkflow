@@ -168,11 +168,7 @@ spec:
             - name: TOOL_HOSTS
               value: {{ join "," .Values.authoring.policy.toolHosts | quote }}
             {{- include "kworkflow.authoring.identityEnv" . | nindent 12 }}
-          ports:
-            - name: http
-              containerPort: 8080
-            - name: metrics
-              containerPort: 9090
+          {{- include "kworkflow.serves" . | nindent 10 }}
           volumeMounts:
             {{- include "kworkflow.authoring.identityMount" . | nindent 12 }}
             {{- if .Values.payloadEncryption.keysSecret }}

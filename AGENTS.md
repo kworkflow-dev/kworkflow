@@ -6,6 +6,8 @@ scope before you change it. [README.md](README.md) says what the project does, a
 [docs/design.md](docs/design.md) and [docs/runtime.md](docs/runtime.md) say how it works.
 [docs/cel-functions.md](docs/cel-functions.md) says how expressions are bounded and how to
 add a CEL function.
+Read [docs/decisions.md](docs/decisions.md) before you propose a new dependency, a new store
+or another way to do what a decision there covers, and add a decision when you make one.
 
 ## Sources of truth
 

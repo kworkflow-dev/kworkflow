@@ -1492,7 +1492,7 @@ tests:
         alertname: KworkflowSourceDown
         exp_alerts:
           - exp_labels: {severity: warning, source: orders, namespace: team-a}
-            exp_annotations: {summary: "The server doesn't consume the source team-a/orders", description: "Messages wait in the broker and start no runs. The server's line \"source not consumed\" has the cause, such as a missing stream, a refused login or a broker that is away. See \"Alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "A server doesn't consume the source team-a/orders", description: "When no server consumes it, messages wait in the broker and start no runs. The server's line \"source not consumed\" has the cause, such as a missing stream, a refused login or a broker that is away. See \"Alerts\" in docs/operations.md."}
   # Starts that keep failing, as when Temporal refuses them.
   - interval: 1m
     input_series:
@@ -1561,9 +1561,9 @@ tests:
         alertname: KworkflowTargetDown
         exp_alerts:
           - exp_labels: {severity: warning, job: kworkflow, container: worker}
-            exp_annotations: {summary: "The kworkflow worker has not answered a scrape for 5 minutes", description: "Without the worker, runs stand still. Without the server, events and answers are refused. Without the controller, changes to Workflows and triggers do nothing. Without authoring, agents can't add Workflows. Without slack, Slack shows nothing. Look at the pod, and at the Deployment when there is no pod. See \"Alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The kworkflow worker has not answered a scrape for 5 minutes", description: "Another pod may still do the same work. Without any worker, runs stand still. Without any server, events and answers are refused. Without the controller, changes to Workflows and triggers do nothing. Without authoring, agents can't add Workflows. Without slack, Slack shows nothing. Look at the pod, and at the Deployment when there is no pod. See \"Alerts\" in docs/operations.md."}
           - exp_labels: {severity: warning, job: kworkflow, instance: "10.0.0.2:9090", namespace: kw, pod: kw-server-a, container: server}
-            exp_annotations: {summary: "The kworkflow server has not answered a scrape for 5 minutes", description: "Without the worker, runs stand still. Without the server, events and answers are refused. Without the controller, changes to Workflows and triggers do nothing. Without authoring, agents can't add Workflows. Without slack, Slack shows nothing. Look at the pod, and at the Deployment when there is no pod. See \"Alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The kworkflow server has not answered a scrape for 5 minutes", description: "Another pod may still do the same work. Without any worker, runs stand still. Without any server, events and answers are refused. Without the controller, changes to Workflows and triggers do nothing. Without authoring, agents can't add Workflows. Without slack, Slack shows nothing. Look at the pod, and at the Deployment when there is no pod. See \"Alerts\" in docs/operations.md."}
   # A worker that is stuck.
   - interval: 1m
     input_series:
@@ -1572,6 +1572,11 @@ tests:
       - series: 'kw_human_tasks_overdue{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
         values: '0x30 2x60'
       - series: 'kw_event_waits_overdue{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x30 1x60'
+      # Each server counts all of them, so a second one adds none.
+      - series: 'kw_human_tasks_overdue{job="kworkflow",instance="10.0.0.5:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0x30 2x60'
+      - series: 'kw_event_waits_overdue{job="kworkflow",instance="10.0.0.5:9090",namespace="kw",pod="kw-server-b",container="server"}'
         values: '0x30 1x60'
     alert_rule_test:
       - {eval_time: 38m, alertname: KworkflowDeadlinesOverdue, exp_alerts: []}

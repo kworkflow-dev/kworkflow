@@ -150,7 +150,7 @@ tests:
       temporal.address: temporal:7233
     asserts:
       - hasDocuments:
-          count: 8
+          count: 9
       - equal:
           path: spec.hostPort
           value: temporal:7233

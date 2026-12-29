@@ -111,7 +111,7 @@ func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	first := start()
 	openedBy("old", "the first run")
 	stop()
-	// The worker takes tasks until it logs this. A call that it lost would come again only after engine.LongestActivity.
+	// The worker logs this right before it stops taking tasks. A call that it lost would come again only after engine.LongestActivity.
 	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "stopping: ") }, testutil.Scale(30*time.Second), time.Millisecond)
 	second := start()
 	// Nothing says that a worker took no run, so give it the time in which it takes one.
@@ -146,8 +146,10 @@ func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	for _, a := range step.RawResponse.PendingActivities {
 		require.NotEqual(t, "SendOpening", a.ActivityType.Name, "the worker stopped and didn't report its call")
 	}
-	require.NoError(t, first.Get(t.Context(), nil), "the first run, whose call the stopping worker had out")
-	require.NoError(t, second.Get(t.Context(), nil))
+	soon, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
+	defer cancel()
+	require.NoError(t, first.Get(soon, nil), "the first run, whose call the stopping worker had out")
+	require.NoError(t, second.Get(soon, nil))
 }
 
 // Kubernetes kills a pod once its grace period is over, so the worker's is longer than the time

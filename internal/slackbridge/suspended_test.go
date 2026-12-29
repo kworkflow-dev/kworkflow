@@ -84,3 +84,35 @@ func TestASuspendedPersonHearsItOnce(t *testing.T) {
 	require.Equal(t, chat.Later, read.Outcome, "nobody knows whether she is refused, so the thread reads again")
 	p.unstored(p.say("", "UALICE", bot+"ship 997"))
 }
+
+// TestASuspendedPersonsDirectMessageInARead has alice write to the bot directly, and again while she is suspended.
+// No event brings the second message, so only a read of the conversation finds it. The read marks both as refused.
+func TestASuspendedPersonsDirectMessageInARead(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.ready.Store(true)
+	first := p.sayIn("D1", "", "UALICE", "why is it red?")
+	p.untilAcked(first)
+	p.soon("the answer", func() bool {
+		return len(p.fs.Sent(func(q fakeslack.Post) bool { return q.Channel == "D1" && q.Thread == first.ts && q.Bot != fakeslack.Human })) > 0
+	})
+	place := chat.Place{Service: service, Workspace: "T1", Channel: "D1", Thread: first.ts}
+	refused := func() (marked []bool) {
+		thread := bridge.ReadThread(t.Context(), chat.ReadCall{Place: place})
+		require.Equal(t, chat.Done, thread.Outcome)
+		for _, m := range thread.Messages {
+			if m.Person != nil {
+				marked = append(marked, m.Refused)
+			}
+		}
+		return marked
+	}
+	require.Equal(t, []bool{false}, refused())
+
+	p.people.Store(&people.Answer{Refused: "the Person alice is suspended"})
+	p.fs.Add(fakeslack.Post{Channel: "D1", Thread: first.ts, User: "UALICE", Text: "ship 7", Bot: fakeslack.Human})
+	require.Equal(t, []bool{true, true}, refused())
+}

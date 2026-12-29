@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -38,10 +39,12 @@ type publicInput struct {
 	// Limit is how many characters one line may have, or 0 for maxReport.
 	Limit int
 	Vars  map[string]any
+	// Reply stands in for a text that fails or comes out empty, if it is prose.
+	Reply string
 }
 
-// publicText is what a template gave, or why it gave nothing. The reason can quote step data, and
-// with encryption on, history hides an activity's result and not its error.
+// publicText is what a template gave or the reply that stood in for it, and why the template failed. The reason can
+// quote step data, and with encryption on, history hides an activity's result and not its error.
 type publicText struct {
 	Text   string `json:",omitempty"`
 	Failed string `json:",omitempty"`
@@ -58,14 +61,40 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	case err == nil && in.Address:
 		text, err = address(text)
 	case in.Markdown:
-		text = Excerpt(cleaned(text), maxReport, maxExcerpt)
+		text = markdown(text)
 	default:
 		text = oneLine(text, cmp.Or(in.Limit, maxReport))
 	}
+	var failed string
 	if err != nil {
-		return publicText{Failed: err.Error()}, nil
+		text, failed = "", err.Error()
 	}
-	return publicText{Text: text}, nil
+	if text == "" && !machine(in.Reply) {
+		text = markdown(in.Reply)
+	}
+	return publicText{Text: text, Failed: failed}, nil
+}
+
+// markdown is text as the report of a step.
+func markdown(text string) string { return Excerpt(cleaned(text), maxReport, maxExcerpt) }
+
+var (
+	// openJSON matches how an object or a list of JSON or Python begins, also one that is broken. A Go template, a
+	// checkbox and a tag such as [WIP] begin in another way.
+	openJSON = regexp.MustCompile(`^(\{\s*(["']|\w+\s*:)|\[\s*[\[{"'])`)
+	openLink = regexp.MustCompile(`^\[[^\]\n]*\]\(`)
+)
+
+// machine says whether reply is output for a program: it, or a fence that ends it, is JSON or begins like it. In doubt
+// it is prose, because someone waits for an answer (TestOnlyProseStandsInForAReport).
+func machine(reply string) bool {
+	data := func(s string) bool {
+		s = strings.TrimSpace(s)
+		return openJSON.MatchString(s) && !openLink.MatchString(s) || strings.IndexAny(s, "{[") == 0 && json.Valid([]byte(s))
+	}
+	_, block, _ := strings.Cut(reply, "```")
+	_, body, _ := strings.Cut(strings.TrimSuffix(strings.TrimSpace(block), "```"), "\n")
+	return data(reply) || !strings.Contains(body, "```") && data(body) || len(jsonData(reply)) > 0
 }
 
 var blankLines = regexp.MustCompile(`\n{3,}`)
@@ -160,7 +189,7 @@ func address(text string) (string, error) {
 	return text, nil
 }
 
-// public evaluates the template of field. One that fails gives "" and doesn't fail the run
+// public evaluates the template of field. One that fails gives in.Reply or "" and doesn't fail the run
 // (TestABadReportDoesNotFailTheRun).
 func (r *runner) public(ctx workflow.Context, field string, in publicInput) string {
 	text, _ := r.publicText(ctx, field, in)
@@ -189,7 +218,7 @@ func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) 
 		}
 		r.failing[field] = true
 	}
-	return "", false
+	return out.Text, false
 }
 
 // waitTexts evaluates a wait's asks and now, with the events that came for value as arrived. While now has a text or
@@ -221,12 +250,12 @@ func (r *runner) waitTexts(ctx workflow.Context, sc *scope, step ir.Step, value 
 	return asks, now
 }
 
-// report evaluates what a top-level step says came out of it, from its result in r.top.
-func (r *runner) report(ctx workflow.Context, step ir.Step) string {
+// report evaluates what a top-level step says came out of it, from its result in r.top. reply is publicInput.Reply.
+func (r *runner) report(ctx workflow.Context, step ir.Step, reply string) string {
 	if step.Report == "" {
 		return ""
 	}
-	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top)})
+	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top), Reply: reply})
 }
 
 // setAbout evaluates what the run is about when ended is a step that the text reads, or has one inside, that

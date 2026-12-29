@@ -614,7 +614,7 @@ between two polls, the message also has what came out of the round before (`Test
   "My answer from *Write the fix*:", and then the report as a quote. A step without a `report` shows none, and neither does one that
   `conversation.checklist` leaves out, a blank reply, or a report that
   [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). The inbox API has it in `messageReports`. When the next agent to start
-  takes the message instead, its answer is part of that step's own result.
+  takes the message instead, that step's own report has its answer.
   Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
 - **An agent that answered another.** When a step's [`askFirst`](runtime.md#when-the-agent-asks-a-question) agent
   answered in place of a person, the thread says so once the step that asked has ended: "In *Change the package*,

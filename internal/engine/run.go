@@ -679,7 +679,11 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		sc.steps[step.Name] = sr
 		if sc == r.top {
 			if sr.Status != StatusSkipped {
-				r.row(step.Name).Report = r.report(ctx, step)
+				if sr.said != nil {
+					r.row(step.Name).Report = r.reportOn(ctx, sc, step, sr.Output, *sr.said)
+				} else {
+					r.row(step.Name).Report = r.report(ctx, step, "")
+				}
 				r.setAbout(ctx, &step)
 			}
 			r.end(ctx, step.Name, sr.Status)
@@ -1005,8 +1009,9 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			res, left, err = r.turn(ctx, id, &input)
 		}
 		output := agentOutput(res)
+		var said *AgentStepResult
 		if err == nil && had != nil {
-			output, err = had, r.adds(had, res)
+			output, said, err = had, &res, r.adds(had, res)
 		}
 		if err == nil {
 			if step.Agent.ContinueFrom != "" {
@@ -1033,7 +1038,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if stopped != nil {
 				return StepResult{Output: output}, stopped
 			}
-			return StepResult{Status: StatusSucceeded, Output: output}, nil
+			return StepResult{Status: StatusSucceeded, Output: output, said: said}, nil
 		}
 		if !r.stopping() {
 			r.returnMessages(input.Data)
@@ -1053,7 +1058,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			// The agent may have changed something before it failed, and its last reply doesn't say what
 			// (TestAQuestionGoesPastWhatSawTheCommit).
 			had["replies"] = append(had["replies"].([]map[string]any), silent())
-			return StepResult{Status: StatusSucceeded, Output: had}, nil
+			return StepResult{Status: StatusSucceeded, Output: had, said: &AgentStepResult{}}, nil
 		}
 		if err := r.waitToRetry(ctx, sc, step, id, attempt, err); err != nil {
 			return StepResult{}, err
@@ -1172,17 +1177,22 @@ func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output ma
 	if r.row(step.Name).Unlisted {
 		return ""
 	}
-	report := func() string {
-		alone := maps.Clone(output)
-		maps.Copy(alone, agentOutput(res))
-		sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
-		return r.report(ctx, step)
-	}
-	out := report()
-	if res.Text = ""; out == "" || out == report() {
+	out := r.reportOn(ctx, sc, step, output, res)
+	if res.Text = ""; out == "" || out == r.reportOn(ctx, sc, step, output, res) {
 		return ""
 	}
 	return out
+}
+
+// reportOn is step's report as if res were its agent's only reply, which stands in for a report with nothing to say.
+// output is the step's whole result.
+func (r *runner) reportOn(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
+	whole := sc.steps[step.Name]
+	defer func() { sc.steps[step.Name] = whole }()
+	alone := maps.Clone(output)
+	maps.Copy(alone, agentOutput(res))
+	sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
+	return r.report(ctx, step, res.Text)
 }
 
 // keeps fails a text that a message made too long for the step to keep.

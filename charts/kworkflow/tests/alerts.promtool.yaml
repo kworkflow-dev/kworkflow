@@ -1662,14 +1662,14 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "The Slack bridge takes none of the requests it gets", description: "If these requests are Slack's, messages, buttons and /kw do nothing in Slack. Compare the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. Someone else can cause this with requests of their own, and then Slack works. See \"Slack alerts\" in docs/operations.md."}
-  # The signing secret's file goes away after the bridge took requests. Two requests are enough,
-  # and it ends once requests pass again.
+  # The signing secret's file goes away after the bridge took requests, and comes back an hour
+  # in. The alert ends then, and a quiet workspace later doesn't bring it back.
   - interval: 1m
     input_series:
       - series: 'kw_slack_requests_total{kind="event",outcome="taken",reason="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '7x60 7+1x60'
+        values: '7x60 7+1x20 27x100'
       - series: 'kw_slack_requests_total{kind="unknown",outcome="unsigned",reason="no_secret",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '0x20 2x100'
+        values: '_x20 1+1x40 41x120'
     alert_rule_test:
       - {eval_time: 15m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
       - eval_time: 50m
@@ -1677,7 +1677,9 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "The Slack bridge takes none of the requests it gets", description: "If these requests are Slack's, messages, buttons and /kw do nothing in Slack. Compare the signing secret in slack.tokensSecret with the app's, and check the pods' clocks. Someone else can cause this with requests of their own, and then Slack works. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 70m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
       - {eval_time: 100m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
+      - {eval_time: 150m, alertname: KworkflowSlackRequestsRefused, exp_alerts: []}
   # A wrong signing secret in a busy workspace, after requests were taken. Over 20 in 15 minutes
   # and none taken fire it.
   - interval: 1m

@@ -421,13 +421,14 @@ groups:
         # Slack's own requests pass. The first line wants more than a scanner sends. The second is for
         # a wrong secret in a quiet workspace: a signature of the right form that doesn't fit, and
         # nothing taken since the bridges started. The third is a secret file that went away, which
-        # stops all of Slack's requests.
+        # stops all of Slack's requests. It counts 25 minutes, so that one burst lasts the 15 that
+        # the alert waits.
         expr: >-
           (sum(increase(kw_slack_requests_total{outcome="unsigned"}[15m])) > 20
           unless sum(increase(kw_slack_requests_total{outcome="taken"}[15m])) > 0)
           or (sum(kw_slack_requests_total{outcome="unsigned", reason="bad_signature"}) > 0
           unless sum(kw_slack_requests_total{outcome="taken"}) > 0)
-          or (sum(kw_slack_requests_total{outcome="unsigned", reason="no_secret"}) > 0
+          or (sum(increase(kw_slack_requests_total{outcome="unsigned", reason="no_secret"}[25m])) > 0
           unless sum(increase(kw_slack_requests_total{outcome="taken"}[15m])) > 0)
         for: 15m
         labels:

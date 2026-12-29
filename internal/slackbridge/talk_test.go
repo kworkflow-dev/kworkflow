@@ -13,8 +13,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
@@ -1233,9 +1232,13 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
+	agent := &unstructured.Unstructured{}
+	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
+	agent.SetNamespace("team-a")
+	agent.SetName(name)
 	// The API server's answers: the bridge may act for three people, and two may talk to the
 	// agent.
-	kube := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(agent).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
 			switch a := review.Spec.ResourceAttributes; a.Resource {
@@ -1247,20 +1250,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	agent := &unstructured.Unstructured{}
-	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
-	agent.SetNamespace("team-a")
-	agent.SetName(name)
-	grants := &inbox.Impersonators{Kube: kube}
-	ib := &inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}}, Impersonation: grants,
-		Conversations: &inbox.Conversations{Temporal: onQueue{tc, queue}, Agents: fake.NewClientBuilder().WithObjects(agent).Build(), Access: grants},
-		SigningKey:    inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
-	mux := http.NewServeMux()
-	ib.Routes(mux)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
+	server := serveInbox(t, tc, queue, kube)
 
 	fs := newFakeSlack(t)
 	config := Config{
@@ -1271,7 +1261,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 		fs.Mu.Lock()
 		fs.Conn = nil
 		fs.Mu.Unlock()
-		b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/")), &Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
+		b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/")), server,
 			config, 100*time.Millisecond, slog.New(slog.DiscardHandler))
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)

@@ -84,7 +84,9 @@ A reply in the run's Slack thread is such a message too. `conversation.agent` na
 `coordinator`, which answers it in the thread, from where the run is, each stage's `report` and
 what the thread shows, such as the title of the merge approval. So it can say whether CI passed and
 what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
-[an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
+[an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes. Maintainers can
+[talk to each other](../../docs/slack.md#talk-to-each-other-in-a-runs-thread) there: a reply that mentions a
+person and not the bot isn't for the run.
 
 At the merge approval, a maintainer can ask the reviewer about the change with a message, such as a
 reply in the Slack thread. `coordinator` doesn't answer that one. `messagesTo` lists `review`, which

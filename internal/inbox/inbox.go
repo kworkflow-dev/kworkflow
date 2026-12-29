@@ -220,9 +220,18 @@ type Inbox struct {
 	// SigningKey signs each response. A task refuses a response without the signature.
 	SigningKey ed25519.PrivateKey
 	Logger     *slog.Logger
+	// Now is the clock for times that Temporal has too, or nil for time.Now (TestTheInboxGoesByItsClock).
+	Now func() time.Time
 
 	// strangers bounds the log lines about callers the inbox can't identify, once Routes sets it.
 	strangers *httpx.Lines
+}
+
+func (b *Inbox) now() time.Time {
+	if b.Now != nil {
+		return b.Now()
+	}
+	return time.Now()
 }
 
 // tokenReview says who a Kubernetes token belongs to, or returns an *httpx.StatusError
@@ -264,19 +273,19 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 // waiting is a gauge of what waits in Temporal.
 type waiting struct {
 	desc  *prometheus.Desc
-	query func() string
+	query func(now time.Time) string
 }
 
-func overdue(open string) string {
-	return fmt.Sprintf("%s AND %s < '%s'", open, engine.DeadlineKey.GetName(), time.Now().UTC().Format(time.RFC3339Nano))
+func overdue(open string, now time.Time) string {
+	return fmt.Sprintf("%s AND %s < '%s'", open, engine.DeadlineKey.GetName(), now.UTC().Format(time.RFC3339Nano))
 }
 
 var waitingGauges = []waiting{
-	{prometheus.NewDesc("kw_human_tasks_open", "Human tasks waiting for a decision.", nil, nil), func() string { return openTasks }},
+	{prometheus.NewDesc("kw_human_tasks_open", "Human tasks waiting for a decision.", nil, nil), func(time.Time) string { return openTasks }},
 	// A task's deadline timer closes it, so one that stays overdue means the worker is stuck or down.
-	{prometheus.NewDesc("kw_human_tasks_overdue", "Open human tasks past their deadline.", nil, nil), func() string { return overdue(openTasks) }},
-	{prometheus.NewDesc("kw_event_waits_open", "Runs waiting in a waitEvent step.", nil, nil), func() string { return openWaits }},
-	{prometheus.NewDesc("kw_event_waits_overdue", "Open waitEvent steps past their timeout.", nil, nil), func() string { return overdue(openWaits) }},
+	{prometheus.NewDesc("kw_human_tasks_overdue", "Open human tasks past their deadline.", nil, nil), func(now time.Time) string { return overdue(openTasks, now) }},
+	{prometheus.NewDesc("kw_event_waits_open", "Runs waiting in a waitEvent step.", nil, nil), func(time.Time) string { return openWaits }},
+	{prometheus.NewDesc("kw_event_waits_overdue", "Open waitEvent steps past their timeout.", nil, nil), func(now time.Time) string { return overdue(openWaits, now) }},
 }
 
 // countTimeout bounds the counts of one scrape. Prometheus gives up on a scrape after 10 seconds by
@@ -302,7 +311,7 @@ func (c waitingCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, g := range waitingGauges {
 		counts.Go(func() {
 			count := math.NaN()
-			resp, err := c.Temporal.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{Query: g.query()})
+			resp, err := c.Temporal.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{Query: g.query(c.now())})
 			if err != nil {
 				c.Logger.WarnContext(ctx, "count what waits in Temporal", "query", g.desc.String(), "error", err)
 			} else {
@@ -625,7 +634,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 		Approved:  req.Approved,
 		Answers:   req.Answers,
 		Reason:    req.Reason,
-		At:        time.Now(),
+		At:        b.now(),
 	}
 	if response.Size() > engine.MaxResponseSize {
 		return errResponseTooBig
@@ -745,7 +754,7 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 		}
 	}
 	all := fmt.Sprintf("WorkflowType = '%s'", engine.RunWorkflowName)
-	closed := time.Now().Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
+	closed := b.now().Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
 	// A run that closes between the two calls is in both pages, so key them by run ID.
 	byRun := map[string]*workflowpb.WorkflowExecutionInfo{}
 	truncated := false

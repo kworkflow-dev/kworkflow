@@ -234,8 +234,8 @@ func TestTwoOpenersOfOneRun(t *testing.T) {
 	require.NotEqual(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status, "a run gets no second opener")
 }
 
-// TestAWholeThreadOnTheDevServer is the thread of a typical run: five steps, a decision, two messages to
-// an agent and the end. It records the history that TestReplayRecordedThreads replays when
+// TestAWholeThreadOnTheDevServer is the thread of a typical run: five steps, a decision, a message to
+// another person, two to an agent and the end. It records the history that TestReplayRecordedThreads replays when
 // KW_E2E_RECORD_DIR is set.
 func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	t.Parallel()
@@ -261,6 +261,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	writing = about(writing, 1, []engine.ShownEvent{remark("alice", "Split them.", "1")})
 	next(writing, 4)
 	s.eventually(func() bool { return drawn(s.Posts()[4].Post) == wrote("alice", "Split them.") })
+	s.say(place, "@bob did you see this?")
 	for i, text := range []string{"how far are you?", "and the tests?"} {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })

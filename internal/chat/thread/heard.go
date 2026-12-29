@@ -43,6 +43,9 @@ func (a Queued) compare(b Queued) int {
 	return 1
 }
 
+// aside says that q is a message from one person to others, and not to the bot.
+func (q Queued) aside() bool { return q.Message.Others && !q.Message.Mention && !q.Direct }
+
 // lineUp puts q where it belongs in the queue.
 func (t *thread) lineUp(q Queued) {
 	i, _ := slices.BinarySearchFunc(t.Queue, q, func(w, q Queued) int { return cmp.Or(w.compare(q), -1) })

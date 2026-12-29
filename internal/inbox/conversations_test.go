@@ -338,7 +338,7 @@ func inboxOnTemporal(t *testing.T, plan func(int) []fakea2a.Stage) (*Inbox, *fak
 		Access:        readableBy{"alice": {"team-a"}, "bob": {"team-a"}},
 		Impersonation: impersonates{bridgeSA: {"user:alice", "user:bob"}, otherSA: {"user:alice"}},
 		Conversations: &Conversations{
-			Temporal: onQueue{tc, queue},
+			Temporal: testutil.OnQueue{Client: tc, Queue: queue},
 			Agents:   fake.NewClientBuilder().WithObjects(agent("team-a", "coder")).Build(),
 			Access:   talks{"alice": both, "bob": both},
 		},

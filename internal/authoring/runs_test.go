@@ -316,27 +316,11 @@ func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWork
 	return s.Client.ListWorkflow(ctx, r)
 }
 
-// onQueue starts every workflow on the test's own task queue.
-type onQueue struct {
-	temporalclient.Client
-	queue string
-}
-
-func (c onQueue) ExecuteWorkflow(ctx context.Context, o temporalclient.StartWorkflowOptions, wf any, args ...any) (temporalclient.WorkflowRun, error) {
-	o.TaskQueue = c.queue
-	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
-}
-
-func (c onQueue) SignalWithStartWorkflow(ctx context.Context, id, signal string, arg any, o temporalclient.StartWorkflowOptions, wf any, args ...any) (temporalclient.WorkflowRun, error) {
-	o.TaskQueue = c.queue
-	return c.Client.SignalWithStartWorkflow(ctx, id, signal, arg, o, wf, args...)
-}
-
-type oneRunPages struct{ onQueue }
+type oneRunPages struct{ testutil.OnQueue }
 
 func (c oneRunPages) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
 	r.PageSize = 1
-	return c.onQueue.ListWorkflow(ctx, r)
+	return c.OnQueue.ListWorkflow(ctx, r)
 }
 
 // othersRuns lists runs a person started, without end, after the runs in first. It fails a
@@ -381,10 +365,10 @@ func testRunTools(t *testing.T, admin, kube client.Client) {
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Temporal: onQueue{tc, queue}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Temporal: testutil.OnQueue{Client: tc, Queue: queue}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
-	web := httptest.NewServer(authoring.NewDirect(kube, onQueue{tc, queue}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
+	web := httptest.NewServer(authoring.NewDirect(kube, testutil.OnQueue{Client: tc, Queue: queue}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
 		Handler(authoring.Tokens{"factory-token": "factory", "helper-token": "helper"}.Verify))
 	t.Cleanup(web.Close)
 	factory, helper := connect(t, web.URL, "factory-token"), connect(t, web.URL, "helper-token")
@@ -516,7 +500,7 @@ spec:
 		assert.NoError(c, err)
 		assert.Len(c, resp.GetExecutions(), 4)
 	}, 10*time.Second, 200*time.Millisecond)
-	paged := httptest.NewServer(authoring.NewDirect(kube, oneRunPages{onQueue{tc, queue}}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
+	paged := httptest.NewServer(authoring.NewDirect(kube, oneRunPages{testutil.OnQueue{Client: tc, Queue: queue}}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
 		Handler(authoring.Tokens{"factory-token": "factory"}.Verify))
 	t.Cleanup(paged.Close)
 	for pages, cs := range map[string]*mcp.ClientSession{"one page": factory, "one run a page": connect(t, paged.URL, "factory-token")} {
@@ -580,7 +564,7 @@ spec:
 	encoded := engine.DataConverter(converter.NewZlibCodec(converter.ZlibCodecOptions{AlwaysEncode: true}))
 	encodedClient, err := temporalclient.NewClientFromExisting(tc, temporalclient.Options{Namespace: testNamespace, DataConverter: encoded})
 	require.NoError(t, err)
-	encodedServer := authoring.NewDirect(kube, onQueue{encodedClient, "nobody-polls-" + queue}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default())
+	encodedServer := authoring.NewDirect(kube, testutil.OnQueue{Client: encodedClient, Queue: "nobody-polls-" + queue}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default())
 	encodedServer.DataConverter = encoded
 	encodedWeb := httptest.NewServer(encodedServer.Handler(authoring.Tokens{"factory-token": "factory"}.Verify))
 	t.Cleanup(encodedWeb.Close)

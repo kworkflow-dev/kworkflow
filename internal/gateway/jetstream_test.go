@@ -308,6 +308,12 @@ func (f *fakeStarter) snapshot() []start {
 	return append([]start(nil), f.starts...)
 }
 
+// newHeldStarter holds each start past the gateway's accept deadline. At that deadline the gateway would hand the
+// message back, and a test on a loaded machine can take longer than that before it releases the start.
+func newHeldStarter(t *testing.T) *fakeStarter {
+	return &fakeStarter{hold: make(chan struct{}), over: t.Context().Done()}
+}
+
 // awaitHeld waits on the starter, not on the server's NumAckPending, which counts a message
 // before the gateway has it.
 func (f *fakeStarter) awaitHeld(t *testing.T) {
@@ -636,7 +642,7 @@ func TestJetStreamNakedMessagesDoNotHoldUpOthers(t *testing.T) {
 // and reconnects must not add up: once that settles the gateway holds one again.
 func TestJetStreamReconnectsDoNotPullAhead(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	for range 7 {
 		b.publish("events.created", `{}`)
@@ -668,7 +674,7 @@ func TestJetStreamReconnectsDoNotPullAhead(t *testing.T) {
 // message to wait behind the first.
 func TestJetStreamIdleReconnectsLeaveOnePull(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
@@ -696,7 +702,7 @@ func TestJetStreamIdleReconnectsLeaveOnePull(t *testing.T) {
 // The message in hand during a server restart settles once, and the next one flows.
 func TestJetStreamSurvivesAServerRestart(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
@@ -715,7 +721,7 @@ func TestJetStreamSurvivesAServerRestart(t *testing.T) {
 // message waiting out the ack deadline.
 func TestJetStreamAckDuringAnOutageLandsAfterIt(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
@@ -740,7 +746,7 @@ func TestJetStreamAckDuringAnOutageLandsAfterIt(t *testing.T) {
 // Its ack lands once the network is back.
 func TestJetStreamAckAfterAStopDuringAnOutageLandsAfterIt(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
@@ -766,7 +772,7 @@ func TestJetStreamAckAfterAStopDuringAnOutageLandsAfterIt(t *testing.T) {
 // the publish: that makes the server drop pulls whose inbox is gone, which hides the loss.
 func TestJetStreamReconnectsWithAMessageInHandLoseNothing(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
@@ -809,7 +815,7 @@ func TestJetStreamRecreatesADeletedConsumer(t *testing.T) {
 // pull finds no consumer to answer it, and the gateway recreates it.
 func TestJetStreamRecreatesAConsumerDeletedMidMessage(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
@@ -858,7 +864,7 @@ func TestJetStreamLogsInAgainOnceThePasswordWorks(t *testing.T) {
 // instead of the message waiting out the ack deadline.
 func TestJetStreamAckAfterAPasswordChangeLands(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
@@ -918,7 +924,7 @@ func TestJetStreamLogsInWithTheLastCredentialsWhenTheSecretIsUnreadable(t *testi
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			starter := &fakeStarter{hold: make(chan struct{})}
+			starter := newHeldStarter(t)
 			b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 			b.publish("events.created", `{}`)
 			starter.awaitHeld(t)
@@ -938,7 +944,7 @@ func TestJetStreamLogsInWithTheLastCredentialsWhenTheSecretIsUnreadable(t *testi
 // exit first.
 func TestJetStreamAckAfterAShutdownDuringAnOutageLands(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
@@ -1280,7 +1286,7 @@ func TestJetStreamStoppingMidStreamSettlesEveryMessage(t *testing.T) {
 // sources start meanwhile.
 func TestStoppingASourceDoesNotHoldUpAnother(t *testing.T) {
 	t.Parallel()
-	starter := &fakeStarter{hold: make(chan struct{})}
+	starter := newHeldStarter(t)
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)

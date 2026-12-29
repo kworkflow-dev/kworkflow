@@ -90,6 +90,12 @@ linters:
       forbid:
         - pattern: ^log\.(Fatal|Fatalf|Fatalln|Print|Printf|Println|Panic|Panicf|Panicln)$
           msg: Use log/slog
+        - pattern: \.NewTestWorkflowEnvironment$
+          msg: Use testutil.WorkflowEnv, which gives a workflow as long as the worker does
+        - pattern: ^worker\.New$
+          msg: Use testutil.Worker, which gives a workflow as long as the product's worker does
+        - pattern: ^worker\.NewWorkflowReplayer(WithOptions)?$
+          msg: Use testutil.Replayer, which has no limit of a second
     importas:
       alias:
         - pkg: k8s.io/api/core/v1

@@ -112,9 +112,8 @@ func TestABurstWithoutAWorker(t *testing.T) {
 }
 
 // TestMoreThanAThreadCarries to its next execution waits while no worker runs, until the bridge hears that the thread is
-// full. Then the thread acts on all of it, and takes more.
+// full. Then the thread acts on all of it, and takes more. It isn't parallel, because its megabytes slow other tests down.
 func TestMoreThanAThreadCarries(t *testing.T) {
-	t.Parallel()
 	s := newIdleService(t, 0)
 	stop := s.work()
 	place := s.begin(fixing())
@@ -125,7 +124,8 @@ func TestMoreThanAThreadCarries(t *testing.T) {
 	require.Greater(t, len(want), maxQueued/MaxEvent)
 	full := s.runID(place)
 	t.Cleanup(s.work())
-	s.eventually(func() bool { return s.answered() == len(want) && s.runID(place) != full })
+	s.reaches(len(want), s.answered)
+	s.eventually(func() bool { return s.runID(place) != full })
 	h := s.history(place.ThreadID(), full)
 	t.Logf("%d events of people made a history of %d events and %d bytes", len(want), len(h.Events), h.Size())
 	want = append(want, s.say(place, "and now?").Message.Text)

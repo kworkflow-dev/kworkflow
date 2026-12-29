@@ -66,7 +66,7 @@ func newToolRig(t *testing.T) *toolRig {
 	t.Helper()
 	_, kube := cluster(t)
 	r := &toolRig{tc: ownTemporal(t), kube: &failingGets{Client: kube}}
-	w := worker.New(r.tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(r.tc, engine.TaskQueue, worker.Options{})
 	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ engine.TaskInput) (*engine.Decision, error) {
 		var approved bool

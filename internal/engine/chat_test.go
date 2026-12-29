@@ -22,6 +22,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // listens is an opener or a thread that only takes signals.
@@ -312,8 +313,7 @@ func TestALongRunSendsFewSignals(t *testing.T) {
 		"100 agents at once": {definition(forEachStep(100, true, agentStep("work", "Go."))), time.Minute, 10},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := newSuite().NewTestWorkflowEnvironment()
-			env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
+			env := testutil.WorkflowEnv(newSuite())
 			env.SetWorkflowRunTimeout(24 * time.Hour)
 			engine.Register(env, &engine.Activities{ChatThreads: true}, nil)
 			sent := 0
@@ -337,7 +337,7 @@ func TestALongRunSendsFewSignals(t *testing.T) {
 
 // TestAThreadHearsThatAStepTriesAgain when the wait for the next attempt begins, and when it ends.
 func TestAThreadHearsThatAStepTriesAgain(t *testing.T) {
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{ChatThreads: true}, nil)
 	var at []time.Duration
 	began := env.Now()
@@ -360,7 +360,7 @@ func TestAThreadHearsThatAStepTriesAgain(t *testing.T) {
 
 // TestAThreadHearsThatAStepEndsItsLastAgent when that begins, and when it is over.
 func TestAThreadHearsThatAStepEndsItsLastAgent(t *testing.T) {
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{ChatThreads: true}, nil)
 	var at []time.Duration
 	began := env.Now()
@@ -392,7 +392,7 @@ func TestAConversationTellsTheThreadOfAMessage(t *testing.T) {
 		return replies(n)
 	})
 	place := engine.ChatPlace{Service: "fake", Workspace: "T1", Channel: "C1", Thread: "17.1"}
-	w := worker.New(c.Client, "threads", worker.Options{})
+	w := testutil.Worker(c.Client, "threads", worker.Options{})
 	w.RegisterWorkflowWithOptions(listens, workflow.RegisterOptions{Name: "ChatThread_v1"})
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

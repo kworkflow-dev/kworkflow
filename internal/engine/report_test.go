@@ -26,6 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func reporting(step ir.Step, report string) ir.Step {
@@ -328,7 +329,7 @@ func TestAReplyThatStandsInDoesNotHideTheFailure(t *testing.T) {
 	env := envOf(t, suite, fakea2a.New(func(i int) []fakea2a.Stage {
 		return busy(reply([]string{`{"pr": 45}`, "Yes."}[i]))
 	}), 0)
-	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: testutil.DeadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{tracer}})
 	watchMailboxes(env)
 	tell(env, 10*time.Minute, "is it safe?")
 	forwardTo(env, time.Hour, "ci/v1", ciEvent("e1", "success"))

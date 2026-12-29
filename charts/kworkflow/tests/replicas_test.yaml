@@ -1,0 +1,84 @@
+suite: replicas
+templates:
+  - templates/controller.yaml
+  - templates/server.yaml
+  - templates/worker.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  responseSigning.publicKeys: [k]
+tests:
+  - it: runs two pods of each engine process, and a drain leaves one
+    asserts:
+      - equal: {path: spec.replicas, value: 2}
+        documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
+      - equal: {path: spec.minAvailable, value: 1}
+        documentSelector: {path: kind, value: PodDisruptionBudget, matchMany: true, skipEmptyTemplates: true}
+      # Otherwise a Temporal outage, in which no worker is ready, blocks every drain.
+      - equal: {path: spec.unhealthyPodEvictionPolicy, value: AlwaysAllow}
+        documentSelector: {path: kind, value: PodDisruptionBudget, matchMany: true, skipEmptyTemplates: true}
+
+  # helm upgrade --reuse-values keeps the old release's values, so a new one is missing.
+  - it: runs one pod when the value is missing
+    set:
+      controller.replicas: null
+      server.replicas: null
+      worker.replicas: null
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+        documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
+
+  - it: keeps an engine process at zero pods
+    set:
+      controller.replicas: 0
+      server.replicas: 0
+      worker.replicas: 0
+    asserts:
+      - equal: {path: spec.replicas, value: 0}
+        documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
+
+  - it: runs one pod of each in the quickstart, whatever the values say
+    set:
+      quickstart.enabled: true
+      worker.replicas: 3
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+        documentSelector: {path: kind, value: Deployment, matchMany: true, skipEmptyTemplates: true}
+
+  - it: gives the versioned worker the same pods and budget
+    template: templates/worker.yaml
+    set:
+      worker.versioning.enabled: true
+    asserts:
+      - equal: {path: spec.deployment.replicas, value: 2}
+        documentSelector: {path: kind, value: WorkerDeployment}
+      - equal:
+          path: spec.deployment.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.topologyKey
+          value: kubernetes.io/hostname
+        documentSelector: {path: kind, value: WorkerDeployment}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: worker}
+        documentSelector: {path: kind, value: PodDisruptionBudget, matchMany: true, skipEmptyTemplates: true}
+
+  - it: refuses a fraction
+    template: templates/server.yaml
+    set:
+      server.replicas: 2.7
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "2.7"'}
+
+  - it: refuses text
+    template: templates/worker.yaml
+    set:
+      worker.replicas: two
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "two"'}
+
+  - it: refuses a negative number
+    template: templates/controller.yaml
+    set:
+      controller.replicas: -1
+    asserts:
+      - failedTemplate: {errorMessage: 'replicas must be a whole number of 0 or more, not "-1"'}

@@ -23,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // approvals are the approval of a watch and of a tool, as testdata/<name>.json records them.
@@ -51,7 +52,7 @@ func approvals(t *testing.T) map[string]struct {
 // approval's history for TestReplayRecordedApprovals.
 func TestApprovalsOnTheDevServer(t *testing.T) {
 	tc := ownTemporal(t)
-	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(tc, engine.TaskQueue, worker.Options{})
 	written := make(chan string, 2)
 	w.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
 	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
@@ -96,7 +97,7 @@ func TestApprovalsOnTheDevServer(t *testing.T) {
 // it, and the cancelled approval writes nothing to the cluster.
 func TestACancelledApprovalDoesNotActOnItsDecision(t *testing.T) {
 	tc := ownTemporal(t)
-	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(tc, engine.TaskQueue, worker.Options{})
 	w.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
 	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
 	asked := make(chan struct{}, 2)
@@ -133,7 +134,7 @@ func TestACancelledApprovalDoesNotActOnItsDecision(t *testing.T) {
 // code, as TestReplayRecordedHistories in internal/engine does for the engine's workflows.
 // hack/record-histories.sh re-records them.
 func TestReplayRecordedApprovals(t *testing.T) {
-	replayer := worker.NewWorkflowReplayer()
+	replayer := testutil.Replayer(t)
 	replayer.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
 	replayer.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
 	for name, a := range approvals(t) {

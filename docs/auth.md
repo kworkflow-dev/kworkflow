@@ -279,7 +279,7 @@ Checking the keys has costs too:
   `TestOneTokenHasOneSpelling`.
 
 The budget has a cost as well. Each server process has one budget for every source in every
-namespace. Only a sender that holds valid ServiceAccount tokens for the audience can spend
+namespace, so two server pods can make twice as many reviews. Only a sender that holds valid ServiceAccount tokens for the audience can spend
 it. While such a sender sends many new tokens, another valid token without a kept answer can
 get 503 on any source until it stops.
 

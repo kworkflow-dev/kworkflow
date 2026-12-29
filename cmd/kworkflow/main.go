@@ -484,13 +484,17 @@ func (f *workerFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.audience, "kagent-token-audience", "kagent-invocation", "Audience of the tokens minted for the invoker ServiceAccount")
 	fs.StringVar(&f.notifyURL, "notify-webhook", "", "Slack-compatible webhook for new human tasks")
 	fs.StringVar(&f.inboxURL, "inbox-url", "", "Inbox link for notifications")
-	fs.IntVar(&f.maxActivities, "max-concurrent-activities", 0, "Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default")
+	fs.IntVar(&f.maxActivities, "max-concurrent-activities", 0, "Activities each worker pod runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default")
 	fs.IntVar(&f.stickyCache, "sticky-cache-size", 0, "Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000")
 	fs.StringVar(&f.keysDir, "response-keys-dir", "", "Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start")
 	fs.StringVar(&f.authoringNamespace, "namespace", "", "Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox")
 	fs.StringVar(&f.chatBridges, "chat-bridges", "", "Comma-separated service=URL pairs of the chat bridges that the worker calls, such as slack=http://kworkflow-slack:8080. Empty runs no chat threads")
 	fs.StringVar(&f.chatTokenFile, "chat-token-file", "", "File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call")
 }
+
+// deadlockTimeout is how long a workflow may go without yielding. A mailbox encodes every event that waits for it in one
+// workflow task. On a slow CPU, a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
+const deadlockTimeout = 5 * time.Second
 
 func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.stickyCache < 0 {
@@ -583,12 +587,10 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	default:
 		logger.InfoContext(ctx, "worker unversioned")
 	}
-	w := worker.New(tc, engine.TaskQueue, worker.Options{
+	w := worker.New(tc, engine.TaskQueue, worker.Options{ //nolint:forbidigo // testutil.Worker is for tests.
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
-		// A mailbox encodes every event that waits for it in one workflow task. On a slow CPU,
-		// a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
-		DeadlockDetectionTimeout: 5 * time.Second,
+		DeadlockDetectionTimeout:           deadlockTimeout,
 	})
 	var threads *thread.Activities
 	if len(bridges) > 0 {

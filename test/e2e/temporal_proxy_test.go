@@ -165,7 +165,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 			}
 
 			// A rogue worker that approves every task it gets.
-			w := worker.New(c, engine.TaskQueue, worker.Options{})
+			w := testutil.Worker(c, engine.TaskQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(func(workflow.Context, engine.TaskInput) (engine.Decision, error) {
 				return engine.Decision{Approved: true, Responder: "rogue"}, nil
 			}, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
@@ -199,7 +199,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 
 	t.Run("the worker decides the task", func(t *testing.T) {
 		c := workerClient
-		w := worker.New(c, engine.TaskQueue, worker.Options{})
+		w := testutil.Worker(c, engine.TaskQueue, worker.Options{})
 		engine.Register(w, &engine.Activities{Temporal: c}, inboxkey.Keys)
 		if err := w.Start(); err != nil {
 			t.Fatal(err)

@@ -21,6 +21,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -30,7 +31,7 @@ func withFake(t *testing.T, tc client.Client, stages func(int) []fakea2a.Stage) 
 	t.Helper()
 	fake := fakea2a.New(stages)
 	t.Cleanup(fake.Close)
-	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w := testutil.Worker(tc, engine.TaskQueue, worker.Options{})
 	// The worker's transport, so a test with a traced tc sees the calls to the fake.
 	kc := &kagent.Client{BaseURL: fake.URL, HTTP: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}}
 	engine.Register(w, &engine.Activities{Kagent: kc, Temporal: tc}, inboxkey.Keys)

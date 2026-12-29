@@ -30,7 +30,7 @@ import (
 // replays replays each execution of the thread at place from its history, and returns how many continued another.
 func (s *service) replays(place chat.Place) (continued int) {
 	s.t.Helper()
-	replayer := worker.NewWorkflowReplayer()
+	replayer := testutil.Replayer(s.t)
 	registerWorkflows(replayer)
 	for run := s.runID(place); run != ""; {
 		h := s.history(place.ThreadID(), run)
@@ -69,9 +69,8 @@ func TestTwoWorkersOfOneTalk(t *testing.T) {
 }
 
 // TestManyLongAnswers wait while the chat service takes no post, and the thread continues as new meanwhile. All of
-// them together are more than Temporal lets a workflow carry.
+// them together are more than Temporal lets a workflow carry. It isn't parallel, because its megabytes slow other tests down.
 func TestManyLongAnswers(t *testing.T) {
-	t.Parallel()
 	s := newService(t, 40)
 	s.AgentAnswers()
 	s.OneTurnARead()
@@ -94,7 +93,7 @@ func TestManyLongAnswers(t *testing.T) {
 	}
 	s.eventually(func() bool { return s.runID(e.Place) != before })
 	s.Always("Post", chattest.Fault{})
-	s.eventually(func() bool { return s.answered() == messages })
+	s.reaches(messages, s.answered)
 	s.ends(e.Place)
 	for i, said := range s.shown(e.Place) {
 		require.True(t, strings.HasPrefix(said, fmt.Sprint(i+1, " aaa")), i)
@@ -116,7 +115,7 @@ func TestAWorkerProcess(t *testing.T) {
 		options.Interceptors, options.DeadlockDetectionTimeout = []interceptor.WorkerInterceptor{&hangs{}}, time.Hour
 	}
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "killed"})
-	w := worker.New(c, args[2], options)
+	w := testutil.Worker(c, args[2], options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": chat.NewClient(args[0], args[1], time.Minute, slog.New(slog.DiscardHandler))}, Threads: Threads{Client: c, Queue: args[2]}, Retention: 24 * time.Hour})
 	require.NoError(t, w.Run(nil))
 }

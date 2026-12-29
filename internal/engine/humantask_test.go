@@ -334,7 +334,7 @@ func remindEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakea2a.Serve
 	t.Helper()
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "told alice"}))
 	t.Cleanup(fake.Close)
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}, InboxURL: "https://inbox"}, inboxkey.Keys)
 	return env, fake
 }
@@ -510,7 +510,7 @@ func dialTemporal(t *testing.T) liveTemporal {
 }
 
 func (c liveTemporal) startWorker(queue string) worker.Worker {
-	w := worker.New(c.Client, queue, worker.Options{})
+	w := testutil.Worker(c.Client, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)
@@ -615,7 +615,7 @@ func (c liveTemporal) humanTaskParent(stamp, childQueue string, deadline time.Du
 		c.t.Fatal(err)
 	}
 	parentQueue, childID := "parent-"+stamp, childQueue+"/h"
-	w := worker.New(c.Client, parentQueue, worker.Options{})
+	w := testutil.Worker(c.Client, parentQueue, worker.Options{})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context) (engine.Decision, error) {
 		return engine.ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{WorkflowID: childID, TaskQueue: childQueue}, approvalTask(deadline))
 	}, workflow.RegisterOptions{Name: "parent"})
@@ -761,7 +761,7 @@ func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 			queue := testutil.Queue(t)
 			auditing, release := make(chan struct{}, 1), make(chan struct{})
 			audited := make(chan engine.Decision, 1)
-			w := worker.New(c.Client, queue, worker.Options{})
+			w := testutil.Worker(c.Client, queue, worker.Options{})
 			engine.Register(workflowsOnly{w}, nil, inboxkey.Keys)
 			w.RegisterActivityWithOptions(func(context.Context, engine.TaskInput, string) error { return nil }, activity.RegisterOptions{Name: "Notify"})
 			w.RegisterActivityWithOptions(func(_ context.Context, _ engine.TaskInput, d engine.Decision) error {

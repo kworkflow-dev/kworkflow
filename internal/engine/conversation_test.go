@@ -525,7 +525,7 @@ func conversationWorkerWith(t *testing.T, dc converter.DataConverter, opts worke
 	}
 	fake := fakea2a.New(stages)
 	t.Cleanup(fake.Close)
-	w := worker.New(c.Client, engine.TaskQueue, opts)
+	w := testutil.Worker(c.Client, engine.TaskQueue, opts)
 	engine.Register(w, &engine.Activities{Temporal: c.Client, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
@@ -836,8 +836,7 @@ func TestAConversationOnTheDevServer(t *testing.T) {
 	if last == first {
 		t.Fatalf("the conversation ended in run %s, want it to have continued as new first", last)
 	}
-	r := worker.NewWorkflowReplayer()
-	engine.Register(r, &engine.Activities{}, nil)
+	r := newReplayer(t, &engine.Activities{})
 	for name, run := range map[string]string{"conversation_v1": first, "conversation_idle_v1": last} {
 		h := c.runHistory(id, run)
 		t.Logf("%s: %d events", name, len(h.Events))

@@ -96,7 +96,7 @@ func TestOversizedValuesFailWithinOneWorkflowTask(t *testing.T) {
 			queue := "oversize-" + uuid.NewString()
 			fake := fakea2a.New(always(tc.reply))
 			t.Cleanup(fake.Close)
-			w := worker.New(c.Client, queue, worker.Options{})
+			w := testutil.Worker(c.Client, queue, worker.Options{})
 			engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)
@@ -144,7 +144,7 @@ func TestAnOversizedReplyIsRetried(t *testing.T) {
 func TestExternalStorageTurnsOffTheReplyLimit(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: strings.Repeat("x", engine.MaxReplyBytes+1)}))
 	t.Cleanup(fake.Close)
-	env := newSuite().NewTestWorkflowEnvironment()
+	env := testutil.WorkflowEnv(newSuite())
 	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}, ExternalStorage: true}, inboxkey.Keys)
 	if _, err := run(t, env, definition(forEachStep(1, true, agentStep("review", "PR ${{ item.number }}"))), prs(3)); err != nil {
 		t.Fatal(err)

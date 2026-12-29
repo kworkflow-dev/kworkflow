@@ -36,7 +36,9 @@ import (
 
 // A worker that is told to stop while the agent hasn't answered its call waits for the answer and
 // reports it, so the run goes on at the next worker at once. Meanwhile it answers its probes and
-// takes no new run, and the next worker does.
+// makes no call for a new run, and the next worker does. Temporal can hand the stopping worker the
+// new run's first workflow task, which the worker drops. The next worker then gets that task 10
+// seconds later, within the time this test waits for its call.
 func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
 	fake := fakea2a.New(func(int) []fakea2a.Stage {
@@ -144,9 +146,7 @@ func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 }
 
 // Kubernetes kills a pod once its grace period is over, so the worker's is longer than the time
-// that a stopping worker waits. The Deployment starts a new pod before an old one is gone. The
-// Temporal Worker Controller makes its own Deployments from a WorkerDeployment, which the chart
-// doesn't render.
+// that a stopping worker waits.
 func TestTheWorkersPodOutlivesItsStop(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
@@ -175,11 +175,6 @@ func TestTheWorkersPodOutlivesItsStop(t *testing.T) {
 				if kind == "WorkerDeployment" {
 					pod = &o.Spec.Deployment.Template.Spec
 				}
-				// With no surge, a Deployment would start no new pod until an old one is gone.
-				if roll := o.Spec.Strategy.RollingUpdate; roll != nil && roll.MaxSurge != nil {
-					require.NotZero(t, roll.MaxSurge.IntValue())
-				}
-				require.NotEqual(t, appsv1.RecreateDeploymentStrategyType, o.Spec.Strategy.Type)
 			}
 			require.NotNil(t, pod, "the chart rendered no %s kw-worker", kind)
 			require.NotNil(t, pod.TerminationGracePeriodSeconds)

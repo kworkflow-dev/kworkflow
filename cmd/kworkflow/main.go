@@ -381,11 +381,12 @@ func idleBudgetFlag(fs *flag.FlagSet, budget *time.Duration) {
 }
 
 // runUntilDone runs a Temporal worker until ctx ends.
-func runUntilDone(ctx context.Context, w worker.Worker) error {
+func runUntilDone(ctx context.Context, logger *slog.Logger, w worker.Worker) error {
 	if err := w.Start(); err != nil {
 		return err
 	}
 	<-ctx.Done()
+	logger.Info("stopping: waiting for the calls that are out; a second signal ends the process at once", "atMost", engine.WorkerStopTimeout.String())
 	w.Stop()
 	return nil
 }
@@ -610,7 +611,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g.Go(func() error { return metrics.Serve(serving, logger, f.metricsAddr, connected(tc)) })
 	g.Go(func() error {
 		defer stopServing()
-		return runUntilDone(ctx, w)
+		return runUntilDone(ctx, logger, w)
 	})
 	return g.Wait()
 }

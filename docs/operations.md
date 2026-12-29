@@ -909,10 +909,11 @@ sum across pods. Two pods that start at once on a new Temporal namespace both re
 search attributes. When Temporal refuses the second registration, the pod lists the
 attributes again and starts if they are all there.
 
-**When a worker pod stops.** At `SIGTERM`, a worker takes no new task and waits for the calls
-that it has out, such as one to an agent, for up to 190 seconds. Each call's answer goes into
-the run, and another worker goes on with the run at once. A pod with no call out stops at
-once. Test: `TestAStoppingWorkerEndsItsCall`. An operator sees this:
+**When a worker pod stops.** At `SIGTERM`, a worker asks for no new task and waits for the
+calls that it has out, such as one to an agent, for up to 190 seconds. Each call's answer goes
+into the run, and another worker goes on with the run at once. A pod with no call out stops
+as soon as Temporal answers it, and after 10 seconds when Temporal doesn't. Test:
+`TestAStoppingWorkerEndsItsCall`. An operator sees this:
 
 - An old worker pod can stay in `Terminating` for up to 190 seconds, at a rollout or when the
   Temporal Worker Controller deletes an old version. Its `terminationGracePeriodSeconds` is
@@ -923,6 +924,16 @@ once. Test: `TestAStoppingWorkerEndsItsCall`. An operator sees this:
   says.
 - The old pod answers its probes and `/metrics` until it is gone.
 - `kubectl drain` waits for the pod that long too.
+- The worker logs `stopping: waiting for the calls that are out` with `atMost=3m10s` at the
+  signal. A second signal ends the process at once.
+
+Temporal can still hand a task to a worker at the moment it stops. The worker drops that task,
+and the run waits out the task's time. That is 10 seconds for a workflow task and up to 3
+minutes for a call to an agent. In one load run of 40 stops and about 2,700 runs on Temporal
+1.32.3, the workers lost 2 calls this way. Temporal's dynamic config value
+`frontend.enableCancelWorkerPollsOnShutdown: true` has the server cancel a stopping worker's
+polls, and one such run of about 2,900 runs lost none. Temporal 1.31.5 and later have the
+value. It is off by default in 1.32.3 and on by default in the source of 1.33.
 
 To have a pod gone sooner, give the time yourself, such as `kubectl delete pod <pod>
 --grace-period=30` or `kubectl drain <node> --grace-period=30`. Kubernetes then kills the

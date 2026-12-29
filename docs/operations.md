@@ -1460,10 +1460,29 @@ such a signal while they were at work:
 - After a rollback, each open thread breaks in which a refused person wrote since the upgrade.
 
 Such a thread stays `Running` with `[TMPRL1100]`. It posts nothing more, a reply there reaches neither the run
-nor the agent, and its writer hears nothing. After the upgrade or a rollback, terminate each `ChatThread_v1`
-workflow that shows `[TMPRL1100]`. The run goes on. To go on in the thread, mention the bot in it, and send again
-what someone wrote there while it was stuck and got no answer to. A thread that such a signal started replays on
-both.
+nor the agent, and its writer hears nothing. After the upgrade or a rollback, list the open threads, and terminate
+each one whose pending workflow task shows `[TMPRL1100]`:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType = 'ChatThread_v1' AND ExecutionStatus = 'Running'"
+temporal workflow describe --namespace <namespace> --workflow-id <id>
+temporal workflow terminate --yes --namespace <namespace> --reason upgrade --workflow-id <id>
+```
+
+The run goes on. The next message in the thread starts the thread's workflow again. In a run's thread that is
+also a reply that doesn't mention the bot. A run's thread and an agent's thread that were stuck this way on a dev
+server, then terminated and written to again, did this:
+
+- The thread took what people wrote while it was stuck, once and in order. Nobody had to send it again. A person
+  who sent a message again had the run get it twice.
+- It didn't take again what it took before it stuck, and it started no run a second time.
+- It didn't take the refused person's message while the record still refused them. Once the record lets them in,
+  the first read takes that message, like any that no event brought.
+- In one of two tries, the agent's answer to the message that it worked on when the thread stuck never showed up.
+  Ask again when an answer is missing.
+
+A thread that such a signal started replays on both.
 
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory

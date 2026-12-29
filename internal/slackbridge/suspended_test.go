@@ -179,6 +179,9 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 	}{
 		{http.StatusOK, "", "{}", false, chat.Result{Outcome: chat.Done}},
 		{http.StatusOK, "", "<html>Sign in</html>", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusOK, "", "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusOK, "", "[]", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusOK, "", `{"a":`, false, chat.Result{Outcome: chat.Done}},
 		{http.StatusForbidden, inbox.PersonRefused, "", true, chat.Result{Outcome: chat.Done}},
 		{http.StatusForbidden, "", "", false, chat.Result{Outcome: chat.Done}},
 		{http.StatusNotFound, "", "", false, chat.Result{Outcome: chat.Done}},

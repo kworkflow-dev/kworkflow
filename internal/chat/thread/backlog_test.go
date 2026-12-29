@@ -14,7 +14,7 @@ import (
 )
 
 // TestABacklogComesBeforeWhatIsNew has a thread continue as new with more than it carries, and then not read the chat
-// for a while. Somebody writes meanwhile, and hears that their message waits.
+// for a while. Somebody writes meanwhile, and hears that their message waits. Whoever writes to another person doesn't.
 func TestABacklogComesBeforeWhatIsNew(t *testing.T) {
 	for name, tt := range map[string]struct {
 		pages  int
@@ -41,8 +41,12 @@ func TestABacklogComesBeforeWhatIsNew(t *testing.T) {
 			w.Always("ReadThread", chattest.Unreadable)
 			w.Fail("ReadThread", make([]chattest.Fault, tt.pages)...)
 			w.again(*next, time.Second)
-			w.after(30*time.Second, func() { want = append(want, w.say(bob, "late one").Message.Text) })
+			w.after(30*time.Second, func() {
+				w.say(alice, "@bob did you see this?")
+				want = append(want, w.say(bob, "late one").Message.Text)
+			})
 			w.after(tt.outage, func() {
+				require.NotContains(t, strings.Join(w.shown(), "\n"), "<@UALICE>"+late)
 				require.Contains(t, strings.Join(w.shown(), "\n"), "<@UBOB>"+late)
 				require.NotContains(t, w.Sent(stubRun), "late one")
 				w.Always("ReadThread", chattest.Fault{})

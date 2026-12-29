@@ -580,8 +580,9 @@ func TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns(t *testing.T) {
 	}, testutil.Scale(20*time.Second), 50*time.Millisecond)
 
 	proxy.set(true)
+	acting := alice.DeepCopy()
 	alice.Spec.Suspended = true
-	require.NoError(t, kube.Update(t.Context(), &alice))
+	require.NoError(t, kube.Patch(t.Context(), &alice, ctrlclient.MergeFrom(acting)))
 	time.Sleep(watchOutage)
 	answer, err := x.Lookup(t.Context(), "alice")
 	require.NoError(t, err)

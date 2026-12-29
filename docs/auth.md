@@ -337,15 +337,18 @@ Each takes it from `Inbox.actingFor`. Test:
 
 1. **A static token.** The token file maps each token to a user and groups, and the server
    reloads it when the Secret changes (`inbox.go:Tokens.identify`, `TokensFile.watch`).
-   Test: `TestTokensFileChangesTakeEffectWithoutARestart`. The file can name any user and any
-   groups. It gets no prefix and no `system:` check.
+   Test: `TestTokensFileChangesTakeEffectWithoutARestart`. The file's names get no prefix. A
+   file that names a user or a group with a [reserved](#people-and-their-records) prefix
+   doesn't load. The server doesn't start with it, and a reload of such a file leaves the
+   server with no static tokens until you fix the file. Test:
+   `TestLoadTokensRefusesReservedNames`.
 2. **An OIDC ID token.** The inbox verifies the signature, the issuer, the expiry and the
    audience (`internal/inbox/oidc.go:NewVerifier`). It refuses a token over 16 KiB before
    it parses it. An Entra ID token at its 200-group limit fits. With the `email` claim it refuses a token
    whose `email_verified` is present and not `true`. A token without `email_verified` passes,
    as it does at the API server. For any other claim it prefixes the username with `issuer#` by
    default, as the API server does. It prefixes groups with `oidc:` by default, and refuses a
-   `system:` user or group (`oidc.go:OIDC.identify`, `UsernamePrefix`, `GroupsPrefix`). Tests:
+   user or group that starts with `system:`, `kworkflow:` or `machine:` (`oidc.go:OIDC.identify`, `UsernamePrefix`, `GroupsPrefix`). Tests:
    `TestOIDCIdentifiesFromTheConfiguredClaims`, `TestOIDCPrefixesUsernamesAsTheAPIServerDoes`,
    `TestOIDCRefusesSystemIdentities`.
 3. **A Kubernetes ServiceAccount token**, when `server.inboxTokenReview.enabled` is set. The
@@ -368,14 +371,190 @@ Each takes it from `Inbox.actingFor`. Test:
 A ServiceAccount may only act for a person. It must name one with `Impersonate-User`, on a
 route that honours it, or it gets 403. It can't see tasks, answer, send messages, read or
 start runs, or use `/codec/` as itself (`inbox.go:Inbox.person`, `messages.go:Inbox.actAs`). An
-`Impersonate-User` or `Impersonate-Group` that is empty or starts with `system:` also gets
+`Impersonate-User` or `Impersonate-Group` that is empty or starts with `system:`,
+`kworkflow:` or `machine:` also gets
 403, as the inbox refuses such names from OIDC, even when the grant would allow them
-(`messages.go:Inbox.actAs`, test `TestImpersonationRefusesSystemAndEmptyNames`). The same rule
-holds for a static token whose user has the `system:serviceaccount:` form. Tests:
-`TestServiceAccountTokensActOnlyForAPerson`, `TestRespondForAPerson`.
+(`messages.go:Inbox.actAs`, test `TestImpersonationRefusesSystemAndEmptyNames`).
+Tests: `TestServiceAccountTokensActOnlyForAPerson`, `TestRespondForAPerson`.
+
+After the sign-in, the inbox asks the [Person records](#people-and-their-records) whether
+the person is suspended.
 
 A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
 token. The inbox trusts no forwarded user header. It accepts one issuer.
+
+### People and their records
+
+A person is a name. Workflows, policies and the audit log use that name. Today it comes from
+three places that know nothing of each other: a sign-in, the Slack bridge's `slack.people`,
+and a GitHub login. A `Person` object in the release namespace is the record of one person.
+
+```yaml
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: carol
+spec:
+  user: carol
+  groups: [dev]
+  accounts:
+    - {system: slack, id: T0123/U0456}
+    - {system: github, id: "583231"}
+  suspended: false
+```
+
+**What a record does today.** It suspends a person, and nothing else.
+
+- A person needs no record. With no record of their name, a sign-in, a static token and a
+  bridge work as before. An install with no records behaves as it did before the kind
+  existed.
+- A sign-in or a static token keeps the name and the groups that it has without a record.
+  The record's `groups` and `accounts` give the person nothing yet.
+- Nothing links Slack to the record yet. The Slack bridge still names people from
+  `slack.people`. The server checks a record's accounts for conflicts, and nothing reads
+  them to find a person.
+
+**The record's name.** The object's name follows from `spec.user`, so the API server keeps
+one record per person. When the user is a valid object name, the object has that name. For
+any other user, such as an email address, the name is `u-` and the first 32 hex digits of
+the user's SHA-256. This prints it:
+
+```shell
+printf '%s' 'alice@example.com' | shasum -a 256 | cut -c1-32
+```
+
+The chart's `people.records` value computes the name for you.
+
+**Names match exactly.** The server compares `spec.user` with the name of the sign-in byte
+for byte. It folds no case and no Unicode form, so a suspension of `mail@example.com`
+doesn't stop a sign-in as `Mail@example.com`. Write the name as the identity provider
+sends it, and switch the person off at the identity provider too. A later step matches a
+record by the provider's subject and not by the name. Test: `TestLookupByUser`.
+
+**What the CRD refuses.** Test: `TestTheCRDRefusesWhatItCan` (envtest).
+
+- A name that isn't `spec.user` when the user is a valid object name, and a name that
+  isn't `u-` and 32 hex digits when it isn't.
+- A change to `spec.user`. Delete the record and create another.
+- A `spec.user` that starts or ends with white space.
+- A user or a group that starts with `system:`, `kworkflow:` or `machine:`.
+- More than 32 groups.
+- An account in a system other than `slack` and `github`.
+
+**What the server marks.** The CRD can't compute a hash. So the server checks the hashed
+name, and sets the condition `NameMismatch` on a record whose name is wrong. When two
+records list the same account, both get the condition `Conflict`, and the account stands
+for neither person. Each of the two still signs in by name. Test:
+`TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest).
+
+**The lookup.** The server keeps a copy of the records through a watch
+(`internal/people/people.go:Index`). A lookup by name has three answers:
+
+| Answer | When | What the inbox does |
+|---|---|---|
+| None | No record has this `spec.user` | Lets the person in, as before |
+| Found | One record has it, and nothing below applies | Lets the person in |
+| Refused | The record is suspended. Its name is wrong. It lists more than 32 groups, or a reserved group, which a record from before the CRD refused it can still have. Two records have the user. The name itself is reserved | 403 |
+
+The server ignores an account in a system that it doesn't know. So a server of this version
+doesn't lock a person out while an upgrade adds a system.
+
+The server finds the record through an index of the cache by `spec.user`. With 10,000
+records one lookup took 7 µs and 10 KB on a laptop, the same as with 10. Don't put a long
+list in the chart's `people.records`. Helm stores the whole release in one Secret, which
+Kubernetes limits to 1 MiB. Apply the `Person` objects directly then.
+
+Until the server has listed the records it has no answer, and the inbox answers 503. It
+never treats that as "none". `/readyz` fails for as long. A server that starts without its
+Role on `people` stays there. Tests: `TestLookupByUser`,
+`TestNobodySignsInBeforeThePeopleAreListed`, `TestALookupFailsWhileTheServerMayNotListPeople`
+(envtest), `TestTheServerIsReadyOnceThePeopleAreListed` (envtest).
+
+Once the records are listed, the server answers from its copy, and `/readyz` stays ready.
+A server that loses the Role then, or whose watch fails for another reason, goes on with
+the copy and misses a later suspension. `kw_kube_watch_errors_total{watch="people"}`
+counts each list or watch that the API server refuses or that fails with an error, and
+the alert [`KworkflowWatchFailing`](operations.md#alerts) fires when they keep coming for
+10 minutes.
+It doesn't count an API server that takes no connection. client-go tries that again
+and reports nothing, and the watch goes on where it stopped. Test:
+`TestAWatchThatStaysBrokenIsCounted` (envtest).
+
+Each server replica keeps its own copy from its own watch, so two replicas need nothing
+from each other. Both write the same conditions. A write that loses to the other replica's
+is no error, and the server writes again if the newer record still needs it (test
+`TestAWriteThatLosesToAnotherServerIsNoError`). When a write fails for another reason, the
+server logs `write the conditions of people` and tries again after 10 seconds (test
+`TestAConditionThatFailedToWriteIsWrittenLater`).
+
+**Where the inbox asks.** Test: `TestASuspendedPersonIsRefusedAtEveryEntrance`.
+
+| Entrance | Who is looked up | Where |
+|---|---|---|
+| A static token | The token's user | `inbox.go:Inbox.identify` |
+| An OIDC sign-in | The prefixed username | `inbox.go:Inbox.identify` |
+| `Impersonate-User` from a bridge | The named person, after the bridge's grant passed | `messages.go:Inbox.actAs` |
+| A chat event from a bridge | The person who wrote or clicked, when the event is for the bot | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreNotStored` |
+| `/codec/` | The caller, through the same sign-in | `inbox.go:Inbox.Authorize` |
+
+A ServiceAccount is not a person, and the inbox never looks one up. Agents at the authoring server
+and senders at event ingress aren't people either, and no record applies to them.
+
+A refused person gets 403 with "this person may not use kworkflow. Ask an administrator".
+The answer doesn't say why. The server logs `person refused` with `audit`, `person` and
+`reason`, and the reason names the record and what is wrong with it.
+
+A chat event is different. The server takes the event of a refused person and doesn't
+store it, with the reason `suspended`, so the bridge acknowledges it and Slack sends
+nothing again. The server ignores a message that isn't for the bot before the lookup, as
+for anyone.
+In Slack the person hears "I can't take messages from you right now. Ask an operator to
+check your kworkflow account." in a note that only they see. The words fit a suspension, a
+wrong name and two records alike. A message to other people gets no note. Each bridge
+process sends the note at most once a minute for each person, so two bridges can send two.
+An answer or a
+stop that they click goes to the inbox in their name, and the note for its 403 starts with
+"I couldn't take your answer". While the records
+aren't listed the server answers 503, and Slack sends the event again. Tests:
+`TestASuspendedPersonsEventsAreNotStored`, `TestASuspendedPersonHearsItOnce`.
+
+**What a suspension doesn't stop.** It refuses the person at the entrances above, from
+then on. It doesn't undo or stop what is already there:
+
+- Runs that the person started stay open and go on.
+- Answers and approvals that the inbox accepted before the suspension still count.
+- Schedules and triggers that the person wrote or approved keep firing.
+- The person's own Kubernetes token still works at event ingress, where RBAC decides and no
+  record is asked. Take the person's rights away in Kubernetes too.
+- What the person writes in a thread still reaches an agent as background when someone
+  else writes to the bot there, as a stranger's messages do.
+- A message that the server refused stays in Slack, and nothing notes the refusal. A thread
+  reads its Slack thread again with each new message there. It then finds the refused
+  message and passes it on like one that nobody delivered. While the person is suspended,
+  the inbox refuses the message, and a run's thread says in public that it couldn't take
+  it. After the suspension ends, the run or the agent gets the message. A later release
+  changes this, as part of [#350](https://github.com/kworkflow-dev/kworkflow/issues/350).
+
+**How soon a suspension applies.** The server learns of a change through its watch. When
+the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.
+After a 3-second outage the server refuses that person within 15 seconds of the API
+server's return. Test: `TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns`
+(envtest). After a longer outage the watch retries less often. client-go's reflector
+backs off until its tries are 30 to 60 seconds apart, and no test here measures that. Deleting a record
+doesn't suspend anyone. It only forgets the person.
+
+**Reserved names.** No person or group may have a name that starts with `system:`,
+`kworkflow:` or `machine:`. One check, `people.Reserved`, refuses such a name in an ID
+token, in the token file, in `Impersonate-User` and `Impersonate-Group`, and on a record.
+Tests: `TestReserved`, `TestOIDCRefusesSystemIdentities`,
+`TestLoadTokensRefusesReservedNames`, `TestImpersonationRefusesSystemAndEmptyNames`.
+
+**Who may write a record.** Whoever Kubernetes RBAC lets write `people` in
+`kworkflow.dev` in the release namespace. That is an administrator with `kubectl`,
+GitOps, or the chart's `people.records`. The server may read the records and update their
+status, and the chart gives no other ServiceAccount a rule on them. The `people` that the
+Slack bridge may `impersonate` is a resource name in `inbox.kworkflow.dev`, an API group
+that no CRD serves, and has nothing to do with these objects.
 
 ### Who sees and answers a task
 
@@ -1406,7 +1585,7 @@ so the worker can't mint a token for a run in any other namespace
 | ServiceAccount | Grants |
 |---|---|
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
-| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
+| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
@@ -1441,6 +1620,7 @@ nothing in Temporal and no Role for kagent.
 | Temporal connections couldn't use TLS or client authentication, so anything that reached the frontend read every tenant's runs and could answer any task as anyone. TLS stays opt-in |
 | A webhook or direct `secretRef` could name any Secret in the namespace, so a person who may write EventSources but not read Secrets could test guesses against it |
 | A task accepted any `Responder` that reached it through Temporal, so any client Temporal accepts could forge an approval or answer. The server now signs each response, and a task refuses one without the signature |
+| Static inbox tokens skipped the `system:` rule, so the token file could give a user the group `system:masters` for the runs-list check |
 | Any client Temporal accepts could poll the worker's task queue, and so decide a human task, or any step, with code of its own. The chart's [Temporal proxy](operations.md#let-only-the-worker-poll) now lets only the worker's certificate poll or answer tasks, or call `OperatorService` and `AdminService`. The proxy stays opt-in, and the frontend needs a NetworkPolicy that admits only the proxy |
 
 ### Open
@@ -1470,8 +1650,6 @@ project's owner, either to accept the risk or to open an issue. None is accepted
   Workflow's step descriptions, whether each approval was approved, failed step and failure type. Read, plus `TestListRuns`.
 - **The worker and authoring ClusterRoles read kagent objects in every namespace**, and the
   server may `get` every Secret in each served namespace. Read from the chart.
-- **Static inbox tokens skip the OIDC prefix and `system:` rules**, so the token file can give
-  a user `system:masters` for the runs-list check. The file is the operator's. Read.
 - **The `tokenPassthrough` check has windows.** [Operations](operations.md#agent-forwards-token)
   describes one, in which removing `tokenPassthrough` can let a session reach the old revision. Two more
   windows are read only and undocumented. Turning `tokenPassthrough` on between the check and

@@ -25,7 +25,14 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   install. See [Response signing](#response-signing).
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
-  Without Flux, apply them yourself, as [Upgrading](#upgrading) shows.
+  Without Flux, apply them yourself before each upgrade, as [Upgrading](#upgrading) shows.
+  The chart doesn't check that they are there. The server does: when the API server
+  doesn't serve the `Person` kind, the server logs "apply the new CRDs" and exits.
+- **People.** The server reads the [`Person` records](auth.md#people-and-their-records) in
+  the release namespace, and the inbox answers 503 until it has listed them. So the server
+  needs the Kubernetes API server once after it starts, even with static tokens only.
+  `/readyz` fails until the records are listed. No
+  record is needed, and `people.records` in the values creates some.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
   question can't be delivered. The budget caps every human wait in an agent step, and the
@@ -1510,6 +1517,20 @@ upgrade, so run the new release's `kworkflow compile -f` on yours first. For the
 An open run evaluates such an expression in the steps that it still has to start. The gateway logs `correlation key
 skipped` for a key that doesn't compile and delivers no events by it, as it did before for any wrong key.
 
+The first release after 0.39.0-alpha.10 adds the `Person` kind, and the server reads it.
+Open runs replay and go on. Do these before the upgrade:
+
+- Apply the new CRDs, as below. Without the `Person` kind the new server logs "apply the
+  new CRDs" and exits. The
+  chart can't check for the kind, because `helm template` and Argo CD see no cluster.
+- Check the inbox tokens file. The server no longer loads a file that names a user or a
+  group that starts with `system:`, `kworkflow:` or `machine:`.
+- Outside the chart, give the server `--people-namespace` and a Role to `get`, `list` and
+  `watch` `people` and `update` `people/status` there. The chart sets both.
+
+After the upgrade the inbox answers 503 until the server has listed the Person records.
+`/readyz` fails until then too.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1642,6 +1663,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
+| `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
@@ -1672,7 +1694,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, `socket` for a Socket Mode connection that was lost, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `denied` (Slack refuses the call until someone [changes the app, a token or the channel](#slack-alerts)), `refused` (Slack answered with another error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered, or the answer was cut off) or `other`. For `socket` it is `ping_timeout`, `closed` or `connection`. The call's span has the code of an `other`. |
 | `kw_slack_inbox_calls_total` | counter | `acting_for`, `outcome`, `error` | The bridge's calls to the inbox, each try counted. `acting_for` is `reader` when the bridge reads runs as a channel's reader, `person` when it acts for someone in Slack, and `bridge` when it [hands over an event](auth.md#what-the-slack-bridge-may-tell-the-server). `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
 | `kw_slack_gave_up_total` | counter | `kind` | What the bridge stopped trying to do in Slack. [Slack alerts](#slack-alerts) lists the kinds. The bridge exports each at 0 from its start, and logs `gave up` at ERROR with the kind and the cause. |
-| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
+| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `suspended` when the person's [record](auth.md#people-and-their-records) refuses them, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
 | `kw_inbox_chat_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check which channels a bridge may speak for. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. |
 | `kw_chat_served_total` | counter | `call`, `outcome`, `reason` | [The worker's calls](auth.md#who-may-call-the-slack-bridge) that the Slack bridge answered. `outcome` is `done`, `refused`, `later` (it didn't happen, and can be tried again) or `uncertain` (Slack or the inbox gave no clear answer). `reason` is `caller` for a caller that isn't the worker. Each call has a span `chat serve <call>`. The bridge logs a call that Slack or the inbox refused or failed, and the username of a ServiceAccount that isn't the worker's. A caller without a good token shows only in the span and this counter. |
 | `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
@@ -1954,6 +1976,7 @@ When events start no runs:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
+| `KworkflowWatchFailing` | The server acts on its copy of the [people](auth.md#people-and-their-records) or the triggers and misses each change since. A person who is suspended still acts, or a new trigger does nothing. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the server's log, which has the cause. Most often the server's Role is missing | 5 minutes after the last failed list or watch |
 | `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Read `source not consumed` in each server's log, which says which pod it is and why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
@@ -2253,6 +2276,8 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
+| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, and the person a private note |
+| `look up person`, at ERROR, when the server hasn't listed the Person records yet | `error`. The caller gets a 503 |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
@@ -3299,6 +3324,7 @@ generates the table from the code. After you change a flag, run
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
 | `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--people-namespace` | `PEOPLE_NAMESPACE` |  | server | Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |

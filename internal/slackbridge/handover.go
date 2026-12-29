@@ -12,6 +12,7 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/time/rate"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
@@ -34,12 +35,16 @@ const (
 	notNow    = "I can't take your message right now. If I haven't answered in ten minutes, send it again."
 	clickLost = "I don't know whether I got your click. If nothing comes of it, press the button again."
 
-	tooLong = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
+	tooLong     = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
+	refusedNote = "I can't take messages from you right now. Ask an operator to check your kworkflow account."
+	// suspendedEvery is how often a suspended person hears refusedNote.
+	suspendedEvery = time.Minute
 )
 
 // Deliver has the server store e. It tries again until ctx is over, or the server refuses e
 // (TestTheBridgeSendsAnEventAgain). Whoever wrote more than a thread takes hears that, and Slack needn't send it again
-// (TestAMessageThatNoThreadTakes).
+// (TestAMessageThatNoThreadTakes). A person whose record refuses them and who writes to the bot or clicks hears that once a minute from each bridge
+// (TestASuspendedPersonHearsItOnce).
 func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	because := func(reason string) {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.reason", reason))
@@ -48,6 +53,10 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 		because("not_served")
 		return nil
 	}
+	who := e.Message.Person
+	if e.Click != nil {
+		who = &e.Click.Person
+	}
 	for {
 		var out intake.Outcome
 		err := c.ask(ctx, http.MethodPost, intake.EventsPath, e, &out)
@@ -55,11 +64,12 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 			if !out.Stored {
 				because(out.Reason)
 			}
+			toOthers := e.Message.Others && !e.Message.Mention && !e.Direct
+			if out.Reason == intake.Suspended && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
+				once, _ := c.suspended.LoadOrStore(who.ID, &rate.Sometimes{Interval: suspendedEvery})
+				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, refusedNote) })
+			}
 			return nil
-		}
-		who := e.Message.Person
-		if e.Click != nil {
-			who = &e.Click.Person
 		}
 		if statusOf(err) == http.StatusRequestEntityTooLarge && who != nil {
 			because("too_large")

@@ -10,13 +10,14 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
 // OIDC accepts ID tokens from one issuer, the way the Kubernetes API server does: the
 // username and groups come from configurable claims and take a prefix, and an email
 // username is refused when the token says email_verified is not true. A token whose
-// prefixed username or any prefixed group starts with system: is refused, as
-// TestOIDCRefusesSystemIdentities shows. The API server's userValidationRules can be set to
+// prefixed username or any prefixed group starts with system:, kworkflow: or machine: is
+// refused, as TestOIDCRefusesSystemIdentities shows. The API server's userValidationRules can be set to
 // do the same.
 // A browser reaches the inbox through a proxy such as oauth2-proxy that logs the person in
 // and forwards the ID token as a bearer token; the inbox verifies it itself, because a
@@ -78,7 +79,7 @@ func GroupsPrefix(flag string) string {
 // (TestOIDCIdentifiesFromTheConfiguredClaims).
 const maxOIDCToken = 16 << 10
 
-var errSystemName = errors.New("the token names a user or group that starts with system: and is reserved")
+var errReservedName = errors.New("the token names a user or group that starts with system:, kworkflow: or machine:, which are reserved")
 
 // identify is the person whose ID token r carries, or why it carries none. An error quotes no part
 // of the token but its signed claims.
@@ -106,8 +107,8 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 		return Identity{}, errors.New("the token's email_verified isn't true")
 	}
 	id := Identity{User: o.UserPrefix + user}
-	if strings.HasPrefix(id.User, "system:") {
-		return Identity{}, errSystemName
+	if people.Reserved(id.User) {
+		return Identity{}, errReservedName
 	}
 	for system, claim := range o.AccountClaims {
 		account, _ := claims[claim].(string)
@@ -122,8 +123,8 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 	for _, g := range groups {
 		if name, ok := g.(string); ok && name != "" {
 			group := o.GroupsPrefix + name
-			if strings.HasPrefix(group, "system:") {
-				return Identity{}, errSystemName
+			if people.Reserved(group) {
+				return Identity{}, errReservedName
 			}
 			id.Groups = append(id.Groups, group)
 		}

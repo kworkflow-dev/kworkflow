@@ -6,13 +6,19 @@ package metrics
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel/attribute"
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -50,6 +56,21 @@ var Provider = sync.OnceValue(func() *sdkmetric.MeterProvider {
 	}
 	return sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter), sdkmetric.WithView(view))
 })
+
+var watchErrors, _ = Provider().Meter("kworkflow").Int64Counter("kw_kube_watch_errors_total",
+	metric.WithDescription("Lists and watches of Kubernetes objects that failed, by watch."))
+
+// WatchErrors is a cache's handler for a list or watch that failed. It counts the failure under
+// watch, and then logs it as client-go does. A watch that ends on its own or breaks off isn't one
+// (TestWatchErrorsCountsOnlyFailures). client-go tries a refused connection again without the handler.
+func WatchErrors(watch string) toolscache.WatchErrorHandlerWithContext {
+	return func(ctx context.Context, r *toolscache.Reflector, err error) {
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !apierrors.IsResourceExpired(err) && !apierrors.IsGone(err) {
+			watchErrors.Add(ctx, 1, metric.WithAttributes(attribute.String("watch", watch)))
+		}
+		toolscache.DefaultWatchErrorHandler(ctx, r, err)
+	}
+}
 
 // Serve exposes the registry and the health checks until ctx ends. /readyz reports 503
 // while ready returns an error; a nil ready means ready once serving.

@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel/metric"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	toolscache "k8s.io/client-go/tools/cache"
 )
 
 func get(h http.Handler, path string) (int, string) {
@@ -80,5 +84,29 @@ func TestSecondsHistogramsHaveSecondsBuckets(t *testing.T) {
 		if !strings.Contains(body, `kw_test_wait_seconds_bucket{`+le+`} `) {
 			t.Errorf("no %s bucket in\n%s", le, body)
 		}
+	}
+}
+
+func TestWatchErrorsCountsOnlyFailures(t *testing.T) {
+	handle, reflector := WatchErrors("test"), toolscache.NewReflector(nil, nil, nil, 0)
+	count := func() string {
+		_, body := get(handler(nil), "/metrics")
+		for line := range strings.SplitSeq(body, "\n") {
+			if strings.HasPrefix(line, `kw_kube_watch_errors_total{watch="test"}`) {
+				return line
+			}
+		}
+		return ""
+	}
+	gone := apierrors.NewResourceExpired("too old resource version")
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, gone} {
+		handle(t.Context(), reflector, err)
+	}
+	if got := count(); got != "" {
+		t.Errorf("a watch that ended on its own counted: %s", got)
+	}
+	handle(t.Context(), reflector, apierrors.NewForbidden(schema.GroupResource{Resource: "people"}, "", errors.New("no Role")))
+	if got := count(); !strings.HasSuffix(got, " 1") {
+		t.Errorf("a refused list counted %q, want 1", got)
 	}
 }

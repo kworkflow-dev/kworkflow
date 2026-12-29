@@ -54,6 +54,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 	"github.com/kworkflow-dev/kworkflow/internal/wiring"
@@ -97,6 +98,8 @@ type wholePath struct {
 	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
 	lookEvery time.Duration
 	bridge    *Bridge
+	// people answers for the Person records, which are none until a test stores an answer.
+	people atomic.Pointer[people.Answer]
 }
 
 const webhookSecret = "hunter2-signing-secret"
@@ -226,6 +229,7 @@ spec:
 	mux := http.NewServeMux()
 	server := wiring.NewServer(p.onQueue(), p.queue, p.kube, inboxkey.Key, p.logger())
 	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}, "alice-token": {User: "alice", Accounts: map[string]string{"github": "alice"}}}
+	server.Inbox.People = p
 	server.Routes(mux)
 	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
@@ -254,6 +258,18 @@ spec:
 	p.fs = newFakeSlack(t)
 	p.fs.Next = int(wholePaths.Add(1)) * 10_000
 	return p
+}
+
+// Lookup answers for alice from p.people, and fails while that holds neither a record nor a refusal.
+func (p *wholePath) Lookup(_ context.Context, user string) (people.Answer, error) {
+	answer := p.people.Load()
+	switch {
+	case answer == nil || user != "alice":
+		return people.Answer{}, nil
+	case *answer == people.Answer{}:
+		return people.Answer{}, people.ErrNotListed
+	}
+	return *answer, nil
 }
 
 // run makes a failed wait end one part of the test.
@@ -641,7 +657,7 @@ func whatPeopleDoInSlackIsNotLost(t *testing.T, p *wholePath) {
 		p.soon("the end", func() bool { return len(in("done")) > 0 })
 		require.Len(t, first, 1)
 		require.Len(t, in("Ship it?"), 1)
-		p.followsTheRun(t, id, first[0].TS)
+		p.followsTheRun(id, first[0].TS)
 	})
 
 	p.run("a person interrupts the run's agent", func(t *testing.T) {
@@ -818,25 +834,30 @@ func (p *wholePath) oneTrace(t *testing.T, m humanSaid) {
 	}), "no log line leads to the trace")
 }
 
-// followsTheRun wants the trace to lead from the run id to a post in the thread at ts.
-func (p *wholePath) followsTheRun(t *testing.T, id, ts string) {
-	t.Helper()
-	spans := map[string]sdktrace.ReadOnlySpan{}
-	var posts []sdktrace.ReadOnlySpan
-	for _, s := range p.spans.Ended() {
-		spans[s.SpanContext().SpanID().String()] = s
-		if s.Name() == "chat post" && attrsOf(s)["chat.thread"] == ts {
-			posts = append(posts, s)
+// followsTheRun wants the trace to lead from the run id to the post in the thread at ts that says how the run ended.
+// An earlier post can come from the thread's first read, before the run's first signal gets there. Slack shows a post
+// before its span ends.
+func (p *wholePath) followsTheRun(id, ts string) {
+	p.t.Helper()
+	p.soon("the trace of the last post", func() bool {
+		spans := map[string]sdktrace.ReadOnlySpan{}
+		var last sdktrace.ReadOnlySpan
+		for _, s := range p.spans.Ended() {
+			spans[s.SpanContext().SpanID().String()] = s
+			if attrs := attrsOf(s); s.Name() == "chat post" && attrs["chat.thread"] == ts && attrs["chat.post"] == "closed" {
+				last = s
+			}
 		}
-	}
-	require.True(t, slices.ContainsFunc(posts, func(s sdktrace.ReadOnlySpan) bool {
-		call := spans[s.Parent().SpanID().String()]
+		if last == nil {
+			return false
+		}
+		call := spans[last.Parent().SpanID().String()]
 		if call == nil || call.Name() != "chat thread post" {
 			return false
 		}
 		from := spans[call.Parent().SpanID().String()]
 		return from != nil && from.Name() == "RunWorkflow:"+engine.RunWorkflowName && attrsOf(from)["temporalWorkflowID"] == id
-	}), "no post among %d comes from the run", len(posts))
+	})
 }
 
 // TestTheBridgeSendsAnEventAgain has a server that fails, refuses and takes an event.

@@ -68,8 +68,8 @@ as the Kubernetes API server does:
 - `server.oidc.groupsPrefix` is empty by default. Empty means `oidc:`, so the issuer's
   `sre` group is `oidc:sre`. `oidc` names the inbox's one issuer. `-` turns the prefix off,
   and any other value is used as given.
-- The inbox refuses a token whose username or any group starts with `system:` after the
-  prefix is added. Kubernetes reserves that prefix for its own users and groups, and
+- The inbox refuses a token whose username or any group starts with `system:`, `kworkflow:`
+  or `machine:` after the prefix is added. kworkflow keeps the last two for itself. Kubernetes reserves that prefix for its own users and groups, and
   tenancy sends the person's groups to the API server, so an issuer that hands out a group
   named `system:masters` would otherwise give its holder every tenant's runs. The API server
   does this only when its `userValidationRules` say so, and the inbox always does. With the

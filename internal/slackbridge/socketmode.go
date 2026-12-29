@@ -77,7 +77,15 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 						b.reconnected(conn.down)
 					}
 				}
-				b.dispatch(ctx, sm, evt)
+				d := delivery{data: evt.Data, reply: func(taken bool) {
+					if taken {
+						b.acknowledge(ctx, sm, evt)
+					}
+				}}
+				if evt.Request != nil {
+					d.retry = evt.Request.RetryAttempt
+				}
+				b.dispatch(ctx, d)
 			}
 		}
 	})
@@ -198,14 +206,14 @@ func (c *connection) tried(ctx context.Context, err error) {
 	}
 }
 
-// dispatch acknowledges a request at once, as Slack wants within three seconds, then
-// handles it. It hands over the events of threads that the server keeps.
-func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socketmode.Event) {
-	if b.ServerThreads && b.handOver(ctx, sm, evt) {
+// dispatch takes a command at once, as Slack wants within three seconds, then handles it. It hands over
+// the events of threads that the server keeps.
+func (b *Bridge) dispatch(ctx context.Context, d delivery) {
+	if b.ServerThreads && b.handOver(ctx, d) {
 		return
 	}
 	var handle func()
-	switch data := evt.Data.(type) {
+	switch data := d.data.(type) {
 	case slackevents.EventsAPIEvent:
 		handle = b.takeEvent(ctx, data)
 	case slack.InteractionCallback:
@@ -215,7 +223,7 @@ func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socket
 	default:
 		return
 	}
-	b.acknowledge(ctx, sm, evt)
+	d.reply(true)
 	go func() {
 		defer b.crashed(ctx)
 		handle()

@@ -1520,7 +1520,7 @@ func TestExpressionDeadlineIsRetried(t *testing.T) {
 	}
 }
 
-// Two evaluations of 0.8 s in one workflow task exceed the second Temporal's deadlock
+// Two evaluations of 0.8 s in one workflow task exceed the 1.5 s that this test's deadlock
 // detector allows a workflow goroutine.
 func TestSlowEvaluationsDoNotStallTheWorkflowTask(t *testing.T) {
 	t.Cleanup(func() { expr.Stall = 0 })
@@ -1530,6 +1530,7 @@ func TestSlowEvaluationsDoNotStallTheWorkflowTask(t *testing.T) {
 	b.If = a.If
 	expr.Stall = 800 * time.Millisecond
 	env := newEnv(t, nil)
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: 1500 * time.Millisecond})
 	start := time.Now()
 	res, err := run(t, env, definition(a, b), map[string]any{"x": 1.0})
 	if err != nil || res.Steps["a"].Status != engine.StatusSkipped || res.Steps["b"].Status != engine.StatusSkipped {

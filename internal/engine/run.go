@@ -55,8 +55,7 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 
 // DataConverter encodes JSON and then applies codecs, for a worker's client. The SDK's
 // deadlock detector doesn't count the time it takes, so a lane can decode a burst of
-// signals in one workflow task. TestALaneTakesTwoFullBursts proves it only under -race, as
-// CI runs it.
+// signals in one workflow task (TestALaneTakesTwoFullBursts).
 func DataConverter(codecs ...converter.PayloadCodec) converter.DataConverter {
 	dc := converter.GetDefaultDataConverter()
 	if len(codecs) > 0 {

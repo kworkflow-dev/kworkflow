@@ -24,9 +24,10 @@ tests:
         - user: Alice
         - user: https://idp.example.com#a1b2c3
         - user: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - user: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     asserts:
       - hasDocuments:
-          count: 6
+          count: 7
       - equal: {path: metadata.name, value: alice}
         documentIndex: 0
       - equal: {path: metadata.name, value: alice.smith}
@@ -39,8 +40,10 @@ tests:
         documentIndex: 4
       - equal: {path: metadata.name, value: u-136496c2a16a22b58bbd01529b66d851}
         documentIndex: 5
+      - equal: {path: metadata.name, value: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+        documentIndex: 6
 
-  - it: writes what the entry says and nothing else
+  - it: writes what the entry says
     template: templates/people.yaml
     set:
       people.records:
@@ -49,7 +52,6 @@ tests:
           accounts:
             - {system: slack, id: T0123/U0456}
           suspended: true
-          role: admin
     asserts:
       - equal:
           path: spec
@@ -60,6 +62,34 @@ tests:
               - {system: slack, id: T0123/U0456}
             suspended: true
       - notExists: {path: metadata.namespace}
+
+  # With Helm's client-side apply the API server drops the field and the person stays active.
+  - it: refuses a field that a Person lacks, such as a misspelt suspended
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: carol
+          suspend: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.records: carol has the field suspend, and a Person has only user, groups, accounts and suspended"
+
+  # helm upgrade --reuse-values from a release older than the people value.
+  - it: renders no record when the values have no people
+    template: templates/people.yaml
+    set:
+      people: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no record when people.records is null
+    template: templates/people.yaml
+    set:
+      people.records: null
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: refuses an entry without a user
     template: templates/people.yaml

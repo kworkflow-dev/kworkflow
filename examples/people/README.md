@@ -20,7 +20,9 @@ to a record. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has t
   username with its prefix.
 - Each record's name. It is the user when the user is a valid object name. Otherwise it is
   `u-` and the first 32 hex digits of the user's SHA-256, which the comment in
-  `people.yaml` shows how to print. The API server refuses any other name.
+  `people.yaml` shows how to print. The API server refuses a name of another shape. It
+  accepts a `u-` name with the wrong 32 hex digits, because it can't hash. The server then
+  sets `NameMismatch` on the record and refuses the person.
 
 The chart's `people.records` value creates the same records and computes each name.
 

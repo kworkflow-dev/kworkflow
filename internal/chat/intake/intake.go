@@ -72,6 +72,9 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Suspended is the Reason of an event for the bot from a person whose record refuses them.
+const Suspended = "suspended"
+
 // Missed names the workspace whose bridge had no connection for a while, and the channels that the bridge serves, of
 // which Direct is all direct messages. Threads are those that the answer to an earlier call left, or none for all.
 type Missed struct {
@@ -346,11 +349,6 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 			return "", errPerson
 		}
 	}
-	if !stranger {
-		if err := h.Callers.Admit(ctx, who.User); err != nil {
-			return "", err
-		}
-	}
 	calls := callsTheBot(e)
 	if !calls && e.Kind == chat.Written && e.Message.ID == e.Place.Thread {
 		return "not_for_the_bot", nil
@@ -365,6 +363,14 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 			return "not_our_thread", nil
 		case stranger && (none || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) && !h.limitsOf(bridge).strangers.Allow():
 			return "too_many_strangers", nil
+		}
+	}
+	if !stranger {
+		err := h.Callers.Admit(ctx, who.User)
+		if refused, ok := errors.AsType[*httpx.StatusError](err); ok && refused.Status == http.StatusForbidden {
+			return Suspended, nil
+		} else if err != nil {
+			return "", err
 		}
 	}
 	switch err := h.Threads.Deliver(ctx, e); {

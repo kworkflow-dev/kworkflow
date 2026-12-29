@@ -2,31 +2,36 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-// serverOn starts the server as a subprocess against the API server of env, with static
-// tokens for alice and bob and the Person records in the namespace people.
-func serverOn(t *testing.T, env *envtest.Environment) (cmd *exec.Cmd, url string, output *bytes.Buffer) {
+// serverOn starts the server as a subprocess against the API server of kubeconfig, with static
+// tokens for alice and bob and the Person records in the namespace people. flags follow the
+// server's others.
+func serverOn(t *testing.T, kubeconfigOf []byte, flags ...string) (cmd *exec.Cmd, url string, output *bytes.Buffer) {
 	t.Helper()
 	dir := t.TempDir()
 	tokens, kubeconfig := filepath.Join(dir, "tokens.json"), filepath.Join(dir, "kubeconfig")
 	for file, content := range map[string][]byte{
 		tokens:     []byte(`{"alice-token": {"user": "alice"}, "bob-token": {"user": "bob"}}`),
-		kubeconfig: env.KubeConfig,
+		kubeconfig: kubeconfigOf,
 	} {
 		if err := os.WriteFile(file, content, 0o600); err != nil {
 			t.Fatal(err)
@@ -38,7 +43,7 @@ func serverOn(t *testing.T, env *envtest.Environment) (cmd *exec.Cmd, url string
 	cmd = exec.Command(os.Args[0])
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig, "TEMPORAL_ADDRESS=127.0.0.1:1", "OIDC_ISSUER=", "EVENT_NAMESPACES=",
-		"KW_TEST_MAIN_ARGS=server --listen "+listen+" --metrics-addr "+freeAddr(t)+" --inbox-tokens "+tokens+" --response-signing-key "+signingKey+" --people-namespace people")
+		"KW_TEST_MAIN_ARGS=server --listen "+listen+" --metrics-addr "+freeAddr(t)+" --inbox-tokens "+tokens+" --response-signing-key "+signingKey+" --people-namespace people "+strings.Join(flags, " "))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +67,7 @@ func TestTheServerRefusesASuspendedPerson(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd, url, output := serverOn(t, env)
+	cmd, url, output := serverOn(t, env.KubeConfig)
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
 		_ = cmd.Wait()
@@ -92,13 +97,79 @@ func TestTheServerRefusesASuspendedPerson(t *testing.T) {
 	}
 }
 
+// The server may list what its triggers need and not the people, as when the chart's Role is
+// missing. /readyz says that the Person records aren't listed, until the Role is there.
+func TestTheServerIsReadyOnceThePeopleAreListed(t *testing.T) {
+	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
+	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := env.AddUser(envtest.User{Name: "server"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubeconfig, err := server.KubeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := []string{"get", "list", "watch"}
+	subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "server"}}
+	for _, obj := range []ctrlclient.Object{
+		&corev1.Namespace{Name: "people"},
+		&rbacv1.ClusterRole{Name: "server", Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"workflows", "workflowtriggers", "eventsources"}, Verbs: reads}}},
+		&rbacv1.ClusterRoleBinding{Name: "server", Subjects: subjects, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "server"}},
+		&rbacv1.Role{Namespace: "people", Name: "server-people", Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people"}, Verbs: reads}}},
+	} {
+		if err := kube.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metricsAddr := freeAddr(t)
+	cmd, _, output := serverOn(t, kubeconfig, "--metrics-addr", metricsAddr)
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+	})
+	readyz := func() (int, string) {
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + metricsAddr + "/readyz")
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	until := func(what string, is func(code int, body string) bool) {
+		t.Helper()
+		deadline := time.Now().Add(testutil.Scale(60 * time.Second))
+		for code, body := readyz(); !is(code, body); code, body = readyz() {
+			if time.Now().After(deadline) {
+				t.Fatalf("/readyz answered %d %q, want %s\n%s", code, body, what, output)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	until("503 for the people alone", func(code int, body string) bool {
+		return code == http.StatusServiceUnavailable && strings.Contains(body, people.ErrNotListed.Error())
+	})
+	binding := &rbacv1.RoleBinding{Namespace: "people", Name: "server-people", Subjects: subjects,
+		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "server-people"}}
+	if err := kube.Create(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	until("200", func(code int, _ string) bool { return code == http.StatusOK })
+}
+
 // An upgrade that didn't apply the CRDs: the API server has the older kinds and no Person.
 func TestTheServerStopsWithoutThePersonCRD(t *testing.T) {
 	older, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^p]*.yaml"))
 	if err != nil || len(older) != 3 {
 		t.Fatalf("the CRDs other than people: %v, %v", older, err)
 	}
-	cmd, _, output := serverOn(t, testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: older, ErrorIfCRDPathMissing: true}))
+	cmd, _, output := serverOn(t, testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: older, ErrorIfCRDPathMissing: true}).KubeConfig)
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	select {

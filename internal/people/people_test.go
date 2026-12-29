@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -25,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -39,6 +42,7 @@ func TestNameFor(t *testing.T) {
 		"alice@example.com":              "u-ff8d9819fc0e12bf0d24892e45987e24",
 		"Alice":                          "u-3bc51062973c458d5a6f2d8d64a02324",
 		"https://idp.example.com#a1b2c3": "u-2867a05d6b77a2316b7f3a9d29cf2728",
+		strings.Repeat("a", 253):         strings.Repeat("a", 253),
 		strings.Repeat("a", 254):         "u-136496c2a16a22b58bbd01529b66d851",
 	} {
 		require.Equal(t, want, NameFor(user), user)
@@ -83,14 +87,17 @@ func TestLookupByUser(t *testing.T) {
 		person("misnamed", func(p *v1alpha1.Person) { p.Name = "someone-else" }),
 		person("misnamed-and-suspended@example.com", func(p *v1alpha1.Person) { p.Name, p.Spec.Suspended = "u-1", true }),
 		person("crowded", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }),
-		person("grouped", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"dev", "system:masters"} }),
 		person("elsewhere", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "oidc", ID: "a1"}} }),
 		person("twice"),
 		person("twice", func(p *v1alpha1.Person) { p.Name = "twice-again" }),
 	}
-	found := byUser("alice", records)
-	require.Empty(t, found.Refused)
-	require.Equal(t, "alice", found.Person.Name)
+	// elsewhere has an account in a system that a later version adds. A server of this version
+	// lets the person in during that upgrade.
+	for _, user := range []string{"alice", "elsewhere"} {
+		found := byUser(user, records)
+		require.Empty(t, found.Refused)
+		require.Equal(t, user, found.Person.Name)
+	}
 
 	for _, user := range []string{"bob", "someone-else", "Alice", ""} {
 		require.Equal(t, Answer{}, byUser(user, records), user)
@@ -101,8 +108,6 @@ func TestLookupByUser(t *testing.T) {
 		"misnamed":                           "NameMismatch",
 		"misnamed-and-suspended@example.com": "NameMismatch",
 		"crowded":                            "more than 32 groups",
-		"grouped":                            "reserved group",
-		"elsewhere":                          "unknown system",
 		"twice":                              "more than one Person",
 		"system:admin":                       "reserved",
 		"kworkflow:bridge":                   "reserved",
@@ -114,24 +119,15 @@ func TestLookupByUser(t *testing.T) {
 	}
 }
 
-// An account that two records list stands for nobody. Each of the two people still has a
+// Two records that list one account both get Conflict. Each of the two people still has a
 // name that a sign-in finds.
-func TestAnAccountTwoRecordsListStandsForNobody(t *testing.T) {
-	shared, own := slack("T1/U1"), slack("T1/U2")
+func TestAnAccountTwoRecordsListIsAConflict(t *testing.T) {
+	shared := slack("T1/U1")
 	records := []v1alpha1.Person{
-		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared, own} }),
+		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared, slack("T1/U2")} }),
 		person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared} }),
-		person("carol", func(p *v1alpha1.Person) { p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{slack("T1/U3")} }),
+		person("carol", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack("T1/U3")} }),
 	}
-	answer := byAccount(shared, records)
-	require.Nil(t, answer.Person)
-	require.Contains(t, answer.Refused, "Conflict")
-
-	require.Equal(t, "alice", byAccount(own, records).Person.Name)
-	require.Equal(t, Answer{}, byAccount(slack("T1/U9"), records))
-	require.Equal(t, Answer{}, byAccount(v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: "T1/U2"}, records))
-	require.Contains(t, byAccount(slack("T1/U3"), records).Refused, "suspended")
-
 	require.Equal(t, "alice", byUser("alice", records).Person.Name)
 	require.Equal(t, "bob", byUser("bob", records).Person.Name)
 
@@ -157,9 +153,14 @@ func cluster(t *testing.T, crds ...string) (*rest.Config, ctrlclient.Client) {
 // watch follows the people of cfg until the test ends.
 func watch(t *testing.T, cfg *rest.Config, kube ctrlclient.Client) *Index {
 	t.Helper()
+	return watchWith(t, cfg, kube.Status(), slog.New(slog.DiscardHandler))
+}
+
+func watchWith(t *testing.T, cfg *rest.Config, status ctrlclient.SubResourceWriter, logger *slog.Logger) *Index {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	g, ctx := errgroup.WithContext(ctx)
-	x, err := Watch(ctx, g, cfg, namespace, kube.Status(), slog.New(slog.DiscardHandler))
+	x, err := Watch(ctx, g, cfg, namespace, status, logger)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
@@ -176,6 +177,8 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		p.Spec.Groups, p.Spec.Accounts = groups(MaxGroups), []v1alpha1.Account{slack("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "583231"}}
 	})))
 	require.NoError(t, create(person("alice@example.com")))
+	require.NoError(t, create(person(strings.Repeat("a", 253))))
+	require.NoError(t, create(person(strings.Repeat("a", 254))))
 
 	for name, c := range map[string]struct {
 		person v1alpha1.Person
@@ -186,7 +189,15 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		"a system: user":                  {person("system:admin"), "can't start with"},
 		"a kworkflow: user":               {person("kworkflow:bridge"), "can't start with"},
 		"a machine: user":                 {person("machine:ci"), "can't start with"},
-		"a reserved group":                {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"machine:ci"} }), "can't start with"},
+		"a hashed name for a valid user":  {person(strings.Repeat("b", 253), func(p *v1alpha1.Person) { p.Name = "u-" + strings.Repeat("0", 32) }), "metadata.name must be spec.user"},
+		"a name error without the docs":   {person("bob", func(p *v1alpha1.Person) { p.Name = "robert" }), "docs/auth.md#people-and-their-records"},
+		"a user after a space":            {person(" bob"), "white space"},
+		"a user before a space":           {person("bob "), "white space"},
+		"a user before a no-break space":  {person("bob\u00a0"), "white space"},
+		"a user before a line break":      {person("bob\n"), "white space"},
+		"a machine: group":                {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"machine:ci"} }), "can't start with"},
+		"a system: group":                 {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"system:masters"} }), "can't start with"},
+		"a kworkflow: group":              {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"kworkflow:admins"} }), "can't start with"},
 		"more than 32 groups":             {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }), "must have at most 32 items"},
 		"an account in an unknown system": {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "oidc", ID: "a1"}} }), "Unsupported value"},
 		"an account without an ID":        {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountSlack}} }), "spec.accounts[0].id"},
@@ -263,9 +274,6 @@ func TestTheServerMarksWhatTheCRDCanNotRefuse(t *testing.T) {
 	answer, err := x.Lookup(t.Context(), "carol@example.com")
 	require.NoError(t, err)
 	require.Contains(t, answer.Refused, "NameMismatch")
-	answer, err = x.Account(t.Context(), v1alpha1.AccountSlack, "T1/U1")
-	require.NoError(t, err)
-	require.Contains(t, answer.Refused, "Conflict")
 	answer, err = x.Lookup(t.Context(), "alice")
 	require.NoError(t, err)
 	require.Equal(t, "alice", answer.Person.Name)
@@ -273,10 +281,6 @@ func TestTheServerMarksWhatTheCRDCanNotRefuse(t *testing.T) {
 	bob := person("bob")
 	require.NoError(t, kube.Delete(t.Context(), &bob))
 	eventually("alice", ConditionConflict, metav1.ConditionFalse)
-	require.Eventually(t, func() bool {
-		answer, err := x.Account(t.Context(), v1alpha1.AccountSlack, "T1/U1")
-		return err == nil && answer.Person != nil && answer.Person.Name == "alice"
-	}, wait, 50*time.Millisecond)
 }
 
 // An upgrade that skipped the CRDs has the older kinds and no Person. The server then stops
@@ -339,6 +343,129 @@ func TestALookupFailsWhileTheServerMayNotListPeople(t *testing.T) {
 	require.ErrorIs(t, x.Listed(t.Context()), ErrNotListed)
 }
 
+// failing is a status writer whose first updates fail with errs, in turn.
+type failing struct {
+	ctrlclient.SubResourceWriter
+	mu   sync.Mutex
+	errs []error
+}
+
+func (f *failing) Update(ctx context.Context, obj ctrlclient.Object, opts ...ctrlclient.SubResourceUpdateOption) error {
+	f.mu.Lock()
+	if len(f.errs) > 0 {
+		err := f.errs[0]
+		f.errs = f.errs[1:]
+		f.mu.Unlock()
+		return err
+	}
+	f.mu.Unlock()
+	return f.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func (f *failing) left() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.errs)
+}
+
+// The API server refuses the first two passes over three records. The server logs one line for
+// each pass, with the number of records and one error, and writes the conditions after statusRetry.
+func TestAConditionThatFailedToWriteIsWrittenLater(t *testing.T) {
+	retry := statusRetry
+	statusRetry = 50 * time.Millisecond
+	t.Cleanup(func() { statusRetry = retry })
+	cfg, kube := cluster(t)
+	names := []string{"u-00000000000000000000000000000001", "u-00000000000000000000000000000002", "u-00000000000000000000000000000003"}
+	for i, name := range names {
+		p := person(fmt.Sprintf("p%d@example.com", i), func(p *v1alpha1.Person) { p.Name = name })
+		require.NoError(t, kube.Create(t.Context(), &p))
+	}
+	status := &failing{SubResourceWriter: kube.Status()}
+	for range 2 * len(names) {
+		status.errs = append(status.errs, fmt.Errorf("the API server is busy"))
+	}
+	lines := make(logged, 1)
+	watchWith(t, cfg, status, slog.New(slog.NewTextHandler(lines, nil)))
+	for _, name := range names {
+		require.Eventually(t, func() bool { return statusOf(t, kube, name, ConditionNameMismatch) == metav1.ConditionTrue },
+			testutil.Scale(20*time.Second), 20*time.Millisecond, name)
+	}
+	line := <-lines
+	require.Contains(t, line, "level=ERROR")
+	require.Contains(t, line, "records=3")
+	require.Equal(t, 1, strings.Count(line, "the API server is busy"), line)
+}
+
+// Two servers write the same condition, and the API server refuses the later write with a
+// conflict. That server logs nothing, and writes when the watch brings the newer record.
+func TestAWriteThatLosesToAnotherServerIsNoError(t *testing.T) {
+	cfg, kube := cluster(t)
+	carol := person("carol@example.com", func(p *v1alpha1.Person) { p.Name = "u-00000000000000000000000000000000" })
+	require.NoError(t, kube.Create(t.Context(), &carol))
+	status := &failing{SubResourceWriter: kube.Status(),
+		errs: []error{apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("people").GroupResource(), carol.Name, nil)}}
+	var log strings.Builder
+	logger := slog.New(slog.NewTextHandler(writer(func(p []byte) (int, error) {
+		status.mu.Lock()
+		defer status.mu.Unlock()
+		return log.Write(p)
+	}), nil))
+	watchWith(t, cfg, status, logger)
+	require.Eventually(t, func() bool { return status.left() == 0 }, testutil.Scale(20*time.Second), 20*time.Millisecond)
+
+	carol.Spec.Groups = []v1alpha1.PrincipalName{"dev"}
+	require.NoError(t, kube.Update(t.Context(), &carol))
+	require.Eventually(t, func() bool { return statusOf(t, kube, carol.Name, ConditionNameMismatch) == metav1.ConditionTrue },
+		testutil.Scale(20*time.Second), 20*time.Millisecond)
+	status.mu.Lock()
+	defer status.mu.Unlock()
+	require.Empty(t, log.String())
+}
+
+type writer func([]byte) (int, error)
+
+func (w writer) Write(p []byte) (int, error) { return w(p) }
+
+// The server loses its Role after it listed the records, and its watch ends. /readyz stays
+// ready and a lookup answers from the copy, so kw_kube_watch_errors_total is what shows it.
+func TestAWatchThatStaysBrokenIsCounted(t *testing.T) {
+	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
+	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
+	require.NoError(t, err)
+	server, err := env.AddUser(envtest.User{Name: "server"}, nil)
+	require.NoError(t, err)
+	alice := person("alice")
+	binding := &rbacv1.RoleBinding{Namespace: namespace, Name: "server-people",
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "server-people"},
+		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "server"}}}
+	for _, obj := range []ctrlclient.Object{
+		&corev1.Namespace{Name: namespace}, &alice,
+		&rbacv1.Role{Namespace: namespace, Name: "server-people",
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people"}, Verbs: []string{"get", "list", "watch"}}}},
+		binding,
+	} {
+		require.NoError(t, kube.Create(t.Context(), obj))
+	}
+	proxy, through := cut(t, server.Config())
+	x := watchWith(t, through, kube.Status(), slog.New(slog.DiscardHandler))
+	found := func() bool {
+		answer, err := x.Lookup(t.Context(), "alice")
+		return err == nil && answer.Person != nil
+	}
+	require.Eventually(t, found, testutil.Scale(30*time.Second), 50*time.Millisecond)
+	errs := func() float64 {
+		return metricstest.Value(t, "kw_kube_watch_errors_total", map[string]string{"watch": "people"})
+	}
+	listed := errs()
+
+	require.NoError(t, kube.Delete(t.Context(), binding))
+	proxy.set(true)
+	proxy.set(false)
+	require.Eventually(t, func() bool { return errs() > listed }, testutil.Scale(60*time.Second), 50*time.Millisecond)
+	require.True(t, found(), "the server keeps its copy")
+	require.NoError(t, x.Listed(t.Context()))
+}
+
 // logged passes on the first log line and drops the rest.
 type logged chan string
 
@@ -358,6 +485,24 @@ type cuttable struct {
 	mu    sync.Mutex
 	down  bool
 	conns []net.Conn
+}
+
+// cut returns a proxy to the API server of cfg, and cfg through the proxy.
+func cut(t *testing.T, cfg *rest.Config) (*cuttable, *rest.Config) {
+	t.Helper()
+	target, err := url.Parse(cfg.Host)
+	require.NoError(t, err)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	proxy := &cuttable{Listener: listener, target: target.Host}
+	go proxy.serve()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		proxy.set(true)
+	})
+	through := rest.CopyConfig(cfg)
+	through.Host = "https://" + listener.Addr().String()
+	return proxy, through
 }
 
 func (c *cuttable) serve() {
@@ -403,18 +548,7 @@ func TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns(t *testing.T) {
 	suspensionSeen := testutil.Scale(15 * time.Second)
 
 	cfg, kube := cluster(t)
-	target, err := url.Parse(cfg.Host)
-	require.NoError(t, err)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	proxy := &cuttable{Listener: listener, target: target.Host}
-	go proxy.serve()
-	t.Cleanup(func() {
-		_ = listener.Close()
-		proxy.set(true)
-	})
-	through := rest.CopyConfig(cfg)
-	through.Host = "https://" + listener.Addr().String()
+	proxy, through := cut(t, cfg)
 
 	alice := person("alice")
 	require.NoError(t, kube.Create(t.Context(), &alice))

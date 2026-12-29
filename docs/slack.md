@@ -93,6 +93,11 @@ The bridge compares the message with the phrases. No model reads it. Case, extra
 
 Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
 
+A person whose [record](auth.md#people-and-their-records) is suspended gets none of these.
+A private note says "Your kworkflow account is switched off, so I didn't take that. Ask an
+operator." They get it at most once a minute, for a message to the bot or a click
+(`TestASuspendedPersonHearsItOnce`).
+
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`
   gets a card for issue 78 when the link's path begins with a text of the run's input, here
   `acme/shop`. It never starts a run by itself, because the Workflow doesn't say which site its issues

@@ -2,6 +2,7 @@
 package people
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 const (
@@ -68,30 +71,11 @@ func broken(p *v1alpha1.Person) string {
 		return "the Person " + p.Name + " is suspended"
 	case len(p.Spec.Groups) > MaxGroups:
 		return fmt.Sprintf("the Person %s lists more than %d groups", p.Name, MaxGroups)
-	case slices.ContainsFunc(p.Spec.Groups, func(g v1alpha1.PrincipalName) bool { return g == "" || Reserved(string(g)) }):
-		return "the Person " + p.Name + " lists an empty or reserved group"
-	case slices.ContainsFunc(p.Spec.Accounts, func(a v1alpha1.Account) bool {
-		return a.System != v1alpha1.AccountSlack && a.System != v1alpha1.AccountGitHub
-	}):
-		return "the Person " + p.Name + " lists an account in an unknown system"
 	}
 	return ""
 }
 
-// one answers for the records that match a lookup.
-func one(matches []*v1alpha1.Person, several string) Answer {
-	switch {
-	case len(matches) == 0:
-		return Answer{}
-	case len(matches) > 1:
-		return Answer{Refused: several}
-	}
-	if reason := broken(matches[0]); reason != "" {
-		return Answer{Refused: reason}
-	}
-	return Answer{Person: matches[0]}
-}
-
+// byUser answers for user from records, which may hold other people's.
 func byUser(user string, records []v1alpha1.Person) Answer {
 	if Reserved(user) {
 		return Answer{Refused: "the name is reserved"}
@@ -102,7 +86,16 @@ func byUser(user string, records []v1alpha1.Person) Answer {
 			matches = append(matches, &records[i])
 		}
 	}
-	return one(matches, "more than one Person has this user")
+	switch {
+	case len(matches) == 0:
+		return Answer{}
+	case len(matches) > 1:
+		return Answer{Refused: "more than one Person has this user"}
+	}
+	if reason := broken(matches[0]); reason != "" {
+		return Answer{Refused: reason}
+	}
+	return Answer{Person: matches[0]}
 }
 
 // claims counts the records that list each account.
@@ -114,16 +107,6 @@ func claims(records []v1alpha1.Person) map[v1alpha1.Account]int {
 		}
 	}
 	return n
-}
-
-func byAccount(account v1alpha1.Account, records []v1alpha1.Person) Answer {
-	var matches []*v1alpha1.Person
-	for i := range records {
-		if slices.Contains(records[i].Spec.Accounts, account) {
-			matches = append(matches, &records[i])
-		}
-	}
-	return one(matches, "more than one Person lists this account (Conflict)")
 }
 
 // condition is True with reason and message, or False when there is no message.
@@ -167,7 +150,10 @@ type Index struct {
 const discoveryTimeout = 32 * time.Second
 
 // statusRetry is how long the Index waits after it failed to write a condition.
-const statusRetry = 10 * time.Second
+var statusRetry = 10 * time.Second
+
+// userField is the cache's index of the records by spec.user.
+const userField = "spec.user"
 
 // Watch starts following the Persons in namespace and writing their conditions through
 // status. It returns before they are listed, and until then a lookup returns ErrNotListed.
@@ -189,7 +175,7 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 		return nil, err
 	}
 	c, err := ctrlcache.New(cfg, ctrlcache.Options{Scheme: v1alpha1.Scheme, HTTPClient: httpClient, Mapper: mapper,
-		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}}})
+		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}}, DefaultWatchErrorHandler: metrics.WatchErrors("people")})
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +229,11 @@ func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
 	}); err != nil {
 		return err
 	}
+	if err := x.cache.IndexField(ctx, &v1alpha1.Person{}, userField, func(o ctrlclient.Object) []string {
+		return []string{string(o.(*v1alpha1.Person).Spec.User)}
+	}); err != nil {
+		return err
+	}
 	x.informer.Store(&informer)
 	return nil
 }
@@ -255,40 +246,32 @@ func (x *Index) poke() {
 	}
 }
 
-func (x *Index) records(ctx context.Context) ([]v1alpha1.Person, error) {
-	informer := x.informer.Load()
-	if informer == nil || !(*informer).HasSynced() {
-		return nil, ErrNotListed
+// records lists the records that match, or all of them.
+func (x *Index) records(ctx context.Context, match ...ctrlclient.ListOption) ([]v1alpha1.Person, error) {
+	if err := x.Listed(ctx); err != nil {
+		return nil, err
 	}
 	var list v1alpha1.PersonList
 	// The records are only read, and a lookup runs on every request.
-	err := x.cache.List(ctx, &list, ctrlclient.InNamespace(x.namespace), ctrlclient.UnsafeDisableDeepCopy)
+	err := x.cache.List(ctx, &list, append(match, ctrlclient.InNamespace(x.namespace), ctrlclient.UnsafeDisableDeepCopy)...)
 	return list.Items, err
 }
 
 // Listed fails until the records are listed, for the server's readiness.
-func (x *Index) Listed(ctx context.Context) error {
-	_, err := x.records(ctx)
-	return err
+func (x *Index) Listed(context.Context) error {
+	if informer := x.informer.Load(); informer == nil || !(*informer).HasSynced() {
+		return ErrNotListed
+	}
+	return nil
 }
 
 // Lookup answers for the person named user. It fails when the records aren't listed.
-// shortcut: it scans every record, index them by user when an install has tens of thousands.
 func (x *Index) Lookup(ctx context.Context, user string) (Answer, error) {
-	records, err := x.records(ctx)
+	records, err := x.records(ctx, ctrlclient.MatchingFields{userField: user})
 	if err != nil {
 		return Answer{}, err
 	}
 	return byUser(user, records), nil
-}
-
-// Account answers for the person who has the account id in system.
-func (x *Index) Account(ctx context.Context, system v1alpha1.AccountSystem, id string) (Answer, error) {
-	records, err := x.records(ctx)
-	if err != nil {
-		return Answer{}, err
-	}
-	return byAccount(v1alpha1.Account{System: system, ID: id}, records), nil
 }
 
 // writeConditions brings the conditions of every record up to date after each change, until
@@ -306,18 +289,28 @@ func (x *Index) writeConditions(ctx context.Context) {
 		}
 		records, err := x.records(ctx)
 		claimed := claims(records)
+		failed := 0
 		for i := range records {
-			p := records[i].DeepCopy()
+			// The cache's record is shared, so only a copy changes.
+			status := v1alpha1.PersonStatus{Conditions: slices.Clone(records[i].Status.Conditions)}
 			changed := false
-			for _, condition := range conditions(p, claimed) {
-				changed = meta.SetStatusCondition(&p.Status.Conditions, condition) || changed
+			for _, condition := range conditions(&records[i], claimed) {
+				changed = meta.SetStatusCondition(&status.Conditions, condition) || changed
 			}
-			if changed {
-				err = errors.Join(err, x.status.Update(ctx, p))
+			if !changed {
+				continue
+			}
+			p := records[i].DeepCopy()
+			p.Status = status
+			// A conflict means a newer record, which the watch brings with another pass
+			// (TestAWriteThatLosesToAnotherServerIsNoError).
+			if werr := x.status.Update(ctx, p); werr != nil && !apierrors.IsConflict(werr) {
+				failed++
+				err = cmp.Or(err, werr)
 			}
 		}
 		if err != nil && ctx.Err() == nil {
-			x.logger.ErrorContext(ctx, "write the conditions of people", "error", err)
+			x.logger.ErrorContext(ctx, "write the conditions of people", "records", failed, "error", err)
 			time.AfterFunc(statusRetry, x.poke)
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // TestASuspendedPersonIsRefusedThroughTheBinary starts the server binary against an API server
@@ -20,6 +21,10 @@ import (
 // suspension, and the same token gets past the check with no restart.
 func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 	kube, kubeconfig := testCluster(t)
+	// The task list reads search attributes, which a fresh Temporal server lacks.
+	if err := engine.RegisterSearchAttributes(t.Context(), dial(t).OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
 	bob := &v1alpha1.Person{Namespace: testNS, Name: "bob", Spec: v1alpha1.PersonSpec{User: "bob", Suspended: true}}
 	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, bob)
 

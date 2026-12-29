@@ -657,7 +657,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `user` _[PrincipalName](#principalname)_ | User is the person's name, as Workflows, policies and the audit log use it. It can't<br />change. The object's name is this name when it is a valid object name, and u- plus the<br />first 32 hex digits of its SHA-256 otherwise. |  | MaxLength: 1024 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `user` _[PrincipalName](#principalname)_ | User is the person's name, as Workflows, policies and the audit log use it. It can't<br />change. The server matches it exactly, with no case folding, and it can't start or end<br />with white space. The object's name is this name when it is a valid object name, and u-<br />plus the first 32 hex digits of its SHA-256 otherwise. |  | MaxLength: 1024 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `groups` _[PrincipalName](#principalname) array_ | Groups are the person's groups, at most 32. |  | MaxItems: 32 <br />MaxLength: 1024 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `accounts` _[Account](#account) array_ | Accounts are the person's accounts in other systems. An account belongs to one person.<br />When two Persons list the same account, it stands for neither and both get the<br />Conflict condition. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `suspended` _boolean_ | Suspended refuses the person at every sign-in and for every bridge that acts for them. |  | Optional: \{\} <br /> |

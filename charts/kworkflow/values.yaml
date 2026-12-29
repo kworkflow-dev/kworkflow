@@ -336,7 +336,9 @@ people:
   # has `user`, and optionally `groups`, `accounts` and `suspended`, as in the Person's
   # spec. The chart names each record after its user. A person needs no record to sign in.
   # A record is how you suspend a person, and nothing links Slack to it yet. Apply the CRDs
-  # before an upgrade that adds records, because Helm doesn't upgrade CRDs.
+  # before an upgrade that adds records, because Helm doesn't upgrade CRDs. The chart refuses
+  # an entry with any other field. Apply a long list as Person objects instead, because Helm
+  # keeps the release in one Secret of at most 1 MiB.
   records: []
   # - user: alice@example.com
   #   groups: [dev]

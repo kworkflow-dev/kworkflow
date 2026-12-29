@@ -241,7 +241,7 @@ name, and `u-` plus the first 32 hex digits of the user's SHA-256 otherwise.
 
 | Field | Type | Rules | Meaning |
 |---|---|---|---|
-| `spec.user` | string | Required, 1 to 1,024 characters, can't change, not starting with `system:`, `kworkflow:` or `machine:` | The person's name, as `humanPolicies`, `allowedStarters` and `allowedSenders` use it |
+| `spec.user` | string | Required, 1 to 1,024 characters, can't change, no white space at its start or end, not starting with `system:`, `kworkflow:` or `machine:` | The person's name, as `humanPolicies`, `allowedStarters` and `allowedSenders` use it. The server matches it exactly, with no case folding |
 | `spec.groups` | list of strings | Optional, at most 32, each unique, none starting with `system:`, `kworkflow:` or `machine:` | The person's groups. Nothing reads them yet |
 | `spec.accounts` | list | Optional, at most 16, each `system` and `id` pair once | The person's accounts in other systems. When two Persons list the same account, both get the `Conflict` condition and the account stands for neither |
 | `spec.accounts[].system` | `slack` or `github` | Required | The system |

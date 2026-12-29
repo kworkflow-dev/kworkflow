@@ -21,6 +21,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // discoveryTimeout bounds each discovery request, as client-go's discovery client does by
@@ -56,7 +57,7 @@ func WatchTriggers(ctx context.Context, g *errgroup.Group, cfg *rest.Config, nam
 		Mapper:     mapper,
 		DefaultWatchErrorHandler: func(ctx context.Context, r *toolscache.Reflector, err error) {
 			s.failed(err)
-			toolscache.DefaultWatchErrorHandler(ctx, r, err)
+			metrics.WatchErrors("triggers")(ctx, r, err)
 		},
 	}
 	if len(namespaces) > 0 {

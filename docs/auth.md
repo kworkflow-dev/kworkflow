@@ -425,11 +425,18 @@ printf '%s' 'alice@example.com' | shasum -a 256 | cut -c1-32
 
 The chart's `people.records` value computes the name for you.
 
+**Names match exactly.** The server compares `spec.user` with the name of the sign-in byte
+for byte. It folds no case and no Unicode form, so a suspension of `mail@example.com`
+doesn't stop a sign-in as `Mail@example.com`. Write the name as the identity provider
+sends it, and switch the person off at the identity provider too. A later step matches a
+record by the provider's subject and not by the name. Test: `TestLookupByUser`.
+
 **What the CRD refuses.** Test: `TestTheCRDRefusesWhatItCan` (envtest).
 
 - A name that isn't `spec.user` when the user is a valid object name, and a name that
   isn't `u-` and 32 hex digits when it isn't.
 - A change to `spec.user`. Delete the record and create another.
+- A `spec.user` that starts or ends with white space.
 - A user or a group that starts with `system:`, `kworkflow:` or `machine:`.
 - More than 32 groups.
 - An account in a system other than `slack` and `github`.
@@ -447,17 +454,37 @@ for neither person. Each of the two still signs in by name. Test:
 |---|---|---|
 | None | No record has this `spec.user` | Lets the person in, as before |
 | Found | One record has it, and nothing below applies | Lets the person in |
-| Refused | The record is suspended. Its name is wrong. It lists more than 32 groups, a reserved group, or an account in an unknown system. Two records have the user. The name itself is reserved | 403 |
+| Refused | The record is suspended. Its name is wrong. It lists more than 32 groups. Two records have the user. The name itself is reserved | 403 |
+
+The server ignores an account in a system that it doesn't know. So a server of this version
+doesn't lock a person out while an upgrade adds a system.
+
+The server finds the record through an index of the cache by `spec.user`. With 10,000
+records one lookup took 7 µs and 10 KB on a laptop, the same as with 10. Don't put a long
+list in the chart's `people.records`. Helm stores the whole release in one Secret, which
+Kubernetes limits to 1 MiB. Apply the `Person` objects directly then.
 
 Until the server has listed the records it has no answer, and the inbox answers 503. It
-never treats that as "none". The same holds while the server's Role on `people` is
-missing, and `/readyz` fails for as long. Tests: `TestLookupByUser`,
+never treats that as "none". `/readyz` fails for as long. A server that starts without its
+Role on `people` stays there. Tests: `TestLookupByUser`,
 `TestNobodySignsInBeforeThePeopleAreListed`, `TestALookupFailsWhileTheServerMayNotListPeople`
-(envtest).
+(envtest), `TestTheServerIsReadyOnceThePeopleAreListed` (envtest).
+
+Once the records are listed, the server answers from its copy, and `/readyz` stays ready.
+A server that loses the Role then, or whose watch fails for another reason, goes on with
+the copy and misses a later suspension. `kw_kube_watch_errors_total{watch="people"}`
+counts each list or watch that the API server refuses or that fails with an error, and
+the alert [`KworkflowWatchFailing`](operations.md#alerts) fires after 10 minutes of them.
+It doesn't count an API server that takes no connection. client-go tries that again
+and reports nothing, and the watch goes on where it stopped. Test:
+`TestAWatchThatStaysBrokenIsCounted` (envtest).
 
 Each server replica keeps its own copy from its own watch, so two replicas need nothing
-from each other. Both write the same conditions, and a write that loses to the other
-replica's is tried again.
+from each other. Both write the same conditions. A write that loses to the other replica's
+is no error, and the server writes again if the newer record still needs it (test
+`TestAWriteThatLosesToAnotherServerIsNoError`). When a write fails for another reason, the
+server logs `write the conditions of people` and tries again after 10 seconds (test
+`TestAConditionThatFailedToWriteIsWrittenLater`).
 
 **Where the inbox asks.** Test: `TestASuspendedPersonIsRefusedAtEveryEntrance`.
 
@@ -466,7 +493,7 @@ replica's is tried again.
 | A static token | The token's user | `inbox.go:Inbox.identify` |
 | An OIDC sign-in | The prefixed username | `inbox.go:Inbox.identify` |
 | `Impersonate-User` from a bridge | The named person, after the bridge's grant passed | `messages.go:Inbox.actAs` |
-| A chat event from a bridge | The person who wrote or clicked | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreRefused` |
+| A chat event from a bridge | The person who wrote or clicked, when the event is for the bot | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreNotStored` |
 | `/codec/` | The caller, through the same sign-in | `inbox.go:Inbox.Authorize` |
 
 A ServiceAccount is not a person, and the inbox never looks one up. Agents at the authoring server
@@ -475,6 +502,26 @@ and senders at event ingress aren't people either, and no record applies to them
 A refused person gets 403 with "this person may not use kworkflow. Ask an administrator".
 The answer doesn't say why. The server logs `person refused` with `audit`, `person` and
 `reason`, and the reason names the record and what is wrong with it.
+
+A chat event is different. The server takes the event of a refused person and doesn't
+store it, with the reason `suspended`, so the bridge acknowledges it and Slack sends
+nothing again. The server ignores a message that isn't for the bot before the lookup, as
+for anyone.
+In Slack the person hears "Your kworkflow account is switched off, so I didn't take that.
+Ask an operator." in a note that only they see, at most once a minute. An answer or a
+stop that they click goes to the inbox in their name, and the note for its 403 starts with
+"I couldn't take your answer". While the records
+aren't listed the server answers 503, and Slack sends the event again. Tests:
+`TestASuspendedPersonsEventsAreNotStored`, `TestASuspendedPersonHearsItOnce`.
+
+**What a suspension doesn't stop.** It refuses the person at the entrances above, from
+then on. It doesn't undo or stop what is already there:
+
+- Runs that the person started stay open and go on.
+- Answers and approvals that the inbox accepted before the suspension still count.
+- Schedules and triggers that the person wrote or approved keep firing.
+- The person's own Kubernetes token still works at event ingress, where RBAC decides and no
+  record is asked. Take the person's rights away in Kubernetes too.
 
 **How soon a suspension applies.** The server learns of a change through its watch. When
 the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.

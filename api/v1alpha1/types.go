@@ -1182,9 +1182,11 @@ type Account struct {
 // PersonSpec says who a person is.
 type PersonSpec struct {
 	// User is the person's name, as Workflows, policies and the audit log use it. It can't
-	// change. The object's name is this name when it is a valid object name, and u- plus the
-	// first 32 hex digits of its SHA-256 otherwise.
+	// change. The server matches it exactly, with no case folding, and it can't start or end
+	// with white space. The object's name is this name when it is a valid object name, and u-
+	// plus the first 32 hex digits of its SHA-256 otherwise.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="user can't change. Delete the Person and create another"
+	// +kubebuilder:validation:XValidation:rule="self == self.trim()",message="user can't start or end with white space"
 	// +required
 	User PrincipalName `json:"user"`
 	// Groups are the person's groups, at most 32.
@@ -1221,7 +1223,7 @@ type PersonStatus struct {
 // +kubebuilder:resource:path=people
 // +kubebuilder:printcolumn:name="User",type=string,JSONPath=`.spec.user`
 // +kubebuilder:printcolumn:name="Suspended",type=boolean,JSONPath=`.spec.suspended`
-// +kubebuilder:validation:XValidation:rule="self.spec.user.size() <= 253 && self.spec.user.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$') ? self.metadata.name == self.spec.user : self.metadata.name.matches('^u-[0-9a-f]{32}$')",message="metadata.name must be spec.user when that is a valid object name, and u- plus the first 32 hex digits of its SHA-256 otherwise"
+// +kubebuilder:validation:XValidation:rule="self.spec.user.size() <= 253 && self.spec.user.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$') ? self.metadata.name == self.spec.user : self.metadata.name.matches('^u-[0-9a-f]{32}$')",message="metadata.name must be spec.user when that is a valid object name, and u- plus the first 32 hex digits of its SHA-256 otherwise. https://github.com/kworkflow-dev/kworkflow/blob/main/docs/auth.md#people-and-their-records shows how to compute it"
 
 // Person is the record of one person: their name, groups and accounts in other systems.
 // The server reads the Persons in its own namespace.

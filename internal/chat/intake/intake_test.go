@@ -51,8 +51,10 @@ type room struct {
 	rights []string
 	// suspended are the people whose records refuse them.
 	suspended []string
-	place     chat.Place
-	log       bytes.Buffer
+	// unlisted says that the records aren't listed yet.
+	unlisted bool
+	place    chat.Place
+	log      bytes.Buffer
 }
 
 func newRoom(t *testing.T, threads thread.Threads) *room {
@@ -84,6 +86,9 @@ func (r *room) MayActFor(_ context.Context, b inbox.Identity, user string) (bool
 }
 
 func (r *room) Admit(_ context.Context, user string) error {
+	if r.unlisted {
+		return httpx.ErrUnavailable
+	}
 	if slices.Contains(r.suspended, user) {
 		return httpx.Error(http.StatusForbidden, "this person may not use kworkflow")
 	}
@@ -373,20 +378,30 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 }
 
 // TestAGrantForDirectMessagesIsForThose has a bridge that serves no channel.
-// The bridge may act for alice, and her record is suspended, so what she writes and clicks
-// is refused. A click of another person on a message she wrote before is not.
-func TestASuspendedPersonsEventsAreRefused(t *testing.T) {
+// The bridge may act for alice, and her record is suspended. What she writes to the bot and clicks is
+// taken and not stored, so the bridge needn't send it again. What she writes to others is not for the
+// bot, as for anyone. A click of another person on a message she wrote before is stored. While the
+// records aren't listed, the bridge hears 503 and sends her message again.
+func TestASuspendedPersonsEventsAreNotStored(t *testing.T) {
 	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
 	r.rights = append(r.rights, "bob")
 	r.suspended = []string{"alice"}
-	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
-	require.Equal(t, http.StatusForbidden, code)
-	code, _ = r.send(EventsPath, r.clicked(chat.Start))
-	require.Equal(t, http.StatusForbidden, code)
+	for _, e := range []chat.Event{r.written(alice, "100.0", true), r.written(alice, "100.1", false), r.clicked(chat.Start)} {
+		code, out := r.send(EventsPath, e)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, Outcome{Reason: Suspended}, out)
+	}
+	code, out := r.send(EventsPath, r.written(alice, "100.0", false))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, Outcome{Reason: "not_for_the_bot"}, out)
 	code, _ = r.send(EventsPath, change(r.clicked(chat.Start), func(e *chat.Event) {
 		e.Click.Person, e.Message.Person = chat.Person{ID: "U2", User: "bob"}, &alice
 	}))
-	require.NotEqual(t, http.StatusForbidden, code)
+	require.NotEqual(t, http.StatusOK, code, "temporalOnly stores nothing, so an event that passed the check fails there")
+
+	r.suspended, r.unlisted = nil, true
+	code, _ = r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusServiceUnavailable, code)
 }
 
 func TestAGrantForDirectMessagesIsForThose(t *testing.T) {

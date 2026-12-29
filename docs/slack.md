@@ -27,7 +27,9 @@ What the bridge does:
   one that says "approved", and a line in their place says so. When the run
   comes back to the approval, the thread shows it as a new task with its own buttons. The
   agent's answer shows there if the Workflow puts it in the approval's `body`. Test:
-  `TestADiscussionInTheThread`.
+  `TestADiscussionInTheThread`. The run doesn't get a reply that
+  [names a colleague and not the bot](#talk-to-each-other-in-a-runs-thread), such as "Yes, @bob agreed".
+  Mention the bot as well.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
@@ -248,9 +250,11 @@ Test: `TestPeopleTalkInARunsThread`.
 | The bot, alone or with someone else | The run |
 | Nobody | The run, also when it answers a person |
 
-- To send the run a message that names a person, mention the bot too.
-- After the thread has acted on a message, an edit doesn't change who it is for. If the run didn't get a message
-  that it should have, write a new one.
+- To send the run a message that names a person, mention the bot too. That also holds for an answer to the agent,
+  such as "Yes, @bob agreed".
+- If you forgot the bot, write a new message. The run doesn't get the old one when you add the mention by editing it.
+- When the bot said that it keeps trying to take your message, the run still gets it, even if you edit it to mention
+  someone else and not the bot. Test: `TestAnEditAfterALostAnswer`.
 - [An agent that answers](#an-agent-that-answers) reads these messages with the rest of the thread before its next
   answer.
 
@@ -412,6 +416,10 @@ kworkflow  Got your message. I'll look at that and ask for the decision again.
 A question and a request for changes go the same way, because no model reads the reply to tell them
 apart. The answer shows in the body of the next approval, if the Workflow puts it there. A Workflow
 without `conversation.agent` does the same.
+
+Mention the bot when your reply names a colleague. The run doesn't get "Yes, @bob agreed", and the approval stays
+open. It gets "@kworkflow Yes, @bob agreed". Do the same when an agent's message ends with a question and you answer
+it in the thread.
 
 | What happens | What becomes of the reply |
 |---|---|

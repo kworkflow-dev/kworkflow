@@ -83,14 +83,8 @@ spec:
   # A release's controllers elect a leader through the Lease <release>-controller, and only the
   # leader reconciles (TestOneControllerReconcilesAtATime). Each release elects its own and
   # reconciles every namespace, so two releases' controllers still overwrite each other's
-  # schedules and status. maxSurge 0 creates
-  # the new pod only once the old one is terminating. Recreate would wait for it to exit, but
-  # a server-side apply can't switch an existing Deployment to Recreate.
-  replicas: 1
-  strategy:
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+  # schedules and status.
+  replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" .Values.controller.replicas) }}
   selector:
     matchLabels:
       {{- include "kworkflow.selectorLabels" "controller" | nindent 6 }}
@@ -101,6 +95,7 @@ spec:
     spec:
       serviceAccountName: {{ .Release.Name }}-controller
       {{- include "kworkflow.podFields" . | nindent 6 }}
+      {{- include "kworkflow.spread" "controller" | nindent 6 }}
       containers:
         - name: controller
           {{- include "kworkflow.container" (dict "root" $ "name" "controller") | nindent 10 }}
@@ -133,4 +128,5 @@ spec:
         {{- end }}
         {{- with include "kworkflow.temporalVolumes" (dict "root" $ "name" "controller") | trim }}{{ . | nindent 8 }}{{ end }}
       {{- end }}
+{{- include "kworkflow.disruptionBudget" (dict "root" $ "name" "controller" "replicas" .Values.controller.replicas) }}
 {{- end }}

@@ -1,6 +1,6 @@
 # Operating kworkflow
 
-Reference for deploying, Temporal TLS, response signing, who can decide tasks through
+Reference for deploying, running without a single point of failure, Temporal TLS, response signing, who can decide tasks through
 Temporal, sizing the worker, releases, compiling in CI, upgrading, metrics, logs, traces,
 diagnosing a failed run, large payloads, payload encryption and locked sessions.
 
@@ -14,6 +14,8 @@ Secrets. `podMonitor`, `prometheusRule`, `dashboards`, `otlpEndpoint` and `exter
 the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
 `job="kworkflow"` whatever the release or namespace is named.
 
+- **Kubernetes version.** The chart needs Kubernetes 1.30 or later, and Helm refuses an older
+  one. [What the chart does](#what-the-chart-does) says why.
 - **kagent auth.** The worker authenticates to kagent with a projected ServiceAccount token.
   Set `config.server.auth.serviceAccount.authority: kubernetes` in kagent's Helm values.
 - **Release name.** Name the release `kworkflow` and keep that name. The chart names
@@ -35,6 +37,66 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   check with `idleTimeout: 60s`, kagent took an answer sent 150 seconds after the pause on
   the first send and resumed the runtime, and the run finished.
 
+## Run without a single point of failure
+
+With its default values, the chart keeps working when one pod or one node goes away. That needs at
+least two worker nodes, and the parts that kworkflow depends on must survive a failure too.
+
+### What the chart does
+
+| Process | Pods | When one pod is gone |
+|---|---|---|
+| `server` | `server.replicas`, 2 by default | The others take webhooks, messages and the inbox. A request that the pod had in hand can fail |
+| `worker` | `worker.replicas`, 2 by default | The others go on with its runs. A run that waited for an agent's answer to a call can stand still for 3 minutes, until that call times out |
+| `controller` | `controller.replicas`, 2 by default | One works at a time. Another takes over within seconds after a clean stop, and after about 15 seconds when the pod dies |
+| `authoring-gitops` | `authoring.gitops.replicas`, 1 by default | With one pod, an agent's call fails until the pod is back, and the agent can call again. GitHub holds the state, so more pods work |
+| `tools` | `tools.replicas`, 1 by default | With one pod, calls fail until it is back. Each pod allows 16 calls at once to a server, so two allow 32 |
+| `temporal-proxy` | `temporal.proxy.replicas`, 2 by default | The others take new connections |
+| `authoring`, direct mode | Always 1 | An agent's call fails until the pod is back, and the agent can call again. The pod keeps each agent's applies in line in memory, so two pods could together pass `authoring.maxTriggersPerAgent` |
+| `slack` | Always 1 | Slack gets no news and no answers until the pod is back |
+
+A process with one pod is away for seconds when it crashes. When its node dies, it is away for over 5
+minutes, because Kubernetes waits
+[300 seconds](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/#taint-based-evictions)
+before it evicts the pod.
+
+For each process with a `replicas` value, the chart also does this
+(`TestEveryDeploymentCanRunMoreThanOnce`):
+
+- It prefers another node for each pod. It doesn't require one, so a cluster with one node still runs
+  every pod, and all of them stop with that node.
+- With more than one pod, it adds a PodDisruptionBudget that keeps one up while you drain nodes. With one
+  pod it adds none, because the budget would block the drain. Pods that aren't ready don't
+  block a drain, such as every worker while Temporal is away.
+
+When Kubernetes stops the pod of a process that serves requests, the process goes on serving for 5
+seconds. Meanwhile Kubernetes takes the pod out of its Service, so that new requests go to another pod.
+The chart uses the `sleep` action of Kubernetes for this, because the image has no `sleep` command. The
+gate of that action, `PodLifecycleSleepAction`, is on by default
+[since Kubernetes 1.30](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/).
+
+To go back to one pod of each, set `server.replicas`, `worker.replicas` and `controller.replicas` to 1.
+Do that on a cluster with one node. The second pods can't outlive the node, and a drain of it waits
+forever, because the budget keeps the last pod until another one runs elsewhere.
+
+### What you do for the rest
+
+| Part | So that one failure stops nothing | Docs |
+|---|---|---|
+| Kubernetes | Three control plane nodes, and at least two worker nodes with room for all pods when one is gone | [Highly available clusters](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/high-availability/) |
+| Temporal's services | At least two pods each of frontend, history and matching, on different nodes. Without Temporal, every run stands still and the server answers events with a 503 | [Temporal Server](https://docs.temporal.io/temporal-service/temporal-server) |
+| Temporal's database | A standby with automatic failover, and backups that you have restored once. It holds every run, so losing its data loses the runs. For PostgreSQL in the cluster, run three instances on three nodes | [CloudNativePG](https://cloudnative-pg.io/docs/1.31/architecture/) |
+| NATS | Three servers, and three replicas of each stream. A stream has one replica unless you ask for more, and it is away while the server that holds it is | [JetStream clustering](https://docs.nats.io/running-a-nats-service/configuration/clustering/jetstream_clustering) |
+| Kafka | Three brokers. Each topic with a replication factor of 3 and `min.insync.replicas` 2, and producers with `acks=all` | [`min.insync.replicas`](https://kafka.apache.org/42/configuration/topic-configs/) |
+| kagent | `controller.replicas` of 2 or more in kagent's chart, and an external PostgreSQL with a standby. kagent's development database is one pod, and more controllers don't help when it is gone | [Operational considerations](https://kagent.dev/docs/kagent/latest/operations/run-and-maintain/operational-considerations/) |
+| The way in | Two pods of your ingress controller, behind the address that GitHub and people use | Your ingress controller |
+| GitHub's webhooks | GitHub sends each one once. While nothing answers, they fail, so run GitHub's script that asks for them again. Two servers don't cover a Temporal outage | [Redeliver failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/automatically-redelivering-failed-deliveries-for-a-github-app-webhook) |
+
+An alert says when a whole process is gone. While another pod still answers,
+[`KworkflowTargetDown`](#alerts) fires only for a pod that Prometheus finds and can't scrape. A pod that
+can't start, such as one that is `Pending`, needs an alert on the Deployment from
+`kube-state-metrics`.
+
 ## Quickstart
 
 `quickstart.enabled` is for trying kworkflow on a test cluster, as
@@ -46,6 +108,8 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   loses every run, open or finished, and every schedule and open task. It registers
   kworkflow's search attributes at start, so after it restarts, new runs and the inbox work
   without a restart of the worker.
+- Runs one pod of each process, whatever the `replicas` values say, so that it fits a small kind
+  cluster. A second pod would add nothing, because the dev server is one pod and keeps every run in memory.
 - Runs a NetworkPolicy `<release>-temporal` that admits only pods labeled
   `app.kubernetes.io/name: kworkflow` with one of the chart's components to the dev
   server's port 7233. The dev server listens in plaintext with no auth, so any pod that
@@ -94,6 +158,8 @@ For production, install a new release with `quickstart.enabled` off, and:
 
 - Run a Temporal with durable storage, and set `temporal.address`. Set up TLS as
   [Temporal TLS](#temporal-tls) describes.
+- [Run without a single point of failure](#run-without-a-single-point-of-failure) lists what else
+  needs a second copy.
 - Create the response signing key yourself and list its public key, as
   [Response signing](#response-signing) describes.
 - Sign people in to the inbox with OIDC, `server.oidc`, rather than a static token, or
@@ -892,7 +958,8 @@ pushes out replays at its next task. The SDK's `temporal_sticky_cache_forced_evi
 also counts every workflow that finishes and leaves the cache, such as each event's dispatch
 workflow, so it is not a count of replays.
 
-**When to add replicas.** `worker.replicas` runs more worker pods. Each pod has its own
+**When to add replicas.** The chart runs 2 worker pods, so that runs go on when one stops.
+`worker.replicas` sets the number. Each pod has its own
 cache, and Temporal sends a cached workflow's tasks to the pod that holds it, so N pods hold
 up to N times `stickyCacheSize` workflows and split the memory between them. Add replicas
 when one pod's memory or CPU is the limit. More replicas also add pollers, and more pollers
@@ -1375,6 +1442,24 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The first release with `server.replicas` runs two pods each of the server, the worker and the
+controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
+together, and may use up to 1280Mi. Set `server.replicas`, `worker.replicas` and `controller.replicas` to 1 to keep one
+of each. Before the upgrade:
+
+- Check that your cluster runs Kubernetes 1.30 or later. Helm refuses this release on an older one.
+- `helm upgrade --reuse-values` keeps the old release's defaults, so you still get one pod of each. Pass
+  `--reset-then-reuse-values`, from Helm 3.14, for two.
+- `worker.maxConcurrentActivities` counts per worker pod. If you set it to protect kagent or a model, two
+  pods now make up to twice as many calls at once. Halve the value, or set `worker.replicas` to 1.
+- Two servers take two messages of a `nats` source at once, so a later one can start its run first more
+  often. One server makes that rarer, as [JetStream sources](runtime.md#jetstream-sources) says.
+- If a query of yours sums `kw_human_tasks_open`, `kw_human_tasks_overdue`, `kw_event_waits_open` or
+  `kw_event_waits_overdue` over pods, take the `max` instead. Each server counts all of them, so the sum is now
+  twice the number. The chart's alerts and dashboards take the `max`.
+- On a cluster with one node, set the three values to 1 if you drain that node. Each process now has a
+  PodDisruptionBudget, and `kubectl drain` waits forever for a second pod that has no node to go to.
+
 The first release that evaluates an expression with a line break also refuses a `${{` without its own `}}`. Older
 releases passed both on as text. A Workflow, trigger or correlation key with either can stop compiling after the
 upgrade, so run the new release's `kworkflow compile -f` on yours first. For the text `${{`, write `${{ '$' }}{{`.
@@ -1400,7 +1485,7 @@ apply an object that uses the field. An older pod ignores the field or fails the
 
 **The controller's Lease.** A release's controllers elect a leader through the Lease
 `<release>-controller`, and only the leader reconciles. In an upgrade or a rollback, the new
-controller waits until the old one stops and releases the Lease
+controllers wait until the old one stops and releases the Lease
 (`TestOneControllerReconcilesAtATime`). Schedules keep firing while no controller runs.
 
 **Rollback.** Before you roll back, do what **Open runs** says. Then remove from your objects
@@ -1498,7 +1583,7 @@ then `/readyz` answers 503 with the last error from the API server, such as a re
 connection or `forbidden` with the namespace. During a rollout, the Service sends events to
 the old pod until the new one is ready. The inbox, which the same pod serves, gets no
 traffic until then either. The server doesn't check Temporal, because it must keep answering
-503 during a Temporal outage. The controller is ready once it listens. `/metrics` also
+503 during a Temporal outage. The controller is ready once it listens, also while another one has the Lease. `/metrics` also
 carries Go runtime, controller-runtime and Temporal SDK series.
 
 A server that starts while the API server is unreachable still starts and answers
@@ -1513,7 +1598,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
-| `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
+| `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed`, `canceled`, or `rejected` when a person rejected an approval and that ended the run. A run that Temporal terminates or times out counts nothing. |
@@ -1521,7 +1606,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_step_seconds` | histogram | `namespace`, `workflow`, `step`, `kind` | Time from a step's start to its end, retries and waits for people included. A skipped or canceled step counts nothing. The buckets go from a second to a week. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval. |
 | `kw_agent_questions_total` | counter | `namespace`, `workflow`, `step`, `asked`, `outcome` | Questions of agents whose step has [`askFirst`](runtime.md#when-the-agent-asks-a-question). `asked` is the step whose agent got the question. `outcome` is `answered`, or why a person got it instead: `no_answer` for a reply that has none, `failed` for a turn that failed or needed a person itself, `timed_out`, `unavailable` when the step has no session to ask, or `over_limit` after three questions in one attempt. |
-| `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. A scrape waits at most 3 seconds for this count and those of `kw_human_tasks_overdue`, `kw_event_waits_open` and `kw_event_waits_overdue`. A count that gets no answer is `NaN`. |
+| `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. Each server pod counts all of them, so take the `max` over pods and not the `sum`. The same goes for the three gauges named next. A scrape waits at most 3 seconds for this count and those of `kw_human_tasks_overdue`, `kw_event_waits_open` and `kw_event_waits_overdue`. A count that gets no answer is `NaN`. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `group` is `<agent>/<group>` for an agent-authored trigger or Workflow. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
@@ -1789,7 +1874,7 @@ When nothing works:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowTemporalUnreachable` (critical) | Runs stand still, and events and answers get a 503. Fires after 5 minutes, for the server, the worker or both | For both, look at Temporal. For one, read its log, and check its network path, its certificate and its `temporal.address` | Resolves within 2 minutes of the first good call. Then it's over |
-| `KworkflowTargetDown` | Without the worker, runs stand still. Without the server, events and answers fail. Without the controller, changes to Workflows and triggers do nothing. Fires after 5 minutes, for each process that the release runs | `kubectl get pods`, then the pod's log and events. With no pod, describe the Deployment. This also fires when Prometheus doesn't scrape kworkflow | Resolves at the first scrape that works. Then it's over, unless `KworkflowContainerRestarting` fires |
+| `KworkflowTargetDown` | Fires after 5 minutes, for a pod that doesn't answer its scrape or a process that has no pod. When one of two pods is down, the other still does the work, so people notice nothing. Without any worker, runs stand still. Without any server, events and answers fail. Without any controller, changes to Workflows and triggers do nothing | `kubectl get pods`, then the log and events of the pod that the alert names. Fix it also when the other pod works, because nothing is left when that one stops too. With no pod, describe the Deployment. This also fires when Prometheus doesn't scrape kworkflow | Resolves at the first scrape that works. Then it's over, unless `KworkflowContainerRestarting` fires |
 | `KworkflowContainerRestarting` | Runs stop and go on again, or a message to the Slack bridge is lost. Fires on the third restart in an hour | `kubectl describe pod` has the last state, such as `OOMKilled`, and `kubectl logs --previous` has the last lines. After `OOMKilled`, raise the memory limit | Up to an hour. The restart count in `kubectl get pods` no longer grows |
 | `KworkflowTaskQueueBacklog` | Runs are slow or stand still | Restart a worker that is stuck. For one that is only busy, see [Sizing the worker](#sizing-the-worker). Needs [Temporal's own metrics](#scrape-temporal-too) | Resolves when no task waits over a minute. Then it's over |
 | `KworkflowDeadlinesOverdue` | Human tasks and event waits stay open past their deadline | As for `KworkflowTaskQueueBacklog`. A task closes a few seconds late in normal work, so this fires after 10 minutes | Resolves when the last overdue one closes. Then it's over |
@@ -1811,7 +1896,7 @@ When events start no runs:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
-| `KworkflowSourceDown` | Messages wait in NATS or Kafka. Fires after 5 minutes | Read `source not consumed`. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
+| `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Read `source not consumed` in each server's log, which says which pod it is and why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
 | `KworkflowDispatchDelayed` | Runs start late. Fires after 15 minutes of failed tries | Read `Activity error.` under `WorkflowID=evt/...` in the worker's log. The worker tries for a day | Up to 10 minutes after the last failed try. The dispatch `evt/...` is `Completed` in Temporal |
@@ -3138,7 +3223,7 @@ generates the table from the code. After you change a flag, run
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops, tools | Listen address |
 | `--listen` | `LISTEN` | `:8080` | slack | Listen address for the worker's calls |
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
-| `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
+| `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities each worker pod runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack, tools | Address for /metrics, /healthz and /readyz |
 | `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored trigger, with all its schedules measured together |

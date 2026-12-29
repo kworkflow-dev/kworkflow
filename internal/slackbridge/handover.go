@@ -203,6 +203,8 @@ type delivery struct {
 	retry int
 	// reply tells Slack whether the bridge took it. Slack sends an event again that the bridge didn't take.
 	reply func(taken bool)
+	// span is the span of the HTTP request that brought it, in webhook mode.
+	span trace.Span
 }
 
 // handOver tells Slack that the bridge took d once the server has it, or nobody needs it. Slack sends no click again

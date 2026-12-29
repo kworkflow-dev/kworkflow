@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/net/netutil"
 	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 )
@@ -47,12 +48,21 @@ const (
 // is not. Once listening it logs the address, which names the port when addr asks for any free
 // one with port 0.
 func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler) error {
+	return ServeAtMost(ctx, logger, addr, 0, h)
+}
+
+// ServeAtMost is Serve with at most conns connections open at a time, for a listener that anyone can reach. One more
+// waits until another closes, which bounds the memory that connections cost (TestServeAtMost). 0 is no bound.
+func ServeAtMost(ctx context.Context, logger *slog.Logger, addr string, conns int, h http.Handler) error {
 	if addr == "" {
 		addr = ":http" // as http.Server.ListenAndServe does
 	}
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
+	}
+	if conns > 0 {
+		l = netutil.LimitListener(l, conns)
 	}
 	logger.InfoContext(ctx, "listening", "address", l.Addr().String())
 	return serve(ctx, logger, l, h)

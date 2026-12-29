@@ -4,12 +4,18 @@
 package fakeslack
 
 import (
+	"bytes"
 	"cmp"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,12 +40,15 @@ type Server struct {
 	*httptest.Server
 	t T
 
-	Mu      sync.Mutex
-	Conn    *websocket.Conn
-	Posts   []Post
-	replies []string
-	Acks    map[string]bool
-	Next    int
+	Mu   sync.Mutex
+	Conn *websocket.Conn
+	// RequestURL, when set, is where the fake posts what it sends, as Slack does in webhook mode, signed with
+	// SigningSecret.
+	RequestURL, SigningSecret string
+	Posts                     []Post
+	replies                   []string
+	Acks                      map[string]bool
+	Next                      int
 	// Wrong, when set, says what is wrong with a message the bridge sends, or "". That fails the test.
 	Wrong func(Post) string
 	// Fail, when set, makes each Web API call it returns true for answer ok:false.
@@ -529,30 +538,101 @@ func (f *Server) listed(w http.ResponseWriter, r *http.Request, keep func(Post) 
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// Send delivers a Socket Mode envelope of kind with payload, and returns its ID.
+// Send delivers an envelope of kind with payload, over Socket Mode or to RequestURL, and returns its ID.
 func (f *Server) Send(kind string, payload any) string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	f.Next++
 	id := fmt.Sprintf("envelope-%d", f.Next)
-	if f.Conn == nil {
+	if f.Conn == nil && f.RequestURL == "" {
 		f.t.Fatalf("the bridge isn't connected")
 	}
 	f.Push(f.Conn, id, kind, payload, 0)
 	return id
 }
 
-// Push sends an envelope on conn, again when attempt isn't 0. The caller holds f.Mu.
+// Push sends an envelope on conn, or to RequestURL when that is set, again when attempt isn't 0. The caller holds
+// f.Mu.
 func (f *Server) Push(conn *websocket.Conn, id, kind string, payload any, attempt int) {
+	if f.RequestURL != "" {
+		go f.Post(f.RequestURL, f.SigningSecret, id, kind, payload, attempt)
+		return
+	}
 	if err := conn.WriteJSON(map[string]any{"envelope_id": id, "type": kind, "payload": payload, "retry_attempt": attempt}); err != nil {
 		f.t.Fatalf("send %s: %v", kind, err)
 	}
 }
 
+// Sign puts Slack's signature of body with secret at the time at on h.
+func Sign(h http.Header, secret string, at time.Time, body []byte) {
+	ts := strconv.FormatInt(at.Unix(), 10)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("v0:" + ts + ":"))
+	mac.Write(body)
+	h.Set("X-Slack-Request-Timestamp", ts)
+	h.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+}
+
+// Request is the HTTP request that Slack sends to to in webhook mode for an envelope of kind.
+func Request(ctx context.Context, to, secret, kind string, payload any, attempt int) (*http.Request, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	contentType := "application/json"
+	if kind != "events_api" {
+		contentType = "application/x-www-form-urlencoded"
+		form := url.Values{"payload": {string(body)}}
+		if kind == "slash_commands" {
+			var fields map[string]string
+			if err := json.Unmarshal(body, &fields); err != nil {
+				return nil, err
+			}
+			form = url.Values{}
+			for k, v := range fields {
+				form.Set(k, v)
+			}
+		}
+		body = []byte(form.Encode())
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, to, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", contentType)
+	if attempt > 0 {
+		r.Header.Set("X-Slack-Retry-Num", strconv.Itoa(attempt))
+		r.Header.Set("X-Slack-Retry-Reason", "http_error")
+	}
+	Sign(r.Header, secret, time.Now(), body)
+	return r, nil
+}
+
+// Post sends an envelope to the bridge at to as a signed request, and returns the status, or 0 when nobody
+// answered. A 200 acknowledges the envelope.
+func (f *Server) Post(to, secret, id, kind string, payload any, attempt int) int {
+	r, err := Request(context.Background(), to, secret, kind, payload, attempt)
+	if err != nil {
+		f.t.Errorf("send %s: %v", kind, err)
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return 0
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		f.Mu.Lock()
+		f.Acks[id] = true
+		f.Mu.Unlock()
+	}
+	return resp.StatusCode
+}
+
 func (f *Server) Connected() bool {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
-	return f.Conn != nil
+	return f.Conn != nil || f.RequestURL != ""
 }
 
 func (f *Server) Acked(id string) bool {

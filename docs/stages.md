@@ -297,10 +297,13 @@ review:
   report reads an empty `output.text` and an empty `output.data`, so say something for that, as above (test
   `TestTheReportOfAVisitThatAMessageCaused`).
 - When the report on a reply to a person's message fails or comes out empty, the thread and `GET /v1/runs/{namespace}/{id}`
-  show the agent's own reply, if that is prose. So a typo in a report, or a report that gives an empty text, shows the
-  agent's words to everyone who may read the run. To keep them out, leave the step out of `conversation.checklist` (test
-  `TestTheAPIShowsNoReplyOfAnUnlistedStep`). A reply that is output for a program, such as JSON, a tool call or the model's
-  thoughts, doesn't show. Of prose around one JSON fence, the prose shows (test `TestOnlyProseStandsInForAReport`).
+  show the prose in the agent's own reply. So a typo in a report, or a report that gives an empty text, shows the
+  agent's words to everyone who may read the run. To keep them out, set `conversation.checklist` and leave the step out
+  of it. Without a checklist, every step counts as listed (test `TestTheAPIShowsNoReplyOfAnUnlistedStep`).
+- From such a reply, the engine drops the model's thoughts up to the last `</think>` or from an open `<think>`, each
+  `<tool_call>`, and each fence in `json`, `jsonc` or `json5` or with JSON and no language. If the rest looks like JSON,
+  it shows nothing. Other output for a program, such as XML or a tool call in another form, can still show (test
+  `TestOnlyProseStandsInForAReport`).
 - The person can still get no answer. A report with a constant default, such as `.orValue('No summary.')`, shows the
   default or nothing, and a step without a `report` shows nothing. After any other visit, prose doesn't stand in. So
   fall back to the text, as in `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`.

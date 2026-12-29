@@ -603,9 +603,9 @@ Each rule prevents a failure that the schema alone does not catch.
       of a blank reply, and for a step that `conversation.checklist` leaves out. When a message sends the
       run back to a stage, that visit's report is on the agent's first reply in it alone, so `output.replies`
       has one entry there. A blank reply, or an agent that fails, reads as an empty `output.text` and `output.data`.
-      When the report on a reply to a message comes out empty or fails, the thread shows the reply itself if it is
-      prose and not JSON. So a typo in a `report` shows the agent's words. To keep them out, leave the step out of
-      `conversation.checklist`. A report with a constant default shows the default and not the answer, and without a
+      When the report on a reply to a message comes out empty or fails, the thread shows the prose
+      in the reply. So a typo in a `report` shows the agent's words. To keep them out, set `conversation.checklist` and
+      leave the step out of it. Without a checklist, every step counts as listed. A report with a constant default shows the default and not the answer, and without a
       `report` the person sees nothing. So give each agent step
       a `report` that also works for a reply in prose, such as
       `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.

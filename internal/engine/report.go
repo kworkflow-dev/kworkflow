@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,6 +14,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/util"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
@@ -83,38 +87,67 @@ var (
 	// checkbox and a tag such as [WIP] begin in another way.
 	openJSON = regexp.MustCompile(`^(\{\s*(["']|\w+\s*:)|\[\s*[\[{"'])`)
 	openLink = regexp.MustCompile(`^\[[^\]\n]*\]\(`)
+	// jsonNames are the languages of a fence that prose drops.
+	jsonNames = []string{"json", "jsonc", "json5"}
+	// fences finds only fenced code blocks, so no block is in another one.
+	fences = parser.New(parser.WithDefaultParsers(false), parser.WithBlockParsers(
+		util.Prioritized(parser.NewFencedCodeBlockParser(), 1), util.Prioritized(parser.NewParagraphParser(), 2)))
 )
 
-// prose is reply without its one JSON fence and without the thoughts that it begins with, or "" when the rest is output
-// for a program. In doubt it is prose, because someone waits for an answer (TestOnlyProseStandsInForAReport).
+// prose is reply without the model's thoughts, tool calls and JSON fences, or "" when the rest looks like JSON
+// (TestOnlyProseStandsInForAReport).
 func prose(reply string) string {
 	reply = cleaned(reply)
-	if strings.HasPrefix(reply, "<think>") {
-		_, reply, _ = strings.Cut(reply, "</think>")
-		reply = strings.TrimSpace(reply)
+	if i := strings.LastIndex(reply, "</think>"); i >= 0 {
+		reply = reply[i+len("</think>"):]
 	}
-	data := func(s string) bool {
-		s = strings.TrimSpace(s)
-		return openJSON.MatchString(s) && !openLink.MatchString(s) || strings.IndexAny(s, "{[") == 0 && json.Valid([]byte(s))
+	reply, _, _ = strings.Cut(reply, "<think>")
+	var said strings.Builder
+	for reply != "" {
+		before, call, _ := strings.Cut(reply, "<tool_call>")
+		said.WriteString(before)
+		_, reply, _ = strings.Cut(call, "</tool_call>")
 	}
-	if data(reply) || reply == "null" || strings.HasPrefix(reply, "<tool_call>") {
-		return ""
-	}
-	parts := strings.Split(strings.ReplaceAll(reply, "~~~", "```"), "```")
-	if n := len(parts); (n == 2 || n == 3) && (parts[0] == "" || strings.HasSuffix(parts[0], "\n")) {
-		language, body, _ := strings.Cut(parts[1], "\n")
-		if language != "" && !strings.EqualFold(language, "json") || !data(body) {
-			return reply
-		}
-		if n == 2 || strings.TrimSpace(parts[2]) == "" {
-			return ""
-		}
-		return parts[0] + parts[2]
-	}
-	if len(jsonData(reply)) > 0 {
+	reply = strings.TrimSpace(withoutJSONFences(said.String()))
+	if looksLikeJSON(reply) || !strings.Contains(reply, "```") && len(jsonData(reply)) > 0 {
 		return ""
 	}
 	return reply
+}
+
+func looksLikeJSON(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "null" || openJSON.MatchString(s) && !openLink.MatchString(s) || strings.IndexAny(s, "{[") == 0 && json.Valid([]byte(s))
+}
+
+func withoutJSONFences(text string) string {
+	src := []byte(text)
+	lineEnd := func(at int) int {
+		if i := bytes.IndexByte(src[at:], '\n'); i >= 0 {
+			return at + i + 1
+		}
+		return len(src)
+	}
+	var out strings.Builder
+	shown := 0
+	for n := fences.Parse(src).FirstChild(); n != nil; n = n.NextSibling() {
+		block, ok := n.(*ast.CodeBlock)
+		if !ok {
+			continue
+		}
+		language, _ := block.Language(src)
+		if !slices.Contains(jsonNames, strings.ToLower(language)) && (language != "" || !looksLikeJSON(block.Value.Str(src))) {
+			continue
+		}
+		out.Write(src[shown : bytes.LastIndexByte(src[:block.Pos()], '\n')+1])
+		end := lineEnd(block.Pos())
+		if lines := block.Value.Segments(); len(lines) > 0 {
+			end = lines[len(lines)-1].Stop
+		}
+		shown = lineEnd(end) // Past the closing fence, the only line that can follow.
+	}
+	out.Write(src[shown:])
+	return out.String()
 }
 
 var blankLines = regexp.MustCompile(`\n{3,}`)

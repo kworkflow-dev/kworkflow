@@ -404,8 +404,9 @@ type Step struct {
 	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
 	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a
 	// report fails to evaluate or comes out empty, the run goes on without it. But when the agent
-	// answered a person's message, its own reply shows in place of the report, if that is prose. So a
-	// typo here can show the agent's words. Leave the step out of conversation.checklist to prevent that.
+	// answered a person's message, the prose in its reply shows in place of the report. So a
+	// typo here can show the agent's words. To prevent that, set conversation.checklist and leave the
+	// step out of it. Without a checklist, every step counts as listed.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -458,8 +459,9 @@ type Stage struct {
 	// its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone
 	// who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a
 	// report fails to evaluate or comes out empty, the run goes on without it. But when the agent
-	// answered a person's message, its own reply shows in place of the report, if that is prose. So a
-	// typo here can show the agent's words. Leave the step out of conversation.checklist to prevent that.
+	// answered a person's message, the prose in its reply shows in place of the report. So a
+	// typo here can show the agent's words. To prevent that, set conversation.checklist and leave the
+	// step out of it. Without a checklist, every step counts as listed.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional

@@ -1376,8 +1376,8 @@ that took such a message. Before the upgrade or a rollback, let each open `ChatT
 with the command above. Open runs replay and go on.
 
 The same release shows an agent's prose for a report that fails or comes out empty on
-[a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run in which
-that happened while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
+[a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
+report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
 until those runs have ended before you roll back.
 
 The first release that evaluates an expression with a line break also refuses a `${{` without its own `}}`. Older

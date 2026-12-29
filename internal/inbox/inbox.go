@@ -397,6 +397,7 @@ func (b *Inbox) Admit(ctx context.Context, user string) error {
 // requestTimeout covers a whole request, its access reviews included. It is under the Slack bridge's
 // 30-second limit on a call to the inbox. An update waits that long for a worker. A query fails after the
 // Temporal SDK's own 10 seconds, so an update that follows a query waits only when the worker dies in between.
+// TestARequestEndsBeforeTheBridgeGivesUp checks the 20 seconds and the 10.
 const requestTimeout = 20 * time.Second
 
 // actingFor passes next the person the caller acts for, and via, the caller when that is

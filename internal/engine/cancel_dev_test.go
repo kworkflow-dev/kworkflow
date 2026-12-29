@@ -362,18 +362,12 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 			if canceled := temporal.IsCanceledError(err); canceled != (tt.run == "canceled") || !canceled && engine.ErrorType(err) != tt.kind {
 				t.Errorf("the run ended with %v, want %s %s", err, tt.run, tt.kind)
 			}
+			wantCount(t, "runs "+tt.run, runs[tt.run], 1)
+			delete(runs, tt.run)
 			for status, n := range runs {
-				want := 0.0
-				if status == tt.run {
-					want = 1
-				}
-				if n() != want {
-					t.Errorf("kw_runs_total for %s = %v, want %v", status, n(), want)
-				}
+				wantCount(t, "runs "+status, n, 0)
 			}
-			if steps() != 1 {
-				t.Errorf("the step didn't end as %s", tt.status)
-			}
+			wantCount(t, "steps "+tt.status, steps, 1)
 			opens := 1
 			if kind := tt.steps[0].Kind; kind == ir.KindApproval || kind == ir.KindWaitEvent {
 				opens = 0

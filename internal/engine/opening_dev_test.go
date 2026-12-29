@@ -241,9 +241,7 @@ func TestAnOpeningTheStepTimeoutEndsFailsAsTimedOut(t *testing.T) {
 			if engine.ErrorType(err) != tt.wantErr || !strings.Contains(err.Error(), tt.detail) {
 				t.Errorf("err = %v, want %s with %q", err, tt.wantErr, tt.detail)
 			}
-			if n := steps(); n != 1 {
-				t.Errorf("%s steps = %v, want 1", tt.status, n)
-			}
+			wantCount(t, tt.status+" steps", steps, 1)
 		})
 	}
 }

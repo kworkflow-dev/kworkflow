@@ -133,8 +133,8 @@ each. No value means one, as after helm upgrade --reuse-values from a release th
 Takes (dict "root" $ "replicas" <value>). */}}
 {{- define "kworkflow.replicas" -}}
 {{- $value := toString (ternary 1 .replicas (kindIs "invalid" .replicas)) }}
-{{- if not (regexMatch "^(0|[1-9][0-9]*)$" $value) }}
-{{- fail (printf "replicas must be a whole number of 0 or more, not %q" $value) }}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,5})$" $value) }}
+{{- fail (printf "replicas must be a whole number from 0 to 999999, not %q" $value) }}
 {{- end }}
 {{- $replicas := int $value }}
 {{- ternary (min 1 $replicas) $replicas .root.Values.quickstart.enabled }}

@@ -210,6 +210,7 @@ form-encoded body. The Secret that holds the webhook key must list the source in
 
 GitHub does not redeliver a failed delivery on its own. The route has to be up when events
 happen, or a person redelivers from the webhook's settings, in the repository or the App.
+[A script of GitHub's](operations.md#get-lost-webhooks-back) can do that on a schedule.
 To test a workflow without a public route, `test/e2e/send-github-pr.sh` replays a real pull
 request as a signed delivery, posted straight to the server.
 

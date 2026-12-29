@@ -267,7 +267,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 
 func (p *wholePath) work(bridge *chat.Client) (stop func()) {
 	p.t.Helper()
-	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
+	w := testutil.Worker(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
 	wiring.Register(w, &engine.Activities{Temporal: p.onQueue(), Kagent: &kagent.Client{BaseURL: p.agent.URL}}, inboxkey.Keys,
 		&chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
 	require.NoError(p.t, w.Start())

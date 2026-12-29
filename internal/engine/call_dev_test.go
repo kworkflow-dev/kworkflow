@@ -120,11 +120,11 @@ func (c countingClient) CountWorkflow(ctx context.Context, r *workflowservice.Co
 
 func (l *callLab) worker(edit ...func(*worker.Options)) (stop func()) {
 	l.t.Helper()
-	opts := worker.Options{DeadlockDetectionTimeout: 5 * time.Second}
+	var opts worker.Options
 	for _, e := range edit {
 		e(&opts)
 	}
-	w := worker.New(l.Client, l.queue, opts)
+	w := testutil.Worker(l.Client, l.queue, opts)
 	engine.Register(withoutRuns{w}, &engine.Activities{
 		Temporal: countingClient{l.Client, l.count},
 		Kagent:   &kagent.Client{BaseURL: l.fake.URL, HTTP: http.DefaultClient},

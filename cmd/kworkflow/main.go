@@ -583,7 +583,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	default:
 		logger.InfoContext(ctx, "worker unversioned")
 	}
-	w := worker.New(tc, engine.TaskQueue, worker.Options{
+	w := worker.New(tc, engine.TaskQueue, worker.Options{ //nolint:forbidigo // testutil.Worker is for tests.
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
 		// A mailbox encodes every event that waits for it in one workflow task. On a slow CPU,

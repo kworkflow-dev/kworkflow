@@ -115,7 +115,7 @@ func TestAWorkerProcess(t *testing.T) {
 		options.Interceptors, options.DeadlockDetectionTimeout = []interceptor.WorkerInterceptor{&hangs{}}, time.Hour
 	}
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "killed"})
-	w := worker.New(c, args[2], options)
+	w := testutil.Worker(c, args[2], options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": chat.NewClient(args[0], args[1], time.Minute, slog.New(slog.DiscardHandler))}, Threads: Threads{Client: c, Queue: args[2]}, Retention: 24 * time.Hour})
 	require.NoError(t, w.Run(nil))
 }

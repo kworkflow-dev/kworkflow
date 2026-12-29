@@ -1,9 +1,11 @@
 package testutil
 
 import (
+	"cmp"
 	"testing"
 	"time"
 
+	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 )
@@ -19,10 +21,16 @@ func WorkflowEnv(suite *testsuite.WorkflowTestSuite) *testsuite.TestWorkflowEnvi
 	return env
 }
 
+// Worker returns a worker with DeadlockTimeout, unless options has another.
+func Worker(c client.Client, queue string, options worker.Options) worker.Worker {
+	options.DeadlockDetectionTimeout = cmp.Or(options.DeadlockDetectionTimeout, DeadlockTimeout)
+	return worker.New(c, queue, options) //nolint:forbidigo // Every other test calls Worker.
+}
+
 // Replayer returns a replayer without a limit, because the SDK can turn its limit of a second off but not change it.
 func Replayer(t testing.TB) worker.WorkflowReplayer {
 	t.Helper()
-	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{DisableDeadlockDetection: true})
+	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{DisableDeadlockDetection: true}) //nolint:forbidigo // Every other test calls Replayer.
 	if err != nil {
 		t.Fatal(err)
 	}

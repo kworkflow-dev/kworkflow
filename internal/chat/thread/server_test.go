@@ -48,8 +48,7 @@ func (s *service) work() (stop func()) { return s.workWith(worker.Options{}) }
 func (s *service) workWith(options worker.Options) (stop func()) {
 	s.t.Helper()
 	options.WorkerStopTimeout = time.Second
-	options.DeadlockDetectionTimeout = 5 * time.Second // As in cmd/kworkflow.
-	w := worker.New(s.Client, s.Queue, options)
+	w := testutil.Worker(s.Client, s.Queue, options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: s.retention})
 	require.NoError(s.t, w.Start())
 	return w.Stop

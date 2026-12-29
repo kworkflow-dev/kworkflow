@@ -126,11 +126,7 @@ spec:
               value: system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-worker
             - name: TOOL_SERVERS_FILE
               value: /etc/tools/servers.json
-          ports:
-            - name: http
-              containerPort: 8080
-            - name: metrics
-              containerPort: 9090
+          {{- include "kworkflow.serves" . | nindent 10 }}
           volumeMounts:
             - name: servers
               mountPath: /etc/tools

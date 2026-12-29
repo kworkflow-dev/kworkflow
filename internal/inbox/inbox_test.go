@@ -132,11 +132,11 @@ func TestABadAccountInATokensFileIsLoggedAndLeftOut(t *testing.T) {
 	}
 
 	fromGitHub := approval()
-	fromGitHub.Initiator, fromGitHub.InitiatorID, fromGitHub.InitiatorSystem = "octocat", "583231", engine.SystemGitHub
+	fromGitHub.Initiator, fromGitHub.InitiatorAccounts, fromGitHub.InitiatorSystem = "octocat", []string{"githubID:583231"}, engine.SystemGitHub
 	mux := http.NewServeMux()
 	(&Inbox{Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub)}}, Tokens: tokens, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
 	require.Empty(t, listedIDs(t, call(mux, http.MethodGet, "/v1/tasks", "alice-secret", "")), "alice signs in, and nothing tells her from the starter")
-	require.Contains(t, engine.InitiatorRefusal("octocat", "583231", engine.SystemGitHub, "alice", tokens["alice-secret"].Accounts), "knows no github account for alice")
+	require.Contains(t, engine.InitiatorRefusal("octocat", engine.SystemGitHub, []string{"githubID:583231"}, "alice", tokens["alice-secret"].Accounts), "knows no github account for alice")
 	require.Equal(t, []string{"pr"}, listedIDs(t, call(mux, http.MethodGet, "/v1/tasks", "bob-secret", "")))
 }
 
@@ -535,6 +535,7 @@ func newMux(f *fakeTemporal) http.Handler {
 			"carol-token": {User: "carol", Accounts: map[string]string{"githubID": "583231"}},
 			"dave-token":  {User: "dave", Accounts: map[string]string{"githubID": "42"}},
 			"odd-token":   {User: `o'brien\`, Groups: []string{"a') OR ('1' = '1"}},
+			"erin-token":  {User: "erin", chats: []string{"slack:T1/U1"}},
 		},
 		SigningKey: inboxkey.Key,
 		Logger:     slog.New(slog.DiscardHandler),
@@ -617,7 +618,7 @@ func TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem(t *testing.T) {
 	otherCase := fromGitHub
 	otherCase.Initiator = "OctoCat"
 	renamed := fromGitHub
-	renamed.Initiator, renamed.InitiatorID = "octocat-2", "583231"
+	renamed.Initiator, renamed.InitiatorAccounts = "octocat-2", []string{"githubID:583231"}
 	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub), task(t, "pr-other-case", otherCase), task(t, "pr-renamed", renamed)}}
 	h := newMux(f)
 	for token, want := range map[string][]string{
@@ -631,6 +632,17 @@ func TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem(t *testing.T) {
 			t.Errorf("%s listed %v, want %v", token, ids, want)
 		}
 	}
+}
+
+// erin started the run from Slack under another name. The list leaves the task out for her, and
+// her sender has the same chat account.
+func TestTheStarterIsKnownByChatAccountInTheListAndAsASender(t *testing.T) {
+	fromSlack := approval()
+	fromSlack.Initiator, fromSlack.InitiatorSystem, fromSlack.InitiatorAccounts = "erin-old", engine.SystemInbox, []string{"slack:T1/U1"}
+	h := newMux(&fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "from-slack", fromSlack)}})
+	require.Equal(t, []string{"from-slack"}, listedIDs(t, call(h, http.MethodGet, "/v1/tasks", "alice-token", "")))
+	require.Empty(t, listedIDs(t, call(h, http.MethodGet, "/v1/tasks", "erin-token", "")))
+	require.Equal(t, []string{"slack:T1/U1"}, Caller{person: Identity{User: "erin", chats: []string{"slack:T1/U1"}}}.sender().Chats)
 }
 
 func TestListTasksDecryptsTheMemo(t *testing.T) {

@@ -759,7 +759,7 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 	if in.Initiator != "alice" || in.InitiatorSystem != engine.SystemInbox || !slices.Equal(in.Call.Ancestors, []string{"refactor", "wave"}) {
 		t.Errorf("deploy started with %+v, %+v", in, in.Call)
 	}
-	answer := func(deploy, who string, accounts map[string]string) error {
+	answer := func(deploy, who string, accounts map[string]string, chats ...string) error {
 		task := deploy + "/s/ok/h"
 		eventually(t, "the gate to open", func() bool { _, err := l.DescribeWorkflow(t.Context(), task, ""); return err == nil })
 		d, err := l.DescribeWorkflow(t.Context(), task, "")
@@ -768,7 +768,7 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 		}
 		h, err := l.UpdateWorkflow(t.Context(), client.UpdateWorkflowOptions{
 			WorkflowID: task, RunID: d.WorkflowExecution.RunID, UpdateName: engine.RespondUpdate, WaitForStage: client.WorkflowUpdateStageCompleted,
-			Args: []any{inboxkey.Sign(d.WorkflowExecution, engine.Response{Responder: who, Accounts: accounts, Approved: true, At: time.Now()})},
+			Args: []any{inboxkey.Sign(d.WorkflowExecution, engine.Response{Responder: who, Accounts: accounts, Chats: chats, Approved: true, At: time.Now()})},
 		})
 		if err != nil {
 			return err
@@ -786,10 +786,14 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 	}
 
 	run = l.start(refactor, map[string]any{}, func(in *engine.RunInput) {
-		in.Initiator, in.InitiatorID, in.InitiatorSystem = "octocat-2", "583231", engine.SystemGitHub
+		in.Initiator, in.InitiatorSystem = "octocat-2", engine.SystemGitHub
+		in.InitiatorAccounts = []string{"githubID:583231", "slack:T1/U1"}
 	})
 	deploy = leafRun(run)
-	if err := answer(deploy, "alice", map[string]string{"githubID": "583231"}); engine.ErrorType(err) != engine.ErrIneligible || !strings.Contains(err.Error(), "whoever started this") {
+	if err := answer(deploy, "carol", map[string]string{"githubID": "42"}, "slack:T1/U1"); engine.ErrorType(err) != engine.ErrIneligible || !strings.Contains(err.Error(), engine.StartedThis) {
+		t.Errorf("carol, whose Slack account started the root, approved: %v", err)
+	}
+	if err := answer(deploy, "alice", map[string]string{"githubID": "583231"}); engine.ErrorType(err) != engine.ErrIneligible || !strings.Contains(err.Error(), engine.StartedThis) {
 		t.Errorf("alice, whose GitHub ID started the root, approved: %v", err)
 	}
 	if err := answer(deploy, "bob", map[string]string{"githubID": "42"}); err != nil {
@@ -800,8 +804,8 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 		t.Fatal(err)
 	}
 	var memo engine.TaskMemo
-	if err := d.GetMemoValue(engine.TaskMemoField, &memo); err != nil || memo.InitiatorID != "583231" {
-		t.Errorf("the gate's memo has the initiator's ID %q (%v), want 583231", memo.InitiatorID, err)
+	if err := d.GetMemoValue(engine.TaskMemoField, &memo); err != nil || !slices.Equal(memo.InitiatorAccounts, []string{"githubID:583231", "slack:T1/U1"}) {
+		t.Errorf("the gate's memo has the initiator's accounts %q (%v), want the GitHub ID and the Slack account", memo.InitiatorAccounts, err)
 	}
 	l.result(run)
 

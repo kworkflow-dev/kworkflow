@@ -1557,6 +1557,11 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The same release signs a person's chat accounts with their answer. An older worker doesn't know them and refuses an
+answer that has any, so a click in Slack gets an error and decides nothing. Upgrade the workers before the server, and
+roll the server back before the workers. If you upgrade both at once, as the chart does, answer again once every worker
+runs the new release.
+
 The same release shows an agent's prose for a report that fails or comes out empty on
 [a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
 report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait

@@ -251,6 +251,18 @@ func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
 	}
 }
 
+// zed shares a Kubernetes account with alice, who started the run. Only alice is its starter.
+func TestASharedKubernetesAccountMakesNoStarter(t *testing.T) {
+	shared := map[string]string{"kubernetes": "system:serviceaccount:ci:shared"}
+	in := engine.RunInput{Definition: definition(approvalStep(false)), Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: engine.AccountIDs(shared, "slack:T1/U1")}
+	if allowed(t, in, engine.Sender{User: "zed", Accounts: shared}) {
+		t.Error("zed may send to alice's run as its starter")
+	}
+	if !allowed(t, in, engine.Sender{User: "alice2", Chats: []string{"slack:T1/U1"}}) {
+		t.Error("alice under another name, from her Slack account, may not send to her run")
+	}
+}
+
 func TestAStarterIsKnownByTheirGitHubID(t *testing.T) {
 	for _, tt := range []struct {
 		name, login, id string
@@ -265,7 +277,7 @@ func TestAStarterIsKnownByTheirGitHubID(t *testing.T) {
 		{"their login on a run without an ID", "dave", "", map[string]string{"github": "dave", "githubID": "583231"}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			in := engine.RunInput{Definition: definition(approvalStep(false)), Initiator: tt.login, InitiatorID: tt.id, InitiatorSystem: engine.SystemGitHub}
+			in := engine.RunInput{Definition: definition(approvalStep(false)), Initiator: tt.login, InitiatorAccounts: engine.AccountIDs(map[string]string{"githubID": tt.id}), InitiatorSystem: engine.SystemGitHub}
 			if got := allowed(t, in, engine.Sender{User: "x", Accounts: tt.accounts}); got != tt.want {
 				t.Errorf("may send = %v, want %v", got, tt.want)
 			}

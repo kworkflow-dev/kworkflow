@@ -35,6 +35,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -112,9 +113,11 @@ func TestStartRun(t *testing.T) {
 		Workflows:     kube,
 		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "bridge-token": {User: bridge}},
 		Access:        readableBy{"alice": {"team-a"}, "eve": {"team-a"}},
-		Impersonation: impersonates{bridge: {"user:alice", "user:eve"}},
-		SigningKey:    inboxkey.Key,
-		Logger:        slog.New(slog.DiscardHandler),
+		Impersonation: impersonates{bridge: {"user:alice", "user:eve", "accounts:slack"}},
+		People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/UALICE"): {Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "alice", Accounts: []v1alpha1.Account{
+			slackAccount("T1/UALICE"), slackAccount("T2/UALICE"), {System: v1alpha1.AccountGitHub, ID: "583231"}}}}}}},
+		SigningKey: inboxkey.Key,
+		Logger:     slog.New(slog.DiscardHandler),
 	}
 	ib.Routes(mux)
 
@@ -299,6 +302,19 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short(bridge+"\x00alice\x00k1")), viaBridge, "the id is scoped to the caller")
 		in := started(viaBridge)
 		require.Equal(t, [3]string{"alice", engine.SystemInbox, bridge}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
+	t.Run("a run that a bridge starts for an account knows every account of the record", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"id": "k2", "input": {"issue": 9}}`))
+		r.Header.Set("Authorization", "Bearer bridge-token")
+		r.Header.Set(AccountHeader, "slack:T1/UALICE")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body)
+		var out struct{ ID string }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), out.ID, "", "test over") })
+		require.Equal(t, []string{"githubID:583231", "slack:T1/UALICE", "slack:T2/UALICE"}, started(out.ID).InitiatorAccounts)
 	})
 
 	t.Run("a person gets the phrases of what they may start", func(t *testing.T) {

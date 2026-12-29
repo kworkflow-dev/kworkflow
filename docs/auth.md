@@ -512,7 +512,8 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 `TestANameThatIsNotTheRecordsIsRefused` and
 `TestARefusedAccountNeverFallsBackToTheBridgesName` (`internal/chat/intake`).
 
-- **One name.** A run that someone started through the inbox knows its starter by name. If
+- **One name.** A run that someone started through the inbox knows its starter by name and by
+  [their accounts](#who-counts-as-the-initiator). If
   a person could act as `alice` on one call and as `alice.smith` on the next, they could
   approve their own run. So the server refuses an account whose record has another `user`
   than `slack.people` gives. The person reads in Slack "I can't act for you until an
@@ -525,22 +526,33 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   - List every Slack account of a person in their record. `slack.people` alone names an
     account that the record lacks, so a suspension reaches it only by that name, and a
     different name there is a second person to kworkflow.
-  - To give a person another name, suspend their record, or take their entry out when they
-    have no record, wait until their runs have ended or cancel them,
-    and then replace the record and change or remove their `slack.people` entry. A record's
-    `user` can't change.
-  - A person under a new name is a stranger to the runs that they started under the old one,
-    so they can answer those runs' tasks, their own approval included. Three changes give a
-    person a new name, and kworkflow refuses none of them: a new name in `slack.people` for
-    a person with no record, a record replaced by one with another `user`, and a record
-    deleted with an entry added under another name. Wait until the person's runs have ended,
-    or cancel them, before any of them. A run that waits for the suspended person's own
-    answer can't end by itself.
+  - Three changes give a person another name: a new name in `slack.people` for a person
+    with no record, a record replaced by one with another `user`, and a record deleted with
+    an entry added under another name. A record's `user` can't change. A run that the person
+    started [remembers their accounts](#who-counts-as-the-initiator), so under the new name
+    they still can't answer a task of that run that excludes its starter. They read "You
+    started this run, so you can't answer it, whatever name you have now."
+    (`TestTheStartersAccountMayNotApprove`).
+  - Some runs share no account with the person who answers. A run that they started on the
+    web page has the accounts of their sign-in and no Slack account, so it knows them in
+    Slack only by a GitHub ID that both the sign-in and their record have. The same holds
+    for a run that an event of theirs on GitHub started, and for an answer on the web page
+    to a run that they started in Slack. A run and an answer from two Slack accounts share
+    one only when a record listed both, at the start or at the answer.
+    A run that was open before the upgrade to this version has no accounts. Neither has a
+    task that a worker of the older version opened during the rollout, also after a new
+    worker took it over. The same goes for an answer that an older server took. In these
+    cases a person under a new name is a stranger to the run, and can answer its tasks,
+    their own approval included. If the person has such a run, suspend their record, wait
+    until their runs have ended or cancel them, and then replace it. A run that waits for the suspended person's own answer can't end by itself.
 
 - **The ID.** Write the account as `<team>/<user>`, such as `T0123/U0456`, with the IDs as
   Slack shows them. The team is the workspace of the event. For a Slack Connect guest it is
   the guest's own workspace. A person who uses two workspaces has an account in each, and a
-  record may list both. The API server refuses a Slack ID that isn't a team ID, which starts
+  record may list both. The bridge takes the team from `user_team` in a reply,
+  `user.team_id` in a click and `team_id` in a command. No test covers an Enterprise Grid
+  organization. If Slack sent the organization's `E` ID in one of these and the
+  workspace's `T` ID in another, a person would have two accounts, so list both. The API server refuses a Slack ID that isn't a team ID, which starts
   with `T` or `E`, a slash, and a member ID, which starts with `U` or `W`, all in capitals
   and digits (`TestTheCRDRefusesWhatItCan`). It doesn't check a record from before that
   rule until the record changes, so look over the Slack IDs of existing records once:
@@ -788,6 +800,25 @@ account in that system, because the inbox can't tell they didn't cause the run. 
 `TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem` and, end to end,
 `TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem`.
 
+A run also records the initiator's accounts that nobody else can get later, each as
+`<system>:<id>`. For an event from GitHub that is the sender's user ID. For a person who
+started the run through the inbox it is the Slack account that a bridge sent, once the
+server checked the bridge's grant on `chataccounts`, every Slack account of their Person
+record, and their GitHub ID. No other account is one. Another person can take over a
+GitHub login or share a Kubernetes account, and a Slack account in a sign-in's claims is
+one that no bridge sent (`TestOnlyAGitHubIDAndChatAccountsNameTheStarter`,
+`TestASharedKubernetesAccountMakesNoStarter`). A responder brings the same accounts, of
+the call and of their record at that time. One with an account of the run is the
+initiator, under any name and from any account of either record, also when they had no
+record at the start (`TestAStarterIsKnownByEveryAccountOfTheirRecord`). An account that
+a caller sends without that grant gets 403, and one that names `github`, `githubID` or
+`kubernetes` gets 400, so a bridge can't make a caller a GitHub user
+(`TestAnAccountNeedsTheGrant`, `TestABridgeActsForTheRecordOfAnAccount`). A called run
+takes the accounts from its caller's run. They are in the run's input and the task's memo.
+The inbox's `TaskSummary` has no field for them, and whoever can read Temporal can read
+them. Tests: `TestTheStartersAccountMayNotApprove`,
+`TestACalledRunsGateExcludesTheRootsInitiator`.
+
 A run that GitHub started records the sender's login and numeric user ID. A person's accounts,
 from claims or a static token, can hold the login as `github`, the ID as `githubID`, or both.
 The server compares an ID only with an ID and a login only with a login
@@ -1024,8 +1055,9 @@ it when its resources and verbs match too. With `resources: ["*"]` and `verbs: [
 holder can act for anyone. Keep such rules to cluster admins, who can already act as anyone.
 
 A person whom a bridge names has no accounts in other systems, so `starter` matches them only on
-a run started through the inbox, by inbox user name. A person whose record lists their Slack
-account has the record's. To let a bridge send for the person
+a run started through the inbox, by inbox user name or by
+[the Slack account that the run recorded](#who-counts-as-the-initiator). A person whose
+record lists their Slack account has the record's. To let a bridge send for the person
 who caused a run from an event, list that person in `users` or in a policy.
 
 | Threat | Effect | Control |

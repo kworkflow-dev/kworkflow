@@ -953,9 +953,9 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Data:              rendered.Data,
 		Policy:            step.Agent.Policy,
 		Initiator:         r.in.Initiator,
-		InitiatorID:       r.in.InitiatorID,
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
+		InitiatorAccounts: r.in.InitiatorAccounts,
 		Timeout:           step.Timeout,
 		Item:              sc.index(),
 		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
@@ -1331,9 +1331,9 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		Policy:            policy,
 		Deadline:          minPositive(policy.Deadline, step.Timeout),
 		Initiator:         r.in.Initiator,
-		InitiatorID:       r.in.InitiatorID,
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
+		InitiatorAccounts: r.in.InitiatorAccounts,
 		Item:              sc.index(),
 	}
 	if sc == r.top {

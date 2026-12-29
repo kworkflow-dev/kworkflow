@@ -93,6 +93,8 @@ type wholePath struct {
 	clicks atomic.Int32
 	// issue makes each ask one for its own run.
 	issue int
+	// entries are the bridge's slack.people at the next connect, in place of alice and dora.
+	entries map[string]Person
 	// secretFile, when set, has the bridges take Slack's requests in webhook mode, signed with webhookSecret.
 	secretFile string
 	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
@@ -224,7 +226,7 @@ spec:
 			if !ok {
 				return kube.Create(ctx, obj, opts...)
 			}
-			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
+			names := map[string][]string{"people": {"alice", "watcher", "alice2"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				slices.Contains([]string{"alice", "erin"}, review.Spec.User) && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
@@ -335,9 +337,13 @@ func (p *wholePath) serve() (stop func()) {
 func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
 	before := p.fs.Connects()
+	// The server lets the bridge act for alice, and not for dora.
+	entries := map[string]Person{"slack:T1/UALICE": {User: "alice"}, "slack:T1/UDORA": {User: "dora"}}
+	if p.entries != nil {
+		entries = p.entries
+	}
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
-		// The server lets the bridge act for alice, and not for dora.
-		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}, "slack:T1/UDORA": {User: "dora"}},
+		People: entries,
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},

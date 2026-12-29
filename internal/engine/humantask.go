@@ -26,7 +26,7 @@ func canRespond(in TaskInput, r Response) error {
 		return rejection(ErrIneligible, "responder is required")
 	}
 	if in.Policy.ExcludeInitiator {
-		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorID, in.InitiatorSystem, r.Responder, r.Accounts); refusal != "" {
+		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorSystem, in.InitiatorAccounts, r.Responder, r.Accounts, r.Chats...); refusal != "" {
 			return rejection(ErrIneligible, "%s", refusal)
 		}
 	}
@@ -42,15 +42,15 @@ func canRespond(in TaskInput, r Response) error {
 }
 
 // InitiatorRefusal says why user, with accounts in other systems, may not answer a task
-// that excludes the run's initiator, or returns "" when they may. id is the initiator's
-// GitHub user ID, or "". With a system, a user whom nothing compares with the initiator is
+// that excludes the run's initiator, or returns "" when they may. started is the run's
+// InitiatorAccounts, and chats are the user's checked chat accounts. With a system, a user whom nothing compares with the initiator is
 // refused. A task with no system was opened before systems were recorded, and it refuses a
 // user whose username or any account matches the initiator in any case.
-func InitiatorRefusal(initiator, id, system, user string, accounts map[string]string) string {
-	same, known := StartedBy(initiator, id, system, user, accounts)
+func InitiatorRefusal(initiator, system string, started []string, user string, accounts map[string]string, chats ...string) string {
+	same, known := StartedBy(initiator, system, started, user, accounts, chats...)
 	switch {
 	case same:
-		return "whoever started this may not answer it"
+		return StartedThis
 	case known:
 		return ""
 	case system == SystemGitHub && accounts[SystemGitHub]+accounts[GitHubIDAccount] != "":
@@ -61,28 +61,51 @@ func InitiatorRefusal(initiator, id, system, user string, accounts map[string]st
 
 // StartedBy says whether user is the run's initiator, and whether anything compares the two.
 // The arguments are InitiatorRefusal's.
-func StartedBy(initiator, id, system, user string, accounts map[string]string) (same, known bool) {
+func StartedBy(initiator, system string, started []string, user string, accounts map[string]string, chats ...string) (same, known bool) {
 	if system == "" {
 		names := append(slices.Collect(maps.Values(accounts)), user)
 		return initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) }), true
 	}
-	return sameAccount(initiator, id, system, user, accounts)
+	return sameAccount(initiator, system, started, user, accounts, chats...)
+}
+
+// StartedThis is what a task that excludes the run's initiator tells the initiator.
+const StartedThis = "You started this run, so you can't answer it, whatever name you have now."
+
+// AccountIDs are the accounts of a person that nobody else can get later, each as system:id,
+// sorted and without duplicates. They are the GitHub user ID in accounts and chats, the chat
+// accounts that the inbox checked. No other account in accounts is one: another person can take
+// over a GitHub login or share a Kubernetes account (TestOnlyAGitHubIDAndChatAccountsNameTheStarter).
+func AccountIDs(accounts map[string]string, chats ...string) []string {
+	ids := slices.Clone(chats)
+	if id := accounts[GitHubIDAccount]; id != "" {
+		ids = append(ids, GitHubIDAccount+":"+id)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // GitHubIDAccount is the key of a person's numeric GitHub user ID in their accounts. Their
 // login is under SystemGitHub.
 const GitHubIDAccount = "githubID"
 
-// sameAccount says whether user's account in system is the run's initiator, a name that
-// system verified, and whether the two can be compared at all. On GitHub it compares the
-// IDs when both have one, and otherwise the logins in any case. In SystemInbox the account
+// sameAccount says whether user is the run's initiator, and whether the two can be compared at
+// all. A user with one of the accounts in started is the initiator under any name
+// (TestTheStartersAccountMayNotApprove). Otherwise it compares the user's account in system
+// with initiator, a name that system verified. On GitHub two IDs that differ are two people,
+// and it compares the logins in any case only when one side has no ID. In SystemInbox the account
 // is the user's inbox name, and nobody has one in SystemAgent or with no system.
-func sameAccount(initiator, id, system, user string, accounts map[string]string) (same, known bool) {
+func sameAccount(initiator, system string, started []string, user string, accounts map[string]string, chats ...string) (same, known bool) {
+	mine := AccountIDs(accounts, chats...)
+	if slices.ContainsFunc(started, func(a string) bool { return slices.Contains(mine, a) }) {
+		return true, true
+	}
 	name := accounts[system]
 	switch system {
 	case SystemGitHub:
-		if userID := accounts[GitHubIDAccount]; id != "" && userID != "" {
-			return id == userID, true
+		hasID := func(a string) bool { return strings.HasPrefix(a, GitHubIDAccount+":") }
+		if slices.ContainsFunc(started, hasID) && slices.ContainsFunc(mine, hasID) {
+			return false, true
 		}
 		known = initiator != "" && name != ""
 		return known && strings.EqualFold(initiator, name), known

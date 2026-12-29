@@ -1260,7 +1260,9 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
 - **Who started it.** `run.initiator` is the person's inbox user name, and
   `run.initiatorSystem` is `inbox`. When a bridge starts a run for a person, the inbox
   records the bridge as the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
-  match the person by inbox user name, exactly.
+  match the person by inbox user name, exactly. Both also match
+  [the accounts that the run recorded](auth.md#who-counts-as-the-initiator), such as the
+  person's Slack accounts and GitHub ID, under any name.
 - **Body.** The body is one JSON object with an `input` object and an optional `id`, `version`
   and `thread`, at most 1 MiB. A missing or `null` `input`, an unknown field, or data after the
   object gets 400.

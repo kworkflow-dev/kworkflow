@@ -42,9 +42,8 @@ func (*dying) DescribeWorkflow(_ context.Context, id, _ string) (*client.Workflo
 	if strings.HasPrefix(id, "run/") {
 		kind = engine.RunWorkflowName
 	}
-	return &client.WorkflowExecutionDescription{WorkflowExecutionMetadata: client.WorkflowExecutionMetadata{
-		WorkflowExecution: workflow.Execution{ID: id, RunID: "r"}, WorkflowType: workflow.Type{Name: kind}, Status: enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING,
-	}}, nil
+	return &client.WorkflowExecutionDescription{
+		WorkflowExecution: workflow.Execution{ID: id, RunID: "r"}, WorkflowType: workflow.Type{Name: kind}, Status: enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING}, nil
 }
 
 func (*dying) QueryWorkflow(_ context.Context, id, _, _ string, _ ...any) (converter.EncodedValue, error) {

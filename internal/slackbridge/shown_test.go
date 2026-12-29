@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
@@ -41,13 +42,12 @@ func feedbackExample(t *testing.T) (source v1alpha1.EventSource, wf v1alpha1.Wor
 	return source, wf
 }
 
-// github sends webhooks to a gateway that has source.
+// github gives the server source, and sends webhooks to it.
 func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string, body map[string]any)) {
 	secret := &corev1.Secret{Namespace: source.Namespace, Name: "github-hook",
 		Annotations: map[string]string{"kworkflow.dev/event-sources": source.Name}, Data: map[string][]byte{"current": []byte("key")}}
-	mux := http.NewServeMux()
-	(&gateway.Gateway{Kube: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(&source, secret).WithStatusSubresource(&v1alpha1.EventSource{}).Build(),
-		Temporal: onQueue{p.client, p.queue}, Logger: p.logger()}).Routes(mux)
+	require.NoError(p.t, p.kube.Create(p.t.Context(), &source))
+	require.NoError(p.t, p.kube.Create(p.t.Context(), secret))
 	return func(event string, body map[string]any) {
 		p.t.Helper()
 		body["repository"], body["pull_request"] = map[string]any{"full_name": p.workflow}, map[string]any{"number": 7}
@@ -67,12 +67,18 @@ func (p *wholePath) github(source v1alpha1.EventSource) (send func(event string,
 		r.Header.Set("X-GitHub-Event", event)
 		r.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
+		p.server.ServeHTTP(w, r)
 		require.Equal(p.t, http.StatusAccepted, w.Code, w.Body)
 		var res gateway.Result
 		require.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &res))
 		// Events sent close together can overtake each other on the way to the mailbox.
-		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID)), "").Get(p.t.Context(), nil))
+		id := fmt.Sprintf("evt/%s/%s/%s", source.Namespace, source.Name, ids.Short(res.EventID))
+		require.NoError(p.t, p.client.GetWorkflow(p.t.Context(), id, "").Get(p.t.Context(), nil))
+		started, err := p.client.GetWorkflowHistory(p.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT).Next()
+		require.NoError(p.t, err)
+		var in engine.DispatchInput
+		require.NoError(p.t, engine.DataConverter().FromPayloads(started.GetWorkflowExecutionStartedEventAttributes().GetInput(), &in))
+		require.False(p.t, in.InitiatorUnmapped, "the gateway knows that the inbox maps GitHub accounts")
 	}
 }
 

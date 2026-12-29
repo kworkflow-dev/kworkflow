@@ -1562,7 +1562,7 @@ A person steers a run by sending it a message, such as "use the existing helper 
 pkg/foo", with `POST /v1/runs/{namespace}/{id}/messages` and the body
 `{"text": "...", "id": "..."}`. A chat bridge or a terminal client sends the same request.
 The [Slack bridge](slack.md) sends each reply in a run's thread this way, as the person who
-wrote it.
+wrote it, but not a reply [to someone else](slack.md#talk-to-each-other-in-a-runs-thread).
 `id` is optional and makes a retry safe. When a client sends a message with an `id` that
 was already used on the same run, the inbox returns 202 with the same response as the first
 message, even if the text differs, and the run does not receive the new text. Use a new `id`

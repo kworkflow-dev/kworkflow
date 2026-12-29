@@ -27,7 +27,9 @@ What the bridge does:
   one that says "approved", and a line in their place says so. When the run
   comes back to the approval, the thread shows it as a new task with its own buttons. The
   agent's answer shows there if the Workflow puts it in the approval's `body`. Test:
-  `TestADiscussionInTheThread`.
+  `TestADiscussionInTheThread`. The run doesn't get a reply that
+  [names a colleague and not the bot](#talk-to-each-other-in-a-runs-thread), such as "Yes, @bob agreed".
+  Mention the bot as well.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
@@ -158,7 +160,8 @@ trigger.
 ### What a reply gets back
 
 Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone,
-a [request to stop](#stop-a-run) and a [request for another run](#ask-for-a-run). At its next poll, the bridge says in one post where the run is and what became of
+a [request to stop](#stop-a-run), a [request for another run](#ask-for-a-run) and a
+[message to someone else](#talk-to-each-other-in-a-runs-thread). At its next poll, the bridge says in one post where the run is and what became of
 the replies since its last answer. Several quick replies get one answer:
 
 ```text
@@ -226,6 +229,34 @@ it sees. The run doesn't get the word. When Slack refuses the note, the bridge a
 thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
 a mention of the bot, a period or a question mark. "What's the status?" goes to the run
 (`TestOnlyALoneWordIsForTheBridge`).
+
+### Talk to each other in a run's thread
+
+A message that mentions someone else and not the bot isn't for the run:
+
+```text
+@alice     @bob what do you think?
+@bob       @alice looks good to me.
+```
+
+The run doesn't get it, and the bot neither reacts nor answers. An open question or approval stays
+open, also when the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent).
+Test: `TestPeopleTalkInARunsThread`.
+
+| The message mentions | Who it is for |
+|---|---|
+| A person, and not the bot | The people in the thread |
+| A user group, another bot, `@here`, `@channel` or `@everyone`, and not the bot | The people in the thread |
+| The bot, alone or with someone else | The run |
+| Nobody | The run, also when it answers a person |
+
+- To send the run a message that names a person, mention the bot too. That also holds for an answer to the agent,
+  such as "Yes, @bob agreed".
+- If you forgot the bot, write a new message. The run doesn't get the old one when you add the mention by editing it.
+- When the bot said that it keeps trying to take your message, the run still gets it, even if you edit it to mention
+  someone else and not the bot. Test: `TestAnEditAfterALostAnswer`.
+- [An agent that answers](#an-agent-that-answers) reads these messages with the rest of the thread before its next
+  answer.
 
 ### Interrupt an agent
 
@@ -385,6 +416,10 @@ kworkflow  Got your message. I'll look at that and ask for the decision again.
 A question and a request for changes go the same way, because no model reads the reply to tell them
 apart. The answer shows in the body of the next approval, if the Workflow puts it there. A Workflow
 without `conversation.agent` does the same.
+
+Mention the bot when your reply names a colleague. The run doesn't get "Yes, @bob agreed", and the approval stays
+open. It gets "@kworkflow Yes, @bob agreed". Do the same when an agent's message ends with a question and you answer
+it in the thread.
 
 | What happens | What becomes of the reply |
 |---|---|
@@ -1055,7 +1090,8 @@ next one.
 
 **Runs and conversations.** A thread belongs to a run or to a conversation. A conversation's
 thread becomes a run's when someone [asks for a run](#ask-for-a-run) in it. In a run's thread
-replies go to the run, even one that mentions the bot. When someone mentions the bot in
+replies go to the run, even one that mentions the bot, but not
+[one to someone else](#talk-to-each-other-in-a-runs-thread). When someone mentions the bot in
 the thread of a run that the bridge no longer follows, the bridge says so, and nobody gets the
 message. It knows such a thread by its own first message, or by its other posts when someone
 deleted that one. The bridge can't yet link a run that the agent starts to the conversation it

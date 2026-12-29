@@ -11,17 +11,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // refuseWith answers each call that keep picks with code, and returns how many it refused.
-func (f *fakeSlack) refuseWith(code string, keep func(post) bool) *int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeSlack) refuseWith(code string, keep func(fakeslack.Post) bool) *int {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	n := 0
-	f.refusal = func(p post) string {
+	f.Refusal = func(p fakeslack.Post) string {
 		if keep == nil || !keep(p) {
 			return ""
 		}
@@ -31,7 +32,7 @@ func (f *fakeSlack) refuseWith(code string, keep func(post) bool) *int {
 	return &n
 }
 
-func hasBlocks(p post) bool { return len(p.blocks.BlockSet) > 0 }
+func hasBlocks(p fakeslack.Post) bool { return len(p.Blocks.BlockSet) > 0 }
 
 // Slack refuses every block that the bridge sends, and the bridge is up or restarts at each step.
 func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
@@ -56,14 +57,14 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 				step(asking)
 				first := bridgeThreads(fs)
 				require.Len(t, first, 1)
-				require.True(t, first[0].plain, "Slack formats nothing in it")
-				require.Contains(t, first[0].text, "issue #12")
-				require.Contains(t, first[0].text, "\nWaiting for a decision: Approve the plan, until Jan 2 12:00 UTC. Answer here: https://team.slack.com/")
-				require.Contains(t, first[0].text, "To stop this run, write stop in this thread.")
-				require.NotContains(t, first[0].text, "<!date")
+				require.True(t, first[0].Plain, "Slack formats nothing in it")
+				require.Contains(t, first[0].Text, "issue #12")
+				require.Contains(t, first[0].Text, "\nWaiting for a decision: Approve the plan, until Jan 2 12:00 UTC. Answer here: https://team.slack.com/")
+				require.Contains(t, first[0].Text, "To stop this run, write stop in this thread.")
+				require.NotContains(t, first[0].Text, "<!date")
 				require.Equal(t, []string{"Shall *I* &lt;go&gt; ahead?\nAnswer this in the inbox."}, visible(fs))
-				for _, p := range fs.sent(func(p post) bool { return p.thread != "" }) {
-					require.True(t, p.plain, "Slack formats nothing in %q", p.text)
+				for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Thread != "" }) {
+					require.True(t, p.Plain, "Slack formats nothing in %q", p.Text)
 				}
 				require.Equal(t, 1, strings.Count(logs.String(), "key=task/"), "one refusal of the task: %s", logs)
 
@@ -71,7 +72,7 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 				going.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved}}
 				step(going)
 				require.Len(t, bridgeThreads(fs), 1)
-				require.Contains(t, bridgeThreads(fs)[0].text, "\nNow: Write the fix, since ")
+				require.Contains(t, bridgeThreads(fs)[0].Text, "\nNow: Write the fix, since ")
 				require.Equal(t, []string{ended("Shall *I* &lt;go&gt; ahead?", "Approved in the inbox.")}, visible(fs))
 
 				require.InDelta(t, *refused, metricstest.Value(t, "kw_slack_calls_total", map[string]string{"outcome": "refused", "error": code})-before, 0)
@@ -91,8 +92,8 @@ func TestARefusedChangeOfTheFirstMessage(t *testing.T) {
 	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], runs(issueToPR(), "implement", clock(9, 5)))
 	b.settleUpdates(t)
 	first := bridgeThreads(fs)[0]
-	require.Contains(t, first.text, "\nNow: Write the fix, since ")
-	require.Empty(t, first.blocks.BlockSet)
+	require.Contains(t, first.Text, "\nNow: Write the fix, since ")
+	require.Empty(t, first.Blocks.BlockSet)
 	require.Equal(t, 1, *refused)
 }
 
@@ -104,8 +105,8 @@ func TestATaskWhoseNoteSlackRefuses(t *testing.T) {
 	fs.refuseWith("invalid_blocks", hasBlocks)
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, []string{ended("One?", "<@UALICE> approved.")}, visible(fs))
-	for _, p := range fs.sent(func(p post) bool { return p.method == "chat.update" }) {
-		require.True(t, p.plain, "Slack formats nothing in %q", p.text)
+	for _, p := range fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.update" }) {
+		require.True(t, p.Plain, "Slack formats nothing in %q", p.Text)
 	}
 }
 
@@ -113,11 +114,11 @@ func TestATaskWhoseNoteSlackRefuses(t *testing.T) {
 // ends after a restart.
 func TestARefusedTaskEndsAfterARestart(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	fs.refuseWith("invalid_blocks", func(p post) bool { return p.thread != "" && hasBlocks(p) })
+	fs.refuseWith("invalid_blocks", func(p fakeslack.Post) bool { return p.Thread != "" && hasBlocks(p) })
 	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	fs.refuseWith("", nil)
-	fs.shows = func(m map[string]any) {
+	fs.Shows = func(m map[string]any) {
 		if m["blocks"] == nil {
 			m["blocks"] = []slack.Block{slack.NewRichTextBlock("", slack.NewRichTextSection(bits{raw(fmt.Sprint(m["text"]))}.elements()...))}
 		}
@@ -134,7 +135,7 @@ func TestOtherRefusalsKeepTheBlocks(t *testing.T) {
 	for _, code := range []string{"is_archived", "missing_scope", "not_in_channel", "channel_not_found", "restricted_action", "metadata_too_large", "ratelimited", "internal_error", "fatal_error", "service_unavailable"} {
 		t.Run(code, func(t *testing.T) {
 			s, b, fs, _ := newStub(t)
-			tries := fs.refuseWith(code, func(p post) bool { return p.method == "chat.postMessage" })
+			tries := fs.refuseWith(code, func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" })
 			s.open(running("review", approval("task/1", "One?")))
 			b.pollOnce(t.Context())
 			require.Equal(t, 1, *tries)
@@ -144,7 +145,7 @@ func TestOtherRefusalsKeepTheBlocks(t *testing.T) {
 			require.NotNil(t, stopOn(bridgeThreads(fs)[0]))
 			require.Equal(t, []string{"*One?* [Approve] [Reject]"}, visible(fs))
 
-			tries = fs.refuseWith(code, func(p post) bool { return p.method == "chat.update" })
+			tries = fs.refuseWith(code, func(p fakeslack.Post) bool { return p.Method == "chat.update" })
 			b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], running("ship", approval("task/1", "One?")))
 			b.updates.settle(t.Context())
 			require.Equal(t, 1, *tries)
@@ -158,7 +159,7 @@ func TestARefusalIsLoggedWithoutItsText(t *testing.T) {
 	s, b, fs, logs := newStub(t)
 	next := http.DefaultTransport
 	refuse := true
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/api/chat.postMessage" && refuse {
 			refuse = false
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error":"invalid_blocks","errors":["unsupported type: hunter2 [json-pointer:/0/type]"],

@@ -12,17 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // approveOn is alice's click on Approve of the task message p.
-func approveOn(p post) slack.InteractionCallback {
-	button := p.blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement)
+func approveOn(p fakeslack.Post) slack.InteractionCallback {
+	button := p.Blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement)
 	var cb slack.InteractionCallback
 	cb.Type = slack.InteractionTypeBlockActions
 	cb.Team.ID, cb.User.ID = "T1", "UALICE"
-	cb.Container.ChannelID, cb.Container.ThreadTs, cb.Container.MessageTs = "C1", p.thread, p.ts
+	cb.Container.ChannelID, cb.Container.ThreadTs, cb.Container.MessageTs = "C1", p.Thread, p.TS
 	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: button.ActionID, Value: button.Value}}
 	return cb
 }
@@ -49,9 +50,9 @@ func TestModelClickBeforeTheTaskIsRecorded(t *testing.T) {
 	})
 	var click sync.WaitGroup
 	fired := false
-	fs.mu.Lock()
-	fs.fail = func(p post) bool {
-		if fired || p.text != "One?" || len(p.blocks.BlockSet) != 2 {
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool {
+		if fired || p.Text != "One?" || len(p.Blocks.BlockSet) != 2 {
 			return false
 		}
 		fired = true
@@ -63,7 +64,7 @@ func TestModelClickBeforeTheTaskIsRecorded(t *testing.T) {
 		}
 		return false
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	b.pollOnce(t.Context())
 	click.Wait()
 	b.pollOnce(t.Context())
@@ -142,18 +143,18 @@ func TestClickOnATaskWhosePostErrored(t *testing.T) {
 	})
 	var click sync.WaitGroup
 	fired := false
-	fs.mu.Lock()
-	fs.fail = func(p post) bool {
-		if fired || p.text != "One?" || len(p.blocks.BlockSet) != 2 {
+	fs.Mu.Lock()
+	fs.Fail = func(p fakeslack.Post) bool {
+		if fired || p.Text != "One?" || len(p.Blocks.BlockSet) != 2 {
 			return false
 		}
 		fired = true
-		fs.posts = append(fs.posts, p)
+		fs.Posts = append(fs.Posts, p)
 		click.Go(func() { b.HandleInteraction(t.Context(), approveOn(p)) })
 		<-responding
 		return true
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	b.pollOnce(t.Context())
 	close(release)
 	click.Wait()
@@ -172,7 +173,7 @@ func TestHungSlackPostIsCutShort(t *testing.T) {
 	hold := testutil.Scale(5 * time.Second)
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
-		resp, err := http.PostForm(fs.server.URL+r.URL.Path, r.Form)
+		resp, err := http.PostForm(fs.URL+r.URL.Path, r.Form)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return

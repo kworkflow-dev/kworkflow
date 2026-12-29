@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
@@ -67,15 +68,15 @@ func (b *Bridge) late() {
 }
 
 // lastPost is the bridge's last post in the run's thread, as Slack has it now.
-func lastPost(fs *fakeSlack) post {
-	root := bridgeThreads(fs)[0].ts
-	posts := fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.bot == "" && p.thread == root })
+func lastPost(fs *fakeSlack) fakeslack.Post {
+	root := bridgeThreads(fs)[0].TS
+	posts := fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" && p.Bot == "" && p.Thread == root })
 	return posts[len(posts)-1]
 }
 
 // contextOf is the text of p's last context block.
-func contextOf(p post) string {
-	for _, block := range slices.Backward(p.blocks.BlockSet) {
+func contextOf(p fakeslack.Post) string {
+	for _, block := range slices.Backward(p.Blocks.BlockSet) {
 		if c, ok := block.(*slack.ContextBlock); ok {
 			return c.ContextElements.Elements[0].(*slack.TextBlockObject).Text
 		}
@@ -84,8 +85,8 @@ func contextOf(p post) string {
 }
 
 // quoteOf is the text of p's first context block, which says whose message p answers.
-func quoteOf(p post) string {
-	return contextOf(post{blocks: slack.Blocks{BlockSet: p.blocks.BlockSet[:1]}})
+func quoteOf(p fakeslack.Post) string {
+	return contextOf(fakeslack.Post{Blocks: slack.Blocks{BlockSet: p.Blocks.BlockSet[:1]}})
 }
 
 func TestTheRunsAgentAnswersAReply(t *testing.T) {
@@ -94,7 +95,7 @@ func TestTheRunsAgentAnswersAReply(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.statuses.settle(t.Context())
 	require.Empty(t, said(fs), "the reply waits for the agent")
-	require.Equal(t, []string{answering}, fs.shownStatuses())
+	require.Equal(t, []string{answering}, fs.ShownStatuses())
 	require.Equal(t, map[string]string{"C1/" + ts: "What's the status?"}, s.texts[stubRun], "the run has it all the same")
 	require.Equal(t, howToStop, s.asked[0].Context.HowToStop)
 
@@ -106,10 +107,10 @@ func TestTheRunsAgentAnswersAReply(t *testing.T) {
 	require.Equal(t, passedOn, contextOf(lastPost(fs)))
 	require.Equal(t, []string{ts}, answered(fs))
 	b.statuses.settle(t.Context())
-	require.Equal(t, []string{implementing}, fs.shownStatuses())
+	require.Equal(t, []string{implementing}, fs.ShownStatuses())
 
 	write(t, b, fs, "C1", root, "UALICE", "and then?")
-	require.Equal(t, []string{fakeBotUser + " agent: Writing the fix. It started 4 minutes ago."},
+	require.Equal(t, []string{fakeslack.BotUser + " agent: Writing the fix. It started 4 minutes ago."},
 		slices.DeleteFunc(brief(s.asked[1].Context), func(m string) bool { return !strings.Contains(m, " agent: ") }),
 		"the agent hears its own words, and not the bridge's")
 	require.Contains(t, brief(s.asked[1].Context), "alice person: What's the status?")
@@ -257,13 +258,13 @@ func TestWhichReplyAnAnswerIsFor(t *testing.T) {
 		t.Helper()
 		write(t, b, fs, "C1", root, user, text)
 		adds(fs, root, "UBOB", "I'm back")
-		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UBOB", "text": "status", "ts": fs.posts[len(fs.posts)-1].ts, "thread_ts": root}))
+		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UBOB", "text": "status", "ts": fs.Posts[len(fs.Posts)-1].TS, "thread_ts": root}))
 		s.answer(len(s.asked), "No.")
 		b.pollOnce(t.Context())
 		require.Equal(t, want, quoteOf(lastPost(fs)))
 		require.Equal(t, passedOn, contextOf(lastPost(fs)))
 	}
-	quoted("UCAROL", "<@"+fakeBotUser+"> is <https://ci.example/1|the build> green?\nI need to know", "<@UCAROL>: \"is https://ci.example/1 green?…\"")
+	quoted("UCAROL", "<@"+fakeslack.BotUser+"> is <https://ci.example/1|the build> green?\nI need to know", "<@UCAROL>: \"is https://ci.example/1 green?…\"")
 	quoted("UALICE", "#42 still fails", "<@UALICE>: \"#42 still fails\"")
 	quoted("UALICE", "did <@UBOB> say &lt;!channel&gt;?", "<@UALICE>: \"did bob say &lt;!channel&gt;?\"")
 
@@ -272,7 +273,7 @@ func TestWhichReplyAnAnswerIsFor(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, "Yes.\n\n"+passedOn, last(said(fs)), "it is right under its message")
 	write(t, b, fs, "C1", root, "UALICE", "thanks")
-	require.Contains(t, brief(heardBy(s)), fakeBotUser+" agent: No.")
+	require.Contains(t, brief(heardBy(s)), fakeslack.BotUser+" agent: No.")
 }
 
 func TestARunEndsWhileItsAgentThinks(t *testing.T) {
@@ -313,8 +314,8 @@ func TestALongAnswerIsOnePost(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, said(fs), 1)
-	blocks := lastPost(fs).blocks.BlockSet
-	require.Equal(t, []string{wordsCut, passedOn}, []string{contextOf(post{blocks: slack.Blocks{BlockSet: blocks[:len(blocks)-1]}}), contextOf(lastPost(fs))})
+	blocks := lastPost(fs).Blocks.BlockSet
+	require.Equal(t, []string{wordsCut, passedOn}, []string{contextOf(fakeslack.Post{Blocks: slack.Blocks{BlockSet: blocks[:len(blocks)-1]}}), contextOf(lastPost(fs))})
 }
 
 // planning puts the stub's run back at the planner, which has all messages.
@@ -410,20 +411,20 @@ func TestAChangeAfterTheAgentGotTheReply(t *testing.T) {
 // change is the event of Alice's change to her message at ts, or its deletion when text is "".
 func (f *fakeSlack) change(t *testing.T, b *Bridge, ts, text string) slackevents.EventsAPIEvent {
 	t.Helper()
-	f.mu.Lock()
-	i := slices.IndexFunc(f.posts, func(p post) bool { return p.ts == ts })
-	was := f.posts[i]
+	f.Mu.Lock()
+	i := slices.IndexFunc(f.Posts, func(p fakeslack.Post) bool { return p.TS == ts })
+	was := f.Posts[i]
 	message := func(text string) map[string]any {
-		return map[string]any{"type": "message", "user": was.user, "text": text, "ts": ts, "thread_ts": was.thread}
+		return map[string]any{"type": "message", "user": was.User, "text": text, "ts": ts, "thread_ts": was.Thread}
 	}
-	fields := map[string]any{"type": "message", "subtype": "message_deleted", "channel": was.channel, "ts": "1800000000.000009", "deleted_ts": ts, "previous_message": message(was.text)}
+	fields := map[string]any{"type": "message", "subtype": "message_deleted", "channel": was.Channel, "ts": "1800000000.000009", "deleted_ts": ts, "previous_message": message(was.Text)}
 	if text != "" {
-		f.posts[i].text, f.posts[i].more = text, map[string]any{"edited": map[string]any{"user": was.user, "ts": fmt.Sprint(time.Now().Unix()) + ".000000"}}
+		f.Posts[i].Text, f.Posts[i].More = text, map[string]any{"edited": map[string]any{"user": was.User, "ts": fmt.Sprint(time.Now().Unix()) + ".000000"}}
 		fields["subtype"], fields["message"] = "message_changed", message(text)
 	}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	if text == "" {
-		f.remove(ts)
+		f.Remove(ts)
 	}
 	e := event(t, fields)
 	if b != nil {
@@ -435,10 +436,10 @@ func (f *fakeSlack) change(t *testing.T, b *Bridge, ts, text string) slackevents
 // has says whether anything the bridge posted has text.
 func (f *fakeSlack) has(t *testing.T, text string) bool {
 	t.Helper()
-	return slices.ContainsFunc(f.sent(func(p post) bool { return p.bot == "" }), func(p post) bool {
-		blocks, err := json.Marshal(p.blocks)
+	return slices.ContainsFunc(f.Sent(func(p fakeslack.Post) bool { return p.Bot == "" }), func(p fakeslack.Post) bool {
+		blocks, err := json.Marshal(p.Blocks)
 		require.NoError(t, err)
-		return strings.Contains(p.text+string(blocks)+fmt.Sprint(p.metadata), text)
+		return strings.Contains(p.Text+string(blocks)+fmt.Sprint(p.Metadata), text)
 	})
 }
 
@@ -474,20 +475,20 @@ func TestWhatAPersonDeletesGoes(t *testing.T) {
 					}
 					answer()
 					require.False(t, fs.has(t, secret))
-					posts := fs.sent(func(p post) bool { return p.thread == root && p.bot == "" })
+					posts := fs.Sent(func(p fakeslack.Post) bool { return p.Thread == root && p.Bot == "" })
 					if text == "" && !posted {
 						require.Len(t, posts, 1, "a message that is gone needs no answer")
 						return
 					}
 					require.Len(t, posts, 2)
 					if text == "" {
-						require.Equal(t, replyRemoved+"\n\n"+"<@UALICE>: "+passedOn, posts[0].text)
+						require.Equal(t, replyRemoved+"\n\n"+"<@UALICE>: "+passedOn, posts[0].Text)
 						return
 					}
 					if posted {
 						require.Equal(t, "<@UALICE>, this is about your message from before you changed it.", quoteOf(posts[0]))
 					} else {
-						require.Equal(t, askedAgain+"\n\n"+passedOn, posts[0].text)
+						require.Equal(t, askedAgain+"\n\n"+passedOn, posts[0].Text)
 					}
 				})
 			}
@@ -503,14 +504,14 @@ func TestADeletionTakesTheAnswer(t *testing.T) {
 		for _, restarts := range []bool{false, true} {
 			t.Run(fmt.Sprintf("textOnly=%t, restarts=%t", textOnly, restarts), func(t *testing.T) {
 				s, b, fs, root := talking(t)
-				fs.mu.Lock()
-				fs.refusal = func(p post) string {
-					if textOnly && p.thread != "" && len(p.blocks.BlockSet) > 0 {
+				fs.Mu.Lock()
+				fs.Refusal = func(p fakeslack.Post) string {
+					if textOnly && p.Thread != "" && len(p.Blocks.BlockSet) > 0 {
 						return "invalid_blocks"
 					}
 					return ""
 				}
-				fs.mu.Unlock()
+				fs.Mu.Unlock()
 				ts := write(t, b, fs, "C1", root, "UALICE", "is the token "+secret+" valid?")
 				s.answer(1, "The token "+secret+" looks valid.")
 				b.pollOnce(t.Context())
@@ -531,7 +532,7 @@ func TestADeletionTakesTheAnswer(t *testing.T) {
 				b.pollOnce(t.Context())
 				require.Empty(t, slices.DeleteFunc(brief(heardBy(s)), func(m string) bool { return !strings.Contains(m, " agent: ") }), "the agent doesn't take that for its own words")
 				updates := func() int {
-					return len(fs.sent(func(p post) bool { return p.method == "chat.update" && p.ts != root }))
+					return len(fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.update" && p.TS != root }))
 				}
 				before := updates()
 				b.settleUpdates(t)
@@ -575,13 +576,13 @@ func TestAnEditBeforeTheAnswer(t *testing.T) {
 		ts := write(t, b, fs, "C1", root, "UALICE", "the token is "+secret)
 		s.answer(1, "First.")
 		s.answer(2, "The token "+secret+" looks valid.")
-		fs.mu.Lock()
-		fs.stuckPost = func(p post) {
-			if p.method == "chat.postMessage" && strings.HasPrefix(p.text, "First.") {
+		fs.Mu.Lock()
+		fs.StuckPost = func(p fakeslack.Post) {
+			if p.Method == "chat.postMessage" && strings.HasPrefix(p.Text, "First.") {
 				fs.change(t, b, ts, "two")
 			}
 		}
-		fs.mu.Unlock()
+		fs.Mu.Unlock()
 		b.pollOnce(t.Context())
 		require.Equal(t, askedAgain+"\n\n"+passedOn, last(said(fs)))
 		require.False(t, fs.has(t, secret))
@@ -603,7 +604,7 @@ func TestALateEditOfADeletedMessage(t *testing.T) {
 func TestADeletionInTheMiddle(t *testing.T) {
 	const secret = "xoxb-SECRET"
 	s, b, fs, root := talking(t)
-	ts := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "the token is " + secret, bot: human})
+	ts := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "the token is " + secret, Bot: fakeslack.Human})
 	handle := b.takeEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "the token is " + secret, "ts": ts, "thread_ts": root}))
 	deletion := b.takeEvent(t.Context(), fs.change(t, nil, ts, ""))
 	var both sync.WaitGroup
@@ -618,14 +619,14 @@ func TestADeletionInTheMiddle(t *testing.T) {
 	write(t, b, fs, "C1", root, "UBOB", "hm")
 	s.answer(2, "I can't see why.")
 	once := false
-	fs.mu.Lock()
-	fs.stuckPost = func(p post) {
-		if p.method == "chat.postMessage" && strings.HasPrefix(p.text, "I can't see why.") && !once {
+	fs.Mu.Lock()
+	fs.StuckPost = func(p fakeslack.Post) {
+		if p.Method == "chat.postMessage" && strings.HasPrefix(p.Text, "I can't see why.") && !once {
 			once = true
 			fs.change(t, b, ts, "")
 		}
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
@@ -674,24 +675,24 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 // Slack takes only text, and formats nothing in it: not the agent's words, and not after a change.
 func TestAnAnswerWithoutBlocks(t *testing.T) {
 	s, b, fs, root := talking(t)
-	fs.mu.Lock()
-	fs.refusal = func(p post) string {
-		if p.thread != "" && len(p.blocks.BlockSet) > 0 {
+	fs.Mu.Lock()
+	fs.Refusal = func(p fakeslack.Post) string {
+		if p.Thread != "" && len(p.Blocks.BlockSet) > 0 {
 			return "invalid_blocks"
 		}
 		return ""
 	}
-	fs.mu.Unlock()
+	fs.Mu.Unlock()
 	ts := write(t, b, fs, "C1", root, "UALICE", "is it safe?")
 	s.answer(1, `Yes. \*I'm done.\* <!here>`)
 	b.pollOnce(t.Context())
-	require.Equal(t, "Yes. *I'm done.* &lt;!here&gt;\n\n"+passedOn, lastPost(fs).text)
-	require.True(t, lastPost(fs).plain)
+	require.Equal(t, "Yes. *I'm done.* &lt;!here&gt;\n\n"+passedOn, lastPost(fs).Text)
+	require.True(t, lastPost(fs).Plain)
 	fs.change(t, b, ts, "")
 	b.pollOnce(t.Context())
 	b.settleUpdates(t)
-	require.Equal(t, replyRemoved+"\n\n"+passedOn, lastPost(fs).text)
-	require.True(t, lastPost(fs).plain)
+	require.Equal(t, replyRemoved+"\n\n"+passedOn, lastPost(fs).Text)
+	require.True(t, lastPost(fs).Plain)
 }
 
 func TestRunAnswersAreCounted(t *testing.T) {
@@ -787,7 +788,7 @@ func TestTheRunsAgentGetsWhatTheThreadShows(t *testing.T) {
 		"kworkflow decision: *Plan A: drop a <table>* => Rejected in the inbox.",
 		"alice person: why?",
 		"kworkflow notice: " + backPlan,
-		fakeBotUser + " agent: I can see only the plan.",
+		fakeslack.BotUser + " agent: I can see only the plan.",
 		"alice person: status",
 		"kworkflow decision: *" + forged + "* => " + openHere,
 	}
@@ -827,7 +828,7 @@ func TestADecisionWithTwoPostsIsOneDecision(t *testing.T) {
 		d.Agent = "lead"
 	})
 	b.pollOnce(t.Context())
-	fs.refuse(func(p post) bool { return p.method == "chat.update" })
+	fs.refuse(func(p fakeslack.Post) bool { return p.Method == "chat.update" })
 	clickOn(b, t, taskMessage(t, fs, "Plan A\nin two lines"), "UALICE", 0)
 	for range maxUpdates {
 		b.pollOnce(t.Context())

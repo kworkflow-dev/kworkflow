@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -68,8 +69,8 @@ func ends(run inbox.RunDetail, name string, status engine.StepStatus) inbox.RunD
 }
 
 // opening is a first message as Slack shows it, with [Stop] for its button.
-func opening(p post) string {
-	out := strings.TrimPrefix(drawn(p.blocks.BlockSet[:1]), "text ")
+func opening(p fakeslack.Post) string {
+	out := strings.TrimPrefix(drawn(p.Blocks.BlockSet[:1]), "text ")
 	if stopOn(p) != nil {
 		out += "\n[Stop]"
 	}
@@ -131,8 +132,8 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 					b.pollOnce(t.Context())
 					b.settleUpdates(t)
 				}
-				posts := fs.sent(func(p post) bool { return p.method == "chat.postMessage" })
-				link := fmt.Sprintf("https://team.slack.com/archives/C1/p%s?thread_ts=%s&cid=C1", strings.ReplaceAll(posts[len(posts)-1].ts, ".", ""), posts[0].ts)
+				posts := fs.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postMessage" })
+				link := fmt.Sprintf("https://team.slack.com/archives/C1/p%s?thread_ts=%s&cid=C1", strings.ReplaceAll(posts[len(posts)-1].TS, ".", ""), posts[0].TS)
 				want := head + strings.ReplaceAll(point.want, "LINK", link) + foot
 				if point.run.Close == nil {
 					want += "\n[Stop]"
@@ -159,7 +160,7 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 func TestTheFirstMessageAsText(t *testing.T) {
 	_, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
 	require.Equal(t, "*issue #12: Fix the flaky test*\nNow: *Write a plan*, since <!date^1893574800^{date_short} at {time}|Jan 2 09:00 UTC>.\n\n"+
-		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].text)
+		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].Text)
 }
 
 func TestAStepSaysWhenItTriesAgain(t *testing.T) {
@@ -239,7 +240,7 @@ func TestToolCallsChangeTheFirstMessageOnceAMinute(t *testing.T) {
 		}))
 		b.pollOnce(t.Context())
 		b.settleUpdates(t)
-		line, _, _ := strings.Cut(strings.SplitN(bridgeThreads(fs)[0].text, "\n", 4)[2], ",")
+		line, _, _ := strings.Cut(strings.SplitN(bridgeThreads(fs)[0].Text, "\n", 4)[2], ",")
 		return line
 	}
 	require.Empty(t, poll(run, 0))
@@ -360,11 +361,11 @@ func TestAStoppingRunAsksNothing(t *testing.T) {
 	run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
 	b, fs := threadFor(t, run)
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "|Answer here>")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "|Answer here>")
 	run.Stopping = true
 	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "\nStopping.\n")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "\nStopping.\n")
 }
 
 // TestTheLinkAsText has the link to a decision as a notification gets it.
@@ -519,7 +520,7 @@ func TestTheEndWaitsForARefusedLine(t *testing.T) {
 	for polls, want := range map[int][]string{1: {line, last}, maxCloseTries: {last}} {
 		s, b, fs, _ := newStub(t)
 		s.open(end)
-		fs.refuse(func(p post) bool { return p.text == line })
+		fs.refuse(func(p fakeslack.Post) bool { return p.Text == line })
 		for range polls {
 			require.Empty(t, threadTexts(fs))
 			b.pollOnce(t.Context())
@@ -558,11 +559,11 @@ func TestNothingOldShowsUpAsNew(t *testing.T) {
 		s.open(run)
 		b.pollOnce(t.Context())
 		if upgraded {
-			fs.mu.Lock()
-			delete(fs.posts[0].metadata.EventPayload, "shown")
-			delete(fs.posts[0].metadata.EventPayload, "newsSince")
-			fs.posts[0].metadata.EventPayload["since"] = float64(long(10).Unix())
-			fs.mu.Unlock()
+			fs.Mu.Lock()
+			delete(fs.Posts[0].Metadata.EventPayload, "shown")
+			delete(fs.Posts[0].Metadata.EventPayload, "newsSince")
+			fs.Posts[0].Metadata.EventPayload["since"] = float64(long(10).Unix())
+			fs.Mu.Unlock()
 		}
 		for range 2 {
 			b = restart(b)
@@ -611,7 +612,7 @@ func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 	close(release)
 	<-over
 	b.settleUpdates(t)
-	require.Contains(t, bridgeThreads(fs)[0].text, "Waiting for a decision: *Approve the plan*")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "Waiting for a decision: *Approve the plan*")
 	require.Equal(t, 2, fs.updated())
 }
 
@@ -642,7 +643,7 @@ func TestAChangeSlackRefuses(t *testing.T) {
 	b.updates.update = update
 	now = now.Add(time.Hour)
 	b.updates.settle(t.Context())
-	require.Contains(t, bridgeThreads(fs)[0].text, "\nDone, ")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "\nDone, ")
 	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
 }
 
@@ -697,16 +698,16 @@ func TestALimitWithNoWait(t *testing.T) {
 // once.
 func TestTheFirstMessageOfAnOlderBridge(t *testing.T) {
 	b, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
-	fs.mu.Lock()
-	fs.posts[0].text = "I've started on issue #12."
-	delete(fs.posts[0].metadata.EventPayload, "shown")
-	fs.mu.Unlock()
+	fs.Mu.Lock()
+	fs.Posts[0].Text = "I've started on issue #12."
+	delete(fs.Posts[0].Metadata.EventPayload, "shown")
+	fs.Mu.Unlock()
 	for range 2 {
 		b = restart(b)
 		b.pollOnce(t.Context())
 		b.settleUpdates(t)
 	}
-	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *Write a plan*")
+	require.Contains(t, bridgeThreads(fs)[0].Text, "Now: *Write a plan*")
 	require.Equal(t, 1, fs.updated())
 	require.Empty(t, threadTexts(fs))
 }

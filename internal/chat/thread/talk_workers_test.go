@@ -52,11 +52,19 @@ func (s *service) replays(place chat.Place) (continued int) {
 // every few messages, and each of its histories replays.
 func TestTwoWorkersOfOneTalk(t *testing.T) {
 	t.Parallel()
-	s := newIdleService(t, 40)
+	// Temporal starts an execution at least a second after the one that it continues, so few continue here.
+	s := newIdleService(t, 200)
 	s.AgentAnswers()
 	stop := s.work()
 	t.Cleanup(s.work())
-	place := s.converses(30, func() { stop(); t.Cleanup(s.work()) })
+	place := s.converses(30, func(place chat.Place) {
+		stop()
+		t.Cleanup(s.work())
+		// Temporal can give a task to a worker that stops. The next worker gets it only when it times out, and until then
+		// Temporal can refuse new messages too.
+		require.Eventually(t, func() bool { return s.answered() == 15 && testutil.Idle(t.Context(), s.Client, place.ThreadID()) },
+			retried.StartToCloseTimeout+testutil.Scale(30*time.Second), 20*time.Millisecond)
+	})
 	require.Positive(t, s.replays(place), "it continued as new")
 }
 

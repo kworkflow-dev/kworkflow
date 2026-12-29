@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 )
 
 // TestWhatAPersonWrites has Slack's own IDs and times, as a read of the thread gives them.
@@ -37,11 +38,11 @@ func TestWhatIsNoEvent(t *testing.T) {
 	written := map[string]any{"user": "UALICE", "ts": "1700000000.000100", "text": "hi"}
 	for name, msg := range map[string]map[string]any{
 		"a bot's message":   {"bot_id": "B1", "ts": "1700000000.000100", "text": "hi"},
-		"the bridge's own":  {"bot_id": fakeBot, "user": fakeBotUser, "ts": "1700000000.000100", "text": "hi"},
+		"the bridge's own":  {"bot_id": fakeslack.Bot, "user": fakeslack.BotUser, "ts": "1700000000.000100", "text": "hi"},
 		"somebody joined":   {"subtype": "channel_join", "user": "UALICE", "ts": "1700000000.000100", "text": "joined"},
 		"a link's preview":  {"subtype": "message_changed", "message": written, "previous_message": written},
 		"a reply counted":   {"subtype": "message_changed", "message": map[string]any{"user": "UALICE", "ts": "1700000000.000100", "text": "hi", "edited": map[string]any{"ts": "1700000000.000000"}}, "previous_message": written},
-		"the bridge's edit": {"subtype": "message_changed", "message": map[string]any{"bot_id": fakeBot, "ts": "1700000000.000100", "text": "b", "edited": map[string]any{"ts": "1700000000.000000"}}},
+		"the bridge's edit": {"subtype": "message_changed", "message": map[string]any{"bot_id": fakeslack.Bot, "ts": "1700000000.000100", "text": "b", "edited": map[string]any{"ts": "1700000000.000000"}}},
 		"a bot's deletion":  {"subtype": "message_deleted", "deleted_ts": "1700000000.000100", "previous_message": map[string]any{"bot_id": "B1", "ts": "1700000000.000100"}},
 	} {
 		msg["channel"] = "C1"
@@ -59,9 +60,9 @@ func TestADeletedFirstMessage(t *testing.T) {
 }
 
 // pressed is who pressing the button of p that says label, as Slack sends it.
-func pressed(t *testing.T, p post, who, label string) slack.InteractionCallback {
+func pressed(t *testing.T, p fakeslack.Post, who, label string) slack.InteractionCallback {
 	t.Helper()
-	for _, block := range p.blocks.BlockSet {
+	for _, block := range p.Blocks.BlockSet {
 		actions, ok := block.(*slack.ActionBlock)
 		if !ok {
 			continue
@@ -72,7 +73,7 @@ func pressed(t *testing.T, p post, who, label string) slack.InteractionCallback 
 				continue
 			}
 			raw, err := json.Marshal(map[string]any{"type": "block_actions", "team": map[string]any{"id": "T1"}, "user": map[string]any{"id": who, "team_id": "T1"},
-				"container": map[string]any{"type": "message", "message_ts": p.ts, "channel_id": p.channel, "thread_ts": p.thread}, "message": message(p, true),
+				"container": map[string]any{"type": "message", "message_ts": p.TS, "channel_id": p.Channel, "thread_ts": p.Thread}, "message": fakeslack.Message(p, true),
 				"actions": []map[string]any{{"type": "button", "block_id": "b", "action_id": b.ActionID, "value": b.Value, "action_ts": "1700000009.000007"}}})
 			require.NoError(t, err)
 			var cb slack.InteractionCallback
@@ -113,7 +114,7 @@ func TestAClickSaysWhatTheButtonHeld(t *testing.T) {
 			click := only(t, got.events)
 			require.Equal(t, chat.Clicked, click.Kind)
 			require.Equal(t, place, click.Place)
-			require.Equal(t, []string{p.ts, tt.post.Key, tt.post.Run}, []string{click.Message.ID, click.Message.Key, click.Message.Run})
+			require.Equal(t, []string{p.TS, tt.post.Key, tt.post.Run}, []string{click.Message.ID, click.Message.Key, click.Message.Run})
 			require.Equal(t, &chat.Click{Person: chat.Person{ID: "UALICE", User: "alice"}, At: time.Unix(1700000009, 7000).UTC(), Action: button.Action, Value: button.Value, Answer: button.Answer}, click.Click)
 			if button.Action == chat.Stop {
 				require.Equal(t, []string{stubRun + " as alice"}, e.runs.canceled)
@@ -155,9 +156,9 @@ func TestARefusedClickIsNoEvent(t *testing.T) {
 		require.NoError(t, c.TakeClick(t.Context(), pressed(t, p, tt.who, tt.label), &got))
 		require.Empty(t, got.events)
 		n++
-		told := e.slack.sent(func(p post) bool { return p.method == "chat.postEphemeral" })
+		told := e.slack.Sent(func(p fakeslack.Post) bool { return p.Method == "chat.postEphemeral" })
 		require.Len(t, told, n)
-		require.Equal(t, []string{tt.who, tt.says}, []string{told[n-1].user, told[n-1].text})
+		require.Equal(t, []string{tt.who, tt.says}, []string{told[n-1].User, told[n-1].Text})
 	}
 	require.Empty(t, e.runs.canceled)
 
@@ -166,7 +167,7 @@ func TestARefusedClickIsNoEvent(t *testing.T) {
 	var got told
 	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[1], "UALICE", "Stop"), &got))
 	require.Empty(t, got.events)
-	require.Equal(t, "I'm stopping. "+keepsOn, toldTo(e.slack, "UALICE")[4].text)
+	require.Equal(t, "I'm stopping. "+keepsOn, toldTo(e.slack, "UALICE")[4].Text)
 }
 
 // TestAClickThatComesAgain has the server miss a click that the inbox took.
@@ -234,7 +235,7 @@ func TestAnEventThatNobodyTook(t *testing.T) {
 	require.Error(t, c.TakeEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "ts": "1700000000.000300", "text": "hi"}), down))
 	require.NotContains(t, fmt.Sprint(e.facts()), "hunter")
 	require.Len(t, toldTo(e.slack, "UALICE"), 1)
-	require.Equal(t, clickLost, toldTo(e.slack, "UALICE")[0].text)
+	require.Equal(t, clickLost, toldTo(e.slack, "UALICE")[0].Text)
 
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: approve("Merge it?")}, nil).Outcome)
 	require.Error(t, c.TakeClick(t.Context(), pressed(t, e.posted()[1], "UALICE", "Approve"), down))

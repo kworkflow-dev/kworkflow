@@ -16,9 +16,9 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
-	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestAlertmanagerNotificationStartsARunThroughTheBinaries posts Alertmanager notifications

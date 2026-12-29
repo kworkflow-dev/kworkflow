@@ -613,8 +613,10 @@ nothing again. The server ignores a message that isn't for the bot before the lo
 for anyone.
 In Slack the person hears "I can't take messages from you right now. Ask an operator to
 check your kworkflow account." in a note that only they see. The words fit a suspension, a
-wrong name and two records alike. A message to other people gets no note. Each bridge
-process sends the note at most once a minute for each person, so two bridges can send two.
+broken record and two records alike. When the names differ, the person hears "I can't act for you
+until an operator fixes your kworkflow account. My settings and your record don't give you the same
+name." The server doesn't deliver a refused message after the fix, so the person has to send it again.
+A message to other people gets no note. Each bridge process sends the note at most once a minute for each person, so two bridges can send two.
 An answer or a
 stop that they click goes to the inbox in their name, and the note for its 403 starts with
 "I couldn't take your answer". While the records
@@ -631,7 +633,7 @@ server admits them, in two places:
   far behind, and Slack sends the event again.
 - In the read, for what no event brought. The bridge asks the inbox once for each writer
   on the page whom it acts for, and marks the messages of one whom the inbox refuses with
-  `Kworkflow-Reason: person_refused`. Another answer about the writer marks nothing, such
+  `Kworkflow-Reason: person_refused` or `names_differ`. Another answer about the writer marks nothing, such
   as a 403 without the header, the 404 of an older server, or a 200 whose body isn't the route's JSON, like
   a proxy's login page or an empty body. The thread then acts on the message as it did before this check
   existed, and the bridge logs `the inbox doesn't say whether it takes a writer` once for

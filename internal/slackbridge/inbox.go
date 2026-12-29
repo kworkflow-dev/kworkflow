@@ -38,13 +38,13 @@ type inboxError struct {
 
 func (e *inboxError) Error() string { return fmt.Sprintf("inbox: %d %s", e.status, e.message) }
 
-// statusOf is the status the inbox refused a call with, or 0 when err is no answer from it.
 // namesDiffer says that the inbox refused a person whom slack.people names otherwise than their record does.
 func namesDiffer(err error) bool {
 	e, ok := errors.AsType[*inboxError](err)
 	return ok && e.reason == inbox.NamesDiffer
 }
 
+// statusOf is the status the inbox refused a call with, or 0 when err is no answer from it.
 func statusOf(err error) int {
 	if ie, ok := errors.AsType[*inboxError](err); ok {
 		return ie.status

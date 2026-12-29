@@ -179,8 +179,8 @@ metadata:
 spec:
   serviceAccountName: {{ .Release.Name }}-worker
   automountServiceAccountToken: true
-  # A worker that stops waits for the calls that it has out, for engine.WorkerStopTimeout
-  # (TestTheWorkersPodOutlivesItsStop).
+  {{- /* A worker that stops waits for the calls that it has out, for engine.WorkerStopTimeout
+  (TestTheWorkersPodOutlivesItsStop). */}}
   terminationGracePeriodSeconds: 210
   {{- include "kworkflow.podFields" . | nindent 2 }}
   containers:

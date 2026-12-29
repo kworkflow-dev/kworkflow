@@ -3,8 +3,17 @@
 {{- if not .Values.server.inboxTokenReview.enabled }}
 {{- fail "slack.enabled needs server.inboxTokenReview.enabled: the bridge signs in to the inbox with its ServiceAccount token" }}
 {{- end }}
+{{- $mode := $slack.mode | default "socket" }}
+{{- if not (has $mode (list "socket" "webhook")) }}
+{{- fail "slack.mode must be socket or webhook" }}
+{{- end }}
+{{- $webhook := eq $mode "webhook" }}
+{{- if and (not $webhook) (ne (toString ($slack.webhook | default dict).replicas) "2") }}
+{{- fail "slack.webhook.replicas counts only with slack.mode webhook. Over Socket Mode the chart runs one bridge. Set slack.mode to webhook, or take slack.webhook.replicas out" }}
+{{- end }}
+{{- $replicas := ternary ($slack.webhook | default dict).replicas 1 $webhook }}
 {{- if not $slack.tokensSecret }}
-{{- fail "set slack.tokensSecret to the Secret with the Slack app's botToken and appToken" }}
+{{- fail "set slack.tokensSecret to the Secret with the Slack app's botToken, and its appToken or, with slack.mode webhook, its signingSecret" }}
 {{- end }}
 {{- if not (or $slack.channels $slack.agents) }}
 {{- fail "set slack.channels, slack.agents or both: the bridge posts runs only to the channels it names, and agents answer only where it names them" }}
@@ -115,6 +124,40 @@ subjects:
 {{ include "kworkflow.service" (dict "root" $ "name" "slack") }}
 ---
 {{ include "kworkflow.onlyWorker" (dict "root" $ "name" "slack") }}
+{{- if $webhook }}
+---
+# Where Slack's requests go. Put your Ingress or HTTPRoute in front of it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-slack-requests
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "kworkflow.selectorLabels" "slack" | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: slack
+---
+# The chart can't know where the ingress controller runs, so anyone in the cluster reaches the port for
+# Slack's requests. The bridge takes only what Slack signed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-slack-requests
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "slack" | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: slack
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -124,12 +167,14 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: slack
 spec:
-  # A bridge keeps to itself how long Slack asked it to wait.
-  replicas: 1
+  replicas: {{ include "kworkflow.replicas" (dict "root" $ "replicas" $replicas) }}
+  {{- if not $webhook }}
+  # One bridge at a time holds the Socket Mode connection.
   strategy:
     rollingUpdate:
       maxSurge: 0
       maxUnavailable: 1
+  {{- end }}
   selector:
     matchLabels:
       {{- include "kworkflow.selectorLabels" "slack" | nindent 6 }}
@@ -144,6 +189,7 @@ spec:
       serviceAccountName: {{ .Release.Name }}-slack
       automountServiceAccountToken: true
       {{- include "kworkflow.podFields" . | nindent 6 }}
+      {{- include "kworkflow.spread" "slack" | nindent 6 }}
       containers:
         - name: slack
           {{- include "kworkflow.container" (dict "root" $ "name" "slack") | nindent 10 }}
@@ -160,11 +206,20 @@ spec:
               value: /etc/slack-bridge/config.json
             - name: SLACK_BOT_TOKEN_FILE
               value: /etc/slack-tokens/botToken
+            {{- if $webhook }}
+            - name: SLACK_SIGNING_SECRET_FILE
+              value: /etc/slack-tokens/signingSecret
+            {{- else }}
             - name: SLACK_APP_TOKEN_FILE
               value: /etc/slack-tokens/appToken
+            {{- end }}
             - name: CHAT_CALLER
               value: system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-worker
           {{- include "kworkflow.serves" . | nindent 10 }}
+            {{- if $webhook }}
+            - name: slack
+              containerPort: 8081
+            {{- end }}
           volumeMounts:
             - name: inbox-token
               mountPath: /var/run/secrets/inbox
@@ -189,4 +244,5 @@ spec:
         - name: slack-tokens
           secret:
             secretName: {{ $slack.tokensSecret }}
+{{- include "kworkflow.disruptionBudget" (dict "root" $ "name" "slack" "replicas" $replicas) }}
 {{- end }}

@@ -22,5 +22,10 @@ metadata:
 spec:
   {{- $exported := regexReplaceAll "[^A-Za-z0-9_]" (include "kworkflow.temporalNamespace" .) "_" }}
   {{- $rules := .Files.Get "files/alerts.yaml" | replace `exported_namespace="kworkflow"` (printf `exported_namespace="%s"` $exported) }}
+  {{- if and $v.slack.enabled (eq $v.slack.mode "webhook") }}
+  {{- /* A bridge in webhook mode has no connection, so one that answers no scrape is a target that is down. */}}
+  {{- $rules = $rules | replace `up{job="kworkflow", container!="slack"} == 0` `up{job="kworkflow"} == 0` }}
+  {{- $rules = regexReplaceAll `up\{job="kworkflow", container="slack"\}(\s+unless)` $rules `up{job="kworkflow", container="slack"} == 1${1}` }}
+  {{- end }}
   {{- regexReplaceAll `(\n +or absent\(up.*\))+` $rules $absent | nindent 2 }}
 {{- end }}

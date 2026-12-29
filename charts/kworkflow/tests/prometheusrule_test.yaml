@@ -81,3 +81,18 @@ tests:
       - matchRegex:
           path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
           pattern: 'container!="slack"\} == 0$'
+  - it: leaves a bridge in webhook mode that answers no scrape to KworkflowTargetDown
+    set:
+      prometheusRule.enabled: true
+      slack.enabled: true
+      slack.mode: webhook
+      slack.tokensSecret: slack
+      slack.agents: {C1: {namespace: a, name: b}}
+      server.inboxTokenReview.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTargetDown")].expr
+          pattern: '^up\{job="kworkflow"\} == 0\s'
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowSlackDisconnected")].expr
+          pattern: '^up\{job="kworkflow", container="slack"\} == 1\s+unless'

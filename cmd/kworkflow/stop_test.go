@@ -36,8 +36,8 @@ import (
 
 // A worker that is told to stop while the agent hasn't answered its call waits for the answer and
 // reports it, so the run goes on at the next worker at once. Meanwhile it answers its probes and
-// makes no call for a new run, and the next worker does. Temporal can hand the stopping worker the
-// new run's first workflow task, which the worker drops. The next worker then gets that task 10
+// makes no call for a new run, and the next worker does. Temporal can hand the stopping worker a
+// workflow task of the new run, which the worker drops. The next worker then gets that task 10
 // seconds later, within the time this test waits for its call.
 func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
@@ -69,12 +69,13 @@ func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	letAnswer := sync.OnceFunc(func() { close(answer) })
 
 	_, keys := inboxkey.Files(t)
+	var logs lockedBuffer
 	work := func(name, metricsAddr string) (stop context.CancelFunc, stopped chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
 		stopped, gone := make(chan error, 1), make(chan struct{})
 		go func() {
 			defer close(gone)
-			stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker", []string{"--temporal-namespace", testNamespace,
+			stopped <- run(ctx, slog.New(slog.NewTextHandler(&logs, nil)), "worker", []string{"--temporal-namespace", testNamespace,
 				"--kagent-url", held.URL, "--kagent-user-id", name, "--metrics-addr", metricsAddr, "--response-keys-dir", keys})
 		}()
 		t.Cleanup(func() {
@@ -110,6 +111,8 @@ func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	first := start()
 	openedBy("old", "the first run")
 	stop()
+	// The worker logs this right before it stops taking tasks. A call that it lost would come again only after engine.LongestActivity.
+	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "stopping: ") }, testutil.Scale(30*time.Second), time.Millisecond)
 	second := start()
 	// Nothing says that a worker took no run, so give it the time in which it takes one.
 	select {
@@ -138,11 +141,15 @@ func TestAStoppingWorkerEndsItsCall(t *testing.T) {
 	case <-time.After(testutil.Scale(30 * time.Second)):
 		t.Fatal("the worker didn't stop once the agent had answered")
 	}
-	// A call that the worker dropped would be made again after engine.LongestActivity.
-	ctx, cancel := context.WithTimeout(t.Context(), min(testutil.Scale(time.Minute), engine.LongestActivity/2))
+	step, err := tc.DescribeWorkflow(t.Context(), first.GetID()+"/s/a/a1", "")
+	require.NoError(t, err)
+	for _, a := range step.RawResponse.PendingActivities {
+		require.NotEqual(t, "SendOpening", a.ActivityType.Name, "the worker stopped and didn't report its call")
+	}
+	soon, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
 	defer cancel()
-	require.NoError(t, first.Get(ctx, nil), "the first run, whose call the stopping worker had out")
-	require.NoError(t, second.Get(ctx, nil))
+	require.NoError(t, first.Get(soon, nil), "the first run, whose call the stopping worker had out")
+	require.NoError(t, second.Get(soon, nil))
 }
 
 // Kubernetes kills a pod once its grace period is over, so the worker's is longer than the time

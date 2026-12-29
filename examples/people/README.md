@@ -3,10 +3,13 @@
 Three `Person` records. A record says who a person is: the name that Workflows and
 policies use, groups, and accounts in Slack and GitHub.
 
-Today a record does one thing. `suspended: true` refuses the person at every sign-in, with
-a static token, and when the Slack bridge acts for them. A person needs no record to use
-kworkflow. The `groups` and `accounts` give the person nothing yet, and nothing links Slack
-to a record. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
+Today a record does two things. `suspended: true` refuses the person at every sign-in, with
+a static token, and when the Slack bridge acts for them. And a person who acts in Slack from
+an account that the record lists is the record's `user`, with its `groups` and its GitHub
+ID. The bridge's `slack.people` must give her the same name, and its groups count for
+nothing. So Alice can't approve a run that her GitHub
+account started, and can approve one that someone else's did. A person needs no record to
+use kworkflow, and the `groups` and `accounts` give a person who signs in nothing yet. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
 
 ## Files
 

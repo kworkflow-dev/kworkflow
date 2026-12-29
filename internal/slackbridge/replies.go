@@ -292,6 +292,9 @@ func messageRefusal(err error) string {
 	}
 	switch statusOf(err) {
 	case http.StatusForbidden:
+		if namesDiffer(err) {
+			return namesDifferNote
+		}
 		return "I can't take messages from you here."
 	case http.StatusNotFound:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
@@ -309,6 +312,9 @@ func stopRefusal(err error) string {
 	}
 	switch statusOf(err) {
 	case http.StatusForbidden:
+		if namesDiffer(err) {
+			return namesDifferNote
+		}
 		return "I can't stop for you. Only people who may send messages here can stop me."
 	case http.StatusNotFound:
 		return "I couldn't stop: this is long over, or you don't have access to it."

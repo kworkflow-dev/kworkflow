@@ -75,6 +75,10 @@ type Outcome struct {
 // Suspended is the Reason of an event for the bot from a person whose record refuses them.
 const Suspended = "suspended"
 
+// NamesDiffer is the Reason of an event for the bot from a person whom the bridge names otherwise
+// than the record that lists their account does.
+const NamesDiffer = inbox.NamesDiffer
+
 // Missed names the workspace whose bridge had no connection for a while, and the channels that the bridge serves, of
 // which Direct is all direct messages. Threads are those that the answer to an earlier call left, or none for all.
 type Missed struct {
@@ -105,12 +109,16 @@ type callers interface {
 	ServiceAccount(r *http.Request) (inbox.Identity, error)
 	// Admit refuses a person whose record is suspended or broken.
 	Admit(ctx context.Context, user string) error
+	// Account is the person whose record lists the account id in system, and whether one does. It
+	// refuses as Admit does, and a name that isn't the record's.
+	Account(ctx context.Context, system, id, name string) (inbox.Identity, bool, error)
 }
 
 // grants says what a bridge may do. *inbox.Impersonators does.
 type grants interface {
 	MayReport(ctx context.Context, bridge inbox.Identity, channel string) (bool, error)
 	MayActFor(ctx context.Context, bridge inbox.Identity, user string) (bool, error)
+	MayActForAccounts(ctx context.Context, bridge inbox.Identity, system string) (bool, error)
 }
 
 // limits are those of one bridge, so that nothing another ServiceAccount sends hides what this one did.
@@ -266,9 +274,9 @@ func (h *Handler) takeEvent(w http.ResponseWriter, r *http.Request) error {
 	defer span.End()
 	var e chat.Event
 	bridge, err := h.read(w, r, &e)
-	reason := ""
+	reason, source := "", ""
 	if err == nil {
-		reason, err = h.deliver(ctx, bridge, e)
+		reason, source, err = h.deliver(ctx, bridge, e)
 	}
 	kind, outcome := string(e.Kind), "stored"
 	if !slices.Contains(kinds, e.Kind) {
@@ -297,9 +305,9 @@ func (h *Handler) takeEvent(w http.ResponseWriter, r *http.Request) error {
 		span.SetStatus(codes.Error, reason)
 	}
 	events.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind), attribute.String("outcome", outcome), attribute.String("reason", reason)))
-	span.SetAttributes(attribute.String("chat.kind", kind), attribute.String("chat.outcome", outcome), attribute.String("chat.reason", reason),
+	span.SetAttributes(attribute.String("chat.kind", kind), attribute.String("chat.outcome", outcome), attribute.String("chat.reason", reason), attribute.String("chat.person_source", source),
 		attribute.String("chat.service", e.Place.Service), attribute.String("chat.channel", e.Place.Channel), attribute.String("chat.thread", e.Place.Thread), attribute.String("chat.message", e.Message.ID))
-	line := []any{"bridge", bridge.User, "kind", kind, "outcome", outcome, "reason", reason, "service", short(e.Place.Service),
+	line := []any{"bridge", bridge.User, "kind", kind, "outcome", outcome, "reason", reason, "source", source, "service", short(e.Place.Service),
 		"channel", short(e.Place.Channel), "thread", short(e.Place.Thread), "message", short(e.Message.ID)}
 	if err != nil {
 		h.limitsOf(bridge).lines.Do(outcome+"/"+reason, func() {
@@ -324,8 +332,32 @@ var (
 	}
 )
 
-// deliver returns once Temporal has e, or with the reason why no thread needs it.
-func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Event) (reason string, err error) {
+// fromRecord gives p the name of the record that lists their account, when the bridge gave none,
+// and says whether a record lists it. A bridge that may not act for the accounts of its chat keeps
+// its names, as does an account that no record lists. refused is the Reason when the record
+// refuses the person or has another name than the bridge gave.
+func (h *Handler) fromRecord(ctx context.Context, bridge inbox.Identity, place chat.Place, p *chat.Person) (found bool, refused string, err error) {
+	if ok, err := h.Grants.MayActForAccounts(ctx, bridge, place.Service); err != nil || !ok {
+		return false, "", err
+	}
+	person, found, err := h.Callers.Account(ctx, place.Service, p.Account(place), p.User)
+	if status, ok := errors.AsType[*httpx.StatusError](err); ok && status.Status == http.StatusForbidden {
+		if status.Reason == inbox.NamesDiffer {
+			return false, NamesDiffer, nil
+		}
+		return false, Suspended, nil
+	}
+	if found {
+		p.User = person.User
+	}
+	return found, "", err
+}
+
+// deliver returns once Temporal has e, or with the reason why no thread needs it. source is where
+// the name of the person who did it comes from, or "" for a stranger. The lookup of a record
+// comes after the answers for an event that isn't for the bot, which need none
+// (TestAnEventThatIsNotForTheBotLooksNobodyUp).
+func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Event) (reason, source string, err error) {
 	who := e.Message.Person
 	if e.Click != nil {
 		who = &e.Click.Person
@@ -333,66 +365,107 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 	switch {
 	case !slices.Contains(kinds, e.Kind), (e.Kind == chat.Clicked) != (e.Click != nil), e.Place.Thread == "", e.Message.ID == "", len(e.Message.ID) > maxID,
 		e.Kind != chat.Deleted && (who == nil || who.ID == ""), who != nil && len(who.User) > maxUser, e.Message.Person != nil && len(e.Message.Person.User) > maxUser:
-		return "", errInvalid
+		return "", "", errInvalid
 	}
 	if err := h.admit(ctx, bridge, e.Place, e.Direct); err != nil {
-		return "", err
+		return "", "", err
 	}
-	stranger := who == nil || who.User == ""
 	for _, person := range []*chat.Person{who, e.Message.Person} {
 		if person == nil || person.User == "" {
 			continue
 		}
 		if ok, err := h.Grants.MayActFor(ctx, bridge, person.User); err != nil {
-			return "", err
+			return "", "", err
 		} else if !ok {
-			return "", errPerson
+			return "", "", errPerson
 		}
 	}
 	calls := callsTheBot(e)
 	if !calls && e.Kind == chat.Written && e.Message.ID == e.Place.Thread {
-		return "not_for_the_bot", nil
+		return "not_for_the_bot", "", nil
 	}
-	if !calls || stranger {
+	described, open := false, false
+	describe := func() (exists bool, err error) {
 		d, err := h.Threads.Client.DescribeWorkflow(ctx, e.Place.ThreadID(), "")
-		_, none := errors.AsType[*serviceerror.NotFound](err)
-		switch {
-		case err != nil && !none:
-			return "", fmt.Errorf("look for a chat thread: %w", err)
-		case none && !calls:
-			return "not_our_thread", nil
-		case stranger && (none || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) && !h.limitsOf(bridge).strangers.Allow():
-			return "too_many_strangers", nil
+		if _, none := errors.AsType[*serviceerror.NotFound](err); none {
+			described = true
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("look for a chat thread: %w", err)
+		}
+		described, open = true, d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+		return true, nil
+	}
+	if !calls {
+		if exists, err := describe(); err != nil {
+			return "", "", err
+		} else if !exists {
+			return "not_our_thread", "", nil
 		}
 	}
-	if !stranger {
-		err := h.Callers.Admit(ctx, who.User)
-		if refused, ok := errors.AsType[*httpx.StatusError](err); ok && refused.Status == http.StatusForbidden {
+	refused := ""
+	if who != nil && who.ID != "" {
+		found, no, err := h.fromRecord(ctx, bridge, e.Place, who)
+		if err != nil {
+			return "", "", err
+		}
+		switch refused = no; {
+		case found:
+			source = inbox.SourceRecord
+		case who.User != "":
+			source = inbox.SourceBridge
+		}
+	}
+	if author := e.Message.Person; author != nil && author != who && author.ID != "" {
+		if _, no, err := h.fromRecord(ctx, bridge, e.Place, author); err != nil {
+			return "", "", err
+		} else if no != "" {
+			author.User = ""
+		}
+	}
+	if stranger := refused == "" && (who == nil || who.User == ""); stranger {
+		if !described {
+			if _, err := describe(); err != nil {
+				return "", "", err
+			}
+		}
+		if !open && !h.limitsOf(bridge).strangers.Allow() {
+			return "too_many_strangers", "", nil
+		}
+	} else {
+		var err error
+		if refused == "" {
+			err = h.Callers.Admit(ctx, who.User)
+			if status, ok := errors.AsType[*httpx.StatusError](err); ok && status.Status == http.StatusForbidden {
+				refused = Suspended
+			}
+		}
+		if refused != "" {
 			// A later read of the chat finds a message, so its thread has to know that it isn't one to take
 			// (TestARefusedMessageNeverReachesTheAgent).
 			if e.Kind == chat.Written || e.Kind == chat.Edited {
 				if err := h.Threads.Refuse(ctx, e); errors.Is(err, thread.ErrFull) {
-					return "", errFull
+					return "", source, errFull
 				} else if err != nil {
-					return "", fmt.Errorf("tell a chat thread of a refused message: %w", err)
+					return "", source, fmt.Errorf("tell a chat thread of a refused message: %w", err)
 				}
 			}
-			return Suspended, nil
+			return refused, source, nil
 		} else if err != nil {
-			return "", err
+			return "", source, err
 		}
 	}
 	switch err := h.Threads.Deliver(ctx, e); {
 	case errors.Is(err, thread.ErrTooLarge) && !calls:
-		return "too_large", nil
+		return "too_large", source, nil
 	case errors.Is(err, thread.ErrTooLarge):
-		return "", errTooLarge
+		return "", source, errTooLarge
 	case errors.Is(err, thread.ErrFull):
-		return "", errFull
+		return "", source, errFull
 	case err != nil:
-		return "", fmt.Errorf("store a chat event: %w", err)
+		return "", source, fmt.Errorf("store a chat event: %w", err)
 	}
-	return "", nil
+	return "", source, nil
 }
 
 // short cuts a name that a caller chose, for the log.

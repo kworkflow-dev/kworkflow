@@ -30,7 +30,7 @@ func TestLoadConfig(t *testing.T) {
 
 	p, ok := c.person("T1", "U1")
 	require.True(t, ok)
-	require.Equal(t, Person{User: "alice", Groups: []string{"eng"}}, p)
+	require.Equal(t, Person{User: "alice", Groups: []string{"eng"}, account: "T1/U1"}, p)
 	_, ok = c.person("T2", "U1")
 	require.False(t, ok, "the same user ID in another workspace is someone else")
 

@@ -1635,6 +1635,43 @@ Open runs replay and go on. Do these before the upgrade:
 After the upgrade the inbox answers 503 until the server has listed the Person records.
 `/readyz` fails until then too.
 
+The first release after 0.39.0-alpha.10 also has the server take a person in Slack from the
+[record that lists their Slack account](auth.md#a-slack-account-and-its-record). Open runs
+replay and go on, and the server and the bridge work together in either order. Before the
+upgrade:
+
+- For each person who is in `slack.people` and has a record with a Slack account, compare the
+  two. The `user` must be the same in both. Where it isn't, the server refuses the person
+  in Slack with the reason `names_differ` and logs `person refused` with `account`, `person`
+  and `bridge_name`. Records are new, so write each record with the `user` that
+  `slack.people` already gives. A person's open runs know them by that name. Don't change
+  the name in `slack.people` to fit a record. To give a person another name, follow
+  [the steps for a rename](auth.md#a-slack-account-and-its-record). After the
+  upgrade the person has the record's `groups` alone, so move a group that only
+  `slack.people` has into the record.
+- Give each record one GitHub ID. The server refuses a person in Slack whose record lists
+  two, and logs `person refused` with the reason "the Person lists more than one github
+  account".
+- Look for records with the condition `Conflict`, which two records with one account get,
+  and `NameMismatch`. The server refuses their people in Slack as it refuses them at a
+  sign-in. `kubectl get people -o yaml` shows the conditions.
+- The API server now refuses a Slack ID in a record that isn't `<team ID>/<user ID>`, such
+  as `T0123/U0456`. It checks a stored record only when the record changes, so look over
+  the Slack IDs of your records once. An ID in another form matches nobody, and a
+  suspension by that account stops nobody.
+- Once a record that isn't suspended lists a GitHub ID, a run from GitHub with an
+  `excludeInitiator` task opens the task and no longer fails with `InitiatorUnmapped`.
+  People whose record lists a GitHub ID answer it in Slack. A person who signs in can't
+  answer it until their token or claim has `githubID`.
+- Outside the chart, grant the bridge's ServiceAccount `impersonate` on `chataccounts` named
+  `slack` in `inbox.kworkflow.dev`. Without it the inbox answers the bridge 403 for every
+  person. The chart grants it.
+- Keep `slack.people`. A person with no record needs it, and so does a rollback.
+- The server's event consumers now start once it has listed the Person records. A server
+  that may not list them takes no events from a broker, and isn't ready. After 10 seconds it
+  logs once at WARN "the event consumers wait for the Person records", beside the `watch
+  people` errors, which have the API server's answer.
+
 The same release records a GitHub sender's numeric user ID with the run, so that `excludeInitiator` still
 [knows a person who renamed their login](auth.md#who-counts-as-the-initiator). To use it, add `githubID` to
 `server.oidc.accountClaims` or to `accounts` in `tokens.json`, and keep `github`. Some runs have no ID: those that an
@@ -2393,9 +2430,10 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
-| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, and the person a private note. A read of a Slack thread that has messages of a refused person writes the line once for each read |
+| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. A refusal by a Slack account has `system` and `account`, and `person` when one record lists the account. When the bridge's name isn't that record's `user`, it also has `bridge_name`. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, or `names_differ` when the two names differ, and the person a private note. A read of a Slack thread that has messages of a refused person writes the line once for each read |
 | `inbox token's account left out`, at ERROR, each time the server loads a `tokens.json` in which a `githubID` isn't [a GitHub user ID](auth.md#who-counts-as-the-initiator) or another account isn't text | `user` and `account`, the account's key. The person signs in without that account |
 | `look up person`, at ERROR, when the server hasn't listed the Person records yet | `error`. The caller gets a 503 |
+| `caller acts`, at DEBUG, for each inbox request that passed the identity checks | `person`, `via`, and `source`: `record` when a [Person record lists the Slack account](auth.md#a-slack-account-and-its-record), `bridge` for a name that a bridge sent, `sign-in` otherwise |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |

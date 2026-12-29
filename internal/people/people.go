@@ -101,6 +101,28 @@ func byUser(user string, records []v1alpha1.Person) Answer {
 	return Answer{Person: matches[0]}
 }
 
+// byAccount answers for the person whose record lists account, from records, which may hold
+// other people's.
+func byAccount(account v1alpha1.Account, records []v1alpha1.Person) Answer {
+	var found *v1alpha1.Person
+	for i := range records {
+		if !slices.Contains(records[i].Spec.Accounts, account) {
+			continue
+		}
+		if found != nil {
+			return Answer{Refused: "more than one Person lists this account (Conflict)"}
+		}
+		found = &records[i]
+	}
+	if found == nil {
+		return Answer{}
+	}
+	if reason := broken(found); reason != "" {
+		return Answer{Refused: reason}
+	}
+	return Answer{Person: found}
+}
+
 // claims counts the records that list each account.
 func claims(records []v1alpha1.Person) map[v1alpha1.Account]int {
 	n := map[v1alpha1.Account]int{}
@@ -155,8 +177,14 @@ const discoveryTimeout = 32 * time.Second
 // statusRetry is how long the Index waits after it failed to write a condition.
 var statusRetry = 10 * time.Second
 
-// userField is the cache's index of the records by spec.user.
-const userField = "spec.user"
+// The cache's indexes of the records: by spec.user, by each account, and by each account's system.
+const (
+	userField    = "spec.user"
+	accountField = "spec.accounts"
+	systemField  = "spec.accounts.system"
+)
+
+func accountKey(a v1alpha1.Account) string { return string(a.System) + "/" + a.ID }
 
 // Watch starts following the Persons in namespace and writing their conditions through
 // status. It returns before they are listed, and until then a lookup returns ErrNotListed.
@@ -237,6 +265,21 @@ func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
 	}); err != nil {
 		return err
 	}
+	accounts := func(key func(v1alpha1.Account) string) ctrlclient.IndexerFunc {
+		return func(o ctrlclient.Object) []string {
+			var keys []string
+			for _, a := range o.(*v1alpha1.Person).Spec.Accounts {
+				keys = append(keys, key(a))
+			}
+			return keys
+		}
+	}
+	if err := x.cache.IndexField(ctx, &v1alpha1.Person{}, accountField, accounts(accountKey)); err != nil {
+		return err
+	}
+	if err := x.cache.IndexField(ctx, &v1alpha1.Person{}, systemField, accounts(func(a v1alpha1.Account) string { return string(a.System) })); err != nil {
+		return err
+	}
 	x.informer.Store(&informer)
 	return nil
 }
@@ -275,6 +318,23 @@ func (x *Index) Lookup(ctx context.Context, user string) (Answer, error) {
 		return Answer{}, err
 	}
 	return byUser(user, records), nil
+}
+
+// Account answers for the person whose record lists account. It fails when the records aren't
+// listed.
+func (x *Index) Account(ctx context.Context, account v1alpha1.Account) (Answer, error) {
+	records, err := x.records(ctx, ctrlclient.MatchingFields{accountField: accountKey(account)})
+	if err != nil {
+		return Answer{}, err
+	}
+	return byAccount(account, records), nil
+}
+
+// Holds says whether a record that isn't suspended or broken lists an account in system. It fails
+// when the records aren't listed.
+func (x *Index) Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool, error) {
+	records, err := x.records(ctx, ctrlclient.MatchingFields{systemField: string(system)})
+	return slices.ContainsFunc(records, func(p v1alpha1.Person) bool { return broken(&p) == "" }), err
 }
 
 // writeConditions brings the conditions of every record up to date after each change, until

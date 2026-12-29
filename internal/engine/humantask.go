@@ -47,12 +47,7 @@ func canRespond(in TaskInput, r Response) error {
 // refused. A task with no system was opened before systems were recorded, and it refuses a
 // user whose username or any account matches the initiator in any case.
 func InitiatorRefusal(initiator, id, system, user string, accounts map[string]string) string {
-	same, known := sameAccount(initiator, id, system, user, accounts)
-	if system == "" {
-		names := append(slices.Collect(maps.Values(accounts)), user)
-		same = initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
-		known = true
-	}
+	same, known := StartedBy(initiator, id, system, user, accounts)
 	switch {
 	case same:
 		return "whoever started this may not answer it"
@@ -62,6 +57,16 @@ func InitiatorRefusal(initiator, id, system, user string, accounts map[string]st
 		return fmt.Sprintf("the inbox can't tell that %s didn't start this: it has a GitHub login for one of the two people and only a GitHub ID for the other", user)
 	}
 	return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
+}
+
+// StartedBy says whether user is the run's initiator, and whether anything compares the two.
+// The arguments are InitiatorRefusal's.
+func StartedBy(initiator, id, system, user string, accounts map[string]string) (same, known bool) {
+	if system == "" {
+		names := append(slices.Collect(maps.Values(accounts)), user)
+		return initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) }), true
+	}
+	return sameAccount(initiator, id, system, user, accounts)
 }
 
 // GitHubIDAccount is the key of a person's numeric GitHub user ID in their accounts. Their

@@ -51,14 +51,14 @@ var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-slac
 const bridgeUser = "system:serviceaccount:kw:slack-bridge"
 
 // grant is the bridge's impersonate grant: the people and peoplegroups it names by
-// resourceNames, as the chart renders it. The fake API server answers each
+// resourceNames and the accounts of Slack, as the chart renders it. The fake API server answers each
 // SubjectAccessReview from it, and holds objects.
 func grant(people, groups []string, objects ...ctrlclient.Object) ctrlclient.Client {
 	return fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
 			attrs := review.Spec.ResourceAttributes
-			names := map[string][]string{"people": people, "peoplegroups": groups}[attrs.Resource]
+			names := map[string][]string{"people": people, "peoplegroups": groups, "chataccounts": {service}}[attrs.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && attrs.Group == "inbox.kworkflow.dev" &&
 				attrs.Verb == "impersonate" && slices.Contains(names, attrs.Name)
 			return nil

@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -181,4 +185,38 @@ func TestTheServerStopsWithoutThePersonCRD(t *testing.T) {
 		_ = cmd.Process.Kill()
 		t.Fatalf("the server kept running\n%s", output)
 	}
+}
+
+// The event consumers start once the Person records are listed, and not before. While they wait
+// past their patience, one line at WARN says what for. When the server stops first, they never
+// start.
+func TestConsumersWaitForThePeople(t *testing.T) {
+	var asked atomic.Int32
+	var listed, ran atomic.Bool
+	ready := func(context.Context) error {
+		asked.Add(1)
+		if !listed.Load() {
+			return people.ErrNotListed
+		}
+		return nil
+	}
+	run := func(context.Context) error { ran.Store(true); return nil }
+	done := make(chan error, 1)
+	var log lockedBuffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	go func() { done <- once(t.Context(), logger, time.Millisecond, ready, run) }()
+	require.Eventually(t, func() bool { return strings.Contains(log.String(), "wait for the Person records") }, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.False(t, ran.Load(), "the records aren't listed")
+	require.Equal(t, 1, strings.Count(log.String(), "level=WARN"), "it says so once")
+	require.Contains(t, log.String(), people.ErrNotListed.Error())
+	listed.Store(true)
+	require.NoError(t, <-done)
+	require.True(t, ran.Load())
+
+	ran.Store(false)
+	listed.Store(false)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, once(ctx, logger, time.Hour, ready, run))
+	require.False(t, ran.Load())
 }

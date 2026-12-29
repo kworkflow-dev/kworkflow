@@ -53,8 +53,14 @@ type room struct {
 	suspended []string
 	// unlisted says that the records aren't listed yet.
 	unlisted bool
-	place    chat.Place
-	log      bytes.Buffer
+	// records are the names of the people whose records list an account, or "" for a record that
+	// refuses its person. looked are the accounts that the server looked up.
+	records map[string]string
+	looked  []string
+	// unlistedAccounts fails a lookup by account alone.
+	unlistedAccounts bool
+	place            chat.Place
+	log              bytes.Buffer
 }
 
 func newRoom(t *testing.T, threads thread.Threads) *room {
@@ -83,6 +89,25 @@ func (r *room) MayReport(_ context.Context, b inbox.Identity, channel string) (b
 
 func (r *room) MayActFor(_ context.Context, b inbox.Identity, user string) (bool, error) {
 	return b.User == bridge && slices.Contains(r.rights, user), nil
+}
+
+func (r *room) MayActForAccounts(_ context.Context, b inbox.Identity, system string) (bool, error) {
+	return b.User == bridge && slices.Contains(r.rights, "chataccounts/"+system), nil
+}
+
+func (r *room) Account(_ context.Context, system, id, name string) (inbox.Identity, bool, error) {
+	r.looked = append(r.looked, system+":"+id)
+	if r.unlisted || r.unlistedAccounts {
+		return inbox.Identity{}, false, httpx.ErrUnavailable
+	}
+	user, found := r.records[system+":"+id]
+	if found && user == "" {
+		return inbox.Identity{}, false, httpx.Error(http.StatusForbidden, "this person may not use kworkflow")
+	}
+	if found && name != "" && name != user {
+		return inbox.Identity{}, false, &httpx.StatusError{Status: http.StatusForbidden, Reason: inbox.NamesDiffer}
+	}
+	return inbox.Identity{User: user}, found, nil
 }
 
 func (r *room) Admit(_ context.Context, user string) error {
@@ -425,6 +450,139 @@ func TestASuspendedPersonsEventsAreNotStored(t *testing.T) {
 	r.suspended, r.unlisted = nil, true
 	code, _ = r.send(EventsPath, r.written(alice, "100.0", true))
 	require.Equal(t, http.StatusServiceUnavailable, code)
+}
+
+// accounts is a room whose bridge may act for the accounts of its chat, with what Temporal got.
+func accounts(t *testing.T, records map[string]string) (r *room, signals *[]any, temporal *temporalOnly) {
+	signals, temporal = new([]any), &temporalOnly{fails: new(bool)}
+	temporal.signals = signals
+	r = newRoom(t, thread.Threads{Client: temporal})
+	r.rights = append(r.rights, "chataccounts/fake", "bob")
+	r.records = records
+	return r, signals, temporal
+}
+
+// stored is the event of the last signal.
+func stored(t *testing.T, signals *[]any) thread.Delivered {
+	t.Helper()
+	require.NotEmpty(t, *signals)
+	return (*signals)[len(*signals)-1].(thread.Delivered)
+}
+
+// The server names who did something from the record that lists their account when the bridge sent
+// no name. A person of another workspace has an account in that one. With no record of the
+// account, the bridge's name stays.
+func TestTheServerNamesWhoDidIt(t *testing.T) {
+	r, signals, _ := accounts(t, map[string]string{"fake:T1/U1": "alice", "fake:T2/U7": "a-guest", "fake:T1/U2": "bob-of-the-record"})
+	for _, c := range []struct {
+		name, account, user, source string
+		person                      chat.Person
+	}{
+		{"a name from the bridge and a record", "fake:T1/U1", "alice", inbox.SourceRecord, alice},
+		{"a record alone", "fake:T1/U1", "alice", inbox.SourceRecord, chat.Person{ID: "U1"}},
+		{"a person of another workspace", "fake:T2/U7", "a-guest", inbox.SourceRecord, chat.Person{ID: "T2/U7"}},
+		{"no record", "fake:T1/U5", "alice", inbox.SourceBridge, chat.Person{ID: "U5", User: "alice"}},
+		{"nobody", "fake:T1/U9", "", "", stranger},
+	} {
+		r.looked = nil
+		r.log.Reset()
+		code, out := r.send(EventsPath, r.written(c.person, "100.0", true))
+		require.Equal(t, http.StatusOK, code, c.name)
+		require.Equal(t, Outcome{Stored: true}, out, c.name)
+		require.Equal(t, []string{c.account}, r.looked, c.name)
+		require.Equal(t, c.user, stored(t, signals).Event.Message.Person.User, c.name)
+		require.Contains(t, r.log.String(), `"source":"`+c.source+`"`, c.name)
+	}
+
+	code, out := r.send(EventsPath, change(r.clicked(chat.Start), func(e *chat.Event) {
+		e.Click.Person, e.Message.Person = chat.Person{ID: "U2"}, &chat.Person{ID: "U1"}
+	}))
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, out.Stored)
+	click := stored(t, signals).Event
+	require.Equal(t, "bob-of-the-record", click.Click.Person.User)
+	require.Equal(t, "alice", click.Message.Person.User)
+}
+
+// The bridge calls a person bob and the record that lists their account calls them otherwise. What
+// they write and click is refused with a reason of its own, so they act under neither name here.
+// The thread hears of a message as of a suspended person's. Someone else's click on their message
+// is stored and names nobody as its writer.
+func TestANameThatIsNotTheRecordsIsRefused(t *testing.T) {
+	r, signals, _ := accounts(t, map[string]string{"fake:T1/U2": "bob-of-the-record"})
+	bob := chat.Person{ID: "U2", User: "bob"}
+	clicked := change(r.clicked(chat.Start), func(e *chat.Event) { e.Click.Person = bob })
+	for _, e := range []chat.Event{r.written(bob, "100.0", true), clicked} {
+		code, out := r.send(EventsPath, e)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, Outcome{Reason: NamesDiffer}, out)
+	}
+	require.Len(t, *signals, 1, "the thread hears of the message and of no click")
+	require.True(t, (*signals)[0].(thread.Delivered).Refused)
+
+	code, out := r.send(EventsPath, change(r.clicked(chat.Start), func(e *chat.Event) { e.Message.Person = &bob }))
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, out.Stored)
+	require.Empty(t, stored(t, signals).Event.Message.Person.User)
+}
+
+// An account whose record refuses the person, or that two records list, is refused as a suspended
+// person is. The name that the bridge sent beside it is one that the bridge's config has and no record
+// refuses, and it lets nobody in. A click of someone else on a message of such a person is
+// stored, and names nobody as its writer.
+func TestARefusedAccountNeverFallsBackToTheBridgesName(t *testing.T) {
+	r, signals, _ := accounts(t, map[string]string{"fake:T1/U1": ""})
+	for _, e := range []chat.Event{r.written(alice, "100.0", true), r.written(chat.Person{ID: "U1"}, "100.1", true), r.clicked(chat.Start)} {
+		code, out := r.send(EventsPath, e)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, Outcome{Reason: Suspended}, out)
+	}
+	require.Len(t, *signals, 2, "the thread hears of each message and of no click")
+	for _, s := range *signals {
+		require.True(t, s.(thread.Delivered).Refused)
+	}
+
+	code, out := r.send(EventsPath, change(r.clicked(chat.Start), func(e *chat.Event) {
+		e.Click.Person, e.Message.Person = chat.Person{ID: "U2", User: "bob"}, &alice
+	}))
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, out.Stored)
+	require.Empty(t, stored(t, signals).Event.Message.Person.User)
+
+	r.records, r.suspended = nil, []string{"alice"}
+	code, out = r.send(EventsPath, r.written(alice, "100.2", true))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, Outcome{Reason: Suspended}, out, "no record lists the account, and the record of the bridge's name is suspended")
+	r.suspended = nil
+
+	r.unlistedAccounts = true
+	code, _ = r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusServiceUnavailable, code, "records that aren't listed are no answer")
+}
+
+// A bridge that the chart of an older release installed has no grant for accounts. The server
+// then looks no account up and takes the bridge's names as before.
+func TestABridgeWithoutTheGrantForAccountsKeepsItsNames(t *testing.T) {
+	r, signals, _ := accounts(t, map[string]string{"fake:T1/U1": "alice-of-the-record"})
+	r.rights = slices.DeleteFunc(r.rights, func(name string) bool { return name == "chataccounts/fake" })
+	code, out := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, out.Stored)
+	require.Empty(t, r.looked)
+	require.Equal(t, "alice", stored(t, signals).Event.Message.Person.User)
+}
+
+// What isn't for the bot costs no lookup: a message at the top of a channel that doesn't mention
+// it, and a reply in a thread that has no workflow.
+func TestAnEventThatIsNotForTheBotLooksNobodyUp(t *testing.T) {
+	r, signals, temporal := accounts(t, map[string]string{"fake:T1/U1": ""})
+	_, out := r.send(EventsPath, r.written(alice, "100.0", false))
+	require.Equal(t, Outcome{Reason: "not_for_the_bot"}, out)
+	temporal.err = serviceerror.NewNotFound("no thread")
+	_, out = r.send(EventsPath, r.written(alice, "100.1", false))
+	require.Equal(t, Outcome{Reason: "not_our_thread"}, out)
+	require.Empty(t, r.looked)
+	require.Empty(t, *signals)
 }
 
 // TestARefusedFirstMessageIsNoRequestLater has alice mention the bot at the top of a channel while her record

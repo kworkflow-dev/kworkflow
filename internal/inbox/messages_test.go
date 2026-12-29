@@ -44,6 +44,10 @@ import (
 // and group:<name>.
 type impersonates map[string][]string
 
+func (m impersonates) MayActForAccounts(_ context.Context, caller Identity, system string) (bool, error) {
+	return slices.Contains(m[caller.User], "accounts:"+system), nil
+}
+
 func (m impersonates) mayImpersonate(_ context.Context, caller Identity, user string, groups []string) (bool, error) {
 	for _, g := range groups {
 		if !slices.Contains(m[caller.User], "group:"+g) {
@@ -209,6 +213,8 @@ type anyone struct{}
 func (anyone) mayImpersonate(context.Context, Identity, string, []string) (bool, error) {
 	return true, nil
 }
+
+func (anyone) MayActForAccounts(context.Context, Identity, string) (bool, error) { return true, nil }
 
 func TestImpersonationRefusesSystemAndEmptyNames(t *testing.T) {
 	mux := http.NewServeMux()

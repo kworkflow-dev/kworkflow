@@ -35,6 +35,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
@@ -60,6 +61,8 @@ type Identity struct {
 	// Accounts names the person in other systems, by system, such as
 	// {"github": "octocat", "githubID": "583231"}.
 	Accounts map[string]string `json:"accounts,omitempty"`
+	// source is SourceRecord, SourceBridge or SourceSignIn, once actAs has set it.
+	source string
 }
 
 // Tokens maps static bearer tokens to people, for development and machines.
@@ -258,6 +261,8 @@ type tokenReview interface {
 // personLookup answers from the Person records. *people.Index does.
 type personLookup interface {
 	Lookup(ctx context.Context, user string) (people.Answer, error)
+	Account(ctx context.Context, account v1alpha1.Account) (people.Answer, error)
+	Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool, error)
 }
 
 // namespaceAccess says which namespaces a person may read.
@@ -275,8 +280,8 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tasks", b.actingFor("tasks", b.listTasks))
 	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor("task", b.getTask))
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor("respond", b.respond))
-	mux.HandleFunc("GET /v1/admitted", b.actingFor("admitted", func(w http.ResponseWriter, _ *http.Request, _ Identity, _ string) error {
-		httpx.WriteJSON(w, http.StatusOK, struct{}{})
+	mux.HandleFunc("GET /v1/admitted", b.actingFor("admitted", func(w http.ResponseWriter, _ *http.Request, person Identity, _ string) error {
+		httpx.WriteJSON(w, http.StatusOK, Admitted{Identity: person, Source: person.source})
 		return nil
 	}))
 	mux.HandleFunc("GET /v1/runs", b.actingFor("runs", b.listRuns))
@@ -371,7 +376,12 @@ var (
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
 	errRefused         = &httpx.StatusError{Status: http.StatusForbidden, Msg: "this person may not use kworkflow. Ask an administrator", Reason: PersonRefused}
+	errNamesDiffer     = &httpx.StatusError{Status: http.StatusForbidden, Msg: "the chat app's name for this person isn't the user of their Person record. Ask an administrator to make the two agree", Reason: NamesDiffer}
 )
+
+// NamesDiffer is the reason of the 403 for a person whom a bridge names otherwise than the record
+// that lists their account does.
+const NamesDiffer = "names_differ"
 
 // PersonRefused is the reason, in httpx.ReasonHeader, of the 403 for a person whose record refuses them.
 const PersonRefused = "person_refused"
@@ -392,6 +402,13 @@ func (b *Inbox) Admit(ctx context.Context, user string) error {
 		return errRefused
 	}
 	return nil
+}
+
+// Admitted is whom the inbox takes a caller of GET /v1/admitted for, and where the name and
+// groups come from: SourceRecord, SourceBridge or SourceSignIn.
+type Admitted struct {
+	Identity
+	Source string `json:"source"`
 }
 
 // requestTimeout covers a whole request, its access reviews included. It is under the Slack bridge's
@@ -422,6 +439,8 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 				b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
 				return err
 			}
+			trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.person_source", person.source))
+			b.Logger.DebugContext(ctx, "caller acts", "person", person.User, "via", via, "source", person.source)
 			return next(w, r, person, via)
 		})
 		outcome := outcomeOf(err)
@@ -514,10 +533,16 @@ func (b *Inbox) serviceAccount(r *http.Request) (Identity, error) {
 	return Identity{User: user.Username, Groups: user.Groups}, nil
 }
 
-// Maps says whether the inbox knows people's accounts in system: an OIDC claim holds them,
-// or a static token names one.
+// Maps says whether the inbox knows people's accounts in system: an OIDC claim holds them, a
+// static token names one, or a Person record lists a GitHub ID. While the records aren't
+// listed, they count for nothing (TestMapsCountsRecordsWithAGitHubID).
 func (b *Inbox) Maps(system string) bool {
 	return engine.Maps(system, func(key string) bool {
+		if key == engine.GitHubIDAccount && b.People != nil {
+			if holds, err := b.People.Holds(context.Background(), v1alpha1.AccountGitHub); err == nil && holds {
+				return true
+			}
+		}
 		if b.OIDC != nil && b.OIDC.AccountClaims[key] != "" {
 			return true
 		}
@@ -595,7 +620,11 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 	return b.items(ctx, id, running)
 }
 
-// items reads the tasks, less any that excludes id as the initiator.
+// items reads the tasks, less any that excludes id as the initiator, or as someone whom nothing
+// compares with the initiator. A name that a bridge sent can carry no accounts, so for it only
+// the first holds. A channel's reader lists such a task, the chat shows it, and the answer of
+// whoever clicks is checked as theirs (TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack in
+// internal/slackbridge, TestABridgesNameListsATaskThatItCanNotCompare).
 func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.WorkflowExecutionInfo) ([]TaskItem, error) {
 	items := []TaskItem{}
 	for _, exec := range running {
@@ -608,7 +637,7 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
 		}
-		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorID, m.InitiatorSystem, id.User, id.Accounts) != "" {
+		if same, known := engine.StartedBy(m.Initiator, m.InitiatorID, m.InitiatorSystem, id.User, id.Accounts); m.ExcludeInitiator && (same || !known && id.source != SourceBridge) {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})

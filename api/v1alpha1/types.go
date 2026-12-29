@@ -1175,11 +1175,14 @@ const (
 
 // Account is a person's account in another system.
 // +kubebuilder:validation:XValidation:rule="self.system != 'github' || self.id.matches('^[1-9][0-9]{0,18}$')",message="a github id is the numeric user ID of at most 19 digits, not the login"
+// +kubebuilder:validation:XValidation:rule="self.system != 'slack' || self.id.matches('^[TE][A-Z0-9]+/[UW][A-Z0-9]+$')",message="a slack id is <team ID>/<user ID>, such as T0123/U0456"
 type Account struct {
 	// System is slack or github.
 	// +required
 	System AccountSystem `json:"system"`
 	// ID is the account in that system. For slack it is the team and user as "T0123/U0456".
+	// The team is the ID of the person's own workspace, which starts with T or E. The user is
+	// their member ID, which starts with U or W.
 	// For github it is the numeric user ID, which stays when the person renames their login.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=256

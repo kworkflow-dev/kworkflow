@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
@@ -18,10 +19,26 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
-// records answers a lookup by name, and with err while the records aren't listed.
+// records answers a lookup by name or by account, and with err while the records aren't listed.
 type records struct {
-	answers map[string]people.Answer
-	err     error
+	answers  map[string]people.Answer
+	accounts map[v1alpha1.Account]people.Answer
+	err      error
+	// accountErr fails a lookup by account alone.
+	accountErr error
+}
+
+func (r records) Account(_ context.Context, account v1alpha1.Account) (people.Answer, error) {
+	return r.accounts[account], cmp.Or(r.accountErr, r.err)
+}
+
+func (r records) Holds(_ context.Context, system v1alpha1.AccountSystem) (bool, error) {
+	for account := range r.accounts {
+		if account.System == system {
+			return true, r.err
+		}
+	}
+	return false, r.err
 }
 
 func (r records) Lookup(_ context.Context, user string) (people.Answer, error) {

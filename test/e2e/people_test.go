@@ -3,13 +3,16 @@
 package e2e
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -95,4 +98,93 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 	if status, reason := admitted("e2e-bob", ""); status != http.StatusOK || reason != "" {
 		t.Fatalf("bob, whom the server takes again: got %d with the reason %q", status, reason)
 	}
+}
+
+// TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount starts the server binary against an
+// API server that holds alice's record, with a Slack account and a GitHub ID. A bridge with the
+// grant for Slack accounts sends her account beside her name, and the server takes her for
+// alice with the record's groups and her GitHub ID under githubID. Beside the name carol it
+// refuses the account, because the names differ. For an account that no record lists it takes
+// the bridge's name. A second record that lists alice's account makes
+// the account nobody's. A caller without the grant gets 403 for any account.
+func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), dial(t).OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	account := v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T0123/U0456"}
+	alice := &v1alpha1.Person{Namespace: testNS, Name: "alice", Spec: v1alpha1.PersonSpec{User: "alice", Groups: []v1alpha1.PrincipalName{"dev"},
+		Accounts: []v1alpha1.Account{account, {System: v1alpha1.AccountGitHub, ID: "583231"}}}}
+	names := func(resource string, names ...string) rbacv1.PolicyRule {
+		return rbacv1.PolicyRule{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{resource}, Verbs: []string{"impersonate"}, ResourceNames: names}
+	}
+	bind := func(user string, rules ...rbacv1.PolicyRule) []ctrlclient.Object {
+		return []ctrlclient.Object{
+			&rbacv1.ClusterRole{Name: user, Rules: rules},
+			&rbacv1.ClusterRoleBinding{Name: user, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: user},
+				Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: user}}},
+		}
+	}
+	objects := append([]ctrlclient.Object{&corev1.Namespace{Name: testNS}, alice},
+		append(bind("e2e-bridge", names("chataccounts", "slack"), names("people", "carol", "alice")), bind("e2e-old-bridge", names("people", "carol"))...)...)
+	apply(t, t.Context(), kube, objects...)
+
+	dir := t.TempDir()
+	tokensFile := filepath.Join(dir, "tokens.json")
+	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bridge": {"user": "e2e-bridge"}, "e2e-old-bridge": {"user": "e2e-old-bridge"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-account-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", tokensFile, "--event-namespaces", testNS}}
+	server.start()
+	t.Cleanup(server.crash)
+	admitted := func(token, account, name string) (int, string, inbox.Admitted) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+server.addr("http")+"/v1/admitted", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Impersonate-User", name)
+		if account != "" {
+			req.Header.Set(inbox.AccountHeader, account)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", inbox.Admitted{}
+		}
+		defer resp.Body.Close()
+		var who inbox.Admitted
+		_ = json.NewDecoder(resp.Body).Decode(&who)
+		return resp.StatusCode, resp.Header.Get(httpx.ReasonHeader), who
+	}
+	waitFor(t, 30*time.Second, "the server to take alice from her record", func() bool {
+		status, _, who := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
+		return status == http.StatusOK && who.User == "alice"
+	})
+	_, _, who := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
+	want := inbox.Admitted{Source: inbox.SourceRecord, User: "alice", Groups: []string{"dev"},
+		Accounts: map[string]string{"slack": "T0123/U0456", engine.GitHubIDAccount: "583231"}}
+	if !reflect.DeepEqual(who, want) {
+		t.Fatalf("alice by her account: got %+v, want %+v", who, want)
+	}
+	if status, reason, _ := admitted("e2e-bridge", "slack:T0123/U0456", "carol"); status != http.StatusForbidden || reason != inbox.NamesDiffer {
+		t.Fatalf("alice's account beside the name carol: got %d with the reason %q", status, reason)
+	}
+	if status, _, who := admitted("e2e-bridge", "slack:T0123/U0999", "carol"); status != http.StatusOK || who.User != "carol" || who.Source != inbox.SourceBridge {
+		t.Fatalf("an account that no record lists: got %d and %+v", status, who)
+	}
+	if status, _, who := admitted("e2e-old-bridge", "", "carol"); status != http.StatusOK || who.User != "carol" {
+		t.Fatalf("a bridge that sends no account: got %d and %+v", status, who)
+	}
+	for _, account := range []string{"slack:T0123/U0456", "slack:T0123/U0999"} {
+		if status, reason, _ := admitted("e2e-old-bridge", account, "carol"); status != http.StatusForbidden || reason != "" {
+			t.Fatalf("%s from a caller without the grant: got %d with the reason %q", account, status, reason)
+		}
+	}
+
+	apply(t, t.Context(), kube, &v1alpha1.Person{Namespace: testNS, Name: "mallory", Spec: v1alpha1.PersonSpec{User: "mallory", Accounts: []v1alpha1.Account{account}}})
+	waitFor(t, 30*time.Second, "an account that two records list to be nobody's", func() bool {
+		status, reason, _ := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
+		return status == http.StatusForbidden && reason == inbox.PersonRefused
+	})
 }

@@ -5,6 +5,7 @@ package chat
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -19,6 +20,15 @@ type Place = engine.ChatPlace
 type Person struct {
 	ID   string `json:"id"`
 	User string `json:"user,omitempty"`
+}
+
+// Account is the person's account in the chat service of place, as a Person record lists it: the workspace
+// and the person's ID in it. The ID of a person from another workspace names both already.
+func (p Person) Account(place Place) string {
+	if strings.Contains(p.ID, "/") {
+		return p.ID
+	}
+	return place.Workspace + "/" + p.ID
 }
 
 // Kind says what happened to a message.

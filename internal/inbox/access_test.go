@@ -254,6 +254,7 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
 			{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"peoplegroups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
+			{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"chataccounts"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"slack"}},
 			{APIGroups: []string{""}, Resources: []string{"users", "groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"bob@example.com", "oidc:ops"}},
 			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		},
@@ -280,6 +281,12 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		assert.False(c, may(c, bridge, "alice@example.com", "oidc:payments"), "a rule on all of kworkflow.dev")
 		assert.False(c, may(c, bridge, "alice@example.com", "oidc:eng", "system:masters"))
 		assert.False(c, may(c, "system:serviceaccount:kw:other", "alice@example.com"))
+		for caller, system := range map[string]string{bridge: "slack", "system:serviceaccount:kw:other": "slack", bridge + " ": "teams"} {
+			caller = strings.TrimSpace(caller)
+			ok, err := (&Impersonators{Kube: kube}).MayActForAccounts(ctx, Identity{User: caller}, system)
+			assert.NoError(c, err)
+			assert.Equal(c, caller == bridge && system == "slack", ok, "%s for the accounts of %s", caller, system)
+		}
 	}, 10*time.Second, 100*time.Millisecond)
 }
 

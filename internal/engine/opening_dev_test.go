@@ -46,7 +46,7 @@ func onCall(fake *fakea2a.Server, method string, answer func(n int32, w http.Res
 
 func (c liveTemporal) startAgentWorker(queue string, fake *fakea2a.Server) {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{})
+	w := testutil.Worker(c.Client, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)

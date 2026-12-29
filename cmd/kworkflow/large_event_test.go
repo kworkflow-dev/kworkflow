@@ -63,7 +63,7 @@ func TestALargeEventStartsItsRunWithExternalStorage(t *testing.T) {
 				return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "ok"}}
 			})
 			t.Cleanup(agent.Close)
-			w := worker.New(temporal, engine.TaskQueue, worker.Options{DeadlockDetectionTimeout: 5 * time.Second})
+			w := testutil.Worker(temporal, engine.TaskQueue, worker.Options{})
 			engine.Register(w, &engine.Activities{Temporal: temporal, Kagent: &kagent.Client{BaseURL: agent.URL}, ExternalStorage: tc.stored}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)

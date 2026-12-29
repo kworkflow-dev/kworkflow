@@ -1227,7 +1227,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: finish.Load}, {State: string(kagent.StateCompleted), Text: "tidied"}}
 	})
 	t.Cleanup(a2a.Close)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: a2a.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

@@ -66,7 +66,7 @@ func TestStartRun(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

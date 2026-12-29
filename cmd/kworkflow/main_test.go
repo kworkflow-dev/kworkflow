@@ -282,6 +282,10 @@ func terminateTree(tc client.Client, id string) {
 	}
 }
 
+func TestTheWorkersOfTestsGetTheProductsLimit(t *testing.T) {
+	require.Equal(t, deadlockTimeout, testutil.DeadlockTimeout)
+}
+
 const prompt = "summarise the incident for the on-call channel"
 
 // startRun runs one agent step whose agent reaches stage, on a client from bucketClient.
@@ -293,7 +297,7 @@ func startRun(t *testing.T, stage fakea2a.Stage, edits ...func(*ir.Definition)) 
 	t.Cleanup(fake.Close)
 	// Its own queue, so a worker sharing the server never takes these tasks.
 	queue := "external-storage-" + uuid.NewString()
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}, ExternalStorage: c.bucket != ""}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)

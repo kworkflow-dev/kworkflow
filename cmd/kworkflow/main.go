@@ -492,6 +492,10 @@ func (f *workerFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.chatTokenFile, "chat-token-file", "", "File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call")
 }
 
+// deadlockTimeout is how long a workflow may go without yielding. A mailbox encodes every event that waits for it in one
+// workflow task. On a slow CPU, a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
+const deadlockTimeout = 5 * time.Second
+
 func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.stickyCache < 0 {
 		return fmt.Errorf("--sticky-cache-size must not be negative, got %d", f.stickyCache)
@@ -583,12 +587,10 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	default:
 		logger.InfoContext(ctx, "worker unversioned")
 	}
-	w := worker.New(tc, engine.TaskQueue, worker.Options{
+	w := worker.New(tc, engine.TaskQueue, worker.Options{ //nolint:forbidigo // testutil.Worker is for tests.
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
-		// A mailbox encodes every event that waits for it in one workflow task. On a slow CPU,
-		// a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
-		DeadlockDetectionTimeout: 5 * time.Second,
+		DeadlockDetectionTimeout:           deadlockTimeout,
 	})
 	var threads *thread.Activities
 	if len(bridges) > 0 {

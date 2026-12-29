@@ -665,7 +665,7 @@ func TestAReplyStopsTheReminders(t *testing.T) {
 
 func (c liveTemporal) startWorkerFor(queue string, fake *fakea2a.Server) worker.Worker {
 	c.t.Helper()
-	w := worker.New(c.Client, queue, worker.Options{})
+	w := testutil.Worker(c.Client, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Temporal: c.Client, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)

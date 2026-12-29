@@ -323,7 +323,7 @@ func inboxOnTemporal(t *testing.T, plan func(int) []fakea2a.Stage) (*Inbox, *fak
 	queue := testutil.Queue(t)
 	a2a := fakea2a.New(plan)
 	t.Cleanup(a2a.Close)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Temporal: tc, Kagent: &kagent.Client{BaseURL: a2a.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

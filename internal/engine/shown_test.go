@@ -147,23 +147,37 @@ func TestAnEventThatStartsNoAgent(t *testing.T) {
 	require.Equal(t, []string{`1: alice "hi"`}, posts(queryStatus(t, env)))
 }
 
-// TestAnEventThatComesTwiceShowsOnce, also when the second one comes to another wait.
+// TestAnEventThatComesTwiceShowsOnce, also when the second one comes to another wait. When both come at once, the run can
+// render the second one before the first has its post, and then logs a duplicate.
 func TestAnEventThatComesTwiceShowsOnce(t *testing.T) {
-	env, mb, logs := showEnv(t)
-	def := shown(5)
-	other := def.Stages[0]
-	other.Name, other.Next = "other", []ir.Transition{to("feedback")}
-	show := *other.WaitEvent
-	other.WaitEvent, show.Value = &show, "8"
-	def.Start, def.Stages = "other", append(def.Stages, other)
-	mb.arrive(time.Minute, "7", remark("e1", "alice", "hi", "1"))
-	mb.arrive(time.Minute, "8", remark("e1", "alice", "hi", "1"))
-	mb.arrive(2*time.Hour, "7", remark("e1", "alice", "hi", "1"))
-	mb.arrive(3*time.Hour, "7", comment("merged"))
-	_, err := runWith(t, env, def)
-	require.NoError(t, err)
-	require.Equal(t, []string{`1: alice "hi" taken code/1`}, posts(queryStatus(t, env)))
-	require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome="))
+	for name, tt := range map[string]struct {
+		second     time.Duration
+		duplicates int
+	}{
+		"at once":       {time.Minute, 1},
+		"an hour later": {time.Hour, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, mb, logs := showEnv(t)
+			def := shown(5)
+			other := def.Stages[0]
+			other.Name, other.Next = "other", []ir.Transition{to("feedback")}
+			show := *other.WaitEvent
+			other.WaitEvent, show.Value = &show, "8"
+			def.Start, def.Stages = "other", append(def.Stages, other)
+			mb.arrive(tt.second, "7", remark("e1", "alice", "hi", "1"))
+			mb.arrive(time.Minute, "8", remark("e1", "alice", "hi", "1"))
+			mb.arrive(2*time.Hour, "7", remark("e1", "alice", "hi", "1"))
+			mb.arrive(3*time.Hour, "7", comment("merged"))
+			_, err := runWith(t, env, def)
+			require.NoError(t, err)
+			require.Equal(t, []string{`1: alice "hi" taken code/1`}, posts(queryStatus(t, env)))
+			require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome=shown"))
+			again := strings.Count(logs.String(), "event=e1 outcome=duplicate")
+			require.LessOrEqual(t, again, tt.duplicates)
+			require.Equal(t, 1+again, strings.Count(logs.String(), "event=e1 outcome="))
+		})
+	}
 }
 
 // TestAChangedEventTakesItsPlace, whoever may tell the agent what to do. The agent doesn't get the change of what it had.

@@ -4,6 +4,11 @@
 {{- range $field, $_ := omit . "user" "groups" "accounts" "suspended" }}
 {{- fail (printf "people.records: %s has the field %s, and a Person has only user, groups, accounts and suspended" $user $field) }}
 {{- end }}
+{{- range $field, $value := . }}
+{{- if kindIs "invalid" $value }}
+{{- fail (printf "people.records: %s has no value for %s. Leave the field out or give it one" $user $field) }}
+{{- end }}
+{{- end }}
 {{- $name := $user }}
 {{- /* The server derives the same name, in people.NameFor. */ -}}
 {{- if or (gt (len $user) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $user)) }}

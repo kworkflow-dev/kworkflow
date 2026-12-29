@@ -71,6 +71,9 @@ func broken(p *v1alpha1.Person) string {
 		return "the Person " + p.Name + " is suspended"
 	case len(p.Spec.Groups) > MaxGroups:
 		return fmt.Sprintf("the Person %s lists more than %d groups", p.Name, MaxGroups)
+	// A record from before the CRD refused it keeps such a group through later updates.
+	case slices.ContainsFunc(p.Spec.Groups, func(g v1alpha1.PrincipalName) bool { return Reserved(string(g)) }):
+		return "the Person " + p.Name + " lists a reserved group"
 	}
 	return ""
 }

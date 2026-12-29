@@ -276,8 +276,8 @@ groups:
             "Alerts" in docs/operations.md.
 
       - alert: KworkflowWatchFailing
-        # client-go tries a failed list or watch again within a minute, so errors that go on for 10
-        # minutes are more than one short outage.
+        # client-go tries a failed list or watch again within a minute, so errors that keep coming
+        # for 10 minutes are more than one short outage. One every 4 minutes keeps it pending.
         expr: sum by (watch) (increase(kw_kube_watch_errors_total{job="kworkflow"}[5m])) > 0
         for: 10m
         labels:

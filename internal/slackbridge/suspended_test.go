@@ -12,8 +12,8 @@ import (
 
 // TestASuspendedPersonHearsItOnce suspends alice after she asked for a run. Slack gets an acknowledgement
 // for everything she writes and clicks then, so it sends nothing again and the bridge gives nothing up.
-// She hears switchedOff once for what she writes to the bot and clicks, and nothing for what she writes
-// to others. The inbox refuses her approval, and a note says so. While the records aren't listed, her message to the bot isn't
+// She hears refusedNote once for what she writes to the bot and clicks, and nothing for what she writes
+// to others, in the channel or in the run's thread. The inbox refuses her approval, and a note says so. While the records aren't listed, her message to the bot isn't
 // acknowledged, so Slack sends it again.
 func TestASuspendedPersonHearsItOnce(t *testing.T) {
 	p := newWholePath(t)
@@ -29,7 +29,7 @@ func TestASuspendedPersonHearsItOnce(t *testing.T) {
 	}
 	before := gaveUp()
 	told := func() []fakeslack.Post {
-		return p.fs.Sent(func(q fakeslack.Post) bool { return q.Method == "chat.postEphemeral" && q.Text == switchedOff })
+		return p.fs.Sent(func(q fakeslack.Post) bool { return q.Method == "chat.postEphemeral" && q.Text == refusedNote })
 	}
 	acked := func(m humanSaid) {
 		t.Helper()
@@ -41,7 +41,8 @@ func TestASuspendedPersonHearsItOnce(t *testing.T) {
 
 	p.people.Store(&people.Answer{Refused: "the Person alice is suspended"})
 	acked(p.say("", "UALICE", "lunch anyone?"))
-	require.Empty(t, told(), "it isn't for the bot")
+	acked(p.say(asked.ts, "UALICE", "<@UBOB> lunch at noon?"))
+	require.Empty(t, told(), "neither is for the bot")
 
 	bot := "<@" + fakeslack.BotUser + "> "
 	acked(p.say("", "UALICE", bot+"ship 999"))

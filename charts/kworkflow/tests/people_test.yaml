@@ -74,6 +74,17 @@ tests:
       - failedTemplate:
           errorMessage: "people.records: carol has the field suspend, and a Person has only user, groups, accounts and suspended"
 
+  # The API server reads a null as a field that isn't there.
+  - it: refuses a field without a value, such as suspended with nothing after it
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: carol
+          suspended: null
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.records: carol has no value for suspended. Leave the field out or give it one"
+
   # helm upgrade --reuse-values from a release older than the people value.
   - it: renders no record when the values have no people
     template: templates/people.yaml

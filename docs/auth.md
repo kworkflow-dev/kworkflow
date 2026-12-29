@@ -454,7 +454,7 @@ for neither person. Each of the two still signs in by name. Test:
 |---|---|---|
 | None | No record has this `spec.user` | Lets the person in, as before |
 | Found | One record has it, and nothing below applies | Lets the person in |
-| Refused | The record is suspended. Its name is wrong. It lists more than 32 groups. Two records have the user. The name itself is reserved | 403 |
+| Refused | The record is suspended. Its name is wrong. It lists more than 32 groups, or a reserved group, which a record from before the CRD refused it can still have. Two records have the user. The name itself is reserved | 403 |
 
 The server ignores an account in a system that it doesn't know. So a server of this version
 doesn't lock a person out while an upgrade adds a system.
@@ -474,7 +474,8 @@ Once the records are listed, the server answers from its copy, and `/readyz` sta
 A server that loses the Role then, or whose watch fails for another reason, goes on with
 the copy and misses a later suspension. `kw_kube_watch_errors_total{watch="people"}`
 counts each list or watch that the API server refuses or that fails with an error, and
-the alert [`KworkflowWatchFailing`](operations.md#alerts) fires after 10 minutes of them.
+the alert [`KworkflowWatchFailing`](operations.md#alerts) fires when they keep coming for
+10 minutes.
 It doesn't count an API server that takes no connection. client-go tries that again
 and reports nothing, and the watch goes on where it stopped. Test:
 `TestAWatchThatStaysBrokenIsCounted` (envtest).
@@ -507,8 +508,11 @@ A chat event is different. The server takes the event of a refused person and do
 store it, with the reason `suspended`, so the bridge acknowledges it and Slack sends
 nothing again. The server ignores a message that isn't for the bot before the lookup, as
 for anyone.
-In Slack the person hears "Your kworkflow account is switched off, so I didn't take that.
-Ask an operator." in a note that only they see, at most once a minute. An answer or a
+In Slack the person hears "I can't take messages from you right now. Ask an operator to
+check your kworkflow account." in a note that only they see. The words fit a suspension, a
+wrong name and two records alike. A message to other people gets no note. Each bridge
+process sends the note at most once a minute for each person, so two bridges can send two.
+An answer or a
 stop that they click goes to the inbox in their name, and the note for its 403 starts with
 "I couldn't take your answer". While the records
 aren't listed the server answers 503, and Slack sends the event again. Tests:
@@ -522,6 +526,8 @@ then on. It doesn't undo or stop what is already there:
 - Schedules and triggers that the person wrote or approved keep firing.
 - The person's own Kubernetes token still works at event ingress, where RBAC decides and no
   record is asked. Take the person's rights away in Kubernetes too.
+- What the person writes in a thread still reaches an agent as background when someone
+  else writes to the bot there, as a stranger's messages do.
 
 **How soon a suspension applies.** The server learns of a change through its watch. When
 the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.

@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +21,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -87,6 +91,7 @@ func TestLookupByUser(t *testing.T) {
 		person("misnamed", func(p *v1alpha1.Person) { p.Name = "someone-else" }),
 		person("misnamed-and-suspended@example.com", func(p *v1alpha1.Person) { p.Name, p.Spec.Suspended = "u-1", true }),
 		person("crowded", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }),
+		person("grouped", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"dev", "system:masters"} }),
 		person("elsewhere", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "oidc", ID: "a1"}} }),
 		person("twice"),
 		person("twice", func(p *v1alpha1.Person) { p.Name = "twice-again" }),
@@ -108,6 +113,7 @@ func TestLookupByUser(t *testing.T) {
 		"misnamed":                           "NameMismatch",
 		"misnamed-and-suspended@example.com": "NameMismatch",
 		"crowded":                            "more than 32 groups",
+		"grouped":                            "reserved group",
 		"twice":                              "more than one Person",
 		"system:admin":                       "reserved",
 		"kworkflow:bridge":                   "reserved",
@@ -210,6 +216,21 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 	require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: "alice"}, &alice))
 	alice.Spec.User = "alice.smith"
 	require.ErrorContains(t, kube.Update(t.Context(), &alice), "user can't change")
+}
+
+// The chart refuses an entry with a field that it doesn't list, so its list is the CRD's.
+func TestTheChartKnowsEveryFieldOfAPerson(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_people.yaml"))
+	require.NoError(t, err)
+	var crd apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(raw, &crd))
+	fields := slices.Collect(maps.Keys(crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties))
+
+	template, err := os.ReadFile(filepath.Join("..", "..", "charts", "kworkflow", "templates", "people.yaml"))
+	require.NoError(t, err)
+	listed := regexp.MustCompile(`omit \. ((?:"\w+" ?)+)`).FindSubmatch(template)
+	require.NotNil(t, listed, "the template's list of fields")
+	require.ElementsMatch(t, fields, strings.Fields(strings.ReplaceAll(string(listed[1]), `"`, "")))
 }
 
 // The API server takes each record of the example, and the server would mark none.

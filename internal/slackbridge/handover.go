@@ -37,14 +37,14 @@ const (
 	clickLost = "I don't know whether I got your click. If nothing comes of it, press the button again."
 
 	tooLong     = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
-	switchedOff = "Your kworkflow account is switched off, so I didn't take that. Ask an operator."
-	// suspendedEvery is how often a suspended person hears switchedOff.
+	refusedNote = "I can't take messages from you right now. Ask an operator to check your kworkflow account."
+	// suspendedEvery is how often a suspended person hears refusedNote.
 	suspendedEvery = time.Minute
 )
 
 // Deliver has the server store e. It tries again until ctx is over, or the server refuses e
 // (TestTheBridgeSendsAnEventAgain). Whoever wrote more than a thread takes hears that, and Slack needn't send it again
-// (TestAMessageThatNoThreadTakes). A suspended person who writes to the bot or clicks hears that once a minute
+// (TestAMessageThatNoThreadTakes). A person whose record refuses them and who writes to the bot or clicks hears that once a minute from each bridge
 // (TestASuspendedPersonHearsItOnce).
 func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	because := func(reason string) {
@@ -65,9 +65,10 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 			if !out.Stored {
 				because(out.Reason)
 			}
-			if out.Reason == intake.Suspended && who != nil && (e.Kind == chat.Written || e.Kind == chat.Clicked) {
+			toOthers := e.Message.Others && !e.Message.Mention && !e.Direct
+			if out.Reason == intake.Suspended && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
 				once, _ := c.suspended.LoadOrStore(who.ID, &rate.Sometimes{Interval: suspendedEvery})
-				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, switchedOff) })
+				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, refusedNote) })
 			}
 			return nil
 		}

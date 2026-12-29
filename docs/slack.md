@@ -94,8 +94,9 @@ The bridge compares the message with the phrases. No model reads it. Case, extra
 Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
 
 A person whose [record](auth.md#people-and-their-records) is suspended gets none of these.
-A private note says "Your kworkflow account is switched off, so I didn't take that. Ask an
-operator." They get it at most once a minute, for a message to the bot or a click
+A private note says "I can't take messages from you right now. Ask an operator to check
+your kworkflow account." They get it at most once a minute from each bridge, for a message
+to the bot or a click, and not for a message to other people
 (`TestASuspendedPersonHearsItOnce`).
 
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`

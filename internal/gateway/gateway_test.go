@@ -77,6 +77,8 @@ type fakeStarter struct {
 	starts []start
 	// hold, when set, keeps each start waiting until it is closed or the start times out.
 	hold chan struct{}
+	// over, when set, ends a held start in place of its timeout.
+	over <-chan struct{}
 	held atomic.Int32
 	// temporal, when set, takes every start, so a test sees the errors a real client returns.
 	temporal Starter
@@ -92,12 +94,16 @@ func (f *fakeStarter) ExecuteWorkflow(ctx context.Context, o client.StartWorkflo
 	}
 	if f.hold != nil {
 		f.held.Add(1)
+		over := ctx.Done()
+		if f.over != nil {
+			over = f.over
+		}
 		select {
 		case <-f.hold:
 			f.held.Add(-1)
-		case <-ctx.Done():
+		case <-over:
 			f.held.Add(-1)
-			return nil, ctx.Err()
+			return nil, context.DeadlineExceeded
 		}
 	}
 	f.mu.Lock()

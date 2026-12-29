@@ -34,7 +34,7 @@ func TestInboxListsFromSearchAttributes(t *testing.T) {
 	}
 	queue := testutil.Queue(t)
 	startWorker := func() worker.Worker {
-		w := worker.New(tc, queue, worker.Options{})
+		w := testutil.Worker(tc, queue, worker.Options{})
 		engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
 		if err := w.Start(); err != nil {
 			t.Fatal(err)

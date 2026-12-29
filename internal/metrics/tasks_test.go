@@ -87,7 +87,7 @@ func TestATryThatPanicsCountsNothing(t *testing.T) {
 	c := testutil.Temporal(t, client.Options{})
 	queue := testutil.Queue(t)
 	var tries, counted atomic.Int32
-	w := worker.New(c, queue, worker.Options{WorkerStopTimeout: testutil.Scale(10 * time.Second)})
+	w := testutil.Worker(c, queue, worker.Options{WorkerStopTimeout: testutil.Scale(10 * time.Second)})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
 		metrics.InWorkflow(ctx, func() { counted.Add(1) })
 		if tries.Add(1) < 3 {

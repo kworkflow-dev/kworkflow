@@ -94,7 +94,7 @@ func TestARunWhoseLastTaskRunsAgainCountsOnce(t *testing.T) {
 			}
 			fake := fakea2a.New(always(fakea2a.Stage{State: failed}))
 			t.Cleanup(fake.Close)
-			w := worker.New(c, queue, worker.Options{WorkerStopTimeout: testutil.Scale(10 * time.Second)})
+			w := testutil.Worker(c, queue, worker.Options{WorkerStopTimeout: testutil.Scale(10 * time.Second)})
 			engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 			if err := w.Start(); err != nil {
 				t.Fatal(err)

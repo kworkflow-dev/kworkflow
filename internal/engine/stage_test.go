@@ -848,7 +848,7 @@ func TestAStageLoopOnTheDevServer(t *testing.T) {
 	queue := "stages-" + time.Now().Format("150405.000000")
 	fake := coder(2)
 	t.Cleanup(fake.Close)
-	w := worker.New(c.Client, queue, worker.Options{})
+	w := testutil.Worker(c.Client, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
@@ -898,7 +898,7 @@ func TestAContinuedStageLoopSurvivesAWorkerRestart(t *testing.T) {
 	})
 	t.Cleanup(fake.Close)
 	start := func() worker.Worker {
-		w := worker.New(c.Client, queue, worker.Options{})
+		w := testutil.Worker(c.Client, queue, worker.Options{})
 		engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 		if err := w.Start(); err != nil {
 			t.Fatal(err)

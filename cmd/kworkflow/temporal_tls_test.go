@@ -243,7 +243,7 @@ func TestAWorkerCountsOnceTemporalHasTheResult(t *testing.T) {
 	t.Cleanup(tc.Close)
 	queue := testutil.Queue(t)
 	var counted atomic.Bool
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context) (bool, error) {
 		metrics.InWorkflow(ctx, func() { counted.Store(true) })
 		return counted.Load(), nil

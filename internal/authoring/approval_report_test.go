@@ -97,7 +97,7 @@ func rejectedThenReapplied(t *testing.T, name string) (tc temporalclient.Client,
 func toolWorker(t *testing.T, tc temporalclient.Client, kube client.Client) func(authoring.Tool) error {
 	t.Helper()
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, req authoring.ToolRequest) error {
 		var a *authoring.Activities
 		ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second})
@@ -275,7 +275,7 @@ func TestAnApprovalTerminatedAfterARejectionIsReported(t *testing.T) {
 func elsewhere(t *testing.T, tc temporalclient.Client, kube client.Client) string {
 	t.Helper()
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	authoring.Register(w, &authoring.Activities{Kube: kube, Temporal: tc, Namespace: "elsewhere"})
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

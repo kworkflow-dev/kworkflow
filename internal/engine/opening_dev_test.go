@@ -174,7 +174,9 @@ func TestAStepThatWaitsForABusySession(t *testing.T) {
 			}
 			select {
 			case err = <-ended:
-			case <-time.After(testutil.Scale(15 * time.Second)):
+			// Temporal gives a workflow task that the stopped worker lost to the next one after 10 seconds. The step can then
+			// wait another 6 for the session.
+			case <-time.After(testutil.Scale(30 * time.Second)):
 				t.Error("the step still waits")
 				free()
 				err = <-ended

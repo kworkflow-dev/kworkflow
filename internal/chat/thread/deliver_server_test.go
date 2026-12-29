@@ -285,7 +285,7 @@ func TestAWorkerKilledBeforeItTakesAnEvent(t *testing.T) {
 	doomed := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestAWorkerProcess$")
 	doomed.Env = append(os.Environ(), workerProcess+"="+strings.Join([]string{s.Bridge(t), chattest.Token(t), s.Queue, "hangs"}, "|"))
 	require.NoError(t, doomed.Start())
-	kill := sync.OnceFunc(func() { _ = doomed.Process.Kill(); _ = doomed.Wait() })
+	kill := sync.OnceFunc(func() { _ = doomed.Process.Kill(); _ = doomed.Wait(); s.losesTasks() })
 	t.Cleanup(kill)
 	e := s.write(s.channel, alice, bot+"why is it red?")
 	s.eventually(func() bool {

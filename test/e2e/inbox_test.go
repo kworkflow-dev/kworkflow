@@ -48,7 +48,8 @@ func (c inboxClient) Tasks() []inbox.TaskItem {
 func (c inboxClient) WaitFor(kind, workflow string) inbox.TaskItem {
 	c.t.Helper()
 	var found inbox.TaskItem
-	waitFor(c.t, 3*time.Minute, "a "+kind+" task for "+workflow, func() bool {
+	// If the worker crashes while it opens an agent's task, Temporal repeats the call only after 3 minutes.
+	waitFor(c.t, 6*time.Minute, "a "+kind+" task for "+workflow, func() bool {
 		for _, task := range c.Tasks() {
 			if task.Kind == kind && task.Workflow == workflow {
 				found = task

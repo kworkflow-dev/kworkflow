@@ -63,7 +63,10 @@ func (s *service) drawn(place chat.Place, to string) []string {
 func (s *service) stop(place chat.Place, run string) {
 	s.t.Helper()
 	s.SetRun(leaves(s.Run(run), new(time.Now()), statusCompleted, ir.Result{}))
-	require.NoError(s.t, s.Client.SignalWorkflow(s.t.Context(), engine.OpenerID(run), "", engine.RunChangedSignal, nil), "a run knows its opener by its own ID")
+	// A run knows its opener by its own ID. The run can show before the opener starts.
+	s.eventually(func() bool {
+		return s.Client.SignalWorkflow(s.t.Context(), engine.OpenerID(run), "", engine.RunChangedSignal, nil) == nil
+	})
 	s.ends(place)
 }
 

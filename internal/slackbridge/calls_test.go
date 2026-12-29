@@ -619,7 +619,7 @@ func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
 		_, b, _, _ := newStub(t)
 		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
 		b.inbox = nil
-		b.dispatch(t.Context(), nil, socketmode.Event{Data: slack.SlashCommand{TeamID: "T1", UserID: "UALICE", Text: "runs"}})
+		b.dispatch(t.Context(), delivery{data: slack.SlashCommand{TeamID: "T1", UserID: "UALICE", Text: "runs"}, reply: func(bool) {}})
 		select {}
 	case "loop":
 		_, b, fs, _ := newStub(t)

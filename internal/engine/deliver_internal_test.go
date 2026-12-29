@@ -107,7 +107,7 @@ func hungKagent(t *testing.T, stc time.Duration) (client.Client, client.Workflow
 
 	tc := testutil.Temporal(t, client.Options{})
 	queue := testutil.Queue(t)
-	workflows := worker.New(tc, queue, worker.Options{LocalActivityWorkerOnly: true})
+	workflows := testutil.Worker(tc, queue, worker.Options{LocalActivityWorkerOnly: true})
 	within := productBounds()
 	within.Delivery = scaledBudget
 	a := &Activities{Kagent: &kagent.Client{BaseURL: hung.URL, HTTP: &http.Client{}}, bounds: &within}
@@ -150,7 +150,7 @@ func TestDeliverAnswerGivesUpOnAHungKagentAfterTheBudget(t *testing.T) {
 	if p := d.RawResponse.GetPendingActivities(); len(p) != 1 || p[0].State != enumspb.PENDING_ACTIVITY_STATE_SCHEDULED || p[0].Attempt != 1 {
 		t.Fatalf("pending activities = %v, want DeliverAnswer waiting for a worker", p)
 	}
-	activities := worker.New(tc, queue, worker.Options{DisableWorkflowWorker: true})
+	activities := testutil.Worker(tc, queue, worker.Options{DisableWorkflowWorker: true})
 	activities.RegisterActivity(a)
 	start := time.Now()
 	if err := activities.Start(); err != nil {
@@ -175,7 +175,7 @@ func TestDeliverAnswerGivesUpWhenWorkersRestartFasterThanOneAttempt(t *testing.T
 	t.Parallel()
 	tc, run, a, queue, requests := hungKagent(t, 12*time.Second)
 	for range 30 {
-		w := worker.New(tc, queue, worker.Options{DisableWorkflowWorker: true})
+		w := testutil.Worker(tc, queue, worker.Options{DisableWorkflowWorker: true})
 		w.RegisterActivity(a)
 		if err := w.Start(); err != nil {
 			t.Fatal(err)

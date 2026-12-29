@@ -68,7 +68,7 @@ func TestGetRun(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
@@ -329,7 +329,7 @@ func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWork
 func TestRespondRefusesAResponseOverItsEncodedLimit(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
@@ -388,7 +388,7 @@ func TestGetRunCountsTheAgentsAtWork(t *testing.T) {
 		return []fakea2a.Stage{until(text), done}
 	}
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
@@ -525,7 +525,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	}))
 	t.Cleanup(gateway.Close)
 	queue := testutil.Queue(t)
-	w := worker.New(tc, queue, worker.Options{})
+	w := testutil.Worker(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: gateway.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

@@ -150,7 +150,7 @@ func serve(t *testing.T) (*room, *chattest.Fake, thread.Threads) {
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-intake", Identity: "test"})
 	threads := thread.Threads{Client: c, Queue: testutil.Queue(t)}
 	fake := chattest.New(time.Now)
-	w := worker.New(c, threads.Queue, worker.Options{WorkerStopTimeout: time.Second})
+	w := testutil.Worker(c, threads.Queue, worker.Options{WorkerStopTimeout: time.Second})
 	thread.Register(w, &thread.Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Threads: threads, Retention: 24 * time.Hour})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context) error { return workflow.Sleep(ctx, time.Hour) }, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(func(workflow.Context) error { return nil }, workflow.RegisterOptions{Name: "Other"})

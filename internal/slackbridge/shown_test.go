@@ -298,10 +298,10 @@ stages:
 			send("issue_comment", githubSaid("created", "comment", n+1, "alice", map[string]any{"body": fmt.Sprintf("Change %d.", n+1)}))
 		}
 		round.Store(int32(n + 1))
-		p.soon("the next round", func() bool { return len(p.agent.Opens()) == 2*n+3 })
+		p.eventually("the next round", func() bool { return len(p.agent.Opens()) == 2*n+3 })
 	}
 	p.broken.Store(nil)
-	p.soon("both reports", func() bool { return len(p.in(first.TS, "Round 2.")) > 0 })
+	p.eventually("both reports", func() bool { return len(p.in(first.TS, "Round 2.")) > 0 })
 	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.TS, "Change 2.")) > 0 })
 	for _, q := range p.in(first.TS, "") {
 		all = append(all, drawn(q.Blocks.BlockSet))

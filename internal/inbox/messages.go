@@ -172,6 +172,9 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		}
 	}
 	users, groups := r.Header.Values("Impersonate-User"), r.Header.Values("Impersonate-Group")
+	if r.Header.Get(AccountHeader) != "" && r.Header.Get("Impersonate-User") == "" {
+		return Identity{}, "", errNoRecord
+	}
 	if len(users) == 0 {
 		if len(groups) > 0 {
 			return Identity{}, "", httpx.Error(http.StatusBadRequest, "Impersonate-Group needs Impersonate-User")

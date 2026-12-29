@@ -383,6 +383,12 @@ var (
 // that lists their account does.
 const NamesDiffer = "names_differ"
 
+// NoRecord is the reason of the 403 for an account that no Person record lists, when the caller names nobody
+// beside it.
+const NoRecord = "no_record"
+
+var errNoRecord = &httpx.StatusError{Status: http.StatusForbidden, Msg: "no Person record lists this account", Reason: NoRecord}
+
 // PersonRefused is the reason, in httpx.ReasonHeader, of the 403 for a person whose record refuses them.
 const PersonRefused = "person_refused"
 
@@ -434,9 +440,11 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 				return err
 			}
 			person, via, err := b.actAs(r, caller)
-			if err != nil {
+			if asks := route == "admitted" && errors.Is(err, errNoRecord); err != nil && !asks {
 				as := r.Header.Get("Impersonate-User")
 				b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
+			}
+			if err != nil {
 				return err
 			}
 			trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.person_source", person.source))

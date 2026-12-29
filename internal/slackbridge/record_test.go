@@ -157,7 +157,7 @@ func TestTheBridgeOnlyReadsAsAReader(t *testing.T) {
 		require.Equal(t, "slack:"+team+"/U1", last.Header.Get(inbox.AccountHeader))
 		event := personIn(place, team, "U1")
 		require.Equal(t, last.Header.Get(inbox.AccountHeader), service+":"+event.Account(place), "an event names the same account")
-		again, _ := config.who(place, event.ID)
+		again, _ := (&apis{inbox: c, config: config}).whoIn(t.Context(), place, event.ID)
 		require.Equal(t, person, again, "and so does a call of the thread's workflow")
 	}
 

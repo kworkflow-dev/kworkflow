@@ -52,8 +52,8 @@ const DirectMessages = "directMessages"
 
 // Config is the bridge's identity map, channels and agents.
 type Config struct {
-	// People maps slack:<team ID>/<user ID> to a person. Anyone else can read threads but
-	// not act, as TestBridge's unmapped replies, clicks and commands show.
+	// People maps slack:<team ID>/<user ID> to a person. Anyone else acts only with a Person record that lists
+	// their Slack account (TestARecordAloneIsEnough).
 	People   map[string]Person `json:"people"`
 	Channels []Channel         `json:"channels"`
 	// Agents maps a channel ID, or DirectMessages, to the agent that answers there. No agent

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 
@@ -38,10 +39,25 @@ type inboxError struct {
 
 func (e *inboxError) Error() string { return fmt.Sprintf("inbox: %d %s", e.status, e.message) }
 
-// namesDiffer says that the inbox refused a person whom slack.people names otherwise than their record does.
-func namesDiffer(err error) bool {
-	e, ok := errors.AsType[*inboxError](err)
-	return ok && e.reason == inbox.NamesDiffer
+// reasonOf is the reason that the inbox gave for refusing a call, if it gave one.
+func reasonOf(err error) string {
+	e, _ := errors.AsType[*inboxError](err)
+	if e == nil {
+		return ""
+	}
+	return e.reason
+}
+
+// accountNote is what a person hears whose account the inbox refuses, whatever they tried. It is empty for any
+// other refusal.
+func accountNote(err error) string {
+	return map[string]string{inbox.NamesDiffer: namesDifferNote, inbox.NoRecord: runUnmapped}[reasonOf(err)]
+}
+
+// noAnswer says that err tells nothing of the person: the inbox didn't answer, or it refused the bridge.
+func noAnswer(err error) bool {
+	status := statusOf(err)
+	return err != nil && (status == 0 || status == http.StatusUnauthorized || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError)
 }
 
 // statusOf is the status the inbox refused a call with, or 0 when err is no answer from it.
@@ -81,17 +97,61 @@ func (c *Inbox) requests(ctx context.Context, namespace string, person Person) (
 // errNotTheAnswer is a 2xx whose body isn't the JSON that the caller asked for.
 var errNotTheAnswer = errors.New("the inbox's answer isn't what the route gives")
 
-// refuses says that the inbox refuses person as a person. The error is any other answer but the route's 200. A
-// 200 with another body, such as a proxy's login page, is one with that status (TestWhatTheInboxSaysOfAWriter).
-func (c *Inbox) refuses(ctx context.Context, person Person) (bool, error) {
-	err := c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, &struct{}{})
-	if e, ok := errors.AsType[*inboxError](err); ok && (e.reason == inbox.PersonRefused || e.reason == inbox.NamesDiffer) {
-		return true, nil
+// lookup is what the inbox last said of an account.
+type lookup struct {
+	known bool
+	at    time.Time
+}
+
+const (
+	// whoFor is how long a process keeps the inbox's answer about an account. The answer decides only what
+	// the bridge tries, and the inbox decides again on each call (TestAStaleAnswerLetsNobodyAct).
+	whoFor = 5 * time.Second
+	// whoWait is how long the bridge waits for that answer, out of the 3 seconds that Slack gives it.
+	whoWait = time.Second
+)
+
+// who is whom the bridge acts for when the Slack user of team does something, and whether it tries at all.
+// It sends the name that slack.people gives, which the inbox compares with the record's, and asks nothing.
+// For any other account it sends no name, and asks the inbox whether a record lists the account. Without an
+// answer the person passes, and the inbox decides on the call (TestNoAnswerIsNotUnmapped).
+func (b *apis) who(ctx context.Context, team, user string) (Person, bool) {
+	p, ok := b.config.person(team, user)
+	if ok {
+		return p, true
 	}
+	if k, hit := b.known.Load(p.account); hit && time.Since(k.(lookup).at) < whoFor {
+		return p, k.(lookup).known
+	}
+	ctx, cancel := context.WithTimeout(ctx, whoWait)
+	defer cancel()
+	who, err := b.inbox.ask(ctx, p)
+	if noAnswer(err) {
+		return p, true
+	}
+	b.unasked(ctx, p, err)
+	ok = err != nil && reasonOf(err) != inbox.NoRecord || who.Source == inbox.SourceRecord
+	b.known.Store(p.account, lookup{known: ok, at: time.Now()})
+	return p, ok
+}
+
+// unasked logs, once in a process, that the inbox refused to say who p is, when slack.people doesn't name p.
+func (b *apis) unasked(ctx context.Context, p Person, err error) {
+	if p.User == "" && err != nil && reasonOf(err) == "" {
+		b.noGrant.Do(func() {
+			b.logger.ErrorContext(ctx, "the inbox doesn't say who a Slack account is, so nobody acts with a Person record alone. Check the bridge's grant on chataccounts and that the server is as new as the bridge", "error", causeOf(err))
+		})
+	}
+}
+
+// ask is whom the inbox takes person for. A 200 with another body, such as a proxy's login page, is an error
+// with that status (TestWhatTheInboxSaysOfAWriter).
+func (c *Inbox) ask(ctx context.Context, person Person) (who inbox.Admitted, err error) {
+	err = c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, &who)
 	if errors.Is(err, errNotTheAnswer) {
-		return false, &inboxError{status: http.StatusOK, message: err.Error()}
+		err = &inboxError{status: http.StatusOK, message: err.Error()}
 	}
-	return false, err
+	return who, err
 }
 
 // start starts r as person, for the thread at. The same key gets the same run.
@@ -123,6 +183,8 @@ func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, 
 	if as.account != "" {
 		req.Header.Set(inbox.AccountHeader, service+":"+as.account)
 	}
+	// An empty name keeps a server that doesn't know the account header from taking the bridge's own token for
+	// the person (TestNoAnswerIsNotUnmapped).
 	req.Header.Set("Impersonate-User", as.User)
 	for _, g := range as.Groups {
 		req.Header.Add("Impersonate-Group", g)

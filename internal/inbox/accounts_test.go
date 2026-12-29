@@ -34,8 +34,8 @@ func admitted(mux *http.ServeMux, token, account, user string, groups ...string)
 	if account != "" {
 		r.Header.Set(AccountHeader, account)
 	}
-	if user != "" {
-		r.Header.Set("Impersonate-User", user)
+	if user != "" || account != "" {
+		r.Header.Set("Impersonate-User", user) // the bridge sends an empty name with an account alone
 	}
 	for _, g := range groups {
 		r.Header.Add("Impersonate-Group", g)
@@ -59,9 +59,10 @@ func TestABridgeActsForTheRecordOfAnAccount(t *testing.T) {
 	ib := &Inbox{
 		Temporal: &fakeTemporal{}, Logger: slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Impersonation: impersonates{
-			bridgeAccount: {"accounts:slack", "user:carol", "user:dave", "group:dev"},
+			bridgeAccount:  {"accounts:slack", "user:carol", "user:dave", "group:dev"},
+			"plain-bridge": {"accounts:slack"},
 		},
-		Tokens: Tokens{"bridge-token": {User: bridgeAccount}},
+		Tokens: Tokens{"bridge-token": {User: bridgeAccount}, "plain-token": {User: "plain-bridge"}},
 		People: records{
 			answers: map[string]people.Answer{"dave": {Refused: "the Person dave is suspended"}, "twice": {Refused: "more than one Person has this user"}},
 			accounts: map[v1alpha1.Account]people.Answer{
@@ -106,9 +107,13 @@ func TestABridgeActsForTheRecordOfAnAccount(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Equal(t, PersonRefused, w.Header().Get(httpx.ReasonHeader))
 
-	w, _ = admitted(mux, "bridge-token", "slack:T1/U9", "")
-	require.Equal(t, http.StatusForbidden, w.Code, "an account that no record lists, and no name beside it")
-	require.Empty(t, w.Header().Get(httpx.ReasonHeader))
+	log.Reset()
+	for _, token := range []string{"bridge-token", "plain-token"} {
+		w, _ = admitted(mux, token, "slack:T1/U9", "")
+		require.Equal(t, http.StatusForbidden, w.Code, "an account that no record lists, and no name beside it, is not the caller itself: %s", token)
+		require.Equal(t, NoRecord, w.Header().Get(httpx.ReasonHeader))
+	}
+	require.NotContains(t, log.String(), "caller may not act", "a question about an unknown account is no refusal")
 }
 
 // A bridge from before the account, and one that the chart didn't grant chataccounts, send a name

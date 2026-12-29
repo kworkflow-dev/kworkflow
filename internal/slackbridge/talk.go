@@ -86,7 +86,7 @@ func (t *talk) path() string { return t.agent.path() + "/" + url.PathEscape(t.ru
 const working = "eyes"
 
 const (
-	talkUnmapped = "I can't match your Slack account to a kworkflow user, so the agent didn't get your message. Ask an operator to add you to the bridge's people."
+	talkUnmapped = "I can't match your Slack account to a kworkflow user, so the agent didn't get your message. Ask an operator for a Person record with your Slack account."
 	talkNoText   = "The agent takes only text, and your message has none for it. Write what you want to say in the same message."
 	talkRun      = "This thread is about a run, and I'm not following it right now, so I did nothing with your message. For anything new, write outside this thread."
 	talkGone     = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to the agent."
@@ -122,7 +122,7 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 	if anyMention.MatchString(msg.Text) {
 		return "mentions_others", nil
 	}
-	if _, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User); !ok {
+	if _, ok := b.who(ctx, cmp.Or(msg.UserTeam, team), msg.User); !ok {
 		return "unmapped_sender", nil
 	}
 	key := talkKey(msg.Channel, msg.ThreadTimeStamp)
@@ -272,7 +272,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		b.logger.InfoContext(ctx, "conversation message not sent", "outcome", outcome, "channel", msg.Channel, "user", msg.User)
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, why)
 	}
-	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
+	person, ok := b.who(ctx, cmp.Or(msg.UserTeam, team), msg.User)
 	if !ok && !answers {
 		conclude(ctx, unmapped, "")
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
@@ -447,8 +447,8 @@ func sendRefusal(err error) string {
 		status = ie.status
 	}
 	switch {
-	case namesDiffer(err):
-		return namesDifferNote
+	case accountNote(err) != "":
+		return accountNote(err)
 	case status == http.StatusForbidden:
 		return "You may not talk to this agent, so it didn't get your message. Ask an operator for access."
 	case status == http.StatusNotFound:

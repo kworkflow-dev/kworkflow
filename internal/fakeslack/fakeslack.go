@@ -165,6 +165,9 @@ func New(t T, scopes []string) *Server {
 		if msg.UnfurlLinks == nil || *msg.UnfurlLinks || msg.UnfurlMedia == nil || *msg.UnfurlMedia {
 			t.Errorf("a command's reply lets Slack show link previews: %s", msg.Text)
 		}
+		if msg.ResponseType != slack.ResponseTypeEphemeral {
+			t.Errorf("a command's reply shows to the whole channel: %s", msg.Text)
+		}
 		f.Mu.Lock()
 		f.replies = append(f.replies, msg.Text)
 		f.Mu.Unlock()

@@ -503,7 +503,7 @@ in the records:
 |---|---|---|
 | One record lists the account, and `slack.people` gives the record's `user` or no name | The record's `user`, with its `groups` and `accounts`. The groups in `slack.people` count for nothing | As for that person |
 | One record lists the account, and `slack.people` gives another name | Nobody | 403 with `Kworkflow-Reason: names_differ`, and the same reason for a chat event |
-| No record lists it | Whoever `slack.people` names, with those groups, as before records. A record of that name still refuses a suspended person | As before |
+| No record lists it | Whoever `slack.people` names, with those groups, as before records. A record of that name still refuses a suspended person. With no name, nobody | As before. With no name, 403 with `Kworkflow-Reason: no_record` |
 | The record is suspended or broken, two records list the account, two records have the record's `user`, or the record lists two GitHub IDs | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, or the reason `suspended` for a chat event |
 | The server hasn't listed the records | Unknown | 503 |
 
@@ -517,7 +517,7 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   approve their own run. So the server refuses an account whose record has another `user`
   than `slack.people` gives. The person reads in Slack "I can't act for you until an
   operator fixes your kworkflow account. My settings and your record don't give you the
-  same name." The server logs `person refused` with `account`, `person`, which is the
+  same name. Try again after that, because I don't keep what you sent." The server logs `person refused` with `account`, `person`, which is the
   record's `user`, and `bridge_name`. Write the record with the `user` that `slack.people` gives. The person's
   open runs know them by that name, so don't change it in `slack.people` to fit a record.
   Test: `TestNobodyApprovesTheirOwnRunUnderASecondName` (`internal/slackbridge`). Three
@@ -525,12 +525,17 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   - List every Slack account of a person in their record. `slack.people` alone names an
     account that the record lacks, so a suspension reaches it only by that name, and a
     different name there is a second person to kworkflow.
-  - To rename a person, take their `slack.people` entry out first, wait until their runs
-    have ended, then delete the old record and write the new record and the new entry. A
-    record's `user` can't change.
-  - A new name in `slack.people` for a person with no record makes them a stranger to the
-    runs that they started under the old name, so they can answer those runs' tasks. That
-    was so before records.
+  - To give a person another name, suspend their record, or take their entry out when they
+    have no record, wait until their runs have ended or cancel them,
+    and then replace the record and change or remove their `slack.people` entry. A record's
+    `user` can't change.
+  - A person under a new name is a stranger to the runs that they started under the old one,
+    so they can answer those runs' tasks, their own approval included. Three changes give a
+    person a new name, and kworkflow refuses none of them: a new name in `slack.people` for
+    a person with no record, a record replaced by one with another `user`, and a record
+    deleted with an entry added under another name. Wait until the person's runs have ended,
+    or cancel them, before any of them. A run that waits for the suspended person's own
+    answer can't end by itself.
 
 - **The ID.** Write the account as `<team>/<user>`, such as `T0123/U0456`, with the IDs as
   Slack shows them. The team is the workspace of the event. For a Slack Connect guest it is
@@ -575,6 +580,36 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   Each time it tries, the server looks the account up again. A person suspended since then
   is refused, and a run doesn't start in a name from before
   (`TestASuspensionBeforeARetryRefusesThePerson`).
+- **A record alone.** A person whose record lists their Slack account needs no entry in
+  `slack.people`. For an account that `slack.people` doesn't name, the bridge sends the
+  account with an empty `Impersonate-User` on every call, and the server takes the person
+  from the record. The empty name makes a server that doesn't know the account header
+  refuse the call, so it never takes the bridge's own token for the person. With no record
+  the server answers 403 with `Kworkflow-Reason: no_record`, also for a bridge whose token
+  is a person's, and the person reads that kworkflow can't match their account.
+  Before a click, a reply or a command, the bridge asks `GET /v1/admitted` whether a record
+  lists the account, and keeps the answer for 5 seconds in each copy of the bridge.
+  The answer decides only what the bridge tries. The server looks the account up again on
+  every call that does something, so a suspension holds at once, and an answer from before
+  it costs at most a wrong text (`TestAStaleAnswerLetsNobodyAct`). The bridge waits 1
+  second for the answer, out of the 3 seconds that Slack gives it for a click. When the
+  server doesn't answer, the person passes and the server decides on the call, so nobody
+  reads that kworkflow can't match their account because the server was away
+  (`TestNoAnswerIsNotUnmapped`, `TestASlowAnswerKeepsAClickInTime`). When the server
+  refuses the question itself, as it does without the grant on `chataccounts`, the person
+  passes too, and the bridge logs that once at ERROR. A thread's read asks once for each
+  writer and waits for the answer. Without one the thread reads again later, so a slow
+  server loses no message (`TestAReadWaitsForTheServersAnswer`).
+  For an account that `slack.people` does name, the bridge asks nothing and sends the
+  entry's name, which the server compares with the record's as "One name" says. So the server refuses a
+  new name in `slack.people` for a person with a record, and the new name can't make them a
+  stranger to their open runs. Tests: `TestARecordAloneIsEnough`,
+  `TestAReadNamesAWriterFromTheirRecord` (`internal/slackbridge`).
+- **`/kw whoami`.** The command asks the server at that moment and shows the answer only to
+  the person who asked: `user`, `groups`, `accounts` and where they come from. A person
+  with neither a record nor an entry reads their Slack account as `<team>/<user>`. When
+  the server refuses the bridge's question, the person reads that the bridge isn't allowed
+  to look them up, and not that kworkflow doesn't know them.
 - **Whom the server took someone for.** `GET /v1/admitted` answers with `user`, `groups`,
   `accounts` and `source`, which is `record`, `bridge` for a name that a bridge sent, or
   `sign-in`. A request's span has the same as `kworkflow.person_source`, and a chat event's
@@ -1274,7 +1309,7 @@ ignored.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot and reads threads in the channels that the config names, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
+| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot and reads threads in the channels that the config names, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` and anyone whose Person record lists a Slack account | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
 | Someone takes over the bridge's pod | Besides what the pod could already do, they can ask the API server whom a token they hold belongs to, and use what the cluster lets every ServiceAccount do. They can't read Secrets, ask what someone may do, or act for a person outside the inbox | The ClusterRole has nothing else. Test: `TestTheBridgeServesOnlyTheWorker` |
 
 ### What the Slack bridge may tell the server
@@ -1335,7 +1370,7 @@ ends within those 10 seconds. It is also lost when the worker was down for longe
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
+| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people`, anyone whose Person record lists a Slack account, and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### Who may have a tool called
 

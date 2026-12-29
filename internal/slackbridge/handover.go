@@ -36,10 +36,10 @@ const (
 	clickLost = "I don't know whether I got your click. If nothing comes of it, press the button again."
 
 	tooLong     = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
-	refusedNote = "I can't take messages from you right now. Ask an operator to check your kworkflow account."
+	refusedNote = "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent."
 	// namesDifferNote is what a person hears whose name in slack.people isn't the user of the record that lists
 	// their Slack account.
-	namesDifferNote = "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name."
+	namesDifferNote = "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent."
 	// suspendedEvery is how often a suspended person hears refusedNote.
 	suspendedEvery = time.Minute
 )

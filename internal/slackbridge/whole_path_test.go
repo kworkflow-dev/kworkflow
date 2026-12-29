@@ -60,7 +60,12 @@ func (p *wholePath) in(thread, says string) []fakeslack.Post {
 
 func (p *wholePath) press(on fakeslack.Post, label string) {
 	p.t.Helper()
-	raw, err := json.Marshal(pressed(p.t, on, "UALICE", label))
+	p.pressAs("UALICE", on, label)
+}
+
+func (p *wholePath) pressAs(user string, on fakeslack.Post, label string) {
+	p.t.Helper()
+	raw, err := json.Marshal(pressed(p.t, on, user, label))
 	require.NoError(p.t, err)
 	click := p.fs.Send("interactive", json.RawMessage(raw))
 	p.eventually("an acknowledged click", func() bool { return p.fs.Acked(click) })

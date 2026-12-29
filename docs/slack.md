@@ -50,6 +50,13 @@ What the bridge does:
   run called come after the others, and the first line counts them.
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
+- **`/kw whoami`** tells the person, and nobody else, whom kworkflow takes them for: their
+  name, groups and accounts, and whether these come from their Person record or from
+  `slack.people`. A person whom kworkflow doesn't know reads their Slack account in the
+  form that a record takes, to pass on to an operator. When the server refuses the bridge's
+  question, the person reads that the bridge isn't allowed to look them up. A person whose
+  record is suspended or broken reads that the bridge can't act for them, and with a server
+  from before records the person reads that the bridge can't tell.
 
 ### Ask for a run
 
@@ -1138,7 +1145,8 @@ slack:
 around a message. It is `thread` by default. With `none`, the agent gets only the messages
 sent to it.
 
-Each person also needs a mapping in `slack.people`, and the verbs `create` and `get` on the
+Each person also needs a Person record with their Slack account or a mapping in
+`slack.people`, and the verbs `create` and `get` on the
 agent's conversations ([who may talk to an agent](auth.md#who-may-talk-to-an-agent)).
 With `create` alone, a person can send a message and the bridge can't read the reply as them.
 
@@ -1149,7 +1157,7 @@ people who shouldn't see those.
 - **In a channel,** mention the bot in a message outside a thread. That message starts a
   conversation in its thread. To go on, reply in the thread. You don't need to mention the bot
   again.
-  - The agent answers every reply from a person in `slack.people`, not only from the one who
+  - The agent answers every reply from a person whom kworkflow knows, not only from the one who
     started the conversation. Each sender needs their own grant. Each reply is a turn and costs
     model time, even a "thanks" from one person to another.
   - The agent doesn't answer a reply that mentions someone else and not the bot. A mention of a
@@ -1218,7 +1226,7 @@ thread's first message to tell. The [trace](#find-out-why-in-tempo) says why.
 
 | When | The note says |
 |---|---|
-| The person isn't in `slack.people`, and mentions the bot or writes to it directly | An operator must add them |
+| kworkflow doesn't know the person, who mentions the bot or writes to it directly | An operator must write a Person record with their Slack account |
 | The message has no text besides the mention, or only a file | The bot can only read text |
 | The inbox answers 403 | They don't have access to the bot here |
 | 404 | The bot isn't set up for this conversation, or they don't have access to it. The agent doesn't exist, or they may not reach it |
@@ -1303,8 +1311,8 @@ a run's thread doesn't get them, because the bridge answers such a request there
 doesn't see when an answer depends on it, and not to guess.
 
 - **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
-  in `slack.people`, by their name there. `unmapped` is anyone else and `bot` is an app, both
-  by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
+  in `slack.people`, by their name there. `unmapped` is anyone else, a person with only a
+  Person record included, and `bot` is an app, both by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
   these (`TestWhoSaysWhat`).
 - **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and
   `outcome` says how it ended, such as "alice@example.com approved.", or that nobody has answered
@@ -1393,14 +1401,15 @@ with `Impersonate-User` and `Impersonate-Group`
   groups of the `slack.people` entry count for nothing, and the record's `user` must be the
   entry's.
   If it isn't, the person reads that an operator has to fix their account, and
-  [the server's log has both names](auth.md#a-slack-account-and-its-record). The person
-  still needs an entry in `slack.people`, because the bridge asks its own config first
-  whether to act at all. The inbox takes at most 32 groups for
+  [the server's log has both names](auth.md#a-slack-account-and-its-record). A person
+  with a record needs no entry in `slack.people`. For an account that `slack.people`
+  doesn't name, the bridge sends no name, and
+  [asks the server](auth.md#a-slack-account-and-its-record) whether a record lists it. The inbox takes at most 32 groups for
   one person and refuses the call with 400 past that. The key's team is the user's own
   workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
   Only members of the workspace that installed the app can run a command, so a command's
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless
-  `slack.people` names them under their own workspace.
+  `slack.people` or a Person record names them under their own workspace.
 - **Talking to an agent.** The bridge sends each message as the person who wrote it. It reads
   the turns as one person in the thread, and as a turn's sender while that turn runs, because
   the inbox shows a task only to that person. After a restart, it lists the agent's

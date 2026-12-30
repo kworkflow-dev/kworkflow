@@ -11,10 +11,15 @@ import (
 	"testing"
 	"time"
 
+	activitypb "go.temporal.io/api/activity/v1"
+	commonpb "go.temporal.io/api/common/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
@@ -54,9 +59,8 @@ func (c liveTemporal) startAgentWorker(queue string, fake *fakea2a.Server) {
 	c.t.Cleanup(w.Stop)
 }
 
-// The session refuses the step's first send as busy and takes the second, whose reply the
-// step's timeout cuts off. Temporal then reports the first send's refusal as the cause. The
-// test environment never cuts an attempt off, so this needs a server.
+// The session refuses the step's first send as busy and takes the second, which Temporal cuts off
+// before its reply. The test environment never cuts an attempt off, so this needs a server.
 func TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask(t *testing.T) {
 	t.Parallel()
 	c := dialTemporal(t)
@@ -78,6 +82,7 @@ func TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask(t *testing.T) {
 	session := send("first", "").ContextID
 	other := send("other", session)
 	gateway := fake.Config.Handler
+	queue := "cut-off-" + time.Now().Format("150405.000000")
 	onSend(fake, func(n int32, _ http.ResponseWriter, r *http.Request) bool {
 		if n != 2 {
 			return false
@@ -86,13 +91,24 @@ func TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask(t *testing.T) {
 			t.Error(err)
 		}
 		gateway.ServeHTTP(httptest.NewRecorder(), r)
+		// This cuts the send off. A step timeout of seconds can pass before a loaded server fires the
+		// timer for this send.
+		if _, err := c.WorkflowService().UpdateActivityOptions(r.Context(), &workflowservice.UpdateActivityOptionsRequest{
+			Namespace:       liveNamespace(),
+			Execution:       &commonpb.WorkflowExecution{WorkflowId: "step/" + queue},
+			Activity:        &workflowservice.UpdateActivityOptionsRequest_Type{Type: "SendOpening"},
+			ActivityOptions: &activitypb.ActivityOptions{ScheduleToCloseTimeout: durationpb.New(time.Millisecond)},
+			UpdateMask:      &fieldmaskpb.FieldMask{Paths: []string{"schedule_to_close_timeout"}},
+		}); err != nil {
+			t.Error(err)
+		}
 		<-r.Context().Done()
 		return true
 	})
-	queue := "cut-off-" + time.Now().Format("150405.000000")
 	c.startAgentWorker(queue, fake)
+	// With a timeout under 15 minutes, a send that is cut off ends the step as timed out.
 	run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "step/" + queue, TaskQueue: queue}, engine.AgentStepWorkflowName,
-		engine.AgentStepInput{Namespace: "ns", Workflow: "wf", Step: "a", Agent: "agent", Message: "go", ContextID: session, Timeout: testutil.Scale(8 * time.Second)})
+		engine.AgentStepInput{Namespace: "ns", Workflow: "wf", Step: "a", Agent: "agent", Message: "go", ContextID: session, Timeout: 10 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

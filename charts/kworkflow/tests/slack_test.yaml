@@ -253,7 +253,7 @@ tests:
           path: kind
           value: Deployment
 
-  - it: writes the people and channels to the bridge's config
+  - it: leaves slack.people out of the bridge's config, which refuses a people key
     set:
       slack.enabled: true
       slack.people:
@@ -263,9 +263,15 @@ tests:
           groups: ["oidc:eng", "oidc:qa"]
           accounts: [{system: slack, id: T1/U1}]
     asserts:
+      - notMatchRegex:
+          path: data["config.json"]
+          pattern: '"people"|alice@example.com'
+        documentSelector:
+          path: kind
+          value: ConfigMap
       - matchRegex:
           path: data["config.json"]
-          pattern: '"slack:T1/U1": \{\s*"groups": \[\s*"oidc:eng",\s*"oidc:qa"\s*\],\s*"user": "alice@example.com"'
+          pattern: '"channels"'
         documentSelector:
           path: kind
           value: ConfigMap

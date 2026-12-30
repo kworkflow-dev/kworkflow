@@ -60,8 +60,8 @@ Slack (Socket Mode, user ID from Slack)
 2. **The bridge is a minimal OIDC issuer.** It serves a discovery document and a JWKS, and
    signs tokens with a key only it holds. A token carries the person (`sub`, `email`,
    `groups`), the bridge as actor (`act`), one audience, a `jti`, and a five-minute expiry.
-3. **People are configured, not linked.** A table maps a Slack user ID and workspace
-   (`team_id`) to a person and their groups. The bridge drops events from any other
+3. **People are configured, not linked.** A Person record lists a Slack user ID and
+   workspace (`team_id`) and gives the person and their groups. The bridge drops events from any other
    workspace, from guests and from Slack Connect users.
 4. **kagent accepts the bridge as an issuer.** kagent runs in `trusted-proxy` mode behind
    oauth2-proxy, with the bridge listed in `extra-jwt-issuers`. The worker keeps calling
@@ -130,8 +130,8 @@ linked user's refresh token. So the question is which attacks a design leaves op
 |---|---|---|---|
 | A pod reaches kagent directly with a forged JWT | High | Acts as anyone in kagent | The network rule above, and the upstream signature check |
 | A caller sends a raw identity header such as `X-User-Id` | High | Acts as anyone | Not used. Every hop verifies a signed token. kagent's nginx strips these headers in `trusted-proxy` mode |
-| The bridge's signing key or Slack app token leaks | Moderate | Mints any mapped person until rotated | Own namespace and Secret, rotation, the person table caps who can be minted, inbox policies still apply |
-| A compromised, guest or Slack Connect account | Real | Acts as that person | `team_id` check, guests and external users refused, person table |
+| The bridge's signing key or Slack app token leaks | Moderate | Mints any mapped person until rotated | Own namespace and Secret, rotation, the Person records cap who can be minted, inbox policies still apply |
+| A compromised, guest or Slack Connect account | Real | Acts as that person | `team_id` check, guests and external users refused, the Person records |
 | A second person replies in someone's thread | Moderate | A turn runs as the wrong person | Sessions per thread and person |
 | A minted token is replayed | Low | Short misuse | Five-minute expiry, one audience per token, `jti` |
 | kagent forwards the person's token to an MCP server, which replays it at kagent | Moderate | That server acts as the person in kagent | Token audience is kagent only, so the inbox rejects it. The real fix is upstream, below |
@@ -186,8 +186,8 @@ Claude and Codex harnesses.
 
 ## Work items
 
-1. Partly done. [The Slack bridge](slack.md) has Socket Mode, a thread per run, a person
-   table, Approve and Reject buttons that call the inbox, and conversations with an agent
+1. Partly done. [The Slack bridge](slack.md) has Socket Mode, a thread per run, people from
+   their Person records, Approve and Reject buttons that call the inbox, and conversations with an agent
    in channels and DMs. Not built: the OIDC issuer, and routing a person to their agent.
 2. The inbox accepts more than one OIDC issuer.
 3. Done. A spike in a disposable cluster ran oauth2-proxy in front of kagent with Dex as the

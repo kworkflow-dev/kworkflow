@@ -1299,16 +1299,18 @@ doesn't see when an answer depends on it, and not to guess.
   person whom their record refuses, such as a suspended one. `bot` is an app. Both go by Slack ID.
   `agent` is an agent's reply that the bridge posted. Typed text can't change these (`TestWhoSaysWhat`).
 - **Names in place of mentions.** In the person's own message and in kworkflow's posts, a mention becomes a
-  name when it is of someone who wrote in the thread or behind a link and
-  whom kworkflow knows. Anyone else stays a Slack ID there, also with a Person record, so nobody can learn
-  whose account an ID is by asking the agent. In what others wrote, every mention stays a Slack ID.
-  While `slack.people` still has entries, the people in it go by their name there in all of this.
+  name when it is of someone who wrote in the thread or behind a link, or whom a post of the bridge there
+  mentions, such as whoever answered a task, and whom kworkflow knows. Anyone else stays a Slack ID there, also with a
+  Person record, so nobody can learn whose account an ID is by asking the agent. In what others wrote, every mention
+  stays a Slack ID.
 - **How the bridge knows the names.** For each message to an agent, it asks the server once about each
-  account that wrote in the thread or in a thread behind one of the message's links, and about nobody else. So the
-  number of questions is the number of different writers in at most 4 threads, and has no other limit. It asks ten
+  account that wrote in the thread or in a thread behind one of the message's links. It also asks about the people
+  whom its own posts there mention and who wrote nothing, at most the first 20 by ID, and about nobody else. So the
+  number of questions is the number of different writers in at most 4 threads, plus 20, and has no other limit. It asks ten
   at a time, for at most 10 seconds in all. If an answer about one writer is missing then, the message waits. The next
   try asks about all of them again, so no known person becomes `unmapped`. With 1,000 writers, an answer
-  may take 100 ms on average. The message also waits while the server refuses the question, because
+  may take a little under 100 ms on average. Someone from another workspace whom only a post of the bridge mentions
+  can stay a Slack ID, because the mention doesn't say which workspace. The message also waits while the server refuses the question, because
   [the bridge lacks its grant](auth.md#a-slack-account-and-its-record), and the bridge logs an error once
   (`TestAnAgentSeesAPersonByTheirRecord`).
 - **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and

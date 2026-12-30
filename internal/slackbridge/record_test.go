@@ -45,8 +45,7 @@ func whoeverStartedARunOnGitHubMayNotApproveItInSlack(t *testing.T, p *wholePath
 
 // TestASuspensionBeforeARetryRefusesThePerson has alice ask for a run while the inbox fails every start. The
 // thread's workflow keeps her request and tries again. Her record is suspended in between, so the try that
-// reaches the inbox is refused, and no run starts in her name. slack.people still names her, and that lets
-// nothing through.
+// reaches the inbox is refused, and no run starts in her name.
 func TestASuspensionBeforeARetryRefusesThePerson(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
@@ -102,21 +101,23 @@ func TestTheBridgeOnlyReadsAsAReader(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}
-	config := Config{People: map[string]Person{"slack:T1/U1": {User: "alice", Groups: []string{"dev"}}}}
 	place := chat.Place{Service: service, Workspace: "T1"}
 	for _, team := range []string{"T1", "T2"} {
-		person, _ := config.person(team, "U1")
+		person := account(team + "/U1")
 		require.NoError(t, c.call(t.Context(), http.MethodPost, "/v1/tasks/respond", person, struct{}{}, nil))
 		require.Equal(t, "slack:"+team+"/U1", last.Header.Get(inbox.AccountHeader))
+		require.Equal(t, []string{""}, last.Header.Values("Impersonate-User"), "with no name, whatever the bridge once knew of her")
+		require.Empty(t, last.Header.Values("Impersonate-Group"))
 		event := personIn(place, team, "U1")
 		require.Equal(t, last.Header.Get(inbox.AccountHeader), service+":"+event.Account(place), "an event names the same account")
-		again, _ := (&apis{inbox: c, config: config}).whoIn(t.Context(), place, event.ID)
+		again, _ := (&apis{inbox: c}).whoIn(t.Context(), place, event.ID)
 		require.Equal(t, person, again, "and so does a call of the thread's workflow")
 	}
 
-	require.NoError(t, c.read(t.Context(), "/v1/runs", Channel{Reader: Person{User: "watcher", Groups: []string{"readers"}}}, nil))
+	require.NoError(t, c.read(t.Context(), "/v1/runs", Channel{Reader: Reader{User: "watcher", Groups: []string{"readers"}}}, nil))
 	require.Equal(t, http.MethodGet, last.Method)
 	require.Equal(t, "watcher", last.Header.Get("Impersonate-User"))
+	require.Equal(t, []string{"readers"}, last.Header.Values("Impersonate-Group"))
 	require.Empty(t, last.Header.Values(inbox.AccountHeader))
 }
 

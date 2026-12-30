@@ -28,7 +28,7 @@ func (p *wholePath) runOf(asked humanSaid) (id string) {
 }
 
 // TestTheStartersAccountMayNotApprove has alice ask for a run in Slack whose reviewers exclude the starter. An
-// operator then replaces her record by one with another user, while slack.people keeps the old name. The run remembers
+// operator then replaces her record by one with another user. The run remembers
 // the account that started it, so her click is refused under the new name too. A Workflow
 // whose reviewers don't exclude the starter still takes her click.
 func TestTheStartersAccountMayNotApprove(t *testing.T) {

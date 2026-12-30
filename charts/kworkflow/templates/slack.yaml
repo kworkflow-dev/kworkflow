@@ -78,7 +78,7 @@
 {{- $readers = append $readers .reader.user }}
 {{- $readerGroups = concat $readerGroups (.reader.groups | default list) }}
 {{- end }}
-{{- $config := dict "people" ($slack.people | default dict) "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
+{{- $config := dict "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
 automountServiceAccountToken: false
 ---
@@ -105,8 +105,9 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 rules:
-  {{- /* During an upgrade, a server of 0.39.0-alpha.12 refuses each event that names someone without the people rule.
-  It gives the bridge nobody whom chataccounts doesn't, because their record has the same user. */}}
+  {{- /* During an upgrade, a server of 0.39.0-alpha.12 refuses each event that a bridge of that release sends with the name
+  of someone in slack.people, without the people rule. The bridge of this release sends no name. The rule gives nobody
+  whom chataccounts doesn't, because their record has the same user. */}}
   {{- range $rule := list (list "people" $users) (list "readers" $readers) (list "readergroups" $readerGroups) }}
   {{- with last $rule | compact | uniq | sortAlpha }}
   - apiGroups: [inbox.kworkflow.dev]

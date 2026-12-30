@@ -102,7 +102,7 @@ func (c *Chat) tellWriter(ctx context.Context, e chat.Event, user, text string) 
 
 // ask calls the server as the bridge itself, about the threads that the server keeps.
 func (c *Chat) ask(ctx context.Context, method, path string, body, out any) error {
-	err := c.inbox.send(ctx, method, path, Person{}, body, out)
+	err := c.inbox.send(ctx, method, path, account(""), body, out)
 	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "bridge"))
 	return err
 }

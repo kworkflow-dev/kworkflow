@@ -860,8 +860,9 @@ length, and `TestASecretOverTheLimitStaysHidden` tries each place of the cut. It
 - the whole value of an `Authorization` or `Cookie` header, `Bearer` tokens, and the value of a header like `X-Api-Key`
 - the value of a name that ends in `password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`,
   `private_key`, `credential` or `cookie`, written `name=value`, `name: value`, `"name": "value"`, `\"name\": \"value\"`,
-  `os.environ['NAME'] = 'value'` or `--name value`. A quoted value goes to its closing quote or to the end of the text,
-  with its spaces and line breaks. A flow map, a block scalar and a comma in a value hide too. So do `set -x NAME value`,
+  `os.environ['NAME'] = 'value'` or `--name value`. A quoted value goes to its closing quote on its line, with its
+  spaces, or over up to two line breaks when only the characters of a secret are between, or else to the end of its line. A
+  quote that follows a name and then a space, as in `grep "token=" dir/`, closes the string and hides nothing. A flow map, a block scalar and a comma in a value hide too. So do `set -x NAME value`,
   `setenv NAME value`, `npm config set //registry/:_authToken value`, a `from-literal` flag with `name=value`, and the
   `value:` line under `name: DB_PASSWORD` in a Kubernetes manifest
 - the secret of `curl -u user:password` and `curl -b`, `http -a`, `redis-cli -a`, `docker login -p`, `sshpass -p`,

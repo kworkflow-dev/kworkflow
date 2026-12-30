@@ -16,12 +16,18 @@ const Hidden = "•••"
 // suffixes of a secret's name follow the word, so that tokens, --token-budget and --secret-name stay.
 const named = `[\w.-]*(?:passwords?|passwd|passphrase|secrets?|token|api[-_]?key|access[-_]?key|private[-_]?key|credentials?|cookie|authorization|[_-]pass)(?:[_.-](?:id|key|value|data|text|string|hash|b64|base64|base|access|secret|password|token|auth)s?|ref)*`
 
-// value is a quoted text, in a group, up to its closing quote or to the end of the text, a flow map or list, or a word.
-// A quote holds spaces and line breaks. A word goes to a space, so that a comma in a password hides what follows it.
-const value = `\\"([^"\\]*)|"((?:[^"\\]|\\.)*)|'([^']*)|(\{[^}\r\n]*\}|\[[^\]\r\n]*\])|([^\s"'&;]+)`
+// value is a quoted text, in a group, a flow map or list, or a word. A quote opens a value only when something other than
+// a space, a line end, | ) or ; follows it, because otherwise it closes the string that holds the name, as in
+// grep "token=" dir/. A quoted value ends at its closing quote on its line, or goes over up to two line breaks when
+// only the characters of a secret are in between, or else goes to the end of its line. A word goes to a space, so that
+// a comma in a password hides what follows it.
+const value = `\\"([^"\\]*)` +
+	`|"([^\s|);"](?:[^"\\\r\n]|\\.)*)"|"([\w+/.~-][\w+/.~ \t-]{0,100}(?:\r?\n[ \t]*[\w+/.~ \t-]{1,100}){1,2}=*)"|"([^\s|);"](?:[^"\\\r\n]|\\.)*)` +
+	`|'([^\s|);'][^'\r\n]*)'|'([^\s|);'][^'\r\n]*)` +
+	`|(\{[^}\r\n]*\}|\[[^\]\r\n]*\])|([^\s"'&;]+)`
 
 // quoted is the same for a command's argument.
-const quoted = `"([^"]*)|'([^']*)|(?:[^\s:"']*:)?([^\s"']+)`
+const quoted = `"([^"\r\n]*)|'([^'\r\n]*)|(?:[^\s:"']*:)?([^\s"']+)`
 
 // A name is a secret's unless // comes before it, so that the user of a URL, such as x-access-token, hides only its
 // password.
@@ -78,7 +84,7 @@ var contexts = []*regexp.Regexp{
 	regexp.MustCompile(`\bmysql\w*\s(?:[^\n|;&]*\s)?-p([^\s"']+)`),
 	// openssl -passin pass:secret and npm config set //registry/:_authToken secret.
 	regexp.MustCompile(`-pass(?:in|out)?\s+["']?pass:(?:` + value + `)`),
-	regexp.MustCompile(`(?i)\bnpm\s+(?:config|c)\s+set\s+\S*(?:auth|token|password|secret)\S*\s+(?:` + value + `)`),
+	regexp.MustCompile(`(?i)\bnpm\s+(?:config|c)\s+set\s+\S*(?:_auth|token|password|secret)\S*\s+(?:` + value + `)`),
 }
 
 // split is where a line goes on in the next one, or an invisible character that a token can hold.

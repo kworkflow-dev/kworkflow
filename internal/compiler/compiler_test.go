@@ -1102,3 +1102,16 @@ func TestCompileErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestConversationDetail has the compiled definition carry conversation.detail, and leave it out, so that no digest
+// changes, when the Workflow sets none.
+func TestConversationDetail(t *testing.T) {
+	wf := valid()
+	def, err := Compile(wf, 0)
+	require.NoError(t, err)
+	require.Empty(t, def.Detail)
+	wf.Spec.Conversation = &v1alpha1.Conversation{Detail: v1alpha1.DetailFull}
+	def, err = Compile(wf, 0)
+	require.NoError(t, err)
+	require.Equal(t, ir.DetailFull, def.Detail)
+}

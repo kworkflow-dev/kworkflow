@@ -265,6 +265,9 @@ func over[T any](list []T, room int) int {
 // trim forgets what a long thread can do without, and more of it when that is too much to carry. The messages that it
 // forgets count as taken, but for those that it reads again.
 func (t *thread) trim() {
+	if t.over() || len(t.Worked) > maxWorked {
+		clear(t.Worked)
+	}
 	for i := range max(0, len(t.Unplaced)-maxUnplaced) {
 		t.unhear(t.Unplaced[i])
 	}

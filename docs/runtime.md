@@ -1422,7 +1422,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
 | `ending` | How many agents of failed attempts, or of a failed turn for messages, the step [makes sure have stopped](#the-old-task-ends-first) before it goes on. They don't count in `agents` (test `TestATryWaitsWhileTheOldTaskCannotBeEnded`) |
 | `retries` | Set while agents of the step wait to [start again](#when-the-step-tries-again) after a failure: their `count`, and when the `next` one does (test `TestOnlyTheFailedItemWaits`) |
-| `toolCalls` | The tool calls of the agents that work on it now: their `count` and when the `latest` was made. Each agent's are those of its current turn. Before the first call, and with an agent whose runtime saves no tool calls, `count` is 0 and `latest` is absent. `toolCalls` is absent when no agent works, and when the inbox can't tell for each agent, such as while kagent doesn't answer. It never says which tools, or anything else of what the agent does (tests `TestGetRunCountsToolCalls`, `TestAwaitTaskTellsOnlyTheCountAndTheTime`) |
+| `toolCalls` | The tool calls of the agents that work on it now: their `count` and when the `latest` was made. Each agent's are those of its current turn. Before the first call, and with an agent whose runtime saves no tool calls, `count` is 0 and `latest` is absent. `toolCalls` is absent when no agent works, and when the inbox can't tell for each agent, such as while kagent doesn't answer. `tasks` names the kagent task of each agent that works, with its `namespace`, `agent` and `id`, so that a Slack thread with [`conversation.detail: full`](slack.md#the-agents-work) can read what the agent does. `toolCalls` never says which tools, or anything else of what the agent does (tests `TestGetRunCountsToolCalls`, `TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask`) |
 | `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
 | `report` | What the Workflow says [came out of the step](#reports-and-a-runs-result), once it ended in the current round |
@@ -1450,6 +1450,11 @@ started the run. A retry of that request leaves it out. The field changes nothin
 tasks are in the inbox, and `/v1/runs` lists it. With `none`, only the inbox shows a task, so people
 can miss it until the policy's `deadline` passes. [Runs that start without a
 thread](slack.md#runs-that-start-without-a-thread) says what the Slack bridge does with each.
+
+`spec.conversation.detail` says how much of an agent's work the thread shows. `short`, the default, leaves it at the count
+of tool calls. `full` also shows the agent's words between tool calls and, for each call, its name, whether it
+failed and one line of one input, with secrets of known shapes hidden
+([the agent's work](slack.md#the-agents-work)). `GET /v1/runs/{namespace}/{id}` returns it as `detail` when it is set.
 
 A run that an older worker answers for has no `place`, and shows as `thread`. A called run has none until
 it has loaded its Workflow (test `TestACalledRunAnswersQueriesWhileItLoads`). The Slack bridge waits a

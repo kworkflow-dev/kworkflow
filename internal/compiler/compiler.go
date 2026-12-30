@@ -119,7 +119,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		}
 	}
 	if c := wf.Spec.Conversation; c != nil {
-		def.Place = ir.Place(c.Place)
+		def.Place, def.Detail = ir.Place(c.Place), ir.Detail(c.Detail)
 		if s := wf.Spec.AllowedStarters; c.Place == v1alpha1.PlaceNone && s != nil && len(s.Requests) > 0 {
 			errs = append(errs, errors.New("conversation.place: none can't go with allowedStarters.requests, because the person who asks sees the run in their thread; use whenNeeded"))
 		}

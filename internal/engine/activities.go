@@ -304,11 +304,27 @@ func replyLost(err error) bool {
 	return ok && app.Details(&lost) == nil && lost
 }
 
-// ToolCalls is how many tool calls agents made in their current turns, and when the latest was.
-// AwaitTask tells no more about an agent at work (TestAwaitTaskTellsOnlyTheCountAndTheTime).
+// ToolCalls is how many tool calls agents made in their current turns, and when the latest was. Tasks are the tasks
+// of the agents at work, so that a thread can read what they do. AwaitTask tells no more about an agent at work than
+// these and its task (TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask).
 type ToolCalls struct {
-	Count  int       `json:"count"`
-	Latest time.Time `json:"latest,omitzero"`
+	Count  int         `json:"count"`
+	Latest time.Time   `json:"latest,omitzero"`
+	Tasks  []AgentTask `json:"tasks,omitempty"`
+}
+
+// AgentTask is a task in kagent that an agent works on for a run. Began is when the agent's turn began.
+type AgentTask struct {
+	Namespace string    `json:"namespace"`
+	Agent     string    `json:"agent"`
+	ID        string    `json:"id"`
+	Tenant    bool      `json:"tenant,omitempty"`
+	Began     time.Time `json:"began,omitzero"`
+}
+
+// ReadTask reads the task t as AwaitTask does.
+func (a *Activities) ReadTask(ctx context.Context, t AgentTask) (*kagent.Task, error) {
+	return a.getTask(ctx, t.Tenant, t.Namespace, t.Agent, t.ID)
 }
 
 // AwaitTask returns when the task needs attention. Until then it fails with a retry
@@ -337,7 +353,7 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 	// waiting step is not an error on every poll.
 	count, latest := task.ToolCalls()
 	return nil, temporal.NewApplicationErrorWithOptions("task has not changed", errNoChange,
-		temporal.ApplicationErrorOptions{NextRetryDelay: PollInterval, Category: temporal.ApplicationErrorCategoryBenign, Details: []any{ToolCalls{count, latest}}})
+		temporal.ApplicationErrorOptions{NextRetryDelay: PollInterval, Category: temporal.ApplicationErrorCategoryBenign, Details: []any{ToolCalls{Count: count, Latest: latest, Tasks: []AgentTask{{Namespace: in.Namespace, Agent: in.Agent, ID: in.TaskID, Tenant: in.Tenant}}}}})
 }
 
 // DeliverInput relays one human decision to kagent.

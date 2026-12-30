@@ -484,6 +484,62 @@ func (t *Task) ToolCalls() (count int, latest time.Time) {
 	return count, latest
 }
 
+// Work is a text that the agent wrote, or a tool call that it made.
+type Work struct {
+	Text string
+	Call *ToolUse
+}
+
+// ToolUse is a tool call as people may read it. Input is the first of the call's inputs that shownInputs names, and
+// only that one. It can hold a secret. Done says that the result is there, and Failed that the tool says it failed.
+type ToolUse struct {
+	ID, Name, Input string
+	Done, Failed    bool
+}
+
+// shownInputs are the inputs that say what a call is about, the best first (TestWorkLeavesOutInputsAndResults).
+var shownInputs = []string{"command", "file_path", "path", "pattern", "query", "url"}
+
+// Work is what the agent did in the task, in its order. It leaves out reasoning, results and other inputs.
+func (t *Task) Work() []Work {
+	var all []Work
+	calls := map[string]*ToolUse{}
+	for _, a := range t.Artifacts {
+		var text strings.Builder
+		for _, p := range a.Parts {
+			if thought, _ := p.Metadata[thoughtKey].(bool); !thought {
+				text.WriteString(p.Text)
+			}
+			var data struct {
+				ID, Name string
+				Args     map[string]any
+				Response struct {
+					IsError bool `json:"isError"`
+				}
+			}
+			switch kind := p.Metadata[partTypeKey]; {
+			case kind != "function_call" && kind != "function_response" || json.Unmarshal(p.Data, &data) != nil:
+			case kind == "function_call" && (data.ID == "" || calls[data.ID] == nil):
+				call := &ToolUse{ID: data.ID, Name: data.Name}
+				for _, name := range shownInputs {
+					if s, ok := data.Args[name].(string); ok && s != "" {
+						call.Input = s
+						break
+					}
+				}
+				calls[data.ID] = call
+				all = append(all, Work{Call: call})
+			case kind == "function_response" && calls[data.ID] != nil:
+				calls[data.ID].Done, calls[data.ID].Failed = true, data.Response.IsError
+			}
+		}
+		if s := strings.TrimSpace(text.String()); s != "" {
+			all = append(all, Work{Text: s})
+		}
+	}
+	return all
+}
+
 func (c *Client) endpoint(namespace, agent string) string {
 	return strings.TrimRight(c.BaseURL, "/") + "/agents/" + url.PathEscape(namespace) + "/" + url.PathEscape(agent)
 }

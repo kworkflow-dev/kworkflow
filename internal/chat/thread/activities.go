@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"go.temporal.io/api/serviceerror"
@@ -15,8 +16,10 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
 const (
@@ -43,6 +46,10 @@ type Activities struct {
 	// Bridges are by chat.Place.Service.
 	Bridges map[string]*chat.Client
 	Threads Threads
+	// ReadTask reads the task of an agent whose work a thread shows. Without it a thread shows none.
+	ReadTask func(context.Context, engine.AgentTask) (*kagent.Task, error)
+	// Pace is how fast ShowWork goes. The zero Pace is the product's.
+	Pace Pace
 	// Retention is how long the Temporal namespace keeps a workflow that ended.
 	Retention time.Duration
 }
@@ -234,7 +241,7 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 			if aside = aside && seen.Root && !m.Mention && m.Run == "" && m.At.Before(c.Call.Asked); aside {
 				m.Text, m.Files, m.Forwarded = "", nil, false
 			}
-			if m.Person == nil && m.Key != "" && c.Call.Since.IsZero() {
+			if m.Person == nil && m.Key != "" && c.Call.Since.IsZero() && !strings.HasPrefix(m.Key, workKey) {
 				seen.Keys = append(seen.Keys, m.Key)
 				if m.Run != "" {
 					seen.Run = m.Run

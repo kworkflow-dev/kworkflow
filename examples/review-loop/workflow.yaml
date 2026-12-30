@@ -48,6 +48,9 @@ spec:
     title: 'issue #${{ input.issue }}${{ has(input.title) ? ": " + input.title : "" }}'
     # The rows of the thread's checklist. Few runs reach stuck, so it has none.
     checklist: [implement, ci, review, approve]
+    # Posts what the coder and the reviewer write and which tools they call, one line of input each,
+    # with secrets of known shapes hidden. The default, short, shows only a count of tool calls.
+    detail: full
     # Answers replies in the thread, from where the run is and the reports below. Give it no tools.
     agent:
       name: coordinator

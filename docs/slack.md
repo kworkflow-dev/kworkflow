@@ -376,7 +376,8 @@ under way, started 26 minutes ago, began again 3 minutes ago, 1 tool call since 
 
 It leaves "began again" out when that was less than a minute after the step started. When there are no
 calls yet, or kworkflow can't read the count, the state leaves the count out. The answering agent never gets a tool's name, its
-arguments or its result (`TestTheRunsAgentGetsTheCountOfToolCalls`).
+arguments or its result (`TestTheRunsAgentGetsTheCountOfToolCalls`), and none of the posts about
+[the agent's work](#the-agents-work) (`TestWhatTheAgentReadsOfPosts`).
 
 Each step has its latest
 [report](stages.md#report-what-came-out), and a step that the run went back to also has the report of
@@ -562,10 +563,11 @@ The bridge never posts about tool calls. While an agent works, the thread reads 
 message when the count did (`TestToolCallsWithoutASignal`). The row has clock times, because
 Slack doesn't keep an "ago" up to date in a message that stays on the screen. From 12 hours on, a time has its date, as in
 "started Jan 2, 2030 at 10:24 AM" (`TestATimeOfTodayHasNoDate`). The message changes once for each time that gets one
-(`TestATimeGetsItsDateOnce`). The channel sees the number and the time. It never sees a tool's name, its arguments or
-result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
+(`TestATimeGetsItsDateOnce`). With `conversation.detail: short`, the default, the channel sees the number and the time. It
+never sees a tool's name, its arguments or result, or the agent's words. With `full` it sees
+[more](#the-agents-work), and still no result. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
 `TestToolCallsWithoutASignal` and
-`TestAwaitTaskTellsOnlyTheCountAndTheTime`.
+`TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask`.
 
 Under "Done", a step that the run didn't reach reads "➖ Review the fix · not needed". Under
 "Stopped", it keeps the ⚪, so the list shows how far the run got. Test:
@@ -817,6 +819,80 @@ runs.
 A Slack user acts only through the person the bridge's config maps them to. Anyone else in
 the channel can read the threads, and the bridge tells them, only in the thread they used,
 that they can't act.
+
+### The agent's work
+
+With `spec.conversation.detail: full`, the thread also shows what an agent does as it works. `short` is the default, and
+shows nothing of it beyond the count of tool calls in the first message.
+
+```yaml
+spec:
+  conversation:
+    detail: full
+```
+
+Each stretch of the agent's work is a message of its own: the words it wrote, and under them one block, "Ran 3 tools",
+that opens on a click. The block has a row for each tool call with the tool's name, whether it failed, and one line of
+one input. The first message of a turn starts with the description of the step, such as "Write the fix", and when it
+began. A later message of the same turn has no line, unless several agents work at once. The newest message changes
+as the agent goes on. The last words of a turn are the step's answer, often JSON, so they don't show here. A step's
+[`report`](stages.md#report-what-came-out) shows them. No agent's name appears in the thread.
+
+| Shown | Never shown |
+|---|---|
+| The words the agent wrote between tool calls | Its reasoning |
+| The name of each tool, and whether the call failed | A result, also of a call that failed |
+| One input of a call: its `command`, `file_path`, `path`, `pattern`, `query` or `url`, the first that it has, cut to 150 characters | Any other input, such as the content of a file |
+
+**Secrets.** Everyone in the thread reads this. kworkflow hides, in the agent's words and in the inputs, text of the
+shapes of secrets that it knows and writes `•••` in its place. It does that before it cuts anything to length
+(`TestASecretOverTheLimitStaysHidden`). It hides:
+
+- tokens and keys with a known prefix: GitHub, GitLab, Slack, Stripe, npm, SendGrid, OpenAI and Anthropic, AWS and Google keys,
+  JWTs, and private key blocks, also one that is cut off
+- passwords in a URL, such as `https://bot:hunter2@host`
+- the value of an `Authorization` or `Cookie` header, `Bearer` tokens, and `X-Api-Key` style headers
+- the value of any name with `password`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `credential` or `signature` in it, written
+  `name=value`, `name: value` or `"name": "value"`, and of flags like `--password hunter2`
+- `curl -u user:password`, `sshpass -p password` and `mysql -ppassword`
+
+`TestSecrets` has each of these in a command as an agent writes it.
+
+**What this can't catch.** A secret that looks like any other word shows: a password after a flag that kworkflow doesn't
+know, `echo hunter2 | login`, a password in the path of a URL, a long random string with no name, a secret in a
+file name, and one that an agent writes in its words in its own way (`TestWhatMaskCannotCatch` lists three). It also
+can't hide a secret that the agent spreads over two separate texts. A command can show things that aren't secrets
+of the run but still private: paths, repository names, hostnames. Set `full` only where everyone in the thread may read
+what the agents run, and where an agent's commands can't hold a secret, or the agent's tools don't read one.
+
+**How fast it goes.**
+
+- A thread gets at most one new message for the work a minute. A stretch that comes sooner joins the newest message.
+- The newest message changes at most every 10 seconds. A change that Slack refuses or limits waits for as long as
+  Slack says. The next one has all of it (`TestARateLimitIsHonoured`).
+- A message has at most 2,000 characters of the agent's words and the latest 20 tool calls. Of 200 calls with no words between, the
+  message says "Ran 200 tools" and lists the latest 20 (`TestManyCallsAreOnePost`, `TestTheWorstPostIsOneMessage`).
+- A call that runs when a person writes, or when the thread posts something else, goes into a new message below that one.
+  Work shows below what came before it (`TestAThreadShowsTheWorkOfAFullRun`).
+- While an agent's work shows, the thread shows no [status line](#the-status-line), because each message takes it away.
+
+**What can go wrong.**
+
+- After a crash or a restart of a worker, kworkflow reads the thread for the newest message of the turn and goes on with
+  it. A message whose answer got lost is looked for before it is posted again, so none comes twice
+  (`TestAWorkerThatDiesBetweenAPostAndItsAnswer`, `TestALostAnswerPostsOnce`, `TestAWorkerThatStopsDuringTheWork`). A message
+  in flight that Slack shows late, while the worker also restarts and the answer is lost, can show twice.
+- When Slack refuses a message, the work in it is not shown, and the next stretch gets a message. The run is not held up.
+- A hung call to Slack or kagent does not hold up the run. The thread's questions and approvals wait for the last work
+  message for as long as five seconds after the agent stops, and not longer (`TestAnApprovalIsNotHeldUp`,
+  `TestAHungCallDoesNotHoldUpTheWork`).
+- A run that started before this setting, or whose agent's runtime saves no tool calls, shows what it can.
+
+The work of each agent is read from kagent every 5 seconds, by one activity for each thread that works, and the history
+keeps no text of it. The activity heartbeats, and posts and changes messages itself, so it works with any number of workers. It uses the
+bridge's calls, so `kw_slack_calls_total`, `kw_chat_calls_total` and the traces of [Tempo](#find-out-why-in-tempo) have them. The first calls of
+an activity are in the trace of what started it, and the calls after that leave none (`TestAWorkLeavesOneTrace`).
+A message of the work counts for [Slack's limits](#limits) like any other.
 
 ## Set it up
 
@@ -1077,6 +1153,8 @@ of it.
 While the agents of a `parallel` or a `forEach` work, the line describes that step and not the
 steps inside it. In a conversation it says "kworkflow is working on a reply...", from the message
 to the reply.
+
+With [`conversation.detail: full`](#the-agents-work) the line stays away while the agent's work shows.
 
 The line goes away when no agent works: the agent asks a person something, or the run reaches
 an approval, waits for an event or ends. An agent that waits for a person takes the line away
@@ -1575,7 +1653,8 @@ arrive either.
   [tool calls](#the-first-message) that is about once a minute for each run whose agent makes some. So 20 busy runs take
   up to 20 changes a minute, and from about 50 on Slack can answer 429. The threads don't share a pace. After a 429, a
   thread changes nothing for as long as Slack asks, and then shows the newest text, so a task that ended can keep its
-  buttons for that long (`TestALimitedChangeWaits`).
+  buttons for that long (`TestALimitedChangeWaits`). With `conversation.detail: full`, a run whose agents work adds up to
+  6 changes a minute for each agent that works, at most 10 seconds apart, and at most one new message a minute.
   - No post or answer waits for that change (`TestAChangeWhileOneIsOnItsWay`). When Slack refuses
     only the blocks, the message changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses
     that too, the thread tries again and still gets its posts (`TestWhatHappensMeanwhileMakesOnePost`).

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -720,5 +721,39 @@ func TestACancelThatDidNotEndTheTaskFails(t *testing.T) {
 		if (err == nil) != over {
 			t.Errorf("a cancel that left the task in %q returned %v", state, err)
 		}
+	}
+}
+
+// TestWorkLeavesOutInputsAndResults has a task with reasoning, calls with several inputs and results. Work keeps the
+// words, the order, the first named input of each call and whether it failed.
+func TestWorkLeavesOutInputsAndResults(t *testing.T) {
+	artifact := func(parts ...string) string { return `{"parts":[` + strings.Join(parts, ",") + `]}` }
+	call := func(id, name, args string) string {
+		return fmt.Sprintf(`{"data":{"id":%q,"name":%q,"args":%s},"metadata":{"kagent.dev/a2a/part-type":"function_call"}}`, id, name, args)
+	}
+	response := func(id string, failed bool) string {
+		return fmt.Sprintf(`{"data":{"id":%q,"response":{"isError":%t,"result":"SECRET RESULT"}},"metadata":{"kagent.dev/a2a/part-type":"function_response"}}`, id, failed)
+	}
+	var task Task
+	if err := json.Unmarshal([]byte(`{"artifacts":[`+strings.Join([]string{
+		artifact(`{"text":"private reasoning","metadata":{"kagent.dev/a2a/thought":true}}`, `{"text":"  I'll look.  "}`),
+		artifact(call("a", "Read", `{"file_path":"x.go","offset":3,"content":"SECRET CONTENT"}`)),
+		artifact(call("b", "Bash", `{"description":"d","command":"go test","timeout":5}`)),
+		artifact(call("c", "Task", `{"prompt":"SECRET PROMPT"}`)),
+		artifact(response("a", false), response("b", true)),
+		artifact(call("a", "Read", `{"file_path":"again.go"}`)),
+		artifact(`{"text":"Then."}`),
+	}, ",")+`]}`), &task); err != nil {
+		t.Fatal(err)
+	}
+	want := []Work{
+		{Text: "I'll look."},
+		{Call: &ToolUse{ID: "a", Name: "Read", Input: "x.go", Done: true}},
+		{Call: &ToolUse{ID: "b", Name: "Bash", Input: "go test", Done: true, Failed: true}},
+		{Call: &ToolUse{ID: "c", Name: "Task"}},
+		{Text: "Then."},
+	}
+	if got := task.Work(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Work() = %+v, want %+v", got, want)
 	}
 }

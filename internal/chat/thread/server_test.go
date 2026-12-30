@@ -27,6 +27,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -40,6 +41,9 @@ type service struct {
 	channel chat.Place
 	// retention is what the workers take for Temporal's.
 	retention time.Duration
+	// readTask and pace are those of the Activities that show an agent's work.
+	readTask func(context.Context, engine.AgentTask) (*kagent.Task, error)
+	pace     Pace
 	// lost is how much longer the thread may take because a worker stopped or died.
 	lost time.Duration
 }
@@ -51,7 +55,7 @@ func (s *service) workWith(options worker.Options) (stop func()) {
 	s.t.Helper()
 	options.WorkerStopTimeout = time.Second
 	w := testutil.Worker(s.Client, s.Queue, options)
-	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: s.retention})
+	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, ReadTask: s.readTask, Pace: s.pace, Retention: s.retention})
 	require.NoError(s.t, w.Start())
 	return func() {
 		w.Stop()

@@ -538,6 +538,17 @@ type Conversation struct {
 	// inbox API.
 	// +optional
 	Place ConversationPlace `json:"place,omitempty"`
+	// Detail says how much of an agent's work the run's Slack thread shows. short, the default, shows
+	// none of it: the first message counts the agent's tool calls and says when the latest was. full
+	// also posts what the agent writes between tool calls, and for each tool call its name, whether
+	// it failed, and one line of one input (command, file_path, path, pattern, query or url) that is
+	// cut to 150 characters. Never a result, reasoning or another input. The same people read the
+	// run's thread, so with full they read the commands that an agent runs. kworkflow hides secrets
+	// of known shapes, such as tokens, keys, passwords in a URL and Authorization headers, in the
+	// words and the inputs. It can't hide a secret that looks like any other word, so don't use full
+	// with agents whose commands or words can hold one.
+	// +optional
+	Detail ConversationDetail `json:"detail,omitempty"`
 	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
 	// thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
 	// once when the run starts. The engine drops invisible format characters, folds the title to
@@ -609,6 +620,15 @@ const (
 	PlaceThread     ConversationPlace = "thread"
 	PlaceWhenNeeded ConversationPlace = "whenNeeded"
 	PlaceNone       ConversationPlace = "none"
+)
+
+// ConversationDetail is how much of an agent's work a run's thread shows.
+// +kubebuilder:validation:Enum=short;full
+type ConversationDetail string
+
+const (
+	DetailShort ConversationDetail = "short"
+	DetailFull  ConversationDetail = "full"
 )
 
 // ConversationResult says what a run leaves for a person. The engine evaluates it once, after the

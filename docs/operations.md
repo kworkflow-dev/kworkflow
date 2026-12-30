@@ -1672,7 +1672,7 @@ What changes after the upgrade:
   took. A record that gives the person another name then makes them a stranger to the run, and they can approve
   it. So write no such record before these runs have ended, or
   [suspend the person first](auth.md#one-name-for-each-person).
-- The bridge asks the server about each Slack account that `slack.people` doesn't name. For an account that no record
+- The bridge asks the server about each Slack account. For an account that no record
   lists, the server answers 403 with `Kworkflow-Reason: no_record` and logs nothing. It counts the question in
   `kw_inbox_requests_total` with `route="admitted"` and `outcome="forbidden"`, so that series grows with
   each read of a thread that a stranger wrote in. No alert of the chart reads it.
@@ -1718,12 +1718,15 @@ server doesn't know the grant for a channel's reader. Open runs replay and go on
    `people.records` with that account and its groups, or another record lists the account. The chart can't see records that you apply
    yourself, so delete the entries of those people.
 4. Once every pod runs the new release, delete `slack.people` from your values. Until then the chart grants the bridge
-   `impersonate` on `people` for the users in it, because a server of 0.39.0-alpha.12 refuses a chat event that names
-   someone without that grant.
+   `impersonate` on `people` for the users in it, because a bridge of 0.39.0-alpha.12 sends their names, and a server
+   of that release refuses a chat event that names someone without that grant. The new bridge sends no names. Its
+   `--slack-config` has no `people` any more, and a bridge that reads one stops with `unknown field "people"`. The
+   chart leaves it out.
 
 Without the chart, do these before you upgrade the servers:
 
 - Apply the records.
+- Take `people` out of the bridge's `--slack-config`.
 - Grant the bridge `impersonate` on `chataccounts` named `slack`. Without it, the server answers 403 to each call for
   a person and to each chat event for the bot.
 - Grant it `impersonate` on `readers` and `readergroups` for each channel's reader and their groups.
@@ -1734,7 +1737,8 @@ Another caller that acts for people with `Impersonate-User` needs a record for e
 `Kworkflow-Reason: no_record`. The server takes the groups from the record and not from `Impersonate-Group`.
 
 `helm rollback` to 0.39.0-alpha.12 needs no change of the values, also when you have deleted `slack.people`, because
-that release acts from the records too.
+that release acts from the records too. Its `--slack-config` has `people` again. A newer bridge pod that restarts
+during the rollback stops on that, until the older one replaces it.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -1909,7 +1913,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_chat_thread_events_total` | counter | `kind`, `outcome` | What people did in threads that Temporal keeps, counted by the worker once the thread has acted on it. `kind` is as for `kw_chat_events_total`, without `unknown`. `outcome` is `taken` (the thread passed it on or answered it), `started` (it started a run) or why nothing was done, such as `not_mentioned`, `mentions_others`, `no_text`, `unmapped`, `refused` or `unconfirmed`. |
 | `kw_chat_run_answers_total` | counter | `outcome` | Replies that a run's [agent](slack.md#an-agent-that-answers) was asked to answer, in threads that Temporal keeps. `outcome` is `answered`, `quiet` when the agent had nothing to say or an agent that the writer interrupted got the message, or `fixed` when the thread got the fixed answer. |
 | `kw_chat_agent_replies_total` | counter | `outcome` | Messages to a channel's agent that got an answer, in threads that Temporal keeps. `outcome` is `replied`, `no_reply` (the turn ended without words) or `failed_turn`. In the last two cases the thread says so. |
-| `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person who is in `slack.people`) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |
+| `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |
 | `kw_slack_connected` | gauge | none | 1 while the bridge has a Socket Mode connection to Slack, or 0. A bridge in [webhook mode](slack.md#webhook-mode) has no such series. |
 | `kw_slack_requests_total` | counter | `kind`, `outcome`, `reason` | Slack's requests to a bridge in [webhook mode](slack.md#webhook-mode). `kind` is `event`, `click`, `command`, `challenge` (Slack checks the URL or its certificate) or `unknown` (refused before the bridge could tell). `outcome` is `taken` (a 200), `unsigned` (the signature didn't hold, which anyone can cause), `refused` (a signed request that the bridge can't read) or `failed` (a 503 for a signed request, after which Slack sends an event again). `reason` is empty for `taken`. For `unsigned` it is `no_signature` (the headers have none), `bad_signature` (a well-formed signature that doesn't fit, as with a wrong secret), `stale` (the timestamp is over five minutes off), `no_secret` (the signing secret's file is empty or unreadable), `busy` (no buffer was free), `body` (the body stalled or was cut off), `too_large` or `method`. For `refused` it is `malformed`. For `failed` it is `not_stored` (the server didn't take the event in time), `not_running`, `timeout` or `canceled`. A bridge over Socket Mode has no such series. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. A request refused before any tool runs has an empty `tool`. Its `outcome` is `refused` when the caller's token isn't valid, or `unavailable` when the server couldn't check it, because kagent or the token issuer's keys can't be reached. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
@@ -3517,7 +3521,7 @@ generates the table from the code. After you change a flag, run
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
 | `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp-. Set it for Socket Mode, and leave out --slack-signing-secret |
 | `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |
-| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people, runs to channels and channels to agents |
+| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping runs to channels and channels to agents |
 | `--slack-requests-listen` | `SLACK_REQUESTS_LISTEN` | `:8081` | slack | Listen address for Slack's requests in webhook mode, which Slack sends to the path /slack/events |
 | `--slack-signing-secret` | `SLACK_SIGNING_SECRET_FILE` |  | slack | File holding the Slack app's signing secret. Set it for webhook mode, and leave out --slack-app-token. Read on every request |
 | `--sticky-cache-size` | `STICKY_CACHE_SIZE` | `0` | worker | Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000 |

@@ -83,14 +83,18 @@ func when(ts string) time.Time {
 	return time.Unix(s, us*1000).UTC()
 }
 
+// maxMentions bounds the people whom a context asks the inbox about only because a post of the bridge mentions
+// them, such as whoever answered a task, so that they don't use up the time of the writers' questions.
+const maxMentions = 20
+
 // maxRequests bounds the phrases in a context. One takes up to about 200 bytes.
 const maxRequests = 20
 
 // around is the context of msg, a message from a mapped person in team. thread is what the
 // bridge read of msg's thread, or unread is why it couldn't. elsewhere says that the person
 // linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel). requests
-// are the phrases by which the person can start a run. known is who wrote in the threads it read. It fails when
-// the inbox doesn't say who one of them is (TestAnAgentSeesAPersonByTheirRecord).
+// are the phrases by which the person can start a run. known is who wrote in the threads it read,
+// and whom the bridge's own posts there mention. It fails when the inbox doesn't say who one of them is (TestAnAgentSeesAPersonByTheirRecord).
 func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, known map[string]writer, elsewhere bool, err error) {
 	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files), Requests: requests[:min(len(requests), maxRequests)]}
 	root := cmp.Or(msg.ThreadTimestamp, msg.Timestamp)
@@ -124,11 +128,19 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 		threads[l.thread] = found
 	}
 	var ids []string
+	mentions := map[string]bool{}
 	for _, m := range slices.Concat(append(slices.Collect(maps.Values(threads)), whole)...) {
 		if personWrote(m) {
 			ids = append(ids, writerOf(team, m))
 		}
+		if m.BotID != "" && m.BotID == b.me.Load().BotID {
+			for _, mention := range mentioned.FindAllStringSubmatch(m.Text, -1) {
+				mentions[mention[1]] = true
+			}
+		}
 	}
+	maps.DeleteFunc(mentions, func(user string, _ bool) bool { return slices.Contains(ids, user) })
+	ids = append(ids, slices.Sorted(maps.Keys(mentions))[:min(len(mentions), maxMentions)]...)
 	place := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: root}
 	if known, err = b.writers(ctx, place, spotOf(place, ""), ids); err != nil {
 		return nil, nil, false, err
@@ -275,11 +287,11 @@ var noticeKeys = []string{"news", "back", "failed", "elsewhere", closedKey}
 
 // said is what people, bots, the agent and kworkflow said in msgs. It leaves out a run's first
 // message, the bridge's fixed answers, and Slack's notes, such as that someone joined. Who said it
-// comes from the IDs Slack gives (TestWhoSaysWhat). known is who wrote in what an agent reads. A
-// mention names one of them or somebody in slack.people, and nobody else.
+// comes from the IDs Slack gives (TestWhoSaysWhat). known is who wrote in what an agent reads, and
+// whom the bridge's own posts there mention. A mention names one of them, and nobody else.
 func (b *apis) said(team string, msgs []slack.Message, known map[string]writer) []*engine.ContextMessage {
 	me := b.me.Load()
-	name := func(user string) string { return cmp.Or(known[user].user, b.config.names(team)(user)) }
+	name := func(user string) string { return known[user].user }
 	var out []*engine.ContextMessage
 	add := func(m engine.ContextMessage) *engine.ContextMessage {
 		m.Text = strings.TrimSpace(unescape(m.Text))

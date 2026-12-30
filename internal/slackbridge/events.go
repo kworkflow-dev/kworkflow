@@ -116,7 +116,6 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	team := cmp.Or(cb.User.TeamID, cb.Team.ID)
 	click.Person = personIn(e.Place, team, cb.User.ID)
 	person, known := c.who(ctx, team, cb.User.ID)
-	click.Person.User = person.User
 	if asks := click.Action == chat.Answer || click.Action == chat.Stop; !asks {
 		err := c.deliverClick(ctx, to, e)
 		if err != nil {
@@ -153,7 +152,7 @@ func (c *Chat) deliverClick(ctx context.Context, to Events, e chat.Event) error 
 
 // stopOnce stops at.run. When someone else did, this click isn't what stops it, and the person hears that. The
 // same person's click counts each time that Slack sends it (TestAClickThatComesAgain).
-func (c *Chat) stopOnce(ctx context.Context, at spot, user string, person Person) bool {
+func (c *Chat) stopOnce(ctx context.Context, at spot, user string, person account) bool {
 	var out inbox.Canceled
 	if !c.stop(ctx, at, user, person, &out) {
 		return false

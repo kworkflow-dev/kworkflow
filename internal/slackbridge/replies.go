@@ -50,7 +50,7 @@ func (b *apis) readRun(ctx context.Context, run string) (detail inbox.RunDetail,
 
 // stop has the inbox stop at.run for person, who clicked as user, and tells them when it doesn't. What the
 // inbox says goes into out.
-func (b *apis) stop(ctx context.Context, at spot, user string, person Person, out any) bool {
+func (b *apis) stop(ctx context.Context, at spot, user string, person account, out any) bool {
 	err := b.inbox.call(ctx, http.MethodPost, runPath(at.run)+"/cancel", person, nil, out)
 	if err != nil {
 		b.refusedBy(ctx, "stop a run", user, err)

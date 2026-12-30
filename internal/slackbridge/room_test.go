@@ -230,7 +230,7 @@ func (r *slackRoom) Press(id string, person chat.Person, label string) chat.Even
 func (r *slackRoom) Offer(requests ...chat.Request) {
 	r.runs.requests = map[string][]inbox.RequestItem{}
 	for _, q := range requests {
-		r.config.Channels = append(r.config.Channels, Channel{Namespace: q.Namespace, Name: q.Workflow, Channel: r.Channel().Channel, Reader: Person{User: "watcher"}})
+		r.config.Channels = append(r.config.Channels, Channel{Namespace: q.Namespace, Name: q.Workflow, Channel: r.Channel().Channel, Reader: Reader{User: "watcher"}})
 		r.runs.requests["alice"] = append(r.runs.requests["alice"], q.RequestItem)
 	}
 }

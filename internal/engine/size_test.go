@@ -392,6 +392,25 @@ func TestAForEachsMessagesFitInARequest(t *testing.T) {
 	}
 }
 
+// Two messages of 1100 KiB are in a request twice each, 4.3 MiB, and a request holds 4 MiB.
+func TestTwoLargeMessagesFitInARequest(t *testing.T) {
+	for name, step := range map[string]ir.Step{
+		"forEach":  forEachStep(2, false, agentStep("review", "PR ${{ item.number }} ${{ input.big }}")),
+		"parallel": parallelStep(false, []ir.Step{agentStep("first", "PR 0 ${{ input.big }}")}, []ir.Step{agentStep("second", "PR 1 ${{ input.big }}")}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newCallLab(t, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: "ok"}} })
+			l.worker()
+			in := prs(2)
+			in["big"] = strings.Repeat("b", 1100<<10)
+			l.result(l.start(definition(step), in))
+			if n := len(l.fake.Opens()); n != 2 {
+				t.Errorf("%d agent tasks opened, want 2", n)
+			}
+		})
+	}
+}
+
 // firstFails plans the first attempt at each "PR <number> ..." message to fail and the later ones to
 // succeed. Attempts of different items overlap, so a count of all attempts can't tell the first one
 // of an item from the second one of another.

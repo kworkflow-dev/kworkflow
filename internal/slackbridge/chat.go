@@ -434,8 +434,8 @@ func (b *apis) writers(ctx context.Context, place chat.Place, at spot, ids []str
 			case noAnswer(err):
 				return err
 			default:
+				b.unasked(ctx, person, err)
 				odd.Do(func() {
-					b.unasked(ctx, person, err)
 					b.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
 				})
 			}

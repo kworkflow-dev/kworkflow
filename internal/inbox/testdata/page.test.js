@@ -1,0 +1,199 @@
+// Runs the inbox page's script against a scripted server, with no browser. Usage: node page.test.js ui.html
+const assert = require('node:assert');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+const json = (status, body) => ({ status, ok: status < 300, type: 'basic', statusText: '', text: async () => JSON.stringify(body) });
+const tasks = json(200, { user: { user: 'carol' }, tasks: [] });
+const runs = json(200, { runs: [] });
+const refused = json(401, { error: 'unauthenticated' });
+const text = (status, statusText, body) => ({ status, ok: status < 300, type: 'basic', statusText, text: async () => body });
+// redirect is a proxy's redirect to another site. A fetch that follows it fails, as in a browser.
+const redirect = { redirect: true };
+
+// load runs the page with answers, which gives the server's answer to each request, and waits until the page is idle.
+async function load(answers) {
+  const elements = {}, calls = [], timers = [], created = [], listeners = {};
+  const element = () => { const e = { hidden: false, textContent: '', value: '', replaceChildren() {}, append() {}, focus() { page.focused = this; } }; created.push(e); return e; };
+  const byID = id => elements[id] ??= Object.assign(element(), { hidden: ['login', 'app', 'ended', 'unlisted'].includes(id) });
+  const page = {
+    elements: new Proxy({}, { get: (_, id) => byID(id) }), calls, timers, created, listeners, reloads: 0,
+    idle: () => new Promise(resolve => setImmediate(resolve)),
+  };
+  vm.runInNewContext(script, {
+    document: { getElementById: byID, createElement: element, visibilityState: 'visible', addEventListener: (type, fn) => { listeners[type] = fn; } },
+    location: { reload: () => page.reloads++ },
+    setInterval: fn => timers.push(fn),
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+    navigator: { clipboard: { writeText: t => { page.copied = t; } } },
+    fetch: async (path, options) => {
+      calls.push({ path, ...options });
+      const answer = answers(path, options);
+      if (answer !== redirect) return answer;
+      if (options.redirect !== 'manual') throw new TypeError('Failed to fetch');
+      return { status: 0, ok: false, type: 'opaqueredirect', statusText: '', text: async () => '' };
+    },
+    JSON, Object, Error, String,
+  });
+  await page.idle();
+  return page;
+}
+
+const cases = {
+  async 'a proxy that adds the token signs the person in with no token box'() {
+    const page = await load(path => path === '/v1/runs' ? runs : tasks);
+    assert.equal(page.elements.login.hidden, true);
+    assert.equal(page.elements.app.hidden, false);
+    assert.equal(page.elements.who.textContent, 'Signed in as carol');
+    assert.deepEqual(page.calls[0].headers, {}, 'the page sends no Authorization header of its own');
+  },
+  async 'a person whose sign-in no record lists sees it once, with what to do, and can copy it'() {
+    const signIn = 'https://id.example.com#c1';
+    const as = (user, source) => path => path === '/v1/runs' ? runs : json(200, { user: { user, source, signIn }, tasks: [] });
+    let page = await load(as('carol', 'sign-in'));
+    assert.equal(page.elements.who.textContent, 'Signed in as carol. No record lists you yet.');
+    assert.equal(page.elements.unlisted.hidden, false);
+    assert.equal(page.elements['sign-in'].textContent, signIn);
+    page.elements.copy.onclick();
+    assert.equal(page.copied, signIn);
+    page = await load(as(signIn, 'sign-in'));
+    assert.equal(page.elements.who.textContent, "You're signed in, but no record lists you yet.", 'the string shows once');
+    assert.equal(page.elements['sign-in'].textContent, signIn);
+    page = await load(as('carol', 'record'));
+    assert.equal(page.elements.who.textContent, 'Signed in as carol');
+    assert.equal(page.elements.unlisted.hidden, true);
+    assert.equal(page.elements['sign-in'].textContent, '');
+  },
+  async 'when another person signs in, the name and the sign-in change together'() {
+    let who = { user: 'https://id.example.com#a1', source: 'sign-in', signIn: 'https://id.example.com#a1' };
+    const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: who, tasks: [] }));
+    assert.equal(page.elements['sign-in'].textContent, 'https://id.example.com#a1');
+    who = { user: 'bob', source: 'sign-in', signIn: 'https://id.example.com#b1' };
+    page.timers[0]();
+    await page.idle();
+    assert.equal(page.elements.who.textContent, 'Signed in as bob. No record lists you yet.');
+    assert.equal(page.elements['sign-in'].textContent, 'https://id.example.com#b1');
+    assert.equal(page.calls.some(c => c.path === '/v1/admitted'), false, 'one answer gives both');
+  },
+  async 'without a proxy the page shows the token box and no error, and a pasted token signs in'() {
+    const page = await load((path, options) => !options.headers.Authorization ? refused : path === '/v1/runs' ? runs : tasks);
+    assert.equal(page.elements.login.hidden, false);
+    assert.equal(page.focused, page.elements.token);
+    assert.equal(page.elements.app.hidden, true);
+    assert.equal(page.elements.error.textContent, '');
+    page.elements.token.value = 'secret';
+    page.elements.signin.onclick();
+    await page.idle();
+    assert.equal(page.elements.app.hidden, false);
+    assert.equal(page.calls.at(-1).headers.Authorization, 'Bearer secret');
+    assert.equal(page.reloads, 0);
+  },
+  async 'a wrong pasted token shows the error'() {
+    const page = await load(() => refused);
+    page.elements.token.value = 'wrong';
+    page.elements.signin.onclick();
+    await page.idle();
+    assert.equal(page.elements.error.textContent, 'unauthenticated');
+  },
+  async 'a person whom the inbox refuses sees why, and the page does not load again'() {
+    const page = await load(() => json(403, { error: 'this person may not act' }));
+    assert.equal(page.elements.error.textContent, 'this person may not act');
+    assert.equal(page.reloads, 0);
+  },
+  async 'a token that the inbox refuses behind a proxy that still accepts the session does not loop'() {
+    const page = await load(() => refused);
+    assert.equal(page.reloads, 0);
+    assert.equal(page.elements.login.hidden, false);
+  },
+};
+
+// Each way a proxy's session can end while the page is open shows the notice and the link. The page never loads again.
+const ended = {
+  'a redirect to the provider': redirect,
+  'a 401': refused,
+  "the proxy's sign-in page": text(200, 'OK', '<html>Sign in</html>'),
+};
+for (const [name, answer] of Object.entries(ended)) {
+  cases['the session ends with ' + name] = async () => {
+    let over = false;
+    const page = await load(path => over ? answer : path === '/v1/runs' ? runs : tasks);
+    assert.equal(page.elements.ended.hidden, true);
+    over = true;
+    page.timers[0]();
+    await page.idle();
+    assert.equal(page.elements.ended.hidden, false);
+    assert.equal(page.elements.error.textContent, 'Your sign-in ended.');
+    assert.equal(page.reloads, 0);
+    const asked = page.calls.length;
+    for (const timer of page.timers) timer();
+    await page.idle();
+    assert.equal(page.calls.length, asked, 'the page stops asking on a timer');
+    page.listeners.focus();
+    page.listeners.visibilitychange();
+    await page.idle();
+    assert.equal(page.calls.length, asked + 1, 'the page asks once when the tab comes back, though two events say so');
+    assert.equal(page.elements.ended.hidden, false);
+    over = false;
+    page.listeners.visibilitychange();
+    await page.idle();
+    assert.equal(page.elements.ended.hidden, true, 'a sign-in in another tab hides the line');
+    page.timers[0]();
+    await page.idle();
+    assert.equal(page.calls.length, asked + 3, 'the page asks on its timer again');
+  };
+}
+cases['the link to sign in again opens another tab, so the page and a half-written answer stay'] = async () => {
+  assert.match(html, /<a href="\/" target="_blank" rel="noopener">Sign in again<\/a>/);
+};
+cases['an answer that is no JSON and no ended session keeps the page and shows the error'] = async () => {
+  const busy = text(429, 'Too Many Requests', 'slow down');
+  const page = await load(path => path === '/v1/tasks' ? tasks : busy);
+  for (const timer of page.timers) timer();
+  await page.idle();
+  assert.equal(page.reloads, 0);
+  assert.equal(page.elements.ended.hidden, true);
+  assert.equal(page.elements['runs-error'].textContent, 'Too Many Requests');
+};
+cases['an answer sent after the session ended says that it was not sent, and the reason stays'] = async () => {
+  let over = false;
+  const task = { id: 't1', kind: 'approval', title: 'Ship?', namespace: 'team-a', workflow: 'release', step: 'ship' };
+  const page = await load(path => over ? redirect : path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [task] }));
+  const reason = page.created.find(e => e.placeholder === 'Reason (optional)');
+  reason.value = 'half written';
+  over = true;
+  page.created.find(e => e.textContent === 'Approve').onclick();
+  await page.idle();
+  assert.equal(page.elements.refused.textContent, "Ship?: Your sign-in ended. Your answer wasn't sent.");
+  assert.equal(page.elements.ended.hidden, false);
+  assert.equal(reason.value, 'half written');
+  assert.equal(page.reloads, 0);
+};
+cases['a gateway error while the page is open keeps the page'] = async () => {
+  let down = false;
+  const page = await load(path => down ? { status: 502, ok: false, type: 'basic', statusText: 'Bad Gateway', text: async () => '<html>' } : path === '/v1/runs' ? runs : tasks);
+  down = true;
+  page.timers[0]();
+  await page.idle();
+  assert.equal(page.reloads, 0);
+  assert.equal(page.elements.error.textContent, 'Bad Gateway');
+};
+cases['a pasted token that expires shows the error and keeps the page'] = async () => {
+  let over = false;
+  const page = await load((path, options) => over || !options.headers.Authorization ? refused : path === '/v1/runs' ? runs : tasks);
+  page.elements.token.value = 'secret';
+  page.elements.signin.onclick();
+  await page.idle();
+  over = true;
+  page.timers[0]();
+  await page.idle();
+  assert.equal(page.reloads, 0);
+  assert.equal(page.elements.error.textContent, 'unauthenticated');
+};
+
+(async () => {
+  for (const [name, run] of Object.entries(cases)) {
+    try { await run(); } catch (e) { console.error('FAIL ' + name + '\n' + e.message); process.exitCode = 1; }
+  }
+})();

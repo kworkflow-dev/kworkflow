@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -1147,4 +1148,28 @@ func TestNoOtherSiteFramesThePage(t *testing.T) {
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "frame-ancestors 'none'", w.Header().Get("Content-Security-Policy"))
+}
+
+func TestNoCacheKeepsAnInboxAnswer(t *testing.T) {
+	b := &Inbox{Logger: slog.New(slog.DiscardHandler)}
+	mux := http.NewServeMux()
+	b.Routes(mux)
+	for pattern := range b.routes() {
+		method, path, _ := strings.Cut(pattern, " ")
+		path = strings.ReplaceAll(regexp.MustCompile(`\{[a-z]+\}`).ReplaceAllString(path, "x"), "{id...}", "run")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"), pattern)
+	}
+}
+
+// The page's script runs in Node against a scripted server. testdata/page.test.js has the cases.
+func TestThePageSignsInWithAProxyAndWithAToken(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		require.Empty(t, os.Getenv("CI"), "CI runs the page's test, and node is not on PATH")
+		t.Skip("node is not on PATH")
+	}
+	out, err := exec.CommandContext(t.Context(), node, "testdata/page.test.js", "ui.html").CombinedOutput()
+	require.NoError(t, err, string(out))
 }

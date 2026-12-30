@@ -14,11 +14,12 @@
   label { display: block; margin: 4px 0; } button { font: inherit; padding: 6px 14px; margin: 8px 8px 0 0; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); } input[type=password], input[type=text] { font: inherit; padding: 6px; width: 100%; box-sizing: border-box; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: 13px; } .error { color: var(--bad); } td, th { padding: 2px 10px 2px 0; text-align: left; font-size: 13px; word-break: break-all; }
+  .note { font-size: 13px; } #sign-in { user-select: all; }
 </style>
 </head>
 <body>
 <h1>Workflow Inbox</h1>
-<div id="login" class="card">
+<div id="login" class="card" hidden>
   <label for="token">Access token</label>
   <input id="token" type="password" autocomplete="off">
   <button class="primary" id="signin">Sign in</button>
@@ -26,7 +27,9 @@
 <div id="error" class="error" role="alert"></div>
 <div id="refused" class="error" role="alert"></div>
 <div id="app" hidden>
-  <div class="meta" id="who"></div>
+  <div class="note" id="ended" hidden><a href="/" target="_blank" rel="noopener">Sign in again</a></div>
+  <div class="note" id="who" aria-live="polite"></div>
+  <div class="note" id="unlisted" hidden>Send this line to the person who runs kworkflow:<br><code id="sign-in" tabindex="0"></code> <button id="copy">Copy</button></div>
   <h2>Waiting for you</h2>
   <div id="tasks"></div>
   <h2>Running runs, and runs finished in the last 24 hours</h2>
@@ -35,7 +38,7 @@
   <div id="runs-cut" class="meta"></div>
 </div>
 <script>
-let token = '';
+let token = '', signedIn = false, ended = false;
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 
@@ -47,10 +50,22 @@ function parse(text) {
   try { return JSON.parse(text, digits); } catch { return JSON.parse(text); }
 }
 
+// With no pasted token the page relies on a login proxy in front of the inbox, which adds the person's token.
+// When the proxy's session ends, it answers a fetch with a redirect, a 401 or its own sign-in page. The page then
+// says so and offers a link that opens in another tab. It never loads itself again, so it can't loop and a
+// half-written answer stays. It asks again only when the tab comes back, so it doesn't ask a proxy that
+// answers each request with a new cookie every few seconds
+// (TestThePageSignsInWithAProxyAndWithAToken).
 async function api(path, options = {}) {
-  const res = await fetch(path, { ...options, headers: { Authorization: 'Bearer ' + token } });
-  const body = parse(await res.text());
-  if (!res.ok) throw new Error(body.error || res.statusText);
+  const res = await fetch(path, { ...options, redirect: 'manual', headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  let body = null;
+  try { body = parse(await res.text()); } catch {}
+  if (signedIn && !token && (res.type === 'opaqueredirect' || res.status === 401 || res.ok && body === null)) {
+    $('ended').hidden = false;
+    ended = true;
+    throw new Error('Your sign-in ended.' + (options.method ? " Your answer wasn't sent." : ''));
+  }
+  if (!res.ok || body === null) throw Object.assign(new Error(body?.error || res.statusText || 'The inbox sent no answer.'), { status: res.status });
   return body;
 }
 
@@ -128,11 +143,23 @@ function renderTask(task) {
   return card;
 }
 
-let lastTasks = '';
+let lastTasks = '', user = '', unlisted = '';
+function showWho() {
+  $('who').textContent = user !== unlisted ? 'Signed in as ' + user + (unlisted ? '. No record lists you yet.' : '')
+    : "You're signed in, but no record lists you yet.";
+  $('unlisted').hidden = !unlisted;
+  $('sign-in').textContent = unlisted;
+}
 async function refresh() {
   try {
     const data = await api('/v1/tasks');
-    $('who').textContent = 'Signed in as ' + data.user.user;
+    ended = false;
+    $('ended').hidden = true;
+    // The name and the sign-in come from one answer, so the page never shows one person's sign-in under another's
+    // name (TestThePageSignsInWithAProxyAndWithAToken).
+    user = data.user.user;
+    unlisted = data.user.source === 'sign-in' && data.user.signIn || '';
+    showWho();
     // Leave the forms alone unless the list changed, so polling can't clear a half-typed answer.
     const snapshot = JSON.stringify(data.tasks);
     if (snapshot !== lastTasks) {
@@ -152,14 +179,32 @@ async function refreshRuns() {
   } catch (e) { $('runs-error').textContent = e.message; }
 }
 
-$('signin').onclick = async () => {
-  token = $('token').value;
-  try { await api('/v1/tasks'); } catch (e) { $('error').textContent = e.message; return; }
+async function signIn() {
+  try { await api('/v1/tasks'); } catch (e) {
+    // A first visit with no proxy and no token is no error. It gets the token box.
+    $('error').textContent = token || e.status !== 401 ? e.message : '';
+    $('login').hidden = false;
+    $('token').focus();
+    return;
+  }
+  signedIn = true;
   $('error').textContent = '';
   $('login').hidden = true; $('app').hidden = false;
-  refresh(); setInterval(refresh, 4000);
-  refreshRuns(); setInterval(refreshRuns, 30000);
-};
+  refresh(); setInterval(() => ended || refresh(), 4000);
+  refreshRuns(); setInterval(() => ended || refreshRuns(), 30000);
+  // A tab that comes back fires both events, and they send one request between them.
+  let asking = false;
+  const back = () => {
+    if (!ended || asking || document.visibilityState === 'hidden') return;
+    asking = true;
+    refresh().finally(() => { asking = false; });
+  };
+  addEventListener('focus', back);
+  document.addEventListener('visibilitychange', back);
+}
+$('copy').onclick = () => navigator.clipboard.writeText(unlisted);
+$('signin').onclick = () => { token = $('token').value; signIn(); };
+signIn();
 </script>
 </body>
 </html>

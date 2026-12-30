@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -52,12 +53,20 @@ func TestASignInIsThePersonOfItsRecord(t *testing.T) {
 		answers:  map[string]people.Answer{"alice": {Person: alice}, "dana": {Person: dana}, "carol@example.com": {Person: carol}},
 		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): {Person: alice}, signInAccount("a1#b"): {Person: dana}},
 	})
+	ib.Temporal = &fakeTemporal{}
 	who := func(claims map[string]any) (Admitted, []string) {
 		token := sign(claims)
 		w, a := admitted(mux, token, "", "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var list struct {
+			User Admitted `json:"user"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list), w.Body.String())
+		require.Equal(t, a, list.User, "the task list names the person as /v1/admitted does")
 		id, err := ib.identify(r)
 		require.NoError(t, err)
 		return a, id.ids()
@@ -78,6 +87,7 @@ func TestASignInIsThePersonOfItsRecord(t *testing.T) {
 
 	a, ids = who(map[string]any{"sub": "c1", "email": "carol@example.com"})
 	require.Equal(t, "carol@example.com", a.User)
+	require.Equal(t, issuer+"#c1", a.SignIn)
 	require.Equal(t, []string{"oidc:team-a", "oidc:reviewers"}, a.Groups)
 	require.Empty(t, a.Accounts)
 	require.Equal(t, SourceSignIn, a.Source)

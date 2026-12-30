@@ -385,6 +385,21 @@ the person is suspended.
 
 A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
 token. The inbox trusts no forwarded user header. It accepts one issuer.
+[Sign in to the web inbox](sign-in.md) sets one up with Pocket ID.
+
+The page first asks the inbox with no token of its own. Behind such a proxy the request
+carries the person's token, and the page shows who is signed in. With no proxy the inbox
+answers 401, and the page shows its token box for a static token. When the proxy's session
+ends while the page is open, the proxy answers a request with a redirect, a 401 or its
+sign-in page. The page then says that the sign-in ended and shows a link to sign in again in another tab.
+It never loads itself again, so it can't loop, and a half-written answer stays. `GET
+/v1/tasks` answers with the person's name, source and `signIn` in `user`, so the page shows
+a name and a sign-in that belong to one person.
+To a person whose sign-in no record lists, the page says so and shows that sign-in once,
+as the line for the record's `oidc` account. Every answer of the inbox's API has
+`Cache-Control: no-store`, so that no proxy keeps one person's answer for another. Test:
+`TestNoCacheKeepsAnInboxAnswer`.
+Test: `TestThePageSignsInWithAProxyAndWithAToken`, which needs `node`.
 
 Behind such a proxy the browser holds the proxy's cookie and sends it with every request,
 even with one that a page of another site or subdomain makes. So the inbox refuses a
@@ -628,7 +643,8 @@ refuses to start with a `server.oidc.issuer` that holds `#` or `?`.
 Tests: `TestASignInIsThePersonOfItsRecord`, `TestARefusedSignInDoesNotFallBackToItsName`,
 `TestASignInUnderTheNameOfAnotherSignInIsRefused`,
 `TestAStarterOnTheWebIsKnownUnderALaterRecord`, `TestASignInIsNamedByTheConfiguredIssuer`,
-`TestARecordAndATokenThatDisagreeOnGitHub`.
+`TestARecordAndATokenThatDisagreeOnGitHub`, and `TestTheStarterInSlackMayNotApproveOnTheWeb`
+(`internal/slackbridge`), which starts a run in Slack and answers it on the web.
 
 ### A Slack account and its record
 
@@ -770,7 +786,9 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   to look them up, and not that kworkflow doesn't know them.
 - **Whom the server took someone for.** `GET /v1/admitted` answers with `user`, `groups`,
   `accounts` and `source`, which is `record`, `bridge` for a name that a bridge sent, or
-  `sign-in`. A request's span has the same as `kworkflow.person_source`, and a chat event's
+  `sign-in`. For a caller with an ID token it also has `signIn`, the issuer, `#` and the
+  subject. That is the string to write into the person's record as an `oidc` account when
+  `source` is `sign-in`, which says that no record lists it yet. A request's span has the same as `kworkflow.person_source`, and a chat event's
   span and its `chat event` log line have it as `chat.person_source` and `source`. At debug
   level the inbox logs `caller acts` with `person`, `via` and `source`.
 - **A channel's reader.** The bridge reads a channel's runs and tasks as the reader's name,

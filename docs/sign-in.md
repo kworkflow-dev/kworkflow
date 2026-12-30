@@ -1,0 +1,370 @@
+# Sign in to the web inbox
+
+This page sets up a sign-in for the inbox page with an identity provider. It uses
+[Pocket ID](https://pocket-id.org) and [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
+as the example. Any provider with OpenID Connect works the same way.
+[The inbox](auth.md#the-inbox) has the rules that the inbox applies to a token.
+
+The oauth2-proxy and Traefik settings here ran with oauth2-proxy v7.15.6 and Traefik
+v3.8.3 against a stand-in for Pocket ID, on one machine. Nobody has run them against a real
+Pocket ID or in a cluster yet.
+
+Without an identity provider nothing changes. The page asks for a token, and a person
+pastes a static token from `inbox-tokens`.
+
+## How it works
+
+1. A login proxy in front of the inbox signs the person in at the provider and keeps a
+   cookie in the browser.
+2. The proxy adds the provider's ID token to each request, as `Authorization: Bearer`.
+3. The inbox verifies the token itself: signature, issuer, audience and expiry. It trusts
+   no header that names a user.
+4. The page first asks the inbox with no token of its own. Behind the proxy that works, and
+   the page shows no token box.
+
+The inbox has no sign-in of its own, and [decision 6](decisions.md#6-a-login-proxy-signs-the-browser-in)
+says why.
+
+## What you need
+
+- The inbox on `https`, under one host name, such as `https://inbox.example.com`.
+- A proxy that passes `Host` on as the browser sent it. A browser that sends no
+  `Sec-Fetch-Site` header otherwise gets 403 on the page's own clicks, as
+  [the inbox](auth.md#the-inbox) describes.
+- An identity provider whose certificate a public CA signed. The server reads the
+  provider's discovery document when it starts, and the chart has no setting for a CA of
+  your own.
+- An oauth2-proxy for the inbox alone, with its own client at the provider. The token's
+  audience is that client, so the inbox accepts only tokens that this proxy got. The
+  provider's list of who may use the client is then the list of who may open the inbox.
+
+## Which paths go behind the sign-in
+
+The server has other routes on the same port, and their callers can't sign in at a
+provider. Behind the sign-in they would get a redirect, and their request would be lost. So
+put the sign-in on the page and the inbox's API only.
+
+| Path | Caller | Behind the sign-in |
+|---|---|---|
+| `/` | The page | Yes |
+| `/v1/tasks`, `/v1/admitted`, `/v1/runs`, `/v1/requests/`, `/v1/conversations/` | The page, for the person | Yes |
+| `/oauth2/callback`, `/oauth2/start`, `/oauth2/sign_in`, `/oauth2/sign_out`, `/oauth2/static/` | The browser, to oauth2-proxy itself | No. They are the sign-in |
+| `/hooks/<namespace>/<source>` | GitHub and other webhook senders | No. The server checks the signature or the token |
+| `/v1/events/<namespace>/<source>` | Programs that send direct events with a token | No |
+| `/v1/chat/` | The Slack bridge, inside the cluster | No. Leave it off the public host |
+| `/codec/` | Temporal's UI, from the browser, with the person's token | No. The server checks the token |
+| `/healthz` | The kubelet | No |
+
+A program that calls the inbox's API with a token of its own, such as the Slack bridge or
+an agent, calls the server's Service inside the cluster and not the public host.
+`/mcp` and `/slack/events` belong to the authoring server and the Slack bridge, which have
+Services of their own. Don't put this sign-in in front of them.
+
+## The client in Pocket ID
+
+In Pocket ID, open Administration, then Clients, and add a client with these values. The
+[client guide](https://pocket-id.org/docs/guides/clients) and the
+[OIDC reference](https://pocket-id.org/docs/reference/oidc) describe them.
+
+| Field | Value |
+|---|---|
+| Callback URL | `https://inbox.example.com/oauth2/callback` |
+| Client type | Confidential. oauth2-proxy holds the secret |
+| PKCE | On. A request without it then fails |
+| Who can sign in | The groups that may use kworkflow |
+
+The client's page shows the client ID under "Connection details". Pocket ID shows the
+client secret once, when it creates the client, so copy it then. Choose who can sign in on
+the client's Access tab. A new client lets nobody in until you do.
+
+Pocket ID's issuer is its own address, such as `https://id.example.com`. Its ID token
+lasts one hour.
+
+## The chart
+
+```yaml
+server:
+  oidc:
+    issuer: https://id.example.com
+    clientID: <the client's ID>
+    usernameClaim: sub
+```
+
+`usernameClaim: sub` is the choice for Pocket ID. A person's name is then
+`https://id.example.com#<subject>`.
+
+- `email`, the default, doesn't work with a Pocket ID that verifies no address. The inbox
+  refuses a token whose `email_verified` is not true.
+- `preferred_username` is a name that a person can change, and a name that one person gives
+  up another can take. A policy that lists the name would then let the second person in.
+- `sub` never changes and never passes to another person. Nobody can read it, and nobody
+  has to. It is the string that goes into the person's record, and the record gives the
+  person their name.
+
+Write the issuer exactly as the provider's discovery document has it, a trailing slash
+included.
+
+Groups come from the `groups` claim, with the prefix `oidc:`. Look at the names that the
+token carries before you write a policy. A Pocket ID install has sent `team_a` for a group
+named `team-a`.
+
+Upgrade the release with these values before you change the route. A static token goes on
+working until then. Once the sign-in is on the route, a static token no longer works on
+this host, because the proxy puts the person's ID token in its place.
+
+## oauth2-proxy
+
+These are the settings that matter for the inbox, as a complete list for the setup
+[with Traefik](#with-traefik). The setup
+[with oauth2-proxy as the reverse proxy](#with-oauth2-proxy-as-the-reverse-proxy) has a
+list of its own. The
+[options page](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview)
+has the rest.
+
+```shell
+oauth2-proxy \
+  --http-address=0.0.0.0:4180 \
+  --provider=oidc \
+  --oidc-issuer-url=https://id.example.com \
+  --client-id=<the client's ID> \
+  --client-secret=<the client's secret> \
+  --cookie-secret=<a cookie secret> \
+  --cookie-name=_inbox_oauth2_proxy \
+  --redirect-url=https://inbox.example.com/oauth2/callback \
+  --scope="openid profile email groups" \
+  --code-challenge-method=S256 \
+  --email-domain="*" \
+  --oidc-email-claim=sub \
+  --cookie-samesite=lax \
+  --cookie-refresh=55m \
+  --cookie-csrf-per-request=true \
+  --cookie-csrf-per-request-limit=5 \
+  --skip-provider-button=true \
+  --whitelist-domain=id.example.com \
+  --set-authorization-header=true \
+  --reverse-proxy=true \
+  --trusted-proxy-ip=<the addresses of Traefik's pods> \
+  --upstream=static://202
+```
+
+- Keep the two secrets out of the command line. oauth2-proxy reads every flag from an
+  environment variable too, so take `OAUTH2_PROXY_CLIENT_SECRET` and
+  `OAUTH2_PROXY_COOKIE_SECRET` from a Kubernetes Secret.
+  `openssl rand -base64 32 | tr -- '+/' '-_'` makes a cookie secret.
+- `--http-address` is the address it listens on. The default is `127.0.0.1:4180`, which
+  nothing outside the pod reaches. Give its Service port 80 with `targetPort: 4180`, and
+  put 80 for `<port>` in the route below.
+- `--cookie-name` keeps this cookie apart from the one of another oauth2-proxy. An
+  oauth2-proxy for other apps with `--cookie-domain=.example.com` sends its cookie to the
+  inbox too. With one name for both, a person who signed in at another app first can't sign
+  in here.
+- `--skip-provider-button` sends a signed-out person to the provider. Without it they get
+  a page with the button "Sign in with OpenID Connect".
+- `--cookie-csrf-per-request` lets a person sign in from two tabs at once. Each redirect to
+  the provider then leaves a cookie in the browser, and `--cookie-csrf-per-request-limit`
+  caps how many it keeps.
+- `--trusted-proxy-ip` names who may send `X-Forwarded-*` headers. With `--reverse-proxy`
+  and without it, any pod that reaches oauth2-proxy can send them.
+- `--set-authorization-header` puts the ID token on the proxy's answer, for a proxy such as
+  Traefik to copy onto the request.
+- `--cookie-refresh=55m` gets a new ID token before the old one ends after an hour.
+- `--cookie-samesite=lax` keeps the cookie off requests that another site makes.
+- `--oidc-email-claim=sub` makes oauth2-proxy take the person's subject where it wants an
+  email address. Without it oauth2-proxy refuses a person whose address isn't verified, as
+  at a Pocket ID with no mail server, and a person who has no address. The inbox reads the
+  ID token itself, so the flag changes nothing there.
+- `--whitelist-domain` lets [the sign-out](#sign-out) redirect to Pocket ID.
+- Run two copies with the same cookie secret. The cookie holds the session, so either copy
+  reads it.
+
+### With Traefik
+
+A ForwardAuth middleware asks oauth2-proxy about each request and copies the token onto it.
+Use this middleware on the inbox's route only, so that no other app gets the token.
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: inbox-sign-in
+spec:
+  forwardAuth:
+    address: http://oauth2-proxy.<namespace>.svc/
+    authResponseHeaders: [Authorization]
+    addAuthCookiesToResponse: [_inbox_oauth2_proxy, _inbox_oauth2_proxy_0, _inbox_oauth2_proxy_1, _inbox_oauth2_proxy_2, _inbox_oauth2_proxy_3]
+```
+
+- `addAuthCookiesToResponse` passes oauth2-proxy's refreshed cookie on to the browser.
+  Without it Traefik drops the cookie from an answer that lets the request through, and
+  the browser keeps the old refresh token, and the session breaks a minute after the first
+  refresh, after about an hour. `_inbox_oauth2_proxy` is the cookie's name, and oauth2-proxy
+  splits a large one into `_inbox_oauth2_proxy_0`, `_inbox_oauth2_proxy_1` and so on.
+- The list ends at `_inbox_oauth2_proxy_3`. A person in very many groups can have a cookie in more
+  parts. Add names to the list then.
+
+With the address `/`, the proxy redirects a signed-out person to the provider.
+
+The routes put the middleware on the page and the inbox's API, and on nothing else:
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: inbox
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`inbox.example.com`) && (Path(`/`) || PathPrefix(`/v1/`)) && !PathPrefix(`/v1/events/`) && !PathPrefix(`/v1/chat/`)
+      kind: Rule
+      middlewares: [{name: inbox-sign-in}]
+      services: [{name: <release>-server, port: 8080}]
+    - match: Host(`inbox.example.com`) && (PathPrefix(`/hooks/`) || PathPrefix(`/v1/events/`))
+      kind: Rule
+      services: [{name: <release>-server, port: 8080}]
+    - match: Host(`inbox.example.com`) && (Path(`/oauth2/callback`) || Path(`/oauth2/start`) || Path(`/oauth2/sign_in`) || Path(`/oauth2/sign_out`) || PathPrefix(`/oauth2/static/`))
+      kind: Rule
+      services: [{name: oauth2-proxy, port: <port>}]
+```
+
+The third route leaves out `/oauth2/auth`. With `--set-authorization-header` that path
+answers with the person's ID token, and a script on the page could read it.
+
+`<release>-server` is the chart's Service for the server, on port 8080, and `<namespace>` is
+the release's namespace. Run oauth2-proxy there and put the Middleware and the IngressRoute
+there too, because Traefik doesn't by default let a route use a Service of another
+namespace. Add `/codec/` to the second route if Temporal's UI uses the server's codec.
+
+Delete the route or Ingress that the inbox had before. Otherwise it still serves the paths
+that these routes leave out, such as `/v1/chat/`.
+
+oauth2-proxy's [Traefik page](https://oauth2-proxy.github.io/oauth2-proxy/configuration/integrations/traefik)
+has both ways to set this up.
+
+### With oauth2-proxy as the reverse proxy
+
+Put oauth2-proxy in front of the server, with this complete list. It differs from the list
+above in three flags. `--pass-authorization-header` sends the ID token on to the server.
+`--set-authorization-header` is gone, because here it would send the ID token back to the
+browser. `--upstream` is the server.
+
+```shell
+oauth2-proxy \
+  --http-address=0.0.0.0:4180 \
+  --provider=oidc \
+  --oidc-issuer-url=https://id.example.com \
+  --client-id=<the client's ID> \
+  --client-secret=<the client's secret> \
+  --cookie-secret=<a cookie secret> \
+  --cookie-name=_inbox_oauth2_proxy \
+  --redirect-url=https://inbox.example.com/oauth2/callback \
+  --scope="openid profile email groups" \
+  --code-challenge-method=S256 \
+  --email-domain="*" \
+  --oidc-email-claim=sub \
+  --cookie-samesite=lax \
+  --cookie-refresh=55m \
+  --cookie-csrf-per-request=true \
+  --cookie-csrf-per-request-limit=5 \
+  --skip-provider-button=true \
+  --whitelist-domain=id.example.com \
+  --pass-authorization-header=true \
+  --reverse-proxy=true \
+  --trusted-proxy-ip=<the addresses of the proxy in front of oauth2-proxy> \
+  --upstream=http://<release>-server.<namespace>.svc:8080
+```
+
+Give webhooks and direct events a second host name that goes to the server and not through
+oauth2-proxy, and route only `/hooks/` and `/v1/events/` on it. Add `/codec/` if Temporal's
+UI uses the server's codec. oauth2-proxy's
+`--skip-auth-route` can let those paths through on the one host, but by default it removes
+the caller's own `Authorization` header when it passes one of its own on
+(`--skip-auth-strip-headers`), and a direct event carries its token in that header. A
+second host name has no such setting to get wrong.
+
+## Be the person of your record
+
+Check that the sign-in works, with steps 1 and 2 of [Check it](#check-it), before you write
+a record. A person who signs in is at first whoever the token's claims name. With
+`usernameClaim: sub` that is `https://id.example.com#<subject>`, and in a new install no
+policy lists that name. An operator makes
+them the person of their [Person record](auth.md#people-and-their-records), the same person
+as in Slack:
+
+1. The person opens `https://inbox.example.com` and signs in. The page says that no
+   record lists them yet, and shows one line to send to the person who runs kworkflow. That
+   line is the sign-in.
+2. The operator adds the string to the person's record as an `oidc` account, with `kubectl`
+   or in the chart's `people.records`:
+
+   ```yaml
+   apiVersion: kworkflow.dev/v1alpha1
+   kind: Person
+   metadata:
+     name: carol
+   spec:
+     user: carol
+     groups: [dev]
+     accounts:
+       - {system: slack, id: T0123/U0456}
+       - {system: oidc, id: "https://id.example.com#<subject>"}
+   ```
+
+3. The person loads the page again. It says "Signed in as carol", and they have the
+   record's groups and accounts.
+
+If the page still says that no record lists you, the string in the record has a mistake.
+Compare it with the one on the page. A suspended record, or two records with the same
+sign-in, refuse the person. The page then shows "this person may not use kworkflow", and
+the server's log has the reason in the line `person refused`.
+
+Copy the string as the page shows it. The token's groups count only on the web, so a group
+that the person needs in Slack goes into the record. In an install whose policies list
+email addresses, the record changes the person's name to its `user`.
+[A sign-in and its record](auth.md#a-sign-in-and-its-record) has the rules.
+
+## Sign out
+
+To sign out, open
+`https://inbox.example.com/oauth2/sign_out?rd=https://id.example.com/api/oidc/end-session`.
+It clears the proxy's cookie and goes to Pocket ID, which asks the person to confirm the
+sign-out and then ends its session. `--whitelist-domain` lets oauth2-proxy redirect to that
+host. Without the flag, or without `rd`, only the cookie goes. Pocket ID still knows the
+person, so the next page signs them in again and asks nothing.
+
+## When the session ends
+
+The page asks the inbox every few seconds. When the proxy's session has ended, the proxy
+answers with a redirect, a 401 or its sign-in page. The page then says "Your sign-in ended"
+and shows a "Sign in again" link, which opens in another tab. The page doesn't load itself
+again, so a half-written answer stays where it is. It stops asking the inbox until the tab
+comes back to the front. Then it notices the new sign-in and hides the line. An answer
+that was sent at that moment was not accepted, and the page says so.
+
+Pocket ID ends the proxy's refresh token with the person's own Pocket ID session, which
+lasts a day by default. So a person signs in again about once a day. `offline_access` in
+`--scope` keeps the inbox signed in past that, even after the person signs out of Pocket
+ID.
+
+## Check it
+
+1. Open `https://inbox.example.com` in a private window. The provider asks you to sign in.
+2. The page shows no token box. It says that no record lists you yet, or "Signed in as"
+   and a name. After
+   [your record lists the sign-in](#be-the-person-of-your-record), the name is the record's
+   `user`.
+3. With your record in place, answer a task. It is accepted.
+4. Wait past an hour with the page open. It still lists tasks.
+
+| You see | Cause |
+|---|---|
+| The token box, after the provider signed you in | The inbox refused the proxy's token, or got none. The server's log has `caller not identified` with the reason. For `no bearer token`, check `--set-authorization-header` and `authResponseHeaders`, or `--pass-authorization-header` when oauth2-proxy is the reverse proxy. For `expected audience`, check `clientID` |
+| The server doesn't start, and its log has `oidc issuer` | `issuer` isn't what the provider's discovery document says, often by a trailing slash |
+| An error above the token box | The inbox read the token and refuses the person. The message says why |
+| 403 on a click, with `Kworkflow-Reason: cross_site` | Another site or subdomain sent the request, or the browser sends no `Sec-Fetch-Site` and the proxy changes `Host`. See [operations](operations.md#the-page-answers-403-behind-a-proxy) |
+| oauth2-proxy's page with "403 Forbidden" after you signed in | oauth2-proxy's log has the reason. `email not verified` means `--oidc-email-claim=sub` is missing. `invalid_request` means `--code-challenge-method` is missing. It also happens when you open the inbox on `http` |
+| oauth2-proxy's page with "500 Internal Server Error" after you signed in | oauth2-proxy's log has the reason. `invalid_client` means the client secret is wrong. `neither the id_token nor the profileURL set an email` means `--oidc-email-claim=sub` is missing |
+| The provider says that the callback URL isn't registered | `--redirect-url` and the client's Callback URL differ |
+| Webhooks or direct events stopped, and the sender got a redirect or a sign-in page | The sign-in is on their path. Put it only on [the page and the inbox's API](#which-paths-go-behind-the-sign-in) |
+| "Your sign-in ended" after about an hour | The browser didn't get the refreshed cookie. Check `--cookie-refresh` and `addAuthCookiesToResponse` |
+| "Your sign-in ended" after about a day | The person's Pocket ID session ended. See [When the session ends](#when-the-session-ends) |
+| A page with the button "Sign in with OpenID Connect" | `--skip-provider-button` is missing |

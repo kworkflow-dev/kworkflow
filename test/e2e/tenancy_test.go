@@ -4,20 +4,15 @@ package e2e
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
 	enumspb "go.temporal.io/api/enums/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +24,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const (
@@ -231,41 +227,14 @@ func serviceAccountToken(t *testing.T, ctx context.Context, kube ctrlclient.Clie
 	return req.Status.Token
 }
 
-// oidcIssuer serves an OIDC discovery document and signing keys, and signs ID tokens for
-// the inbox's client ID with an email, whether the issuer verified it, and one group.
+// oidcIssuer is testutil.OIDCIssuer, whose tokens carry an email as the subject too, whether the
+// issuer verified it, and one group.
 func oidcIssuer(t *testing.T) (string, func(email, group string, verified bool) string) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
+	issuer, sign := testutil.OIDCIssuer(t)
+	return issuer, func(email, group string, verified bool) string {
+		return sign(map[string]any{"sub": email, "email": email, "email_verified": verified, "groups": []string{group}})
 	}
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key, KeyID: "k1"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer": srv.URL, "jwks_uri": srv.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"},
-			"authorization_endpoint": srv.URL + "/auth", "token_endpoint": srv.URL + "/token",
-		})
-	})
-	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
-	})
-	sign := func(email, group string, verified bool) string {
-		token, err := jwt.Signed(signer).Claims(map[string]any{
-			"iss": srv.URL, "aud": "inbox", "sub": email, "email": email, "email_verified": verified, "groups": []string{group},
-			"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(),
-		}).Serialize()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
-	return srv.URL, sign
 }
 
 // listed returns the IDs of the inbox's tasks or runs, signed in as the tenant's person.

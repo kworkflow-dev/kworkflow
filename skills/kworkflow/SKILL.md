@@ -16,7 +16,8 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 A fourth kind, `Person`, is the record of a person. An administrator writes it in the
 release namespace, and no Workflow refers to one. The names in `humanPolicies`,
-`allowedStarters` and `allowedSenders` work with no record. When a record lists a person's
+`allowedStarters` and `allowedSenders` work with no record for people who sign in to the inbox. In
+Slack only a person whose record lists their Slack account can act. When a record lists a person's
 sign-in or Slack account, they act as its `user`, with its `groups` and GitHub ID, so a policy
 must name that `user`. `/kw whoami` in Slack tells a person whom kworkflow takes them for. The
 inbox refuses a person whose record has `suspended: true`. When it can't check the records for 5
@@ -385,7 +386,7 @@ Each rule prevents a failure that the schema alone does not catch.
    messages, and refuses one while 50 messages or 32 KiB wait for an agent step. A step can't
    set the data key `messages`.
    When an operator runs the Slack bridge, a reply in a run's thread is a message from the
-   person the bridge maps the Slack user to, so that person must be allowed to send. A reply that
+   person whose `Person` record lists the Slack account, so that person must be allowed to send. A reply that
    mentions someone else and not the bot isn't for the run, and closes no approval. Whoever may
    send may also stop the run for good, from the thread or the inbox. A gate
    shows Approve and Reject buttons, or a button per choice of a one-answer question, only

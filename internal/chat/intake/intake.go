@@ -43,8 +43,6 @@ const (
 
 	// maxID is Temporal's limit on a workflow's ID.
 	maxID = 1000
-	// maxUser is the longest name that the inbox lets a bridge act for.
-	maxUser = 1024
 	// maxBody lets an event be read that is too large for its thread, so that the server can say whether anyone has
 	// to hear of it (TestOnlyWhoWritesToTheBotHearsThatItIsTooMuch).
 	maxBody = 4 * thread.MaxEvent
@@ -71,10 +69,6 @@ type Outcome struct {
 	Stored bool   `json:"stored"`
 	Reason string `json:"reason,omitempty"`
 }
-
-// NamesDiffer is the Reason of an event for the bot from a person whom the bridge names otherwise
-// than the record that lists their account does.
-const NamesDiffer = inbox.NamesDiffer
 
 // Missed names the workspace whose bridge had no connection for a while, and the channels that the bridge serves, of
 // which Direct is all direct messages. Threads are those that the answer to an earlier call left, or none for all.
@@ -104,17 +98,14 @@ type Handler struct {
 // callers says which ServiceAccount calls. *inbox.Inbox does.
 type callers interface {
 	ServiceAccount(r *http.Request) (inbox.Identity, error)
-	// Admit refuses a person whose record is suspended or broken.
-	Admit(ctx context.Context, user string) error
 	// Account is the person whose record lists the account id in system, and whether one does. It
-	// refuses as Admit does, and a name that isn't the record's.
-	Account(ctx context.Context, system, id, name string) (inbox.Identity, bool, error)
+	// refuses a person whose record is suspended or broken.
+	Account(ctx context.Context, system, id string) (inbox.Identity, bool, error)
 }
 
 // grants says what a bridge may do. *inbox.Impersonators does.
 type grants interface {
 	MayReport(ctx context.Context, bridge inbox.Identity, channel string) (bool, error)
-	MayActFor(ctx context.Context, bridge inbox.Identity, user string) (bool, error)
 	MayActForAccounts(ctx context.Context, bridge inbox.Identity, system string) (bool, error)
 }
 
@@ -130,7 +121,7 @@ var (
 	errMissed   = httpx.Error(http.StatusBadRequest, "the body must name a service, a workspace and channels")
 	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 256 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
-	errPerson   = httpx.Error(http.StatusForbidden, "not allowed to act for this person")
+	errAccounts = httpx.Error(http.StatusForbidden, "not allowed to act for the accounts of this chat")
 	errTooMany  = httpx.Error(http.StatusTooManyRequests, "too many calls")
 	errFull     = httpx.Error(http.StatusTooManyRequests, "too many events wait for this thread")
 )
@@ -329,25 +320,20 @@ var (
 	}
 )
 
-// fromRecord gives p the name of the record that lists their account, when the bridge gave none,
-// and says whether a record lists it. A bridge that may not act for the accounts of its chat keeps
-// its names, as does an account that no record lists. refused is the Reason when the record
-// refuses the person or has another name than the bridge gave.
-func (h *Handler) fromRecord(ctx context.Context, bridge inbox.Identity, place chat.Place, p *chat.Person) (found bool, refused string, err error) {
-	if ok, err := h.Grants.MayActForAccounts(ctx, bridge, place.Service); err != nil || !ok {
-		return false, "", err
+// fromRecord gives p the name of the record that lists their account, if one does, and says whether
+// the record refuses the person.
+func (h *Handler) fromRecord(ctx context.Context, bridge inbox.Identity, place chat.Place, p *chat.Person) (refused bool, err error) {
+	if ok, err := h.Grants.MayActForAccounts(ctx, bridge, place.Service); err != nil {
+		return false, err
+	} else if !ok {
+		return false, errAccounts
 	}
-	person, found, err := h.Callers.Account(ctx, place.Service, p.Account(place), p.User)
+	person, _, err := h.Callers.Account(ctx, place.Service, p.Account(place))
 	if status, ok := errors.AsType[*httpx.StatusError](err); ok && status.Status == http.StatusForbidden {
-		if status.Reason == inbox.NamesDiffer {
-			return false, NamesDiffer, nil
-		}
-		return false, inbox.PersonRefused, nil
+		return true, nil
 	}
-	if found {
-		p.User = person.User
-	}
-	return found, "", err
+	p.User = person.User
+	return false, err
 }
 
 // deliver returns once Temporal has e, or with the reason why no thread needs it. source is where
@@ -361,20 +347,16 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 	}
 	switch {
 	case !slices.Contains(kinds, e.Kind), (e.Kind == chat.Clicked) != (e.Click != nil), e.Place.Thread == "", e.Message.ID == "", len(e.Message.ID) > maxID,
-		e.Kind != chat.Deleted && (who == nil || who.ID == ""), who != nil && len(who.User) > maxUser, e.Message.Person != nil && len(e.Message.Person.User) > maxUser:
+		e.Kind != chat.Deleted && (who == nil || who.ID == ""):
 		return "", "", errInvalid
 	}
 	if err := h.admit(ctx, bridge, e.Place, e.Direct); err != nil {
 		return "", "", err
 	}
-	for _, person := range []*chat.Person{who, e.Message.Person} {
-		if person == nil || person.User == "" {
-			continue
-		}
-		if ok, err := h.Grants.MayActFor(ctx, bridge, person.User); err != nil {
-			return "", "", err
-		} else if !ok {
-			return "", "", errPerson
+	author := e.Message.Person
+	for _, person := range []*chat.Person{who, author} {
+		if person != nil {
+			person.User = "" // the bridge's name counts for nothing (TestTheServerNamesWhoDidIt)
 		}
 	}
 	calls := callsTheBot(e)
@@ -400,27 +382,32 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 			return "not_our_thread", "", nil
 		}
 	}
-	refused := ""
+	refused := false
 	if who != nil && who.ID != "" {
-		found, no, err := h.fromRecord(ctx, bridge, e.Place, who)
-		if err != nil {
+		if refused, err = h.fromRecord(ctx, bridge, e.Place, who); err != nil {
 			return "", "", err
 		}
-		switch refused = no; {
-		case found:
-			source = inbox.SourceRecord
-		case who.User != "":
-			source = inbox.SourceBridge
-		}
 	}
-	if author := e.Message.Person; author != nil && author != who && author.ID != "" {
-		if _, no, err := h.fromRecord(ctx, bridge, e.Place, author); err != nil {
+	if author != nil && author != who && author.ID != "" {
+		if _, err := h.fromRecord(ctx, bridge, e.Place, author); err != nil {
 			return "", "", err
-		} else if no != "" {
-			author.User = ""
 		}
 	}
-	if stranger := refused == "" && (who == nil || who.User == ""); stranger {
+	switch {
+	case refused:
+		// A later read of the chat finds a message, so its thread has to know that it isn't one to take
+		// (TestARefusedMessageNeverReachesTheAgent).
+		if e.Kind == chat.Written || e.Kind == chat.Edited {
+			if err := h.Threads.Refuse(ctx, e); errors.Is(err, thread.ErrFull) {
+				return "", "", errFull
+			} else if err != nil {
+				return "", "", fmt.Errorf("tell a chat thread of a refused message: %w", err)
+			}
+		}
+		return inbox.PersonRefused, "", nil
+	case who != nil && who.User != "":
+		source = inbox.SourceRecord
+	default:
 		if !described {
 			if _, err := describe(); err != nil {
 				return "", "", err
@@ -428,28 +415,6 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 		}
 		if !open && !h.limitsOf(bridge).strangers.Allow() {
 			return "too_many_strangers", "", nil
-		}
-	} else {
-		var err error
-		if refused == "" {
-			err = h.Callers.Admit(ctx, who.User)
-			if status, ok := errors.AsType[*httpx.StatusError](err); ok && status.Status == http.StatusForbidden {
-				refused = inbox.PersonRefused
-			}
-		}
-		if refused != "" {
-			// A later read of the chat finds a message, so its thread has to know that it isn't one to take
-			// (TestARefusedMessageNeverReachesTheAgent).
-			if e.Kind == chat.Written || e.Kind == chat.Edited {
-				if err := h.Threads.Refuse(ctx, e); errors.Is(err, thread.ErrFull) {
-					return "", source, errFull
-				} else if err != nil {
-					return "", source, fmt.Errorf("tell a chat thread of a refused message: %w", err)
-				}
-			}
-			return refused, source, nil
-		} else if err != nil {
-			return "", source, err
 		}
 	}
 	switch err := h.Threads.Deliver(ctx, e); {

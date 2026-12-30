@@ -121,7 +121,7 @@ func (p *wholePath) command(user, text string) string {
 	return replies[before]
 }
 
-// TestARecordAloneIsEnough has erin, whom slack.people doesn't name, click on a task. With no record she reads
+// TestARecordAloneIsEnough has erin click on a task. With no record she reads
 // that kworkflow can't match her account. With a record that lists her Slack account, the click approves, the server
 // stores her message to the bot under the record's name, and whoami tells her the record's name, groups and accounts
 // and that they come from the record.
@@ -164,7 +164,10 @@ func TestARecordAloneIsEnough(t *testing.T) {
 
 		p.answers(erinsAccount, erinsRecord())
 		require.Equal(t, "You are *erin* in kworkflow. You are in these groups: ops. Your accounts: GitHub user ID 42, Slack T1/UERIN. I know this from your Person record.", p.whoami("UERIN"))
-		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from my settings, because no Person record lists your Slack account.", p.whoami("UALICE"))
+		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from your Person record.", p.whoami("UALICE"))
+		require.Equal(t, "I don't know you yet. Ask an operator for a Person record with your Slack account, `T1/UDORA`.", p.whoami("UDORA"), "she has no record")
+		p.pressAs("UDORA", task, "Approve")
+		p.soon("the same for what she does", func() bool { return p.told("UDORA", runUnmapped) > 0 })
 		p.pressAs("UERIN", task, "Approve")
 		require.NoError(t, run.Get(t.Context(), nil))
 		require.Contains(t, p.command("UERIN", "runs"), "runs, newest first", "the server takes the record's name from the bridge")
@@ -174,12 +177,11 @@ func TestARecordAloneIsEnough(t *testing.T) {
 		p.eventually("her message, stored under the record's name", func() bool {
 			return strings.Contains(p.logs.String(), `"kind":"message","outcome":"stored","reason":"","source":"record"`)
 		})
-		require.NotContains(t, p.logs.String(), "not allowed to act for this person", "her click reached the thread too")
+		require.NotContains(t, p.logs.String(), "not allowed to act for", "her click reached the thread too")
 	})
 }
 
-// TestAReadNamesAWriterFromTheirRecord has a thread's read find a message of erin, whom slack.people doesn't
-// name. With her record the read gives her the record's name, so the thread takes her message as a person's.
+// TestAReadNamesAWriterFromTheirRecord has a thread's read find a message of erin. With her record the read gives her the record's name, so the thread takes her message as a person's.
 func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
@@ -224,7 +226,8 @@ func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 		}
 		return refused
 	}))
-	require.Equal(t, []string{"alice", "", ""}, names(), "a bridge that may not ask can't name her")
+	unasked := p.bridge.Chat().ReadThread(t.Context(), chat.ReadCall{Place: chat.Place{Service: service, Workspace: "T1", Channel: "CTALK", Thread: root.ts}})
+	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, unasked.Result, "a bridge that may not ask makes no stranger of her")
 	require.Equal(t, 1, strings.Count(p.logs.String(), "the inbox doesn't say who a Slack account is"), "and says so once")
 
 	p.broken.Store(nil)
@@ -345,12 +348,12 @@ func TestAStaleAnswerLetsNobodyAct(t *testing.T) {
 	p.stillOpen(run.GetID())
 }
 
-// TestNoAnswerIsNotUnmapped has the bridge ask the server about an account that slack.people doesn't name. Only
+// TestNoAnswerIsNotUnmapped has the bridge ask the server about an account. Only
 // the server's own "no record" makes the person unmapped, and the bridge keeps that. A failure, a wait past whoWait
 // and a record that refuses let the person through to the call, where the server decides. So does a server that
 // refuses the question, which the bridge logs once. The bridge sends no name for the account, and an empty one
 // on every call, so a server that doesn't know the account header refuses and never takes the bridge's own
-// token for the person. A person of slack.people costs no question.
+// token for the person.
 func TestNoAnswerIsNotUnmapped(t *testing.T) {
 	var asked atomic.Int32
 	var answer atomic.Pointer[http.HandlerFunc]
@@ -378,7 +381,6 @@ func TestNoAnswerIsNotUnmapped(t *testing.T) {
 		}
 		says(403, "", `{"error": "can't act for an empty name"}`)(w, r)
 	}
-	config := Config{People: map[string]Person{"slack:T1/U1": {User: "alice"}}}
 	for _, c := range []struct {
 		name                string
 		answer              http.HandlerFunc
@@ -396,33 +398,27 @@ func TestNoAnswerIsNotUnmapped(t *testing.T) {
 		asked.Store(0)
 		answer.Store(&c.answer)
 		var logs bytes.Buffer
-		b := &apis{inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: config, logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+		b := &apis{inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, logger: slog.New(slog.NewJSONHandler(&logs, nil))}
 		for range 2 {
 			began := time.Now()
 			who, known := b.who(t.Context(), "T1", "U9")
 			require.Less(t, time.Since(began), 2*whoWait, c.name)
 			require.Equal(t, c.known, known, c.name)
-			require.Equal(t, Person{account: "T1/U9"}, who, "the server names a person with a record itself: %s", c.name)
+			require.Equal(t, account("T1/U9"), who, "the server names a person with a record itself: %s", c.name)
 		}
 		require.Equal(t, map[bool]int32{true: 1, false: 2}[c.kept], asked.Load(), c.name)
 		require.Equal(t, map[bool]int{true: 1}[c.logged], strings.Count(logs.String(), `"level":"ERROR"`), c.name)
-		who, known := b.who(t.Context(), "T1", "U1")
-		require.True(t, known)
-		require.Equal(t, Person{User: "alice", account: "T1/U1"}, who, "the entry as it is, for the server to compare with a record")
-		require.Equal(t, map[bool]int32{true: 1, false: 2}[c.kept], asked.Load(), c.name)
 	}
 
 	answer.Store(new(http.HandlerFunc(before)))
-	stranger, _ := config.person("T1", "U9")
+	stranger := account("T1/U9")
 	var list struct{ Runs []struct{ ID string } }
 	err := (&Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}).call(t.Context(), http.MethodGet, "/v1/runs", stranger, nil, &list)
 	require.Equal(t, http.StatusForbidden, statusOf(err), "a stranger gets nothing of the person whose token the bridge has")
 	require.Empty(t, list.Runs)
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unmapped}, resultOf(&inboxError{status: http.StatusForbidden, reason: inbox.NoRecord}, true),
 		"a thread's workflow tells an unknown person so, also when the bridge let them pass")
-	for _, reason := range []string{inbox.PersonRefused, inbox.NamesDiffer} {
-		require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}, resultOf(&inboxError{status: http.StatusForbidden, reason: reason}, true), reason)
-	}
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}, resultOf(&inboxError{status: http.StatusForbidden, reason: inbox.PersonRefused}, true))
 }
 
 // TestASlowAnswerKeepsAClickInTime has erin click while the server takes longer than whoWait to say who she is.

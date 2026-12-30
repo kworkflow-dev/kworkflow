@@ -2,6 +2,7 @@ package slackbridge
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,7 +33,7 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 
 	issuer, sign := testutil.OIDCIssuer(t)
 	var err error
-	p.inbox.OIDC, err = inbox.NewOIDC(t.Context(), issuer, "inbox", "")
+	p.inbox.OIDC, err = inbox.NewOIDC(t.Context(), issuer, "inbox", "", slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	p.inbox.OIDC.UserClaim, p.inbox.OIDC.UserPrefix = "sub", inbox.UsernamePrefix("", "sub", issuer)
 	p.inbox.OIDC.GroupsClaim, p.inbox.OIDC.GroupsPrefix = "groups", inbox.GroupsPrefix("")
@@ -44,7 +45,6 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 		someone.Person.Spec.Groups = []v1alpha1.PrincipalName{"ops"}
 	}
 	p.accounts.Store(&map[v1alpha1.Account]people.Answer{alicesAccount: alice, signIn("a1"): alice, signIn("b1"): bob})
-	p.entries = map[string]Person{}
 
 	defer p.serve()()
 	bridge, stopBridge := p.connect()

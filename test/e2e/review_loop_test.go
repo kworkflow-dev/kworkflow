@@ -63,6 +63,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		&corev1.Namespace{Name: testNS},
 		&corev1.Secret{ObjectMeta: sharedWith(metav1.ObjectMeta{Namespace: testNS, Name: "github-hook"}, "github"), StringData: map[string]string{"current": webhookKey}},
 		&corev1.ServiceAccount{Namespace: testNS, Name: "slack-bridge"},
+		&v1alpha1.Person{Namespace: testNS, Name: "alice", Spec: v1alpha1.PersonSpec{User: "alice"}},
 		&rbacv1.ClusterRole{Name: "slack-bridge-impersonator", Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice"},
 		}}},

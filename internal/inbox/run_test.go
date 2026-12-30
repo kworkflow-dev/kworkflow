@@ -80,6 +80,7 @@ func TestGetRun(t *testing.T) {
 		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "carol-token": {User: "carol"}, "bridge-token": {User: "bridge"}},
 		Access:        readableBy{"alice": {"team-a"}, "eve": {"team-a"}},
 		Impersonation: impersonates{"bridge": {"user:alice", "user:eve", "user:carol"}},
+		People:        named("alice", "eve", "carol"),
 		SigningKey:    inboxkey.Key,
 		Logger:        slog.New(slog.DiscardHandler),
 	}).Routes(mux)

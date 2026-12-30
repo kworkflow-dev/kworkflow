@@ -47,7 +47,7 @@ type apis struct {
 	inbox  *Inbox
 	config Config
 	logger *slog.Logger
-	// known has a lookup for each Slack account that slack.people doesn't name.
+	// known has a lookup for each Slack account.
 	// shortcut: an entry stays for the life of the process, one for each account that did something. Evict
 	// old ones if a bridge ever serves more accounts than fit in memory.
 	known sync.Map
@@ -59,7 +59,7 @@ type apis struct {
 	readMu sync.Mutex
 	// readWait is when the bridge may read a thread for a workflow or as context again, after Slack asked it to wait.
 	readWait time.Time
-	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote or namesDifferNote.
+	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote.
 	suspended sync.Map
 }
 
@@ -361,15 +361,13 @@ func byPerson(botID, user, subtype string) bool {
 // answerUnconfirmed tells a person the inbox failed before it said whether it took their answer.
 const answerUnconfirmed = "I don't know whether your answer went through. You can answer the same way again. It counts once."
 
-const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your Slack account."
+const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your Slack account. `/kw whoami` shows the account to give them."
 
 // whoami says whom the inbox takes the Slack user of team for, from an answer that it gives now.
 func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) {
-	person, _ := b.config.person(team, user)
-	who, err := b.inbox.ask(ctx, person)
-	from := map[string]string{inbox.SourceRecord: "your Person record", inbox.SourceBridge: "my settings, because no Person record lists your Slack account"}[who.Source]
+	who, err := b.inbox.ask(ctx, account(team+"/"+user))
 	switch {
-	case err == nil && from != "":
+	case err == nil && who.Source == inbox.SourceRecord:
 		said := "You are in no group."
 		if len(who.Groups) > 0 {
 			said = "You are in these groups: " + strings.Join(who.Groups, ", ") + "."
@@ -382,7 +380,7 @@ func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) 
 		if len(accounts) > 0 {
 			said += " Your accounts: " + strings.Join(accounts, ", ") + "."
 		}
-		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from %s.", escape(who.User), escape(said), from), nil
+		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from your Person record.", escape(who.User), escape(said)), nil
 	case reasonOf(err) == inbox.NoRecord:
 		return fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user), err
 	case accountNote(err) != "":
@@ -402,7 +400,7 @@ func clickedAt(cb slack.InteractionCallback) (message, channel, thread string) {
 }
 
 // respond has the inbox take a from person, who clicked in at as user, and tells them when it doesn't.
-func (b *apis) respond(ctx context.Context, at spot, user string, person Person, a answer) (decision engine.Decision, ok bool) {
+func (b *apis) respond(ctx context.Context, at spot, user string, person account, a answer) (decision engine.Decision, ok bool) {
 	err := b.inbox.call(ctx, http.MethodPost, "/v1/tasks/respond", person, a, &decision)
 	switch {
 	case err == nil:

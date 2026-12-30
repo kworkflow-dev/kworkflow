@@ -31,8 +31,9 @@ func TestOnlyAServiceAccountIsAChatBridge(t *testing.T) {
 // TestWhatABridgeMayDoIsAGrant has an API server that grants one name of each resource.
 func TestWhatABridgeMayDoIsAGrant(t *testing.T) {
 	granted := map[authorizationv1.ResourceAttributes]bool{
-		{Verb: "create", Group: "inbox.kworkflow.dev", Resource: "chatevents", Name: "slack/C1"}: true,
-		{Verb: "impersonate", Group: "inbox.kworkflow.dev", Resource: "people", Name: "alice"}:   true,
+		{Verb: "create", Group: "inbox.kworkflow.dev", Resource: "chatevents", Name: "slack/C1"}:     true,
+		{Verb: "impersonate", Group: "inbox.kworkflow.dev", Resource: "people", Name: "alice"}:       true,
+		{Verb: "impersonate", Group: "inbox.kworkflow.dev", Resource: "chataccounts", Name: "slack"}: true,
 	}
 	i := &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
@@ -50,8 +51,10 @@ func TestWhatABridgeMayDoIsAGrant(t *testing.T) {
 		{i.MayReport, "bridge", "slack/C1", true},
 		{i.MayReport, "bridge", "slack/C2", false},
 		{i.MayReport, "other", "slack/C1", false},
-		{i.MayActFor, "bridge", "alice", true},
-		{i.MayActFor, "bridge", "bob", false},
+		{i.mayImpersonate, "bridge", "alice", true},
+		{i.mayImpersonate, "bridge", "bob", false},
+		{i.MayActForAccounts, "bridge", "slack", true},
+		{i.MayActForAccounts, "bridge", "alice", false},
 	} {
 		ok, err := c.may(t.Context(), Identity{User: c.who}, c.name)
 		require.NoError(t, err)

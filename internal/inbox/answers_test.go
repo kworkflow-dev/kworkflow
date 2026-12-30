@@ -41,7 +41,7 @@ func openAnsweredRun(t *testing.T, lead string, change ...func(*ir.Definition)) 
 	tokens := b.Tokens.(Tokens)
 	tokens["eve"], tokens["carol"] = Identity{User: "eve"}, Identity{User: "carol"}
 	b.Access = readableBy{"alice": {"team-a"}, "eve": {"team-a"}}
-	b.Impersonation = impersonates{bridgeSA: {"user:alice", "user:eve"}}
+	b.Impersonation, b.People = impersonates{bridgeSA: {"user:alice", "user:eve"}}, named("alice", "eve")
 	r := &answeredRun{t: t, inbox: b, mux: routes(b), kagent: fake, id: engine.RunID("team-a", strings.ToLower(queue), "1")}
 	fake.PlanText = func(text string) []fakea2a.Stage {
 		if strings.HasPrefix(text, "Work.") {

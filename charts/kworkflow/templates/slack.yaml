@@ -32,14 +32,36 @@
 {{- fail (printf "slack.agents.%s.context must be thread or none" $where) }}
 {{- end }}
 {{- end }}
+{{- $holders := dict }}
+{{- $granted := dict }}
+{{- range $record := (.Values.people | default dict).records }}
+{{- $_ := set $granted (toString ($record | default dict).user) ($record | default dict).groups }}
+{{- range $account := ($record | default dict).accounts }}
+{{- with $account }}
+{{- $key := printf "%v:%v" .system .id }}
+{{- $_ := set $holders $key (append (get $holders $key | default list) $record.user) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $users := list }}
-{{- $groups := list }}
 {{- range $key, $person := $slack.people }}
-{{- if not ($person | default dict).user }}
+{{- $user := ($person | default dict).user }}
+{{- if not $user }}
 {{- fail (printf "slack.people.%s needs a user" $key) }}
 {{- end }}
-{{- $users = append $users $person.user }}
-{{- $groups = concat $groups ($person.groups | default list) }}
+{{- $held := get $holders $key | default list }}
+{{- if without $held $user }}
+{{- fail (printf "slack.people names %s as %s, and people.records gives that account to %s. slack.people lets nobody act any more, and an account stands for one person. Leave it in the record of the person whose account it is, and take it out of any other. If that person isn't %s, delete the entry from slack.people." $key $user (join " and " ($held | sortAlpha)) $user) }}
+{{- end }}
+{{- if not $held }}
+{{- fail (printf "slack.people names %s as %s, and no entry of people.records gives %s that account. slack.people lets nobody act any more. Add the account to %s's record, spelled as it is here. If you keep their record outside this chart, delete the entry from slack.people." $key $user $user $user) }}
+{{- end }}
+{{- range $group := $person.groups }}
+{{- if not (has $group (get $granted $user | default list)) }}
+{{- fail (printf "slack.people gives %s the group %s, and their record in people.records doesn't. The groups in slack.people count for nothing any more. Add the group to the record, or take it out of slack.people if %s shouldn't have it." $user $group $user) }}
+{{- end }}
+{{- end }}
+{{- $users = append $users $user }}
 {{- end }}
 {{- $seen := dict }}
 {{- $readers := list }}
@@ -56,9 +78,7 @@
 {{- $readers = append $readers .reader.user }}
 {{- $readerGroups = concat $readerGroups (.reader.groups | default list) }}
 {{- end }}
-{{- $users = concat $users $readers }}
-{{- $groups = concat $groups $readerGroups }}
-{{- $config := dict "people" ($slack.people | default dict) "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
+{{- $config := dict "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
 automountServiceAccountToken: false
 ---
@@ -72,8 +92,10 @@ data:
   config.json: |
     {{- $config | nindent 4 }}
 ---
-# The bridge may act in the inbox only for the people and groups its config names, as the
-# chart test "grants impersonate only on the people, readers and groups the config names" shows. An
+# The bridge may read in the inbox as the readers that its config names, and act for whoever's record lists a
+# Slack account. While slack.people has entries, it also gets a people rule for the users in them. The chart tests
+# "grants impersonate only on the readers, their groups and the accounts of Slack" and "keeps the people rule of
+# slack.people through the upgrade, without groups and readers" show the whole role. An
 # empty resourceNames would grant every name, so the chart leaves out a rule with no names,
 # as "grants no groups when the config names none" and "grants no person when the config names nobody" show.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -83,8 +105,10 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 rules:
-  {{- /* A server from before the readers rules takes a channel's reader from the people rules, so they are in both. */}}
-  {{- range $rule := list (list "people" $users) (list "peoplegroups" $groups) (list "readers" $readers) (list "readergroups" $readerGroups) }}
+  {{- /* During an upgrade, a server of 0.39.0-alpha.12 refuses each event that a bridge of that release sends with the name
+  of someone in slack.people, without the people rule. The bridge of this release sends no name. The rule gives nobody
+  whom chataccounts doesn't, because their record has the same user. */}}
+  {{- range $rule := list (list "people" $users) (list "readers" $readers) (list "readergroups" $readerGroups) }}
   {{- with last $rule | compact | uniq | sortAlpha }}
   - apiGroups: [inbox.kworkflow.dev]
     resources: [{{ first $rule }}]

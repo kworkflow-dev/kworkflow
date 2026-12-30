@@ -38,12 +38,9 @@ const (
 
 	tooLong     = "Your message is too long for me, so I didn't take it. Send it as shorter messages."
 	refusedNote = "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent."
-	// namesDifferNote is what a person hears whose name in slack.people isn't the user of the record that lists
-	// their Slack account.
-	namesDifferNote = "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent."
 	// personRefusedNote is what a person hears for a click or command that the inbox refuses because their record does.
 	personRefusedNote = "I can't act for you right now. Ask an operator to check your kworkflow account."
-	// suspendedEvery is how often Deliver sends a person refusedNote or namesDifferNote.
+	// suspendedEvery is how often Deliver sends a person refusedNote.
 	suspendedEvery = time.Minute
 )
 
@@ -71,10 +68,9 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 				because(out.Reason)
 			}
 			toOthers := e.Message.Others && !e.Message.Mention && !e.Direct
-			note := map[string]string{inbox.PersonRefused: refusedNote, intake.NamesDiffer: namesDifferNote}[out.Reason]
-			if note != "" && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
+			if out.Reason == inbox.PersonRefused && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
 				once, _ := c.suspended.LoadOrStore(who.ID, &rate.Sometimes{Interval: suspendedEvery})
-				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, note) })
+				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, refusedNote) })
 			}
 			return nil
 		}
@@ -106,7 +102,7 @@ func (c *Chat) tellWriter(ctx context.Context, e chat.Event, user, text string) 
 
 // ask calls the server as the bridge itself, about the threads that the server keeps.
 func (c *Chat) ask(ctx context.Context, method, path string, body, out any) error {
-	err := c.inbox.send(ctx, method, path, Person{}, body, out)
+	err := c.inbox.send(ctx, method, path, account(""), body, out)
 	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "bridge"))
 	return err
 }
@@ -174,8 +170,8 @@ type deliver func(context.Context, chat.Event) error
 func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx, e) }
 
 // notStored tells whoever wrote e to the bot that nobody has it yet, when Slack sends it for the first time. Nobody can
-// say then whether a record lists their account. After the last time it counts the message of a person from the config
-// as lost (TestAMentionWhileTheServerIsDown). It does neither for a reply that findMissed finds
+// say then whether a record lists their account. After the last time it counts the message as lost, whoever wrote it
+// (TestAMentionWhileTheServerIsDown). It does neither for a reply that findMissed finds
 // (TestAReplyWhileTheServerIsDown).
 func (c *Chat) notStored(ctx context.Context, e chat.Event, retry int, err error) {
 	who, forBot := e.Message.Person, e.Direct || e.Message.Mention
@@ -185,12 +181,11 @@ func (c *Chat) notStored(ctx context.Context, e chat.Event, retry int, err error
 	if between := retry > 0 && retry < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {
 		return
 	}
-	switch {
-	case retry == 0:
+	if retry == 0 {
 		c.tellWriter(ctx, e, who.ID, notNow)
-	case who.User != "":
-		c.giveUp(ctx, lostEvent, causeOf(err), inThread(e.Place.Channel, e.Place.Thread)...)
+		return
 	}
+	c.giveUp(ctx, lostEvent, causeOf(err), inThread(e.Place.Channel, e.Place.Thread)...)
 }
 
 // answersIn says that message is a reply in the thread at place and that the bot wrote there. The server knows such a

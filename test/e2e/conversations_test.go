@@ -22,13 +22,31 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	kubeinterceptor "sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
-// conversationRoutes serves the inbox to alice and bob, who may both talk to ns/agent.
+// onlyAlice holds a Person record for alice and no other.
+type onlyAlice struct{}
+
+func (onlyAlice) Lookup(_ context.Context, user string) (people.Answer, error) {
+	if user != "alice" {
+		return people.Answer{}, nil
+	}
+	return people.Answer{Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "alice"}}}, nil
+}
+
+func (onlyAlice) Account(context.Context, v1alpha1.Account) (people.Answer, error) {
+	return people.Answer{}, nil
+}
+
+func (onlyAlice) Holds(context.Context, v1alpha1.AccountSystem) (bool, error) { return false, nil }
+
+// conversationRoutes serves the inbox to alice and bob, who may both talk to ns/agent. Bob may act for alice.
 func conversationRoutes(tc client.Client) http.Handler {
 	agent := &unstructured.Unstructured{}
 	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
@@ -41,7 +59,7 @@ func conversationRoutes(tc client.Client) http.Handler {
 		},
 	}).Build()
 	mux := http.NewServeMux()
-	(&inbox.Inbox{Temporal: tc, Impersonation: &inbox.Impersonators{Kube: kube}, Tokens: inbox.Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}}, Logger: slog.Default(),
+	(&inbox.Inbox{Temporal: tc, Impersonation: &inbox.Impersonators{Kube: kube}, People: onlyAlice{}, Tokens: inbox.Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}}, Logger: slog.Default(),
 		Conversations: &inbox.Conversations{Temporal: tc, Agents: kube, Access: &inbox.Impersonators{Kube: kube}}}).Routes(mux)
 	return mux
 }

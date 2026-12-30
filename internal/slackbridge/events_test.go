@@ -24,7 +24,7 @@ func TestWhatAPersonWrites(t *testing.T) {
 		"subtype": "file_share", "attachments": []map[string]any{{"is_share": true, "text": "older"}}}
 	require.Equal(t, chat.Event{Kind: chat.Written, Place: chat.Place{Service: "slack", Workspace: "T1", Channel: "C1", Thread: first.Message.ID},
 		Message: chat.Message{ID: "1700000000.000200", At: time.Unix(1700000000, 200_000).UTC(), Person: &chat.Person{ID: "UALICE", User: "alice"},
-			Text: "see https://example.com/a?b=1&c=2 with alice & <@UEVE>", Mention: true, Others: true, Files: []string{"plan.md"}, Forwarded: true}},
+			Text: "see https://example.com/a?b=1&c=2 with <@UALICE> & <@UEVE>", Mention: true, Others: true, Files: []string{"plan.md"}, Forwarded: true}},
 		only(t, r.event(raw)))
 	broadcast := only(t, r.event(map[string]any{"channel": "C1", "user": "UALICE", "ts": "1700000000.000250", "thread_ts": first.Message.ID, "subtype": "thread_broadcast", "text": "also here"}))
 	require.Equal(t, chat.Written, broadcast.Kind, "a reply that Slack also sends to the channel is a reply")
@@ -102,7 +102,7 @@ func TestAClickSaysWhatTheButtonHeld(t *testing.T) {
 			e.runs.open(running("review"))
 			require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: tt.post}, nil).Outcome)
 			p := e.posted()[0]
-			var got told
+			got := told{records: e.runs.records}
 			require.NoError(t, c.TakeClick(t.Context(), pressed(t, p, "UALICE", tt.label), &got))
 			var button chat.Button
 			for _, b := range tt.post.Buttons {
@@ -186,7 +186,7 @@ func TestAClickThatComesAgain(t *testing.T) {
 	e.runs.open(stopping)
 	var got told
 	require.NoError(t, c.TakeClick(t.Context(), click, &got))
-	require.Equal(t, "alice", only(t, got.events).Click.Person.User)
+	require.Equal(t, "UALICE", only(t, got.events).Click.Person.ID)
 	require.Empty(t, toldTo(e.slack, "UALICE"))
 }
 

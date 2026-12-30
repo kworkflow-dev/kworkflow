@@ -14,23 +14,16 @@ func TestLoadConfig(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 		return LoadConfig(path)
 	}
-	c, err := load(`{"people": {"slack:T1/U1": {"user": "alice", "groups": ["eng"]}},
-		"channels": [{"namespace": "team-a", "channel": "C1", "reader": {"user": "watcher"}},
+	c, err := load(`{"channels": [{"namespace": "team-a", "channel": "C1", "reader": {"user": "watcher"}},
 		             {"namespace": "team-a", "name": "review", "channel": "C2", "reader": {"user": "watcher"}}],
 		"agents": {"C1": {"namespace": "team-a", "name": "coder"}, "directMessages": {"namespace": "team-a", "name": "helper"}}}`)
 	require.NoError(t, err)
-
-	p, ok := c.person("T1", "U1")
-	require.True(t, ok)
-	require.Equal(t, Person{User: "alice", Groups: []string{"eng"}, account: "T1/U1"}, p)
-	_, ok = c.person("T2", "U1")
-	require.False(t, ok, "the same user ID in another workspace is someone else")
 
 	ch, _ := c.channel("run/team-a/review/api123")
 	require.Equal(t, "C2", ch.Channel, "a channel that names the trigger wins over the namespace's")
 	ch, _ = c.channel("run/team-a/nightly/sched")
 	require.Equal(t, "C1", ch.Channel)
-	_, ok = c.channel("run/team-b/review/1")
+	_, ok := c.channel("run/team-b/review/1")
 	require.False(t, ok)
 
 	for channel, want := range map[string]string{"C1": "coder", "D9": "helper", "C2": "", "G1": ""} {
@@ -44,9 +37,7 @@ func TestLoadConfig(t *testing.T) {
 		`{"agents": {"general": {"namespace": "team-a", "name": "coder"}}}`,
 		`{"agents": {"D1": {"namespace": "team-a", "name": "coder"}}}`,
 		`{"agents": {"": {"namespace": "team-a", "name": "coder"}}}`,
-		`{"people": {"U1": {"user": "alice"}}}`,
-		`{"people": {"slack:T1/": {"user": "alice"}}}`,
-		`{"people": {"slack:T1/U1": {}}}`,
+		`{"people": {"slack:T1/U1": {"user": "alice"}}}`, // a bridge of 0.39.0-alpha.12 had slack.people
 		`{"channels": [{"namespace": "team-a", "channel": "C1"}]}`,
 		`{"chanels": []}`,
 		`{"agents": {"C1": {"namespace": "team-a", "name": "coder", "context": "channel"}}}`,

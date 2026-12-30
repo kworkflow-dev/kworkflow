@@ -443,15 +443,16 @@ spec:
   suspended: false
 ```
 
-Nobody needs a record. Without one, the ID token, the static token or the bridge's
-`slack.people` gives the person's name and groups. What a record adds depends on how the person
-comes in:
+Nobody acts in Slack without a record that lists their Slack account. To sign in to the inbox a
+person needs none, because the ID token or the static token gives their name and groups. What a
+record adds depends on how the person comes in:
 
 | The person comes with | What the record gives them |
 |---|---|
 | [A sign-in that it lists](#a-sign-in-and-its-record) | Its `user` as their name, its groups beside the token's, and its accounts |
 | [A Slack account that it lists](#a-slack-account-and-its-record) | Its `user` as their name, its groups and its accounts |
-| A static token, or any other sign-in or bridge's name that equals its `user` | Nothing. It can only refuse them |
+| A name that [another caller](#who-may-send-a-run-a-message) acts for, which equals its `user` | Its groups and its accounts |
+| A static token, or any other sign-in whose name equals its `user` | Nothing. It can only refuse them |
 
 **Who may write a record.** Only those who administer kworkflow. Whoever can write one record
 can add another person's sign-in or Slack account to it, and then is that person to kworkflow.
@@ -574,46 +575,42 @@ A `slack` account is `<team>/<user>`, such as `T0123/U0456`, with the IDs as Sla
 `/kw whoami` in Slack shows it to a person whom kworkflow doesn't know. The Slack bridge sends
 the account of whoever wrote, clicked or typed a command, as the header
 `Kworkflow-Account: slack:<team>/<user>` on a call to the inbox, and as the workspace and the
-person's ID in a chat event. When `slack.people` has an entry for the account, the bridge sends
-the entry's name and groups beside it. The server looks the account up in the records:
+person's ID in a chat event. The server looks the account up in the records. It reads no name or
+group that comes beside an account:
 
 | The records say | The person is | Answer to a refused person |
 |---|---|---|
-| One record lists the account, and `slack.people` gives the record's `user` or no name | The record's `user`, with its groups and accounts. The groups in `slack.people` count for nothing | |
-| One record lists the account, and `slack.people` gives another name | Nobody | 403 with `Kworkflow-Reason: names_differ`, and the same reason for a chat event |
-| No record lists it | Whoever `slack.people` names, with those groups. A suspended or broken record of that name still refuses them. With no name, nobody | With no name, 403 with `Kworkflow-Reason: no_record` |
-| The record is suspended or broken or has two GitHub IDs, or two records list the account | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, and the same reason for a chat event |
+| One record lists the account | The record's `user`, with its groups and accounts | |
+| No record lists it | Nobody | 403 with `Kworkflow-Reason: no_record`. A chat event reaches its thread as a stranger's |
+| The record is suspended or broken or has two GitHub IDs, or two records list the account | Nobody | 403 with `Kworkflow-Reason: person_refused`, and the same reason for a chat event |
 | The server hasn't listed the records, or [its copy may be too old](#how-old-the-servers-copy-may-be) | Unknown | 503 |
 
 Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 `TestAnAccountBeforeThePeopleAreListed` (`internal/inbox`), `TestTheServerNamesWhoDidIt`,
-`TestANameThatIsNotTheRecordsIsRefused` and
+`TestAnOutageMakesNobodyAStranger` and
 `TestARefusedAccountNeverFallsBackToTheBridgesName` (`internal/chat/intake`).
 
 - **List every Slack account of a person.** The team is the person's own workspace, also for a
   Slack Connect guest, so a person who uses two workspaces has an account in each. An account
-  that the record lacks is a stranger, or whoever `slack.people` says. Suspending the record then
-  stops it only when `slack.people` gives it the record's `user`. The same holds for an account with
-  a typing mistake. `source` in the answer of `GET /v1/admitted` shows whether the server used the record.
+  that no record lists is a stranger, also when it is a typing mistake in the record.
 - **An Enterprise Grid organization** is untested. The bridge takes the team from `user_team` in a
   reply, `user.team_id` in a click and `team_id` in a command. If Slack sent the organization's
   `E` ID in one of these and the workspace's `T` ID in another, a person would have two
   accounts, so list both.
 - **The bridge needs a grant**, `impersonate` on `chataccounts` named `slack`, which the chart
   gives it. [The grant](#who-may-send-a-run-a-message) covers every record with a Slack account,
-  in any workspace. Without it a call with the header gets 403, and never the person whom it
-  names beside the account. For a chat event from a bridge without the grant, the server looks no
-  account up and takes the bridge's names. Tests: `TestAnAccountNeedsTheGrant`,
-  `TestABridgeWithoutTheGrantForAccountsKeepsItsNames`.
+  in any workspace. Without it a call with the header gets 403, and so does a chat event. Tests:
+  `TestAnAccountNeedsTheGrant`, `TestABridgeWithoutTheGrantForAccountsIsRefused`.
 - **The server looks the account up again on each try.** A chat thread keeps what a person asked
   for by their Slack ID and no name. So a run doesn't start for a person who was suspended before a
   retry (`TestASuspensionBeforeARetryRefusesThePerson`).
-- **A person with a record needs no entry in `slack.people`.** For an account without an entry the
-  bridge sends an empty `Impersonate-User`, and the server takes the person from the record. The
-  empty name makes a server that doesn't know the account header refuse the call, so it never takes
-  the bridge's own token for the person. Tests: `TestARecordAloneIsEnough`,
+- **`slack.people` lets nobody act.** The chart still reads it for one more release, and refuses an
+  entry that `people.records` doesn't repeat ([upgrading](operations.md#upgrading)).
+- **The bridge sends an empty `Impersonate-User` beside the account.** The empty name makes a server
+  that doesn't know the account header refuse the call, so it never takes the bridge's own token for
+  the person. Tests: `TestARecordAloneIsEnough`,
   `TestAReadNamesAWriterFromTheirRecord` (`internal/slackbridge`).
-- **The bridge asks before it acts for an account without an entry.** Before a click, a reply or a
+- **The bridge asks before it acts for an account.** Before a click, a reply or a
   command it asks `GET /v1/admitted` whether a record lists the account, waits at most 1 second,
   and keeps the answer for 5 seconds. The answer decides only what the bridge tries. The server
   checks again on every call that does something, so an old answer costs at most a wrong text
@@ -629,15 +626,11 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 - **A channel's reader** is a name with no account, which the bridge uses to read a channel's
   runs and tasks. Only its GET requests carry that name (`TestTheBridgeOnlyReadsAsAReader`). The
   bridge has [a grant of its own](#a-grant-for-reading) for readers. The server takes that grant only for a GET or a HEAD.
-  The chart also keeps each reader in the bridge's `people` rule for now, because a server from before the
-  reading grant needs it there. That rule still lets the bridge's token write as a reader.
 
 **Whom the server took someone for.** `GET /v1/admitted` answers a person whom the inbox takes with
 200 and their `user`, `groups`, `accounts` and `source`, and does nothing else. `source` is
-`record`, `bridge` or `reader` for a name that a bridge sent, or `sign-in` when the name comes from a token.
-It is `reader` on a GET or a HEAD without an account, when the bridge's [grant for reading](#a-grant-for-reading)
-covers the name and its groups. That holds when the bridge has the `people` grant for them too, as the chart gives
-it. For any other name from a bridge it is `bridge`.
+`record` when a Person record says who they are, `reader` for a name that the caller's
+[grant for reading](#a-grant-for-reading) covers, or `sign-in` when the name comes from a token.
 For a caller with an ID token the answer also has `signIn`, the string to write into a record as
 an `oidc` account. A request's span has the source as `kworkflow.person_source`. A chat
 event's span has it as `chat.person_source`, and its `chat event` log line as `source`. At debug
@@ -645,19 +638,15 @@ level the inbox logs `caller acts` with `person`, `via` and `source`.
 
 #### One name for each person
 
-A person who could act as `alice` on one call and as `alice.smith` on the next could approve
-their own run. So the server refuses an account whose record has another `user` than
-`slack.people` gives. It logs `person refused` with `account`, `person`, which is the record's
-`user`, and `bridge_name`. Test: `TestNobodyApprovesTheirOwnRunUnderASecondName`
-(`internal/slackbridge`).
+A person who could act as `alice` in Slack and as `alice.smith` elsewhere could approve their own run.
+So one record holds the person's sign-in and their Slack accounts, and its `user` is the name everywhere.
 
-To fix it, write the record with the `user` that `slack.people` gives. Don't change the name in
+The chart refuses to install when `slack.people` still gives an account another name than
+`people.records`. Write the record with the `user` that `slack.people` gives. Don't change the name in
 `slack.people` to fit the record, because the person's open runs know them by the old name.
 
-Three changes give a person another name: a new name in `slack.people` for a person with no
-record, a record replaced by one with another `user`, and a record deleted with an entry added
-under another name. Under the new name a person can't answer a task that excludes the starter
-as long as they and the run
+A record replaced by one with another `user` gives a person another name. Under the new name they
+can't answer a task that excludes the starter as long as they and the run
 [have an account in common](#who-counts-as-the-initiator). They read "You started this run, so
 you can't answer it, whatever name you have now." (`TestTheStartersAccountMayNotApprove`).
 
@@ -715,8 +704,8 @@ A suspended or broken record refuses the person at each of these entrances. Test
 | A static token | The token's user | `inbox.go:Inbox.signedIn` |
 | An OIDC sign-in | The record that lists the sign-in. When none does, the prefixed username | `inbox.go:Inbox.signedIn` |
 | `Kworkflow-Account` from a bridge | The record that lists the account, after the bridge's grant passed | `bridges.go:Inbox.byAccount` |
-| `Impersonate-User` from a bridge | The named person, after the bridge's grant passed, when the call names no account or no record lists it | `messages.go:Inbox.actAs` |
-| A chat event from a bridge | The person who wrote or clicked, by their account and then by the bridge's name, when the event is for the bot | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreNotStored` |
+| `Impersonate-User` | The named person, after the caller's grant passed, when the call names no account. A channel's reader needs no record, but a suspended one refuses them | `messages.go:Inbox.byName` |
+| A chat event from a bridge | The person who wrote or clicked, by their account, when the event is for the bot | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreNotStored` |
 | A thread's read of its Slack thread | Each writer on the page whom the bridge acts for, through `GET /v1/admitted` | `internal/slackbridge/chat.go:Chat.ReadThread` |
 | `/codec/` | The caller, through the same sign-in | `inbox.go:Inbox.Authorize` |
 
@@ -734,13 +723,12 @@ lacks a right. The answer doesn't say why. The server's log does, in the line
 | The record is suspended or broken, or two records list the account | Wrote to the bot, or clicked | "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent." |
 | The same | Answered a task, stopped or interrupted a run, or typed a `/kw` command. Or waits for an agent's answer to a message that it got before the record refused them | "I can't act for you right now. Ask an operator to check your kworkflow account." |
 | The same | Wrote a message or started a run, and the server admitted that before the record refused them | "I can't act for you right now. Ask an operator to check your kworkflow account. I may not have kept what you sent. If nothing comes of it here, try again once your account works." |
-| [The names differ](#one-name-for-each-person) | Any of these | "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent." |
 
 For a message or a click, each bridge process sends its note at most once a minute for each
 person, and none for a message to other people. The inbox refuses an answer, a start or a stop
 on its own, and that note comes each time. So a suspended person who presses Stop can read both. When
 the inbox refuses a start, an interrupt, a message or the read of an answer only after the server
-admitted it, the person gets the second or the third note, also when the names differ. The third one
+admitted it, the person gets the second or the third note. The third one
 doesn't say whether the message was kept, because a try before the refusal may have worked and only
 its answer was lost (`TestARefusalAfterALostAnswer`). Other tests: `TestASuspendedPersonHearsItOnce`,
 `TestARefusedPersonReadsTheSameEverywhere`, `TestARecordThatRefusesAMessage`.
@@ -754,11 +742,10 @@ person wrote takes effect later, also when the person edits it after the suspens
   the reason, so Slack sends nothing again. When the server can't tell the workflow, it answers
   503, or 429 for a thread that is too far behind, and Slack sends the event again.
 - In a read, the bridge asks the inbox once for each writer whom it acts for, and marks the
-  messages of one whom the inbox refuses with `person_refused` or `names_differ`. After 401, 408,
-  429, a 5xx or no answer, the read fails as `unavailable`, and the thread takes nothing of it and
-  reads again. Any other answer marks nothing, such as a 403 without the header, the 404 of an
-  older server, or a proxy's login page. The thread then acts on the message, and the bridge logs `the inbox
-  doesn't say whether it takes a writer` once for the read (`TestWhatTheInboxSaysOfAWriter`).
+  messages of one whom the inbox refuses with `person_refused`. Someone whom no record lists is a
+  stranger. After any other answer, such as a 5xx, a 403 because the bridge lacks its grant, or a proxy's
+  login page, the read fails as `unavailable`, and the thread takes nothing of it and
+  reads again (`TestWhatTheInboxSaysOfAWriter`).
 - The thread posts nothing about a refused message, also for `status`, `stop` or a file. A
   refused first message doesn't make its thread a conversation with the bot. Replies there count
   as for the bot only when they mention it, each one by itself.
@@ -872,9 +859,9 @@ server logs `write the conditions of people` and tries again after 10 seconds
   the policy sets `excludeInitiator` (`inbox.go:listTasks`). Test:
   `TestListTasksHidesATaskFromItsExcludedInitiator`. It also hides the task from a person
   whom it can't compare with the initiator, such as one with no GitHub account on a run
-  from GitHub. A name that a bridge sends is the exception, because it can hold no account.
-  So a channel's reader lists the task, Slack shows it, and whoever clicks is checked as
-  below. Test: `TestABridgesNameListsATaskThatItCanNotCompare`.
+  from GitHub. [A channel's reader](#a-grant-for-reading) is the exception, because it can hold no
+  account. So the reader lists the task, Slack shows it, and whoever clicks is checked as
+  below. Test: `TestAReaderListsATaskThatItCanNotCompare`.
   `GET /v1/tasks/{id}` shows one task by its ID under the same rules, and returns 404 for any
   task the list wouldn't show, including a closed one (`inbox.go:getTask`). Test: `TestGetRun`.
 - **Answering.** The inbox takes the responder and groups from authentication, or from
@@ -897,15 +884,13 @@ server logs `write the conditions of people` and tries again after 10 seconds
   answers to a question that takes one, and an answer outside the question's choices
   (`humantask.go:checkAnswers`). Tests: `TestAnApprovalRefusesAnswers`,
   `TestResponseValidation`, `TestFreeTextQuestionRefusesABlankAnswer`.
-- **Answering for someone.** A bridge answers for a person with `Impersonate-User` and
-  `Impersonate-Group`, under the same check as messages. The response, its signature and every
+- **Answering for someone.** A bridge answers for a person whose record lists their chat account, and another
+  caller for one with a record under the name in `Impersonate-User`, under the same check as messages. The response, its signature and every
   check the task makes name the person, and the response and the decision record the bridge as
-  `via`. The audit line logs both. A person whom a bridge names carries no GitHub or Kubernetes account. A task
-  that sets `excludeInitiator` refuses their answer, unless a person started the run through
-  the inbox, where the inbox user name is enough to tell the initiator apart. A person whose
-  [record lists their Slack account](#a-slack-account-and-its-record) carries the record's
-  accounts, so a record with a GitHub ID lets them answer a task of a run from GitHub that
-  they didn't start. Tests: `TestRespondForAPerson`,
+  `via`. The audit line logs both. The person has the record's accounts. So a task that sets
+  `excludeInitiator` takes their answer to a run from GitHub that they didn't start only when the
+  record has their GitHub ID. For a run that a person started through
+  the inbox, the inbox user name is enough to tell the initiator apart. Tests: `TestRespondForAPerson`,
   `TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack`.
 - **Namespace.** Neither listing nor answering checks the task's namespace or the caller's
   RBAC there. Assignment alone decides. Reading only.
@@ -1009,12 +994,15 @@ finishes its turn, or when the next agent step starts. See
 run in this order. Test: `TestSendMessage`.
 
 1. **The sender.** The inbox takes the sender from authentication. The body can't name one.
-2. **Impersonation.** A caller can send for someone else with an `Impersonate-User` header
-   and repeated `Impersonate-Group` headers, as `kubectl --as` does. The inbox asks a
+2. **Impersonation.** A caller can send for someone else with an `Impersonate-User`
+   header, as `kubectl --as` does. The inbox asks a
    SubjectAccessReview whether the caller may `impersonate` `people` in the API group
-   `inbox.kworkflow.dev` by that name, and `peoplegroups` there by each name. It refuses with 403
-   when any answer is no, and when the server
-   has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
+   `inbox.kworkflow.dev` by that name. It refuses with 403 when the answer is no, and when the server
+   has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). The person is then
+   the one whose [Person record](#people-and-their-records) has that `user`, with the record's
+   groups and accounts. A name that no record has gets 403 with `Kworkflow-Reason: no_record`. The
+   inbox takes the groups in `Impersonate-Group` only from [a caller that reads](#a-grant-for-reading). Tests:
+   `TestANameActsOnlyThroughItsRecord`,
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
    `TestImpersonationIsRefusedWithoutAChecker`. The inbox drops repeated group names. Before
    it sends any review, it refuses with 400 more than 32 distinct groups, and any user or
@@ -1023,16 +1011,15 @@ run in this order. Test: `TestSendMessage`.
    user and groups and the name the review checked. It keeps at most 4,096 answers, and never
    keeps a failed review or one with an evaluation error. It keeps a hash of the key, not
    the names. Concurrent requests that need the same answer wait for one review, and a
-   request whose caller hung up starts no more reviews. So a request costs at most 33 reviews, or 66
-   for a GET that has [a grant for reading](#a-grant-for-reading) for only some of its names. A
-   repeat costs none. Tests:
+   request whose caller hung up starts no more reviews. So a request costs one review, and a GET at
+   most 34, when [a grant for reading](#a-grant-for-reading) covers its user and all but the last of
+   its groups. A repeat costs none. Tests:
    `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`,
    `TestImpersonatedNamesAreBounded`, `TestImpersonationStopsWhenTheCallerHangsUp`.
    `kw_inbox_impersonation_reviews_total` counts the reviews it sends. A `Kworkflow-Account`
-   header costs one more review, for `chataccounts`, and the inbox reads it first. When
-   [a record lists the account](#a-slack-account-and-its-record), the person is the record's,
-   `Impersonate-User` must be the record's `user` or absent, and the inbox doesn't read
-   `Impersonate-Group`. Every later check runs as the
+   header costs one review, for `chataccounts`. The person is then
+   [the one whose record lists the account](#a-slack-account-and-its-record), and the inbox doesn't
+   read `Impersonate-User` and `Impersonate-Group`. Every later check runs as the
    impersonated person, and the message records the caller as `via`. Every inbox route that
    requires an identity honours the headers. A bridge uses the others to show a person their
    tasks and runs, to start runs for them, and to
@@ -1128,8 +1115,8 @@ volumes:
             path: token
 ```
 
-Grant the bridge's ServiceAccount `impersonate` only on the people and groups it may speak
-for, by name:
+Grant the bridge's ServiceAccount `impersonate` on the accounts of its chat, and on the names and groups
+that it only reads as:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1138,17 +1125,17 @@ metadata:
   name: slack-bridge-impersonator
 rules:
   - apiGroups: [inbox.kworkflow.dev]
-    resources: [people]
-    verbs: [impersonate]
-    resourceNames: [alice@example.com, bob@example.com]
-  - apiGroups: [inbox.kworkflow.dev]
-    resources: [peoplegroups]
-    verbs: [impersonate]
-    resourceNames: [oidc:payments]
-  - apiGroups: [inbox.kworkflow.dev]
     resources: [chataccounts]
     verbs: [impersonate]
     resourceNames: [slack]
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [readers]
+    verbs: [impersonate]
+    resourceNames: [slack-reader]
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [readergroups]
+    verbs: [impersonate]
+    resourceNames: [oidc:payments]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -1164,12 +1151,15 @@ subjects:
     namespace: slack-bridge
 ```
 
-The last rule lets the bridge act for every person whose record lists a Slack account. The
-records, and not this rule, then say whom. Keep its `resourceNames`, because a rule without
-names grants every chat. Give a name that the bridge only reads as [a grant for reading](#a-grant-for-reading) instead.
+The first rule lets the bridge act for every person whose record lists a Slack account. The
+records, and not this rule, then say whom. Keep the `resourceNames` of each rule, because a rule without
+names grants every name. The other two are [a grant for reading](#a-grant-for-reading).
 
-The grants give the bridge nothing in the cluster. No API serves `people`, `peoplegroups`, `readers`,
-`readergroups` or `chataccounts`, and RBAC accepts a rule that names them anyway. The API server's own
+A caller that knows no chat accounts, such as a script or another front end, gets `impersonate` on `people` for
+each person it may act for, by name. Each of them needs a record.
+
+The grants give the bridge nothing in the cluster. No API serves `people`, `readers`,
+`readergroups` or `chataccounts` in that group, and RBAC accepts a rule that names them anyway. The API server's own
 impersonation checks only core `users`, `groups`, `serviceaccounts` and `userextras`, so the
 bridge's pod can't use `kubectl --as alice@example.com`. A grant on core `users` or `groups`
 doesn't let a bridge act for anyone in the inbox either. Tests:
@@ -1182,18 +1172,17 @@ impersonation in the inbox. The same tests show it. A rule with `apiGroups: ["*"
 it when its resources and verbs match too. With `resources: ["*"]` and `verbs: ["*"]`, the
 holder can act for anyone. Keep such rules to cluster admins, who can already act as anyone.
 
-A person whom a bridge names has no accounts in other systems, so `starter` matches them only on
-a run started through the inbox, by inbox user name or by
-[the Slack account that the run recorded](#who-counts-as-the-initiator). A person whose
-record lists their Slack account has the record's. To let a bridge send for the person
-who caused a run from an event, list that person in `users` or in a policy.
+A person whom a caller acts for has the accounts in their record and no others. So `starter` matches them on
+a run from GitHub only when the record has their GitHub ID, and on a run started through the inbox by user name or by
+[an account that the run recorded](#who-counts-as-the-initiator). For the person who caused a run from
+another event, list them in `users` or in a policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, and as everyone whose record lists a Slack account in any workspace, wherever those people may. It can also send a made-up account beside a name from the grant, and act as that name with any group from the grant, whatever the person's record says of their real account. It can write as a channel's reader, which the bridge never does, because the chart still names readers in the `people` rule too. A name that is only in [`readers`](#a-grant-for-reading) can't write. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. A suspended record of that name still refuses. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
-| A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people and groups it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
-| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 66 reviews for a GET and 33 for any other request, and a kept answer costs none. A caller that sends new names on each request still costs that many, and a caller with no grant costs two reviews for each new user name on a GET and one otherwise. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
-| A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
+| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as everyone whose record lists a Slack account, in any workspace, wherever those people may and with exactly the record's groups. So it can start a run as one person and approve it as another. As a channel's [reader](#a-grant-for-reading) it can only read. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | The records name everyone the holder can act as, and suspending a record stops that. `resourceNames` on the grant, without which the holder could act as anyone with a record. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
+| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 34 reviews for a GET and one for any other request, and a kept answer costs none. A caller that sends new names on each request still costs that many, and a caller with no grant costs two reviews for each new user name on a GET and one otherwise. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
+| A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone with a record and reads as any name, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
@@ -1205,7 +1194,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 #### A grant for reading
 
 A name that only needs to read, such as the reader of a Slack channel, gets `impersonate` on
-`readers` and `readergroups` instead of `people` and `peoplegroups`:
+`readers` and `readergroups` instead of `people`. It needs no record:
 
 ```yaml
   - apiGroups: [inbox.kworkflow.dev]
@@ -1219,8 +1208,8 @@ A name that only needs to read, such as the reader of a Slack channel, gets `imp
 ```
 
 The inbox takes this grant for a GET or a HEAD without a `Kworkflow-Account` header, and asks for it
-before `people` there. For any other request it asks for `people` and `peoplegroups` alone, and answers
-403 without them. No GET of the inbox starts a run or a conversation, or changes one. `TestAReaderOnlyReads`
+before `people` there. For any other request it asks for `people` alone, and answers
+403 without it. No GET of the inbox starts a run or a conversation, or changes one. `TestAReaderOnlyReads`
 (envtest) calls every route of the inbox with this grant alone. A suspended
 [Person record](#people-and-their-records) with the reader's name refuses the reader too.
 
@@ -1297,7 +1286,7 @@ Without one, every request starts a run and gets 201.
 
 | Threat | Effect | Control |
 |---|---|---|
-| A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via`. A bridge with the `peoplegroups` grant also asserts the person's groups, so it can start runs for anyone in a group `allowedStarters` lists | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grants bound whom it acts for and which groups it may assert. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
+| A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via` | The person must also be in the Workflow's `allowedStarters`, by name or by a group in their record. The records and the bridge's `impersonate` grants bound whom it acts for. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
 | An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. `allowedStarters.concurrencyKey` keeps one run open per key, but a starter who chooses the input chooses the key |
 | A starter learns or blocks another person's run | `alreadyOpen` names a run that someone else or a trigger started, and while a starter's run is open a trigger in the same [group](runtime.md#runs-that-people-and-agents-ask-for) with the same key skips or queues its events. With `replace`, its event cancels the starter's run | Only the people and agents in `allowedStarters` can start runs. The answer has the run's ID and nothing else, `startRun` leaves out an ID that the agent may not read, and each read or message checks access to that run as always |
 | Text in a Slack thread starts a run | Someone who may not start it, or an agent, gets one started in another person's name | The bridge matches only the message that a person just wrote, and starts the run as that person. No model takes part, and an agent's or a bot's message asks for nothing. Only the person who asked can press the card's buttons. Tests: `TestWhatAnAskGets`, `TestACardStartsWhatItShows` |
@@ -1491,7 +1480,7 @@ ignored.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot and reads threads in the channels that the config names, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` and anyone whose Person record lists a Slack account | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
+| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot and reads threads in the channels that the config names, and starts runs, sends messages and reads agents' turns as anyone whose Person record lists a Slack account | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
 | Someone takes over the bridge's pod | Besides what the pod could already do, they can ask the API server whom a token they hold belongs to, and use what the cluster lets every ServiceAccount do. They can't read Secrets, ask what someone may do, or act for a person outside the inbox | The ClusterRole has nothing else. Test: `TestTheBridgeServesOnlyTheWorker` |
 
 ### What the Slack bridge may tell the server
@@ -1521,8 +1510,9 @@ SubjectAccessReviews whose answers it keeps for 10 seconds:
   `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set. The bridge says itself
   whether a message is direct, and the server can't check that. So a bridge with `slack/direct` can speak
   for every channel. Grant it only to a bridge that you would let do so.
-- **The person.** The bridge states who wrote or clicked. When it names a person of the inbox, it needs
-  `impersonate` on them, as for a call that it makes for them. For anyone else it names nobody, and the
+- **The person.** The bridge states which account wrote or clicked, and needs `impersonate` on
+  `chataccounts` for that. The server names [the person whose record lists it](#a-slack-account-and-its-record),
+  whatever the bridge says. For anyone else it names nobody, and the
   thread tells them that it doesn't know them.
 
 One bridge can send 50 events a second, with bursts of 100, and an event of up to 256 KiB as JSON. The 40,000
@@ -1552,7 +1542,7 @@ ends within those 10 seconds. It is also lost when the worker was down for longe
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people`, anyone whose Person record lists a Slack account, and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
+| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone whose Person record lists a Slack account: start runs, send messages, answer tasks and read runs. They could also read runs as each channel's reader. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### Who may have a tool called
 
@@ -2000,7 +1990,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, to record its events, and to `list` and `watch` the Person records (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
-| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, on the readers in `slack.channels` and their groups [for reading](#a-grant-for-reading), and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record), and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the readers in `slack.channels` and their groups [for reading](#a-grant-for-reading), and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record). While `slack.people` has entries, also on `people` for the users in it, whose records list the same accounts, so that an old server takes the events that an old bridge sends with their names during the upgrade. And `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

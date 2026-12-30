@@ -1663,15 +1663,16 @@ What changes after the upgrade:
   that may not list them takes no events from a broker, and isn't ready. After 10 seconds it
   logs once at WARN "the event consumers wait for the Person records", beside the `watch
   people` errors, which have the API server's answer.
-- Keep `slack.people`. A person with no record needs it, and so does a rollback. When you write a record for a person
-  who is in it, use [the same `user`](auth.md#one-name-for-each-person), and put every group that they need into the
+- Give each person in `slack.people` a record now, because the
+  [next release](#records-in-place-of-slackpeople) lets nobody act without one. Use
+  [the same `user`](auth.md#one-name-for-each-person), and put every group that they need into the
   record. The groups in `slack.people` count for nothing then.
 - A run that was open before the upgrade doesn't know its starter's Slack accounts and sign-in. Neither does a
   task that an older worker opened during the rollout, even after a new worker took it over, nor an answer that an older server
   took. A record that gives the person another name then makes them a stranger to the run, and they can approve
   it. So write no such record before these runs have ended, or
   [suspend the person first](auth.md#one-name-for-each-person).
-- The bridge asks the server about each Slack account that `slack.people` doesn't name. For an account that no record
+- The bridge asks the server about each Slack account. For an account that no record
   lists, the server answers 403 with `Kworkflow-Reason: no_record` and logs nothing. It counts the question in
   `kw_inbox_requests_total` with `route="admitted"` and `outcome="forbidden"`, so that series grows with
   each read of a thread that a stranger wrote in. No alert of the chart reads it.
@@ -1690,6 +1691,54 @@ the login under `github` until every run without an ID has ended and you plan no
   server runs the new release, and before a rollback.
 - The controller doesn't read `tokens.json`. With static tokens alone, its `SeparationOfDutiesUnenforced` check reports
   GitHub sources even when the tokens hold `githubID`.
+
+#### Records in place of slack.people
+
+The first release after 0.39.0-alpha.12 lets a person act in Slack only when a
+[Person record](auth.md#people-and-their-records) lists their Slack account. `slack.people` lets nobody act any more.
+Upgrade to 0.39.0-alpha.12 first. If you skip it, channels get no news until the new servers are ready, because an older
+server doesn't know the grant for a channel's reader. Open runs replay and go on.
+
+1. On 0.39.0-alpha.12, give each person in `slack.people` a record with the same `user`, their groups and their Slack
+   account. This prints them as `people.records` for your values, and needs `jq`:
+
+   ```shell
+   helm get values kworkflow -n kworkflow -o json | jq '{people: {records: [
+     (.slack.people // {}) | to_entries | group_by(.value.user)[] | {
+       user: .[0].value.user,
+       groups: (map(.value.groups // []) | add | unique),
+       accounts: map({system: "slack", id: (.key | ltrimstr("slack:"))})
+     }]}}'
+   ```
+
+   A person with two entries gets the groups of both. If you have records already, merge the two lists, with one record
+   for each `user`.
+2. Ask each person to type `/kw whoami` in Slack. It says "I know this from your Person record" once the record counts.
+3. Upgrade. The chart fails, and the old release goes on, while an entry of `slack.people` has no record in
+   `people.records` with that account and its groups, or another record lists the account. The chart can't see records that you apply
+   yourself, so delete the entries of those people.
+4. Once every pod runs the new release, delete `slack.people` from your values. Until then the chart grants the bridge
+   `impersonate` on `people` for the users in it, because a bridge of 0.39.0-alpha.12 sends their names, and a server
+   of that release refuses a chat event that names someone without that grant. The new bridge sends no names. Its
+   `--slack-config` has no `people` any more, and a bridge that reads one stops with `unknown field "people"`. The
+   chart leaves it out.
+
+Without the chart, do these before you upgrade the servers:
+
+- Apply the records.
+- Take `people` out of the bridge's `--slack-config`.
+- Grant the bridge `impersonate` on `chataccounts` named `slack`. Without it, the server answers 403 to each call for
+  a person and to each chat event for the bot.
+- Grant it `impersonate` on `readers` and `readergroups` for each channel's reader and their groups.
+
+Take `people` and `peoplegroups` from the bridge once no old server runs.
+
+Another caller that acts for people with `Impersonate-User` needs a record for each of them, or it gets 403 with
+`Kworkflow-Reason: no_record`. The server takes the groups from the record and not from `Impersonate-Group`.
+
+`helm rollback` to 0.39.0-alpha.12 needs no change of the values, also when you have deleted `slack.people`, because
+that release acts from the records too. Its `--slack-config` has `people` again. A newer bridge pod that restarts
+during the rollback stops on that, until the older one replaces it.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -1850,12 +1899,12 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_agent_interrupts_total` | counter | `namespace`, `agent`, `outcome` | Turns of agents that a person [interrupted](runtime.md#interrupt-an-agent). `outcome` is `interrupted`, or `too_late` when the turn ended by itself before kagent canceled it. The worker logs `a person interrupted an agent` with the same outcome. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway, the inbox, the [Slack bridge](auth.md#who-may-call-the-slack-bridge) and the [tools process](auth.md#who-may-have-a-tool-called). A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience`, `server.inboxTokenReview.audience`, `kworkflow-chat` or `kworkflow-tools`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `admitted`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `interrupt`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached, or no worker answers in time). |
-| `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
+| `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone, or read as a channel's reader. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, `socket` for a Socket Mode connection that was lost, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `denied` (Slack refuses the call until someone [changes the app, a token or the channel](#slack-alerts)), `refused` (Slack answered with another error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered, or the answer was cut off) or `other`. For `socket` it is `ping_timeout`, `closed` or `connection`. The call's span has the code of an `other`. |
 | `kw_slack_inbox_calls_total` | counter | `acting_for`, `outcome`, `error` | The bridge's calls to the inbox, each try counted. `acting_for` is `reader` when the bridge reads runs as a channel's reader, `person` when it acts for someone in Slack, and `bridge` when it [hands over an event](auth.md#what-the-slack-bridge-may-tell-the-server). `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
 | `kw_slack_gave_up_total` | counter | `kind` | What the bridge stopped trying to do in Slack. [Slack alerts](#slack-alerts) lists the kinds. The bridge exports each at 0 from its start, and logs `gave up` at ERROR with the kind and the cause. |
-| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `person_refused` when the person's [record](auth.md#what-a-suspension-stops) refuses them, `names_differ` when `slack.people` and the record [name them differently](auth.md#one-name-for-each-person), or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
+| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `person_refused` when the person's [record](auth.md#what-a-suspension-stops) refuses them, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
 | `kw_inbox_chat_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check which channels a bridge may speak for. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. |
 | `kw_chat_served_total` | counter | `call`, `outcome`, `reason` | [The worker's calls](auth.md#who-may-call-the-slack-bridge) that the Slack bridge answered. `outcome` is `done`, `refused`, `later` (it didn't happen, and can be tried again) or `uncertain` (Slack or the inbox gave no clear answer). `reason` is `caller` for a caller that isn't the worker. Each call has a span `chat serve <call>`. The bridge logs a call that Slack or the inbox refused or failed, and the username of a ServiceAccount that isn't the worker's. A caller without a good token shows only in the span and this counter. |
 | `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
@@ -1864,7 +1913,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_chat_thread_events_total` | counter | `kind`, `outcome` | What people did in threads that Temporal keeps, counted by the worker once the thread has acted on it. `kind` is as for `kw_chat_events_total`, without `unknown`. `outcome` is `taken` (the thread passed it on or answered it), `started` (it started a run) or why nothing was done, such as `not_mentioned`, `mentions_others`, `no_text`, `unmapped`, `refused` or `unconfirmed`. |
 | `kw_chat_run_answers_total` | counter | `outcome` | Replies that a run's [agent](slack.md#an-agent-that-answers) was asked to answer, in threads that Temporal keeps. `outcome` is `answered`, `quiet` when the agent had nothing to say or an agent that the writer interrupted got the message, or `fixed` when the thread got the fixed answer. |
 | `kw_chat_agent_replies_total` | counter | `outcome` | Messages to a channel's agent that got an answer, in threads that Temporal keeps. `outcome` is `replied`, `no_reply` (the turn ended without words) or `failed_turn`. In the last two cases the thread says so. |
-| `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person who is in `slack.people`) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |
+| `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |
 | `kw_slack_connected` | gauge | none | 1 while the bridge has a Socket Mode connection to Slack, or 0. A bridge in [webhook mode](slack.md#webhook-mode) has no such series. |
 | `kw_slack_requests_total` | counter | `kind`, `outcome`, `reason` | Slack's requests to a bridge in [webhook mode](slack.md#webhook-mode). `kind` is `event`, `click`, `command`, `challenge` (Slack checks the URL or its certificate) or `unknown` (refused before the bridge could tell). `outcome` is `taken` (a 200), `unsigned` (the signature didn't hold, which anyone can cause), `refused` (a signed request that the bridge can't read) or `failed` (a 503 for a signed request, after which Slack sends an event again). `reason` is empty for `taken`. For `unsigned` it is `no_signature` (the headers have none), `bad_signature` (a well-formed signature that doesn't fit, as with a wrong secret), `stale` (the timestamp is over five minutes off), `no_secret` (the signing secret's file is empty or unreadable), `busy` (no buffer was free), `body` (the body stalled or was cut off), `too_large` or `method`. For `refused` it is `malformed`. For `failed` it is `not_stored` (the server didn't take the event in time), `not_running`, `timeout` or `canceled`. A bridge over Socket Mode has no such series. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. A request refused before any tool runs has an empty `tool`. Its `outcome` is `refused` when the caller's token isn't valid, or `unavailable` when the server couldn't check it, because kagent or the token issuer's keys can't be reached. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
@@ -2431,11 +2480,11 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
-| `person refused`, when a [Person record](auth.md#what-a-suspension-stops) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. A refusal by a Slack account or a listed sign-in has `system` and `account`, and `person` when one record that is in order lists the account. When the bridge's name [isn't that record's `user`](auth.md#one-name-for-each-person), it also has `bridge_name`. When the record of the person's name lists another sign-in, it has `sign_in`, the one that they used. [What the person hears](auth.md#what-a-suspension-stops) doesn't say why. A read of a Slack thread that has messages of a refused person writes the line once for each read |
+| `person refused`, when a [Person record](auth.md#what-a-suspension-stops) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. A refusal by a Slack account or a listed sign-in has `system` and `account`, and `person` when one record that is in order lists the account. When the record of the person's name lists another sign-in, it has `sign_in`, the one that they used. [What the person hears](auth.md#what-a-suspension-stops) doesn't say why. A read of a Slack thread that has messages of a refused person writes the line once for each read |
 | `inbox token's account left out`, at ERROR, each time the server loads a `tokens.json` in which a `githubID` isn't [a GitHub user ID](auth.md#who-counts-as-the-initiator) or another account isn't text | `user` and `account`, the account's key. The person signs in without that account |
 | `look up person`, at ERROR, when the server hasn't listed the Person records yet, or its copy [may be too old](auth.md#how-old-the-servers-copy-may-be) | `error`. The caller gets a 503 |
 | `the copy of the people isn't confirmed`, at WARN, every 30 seconds while the server can't read the Person records or its copy lacks a change | `error`, `for`, the time since the copy was last confirmed, and `refuses_after`, the time after which the inbox answers 503 to everyone |
-| `caller acts`, at DEBUG, for each inbox request that passed the identity checks | `person`, `via`, and `source`: `record` when a [Person record](auth.md#people-and-their-records) lists the Slack account or the sign-in, `bridge` for a name that a bridge sent, `sign-in` otherwise |
+| `caller acts`, at DEBUG, for each inbox request that passed the identity checks | `person`, `via`, and `source`: `record` when a [Person record](auth.md#people-and-their-records) says who the person is, `reader` for a name under [a grant for reading](auth.md#a-grant-for-reading), `sign-in` otherwise |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
@@ -3472,7 +3521,7 @@ generates the table from the code. After you change a flag, run
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
 | `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp-. Set it for Socket Mode, and leave out --slack-signing-secret |
 | `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |
-| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people, runs to channels and channels to agents |
+| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping runs to channels and channels to agents |
 | `--slack-requests-listen` | `SLACK_REQUESTS_LISTEN` | `:8081` | slack | Listen address for Slack's requests in webhook mode, which Slack sends to the path /slack/events |
 | `--slack-signing-secret` | `SLACK_SIGNING_SECRET_FILE` |  | slack | File holding the Slack app's signing secret. Set it for webhook mode, and leave out --slack-app-token. Read on every request |
 | `--sticky-cache-size` | `STICKY_CACHE_SIZE` | `0` | worker | Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000 |

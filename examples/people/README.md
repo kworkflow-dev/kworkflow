@@ -1,8 +1,8 @@
 # People
 
 Three `Person` records. A record says who a person is: the name that Workflows and
-policies use, groups, and accounts in Slack, in GitHub and at an identity provider. A person
-needs no record to use kworkflow. [`docs/auth.md`](../../docs/auth.md#people-and-their-records)
+policies use, groups, and accounts in Slack, in GitHub and at an identity provider. Nobody acts
+in Slack without a record that lists their Slack account. To sign in to the web inbox a person needs none. [`docs/auth.md`](../../docs/auth.md#people-and-their-records)
 has the rules.
 
 - **Alice** is one person in Slack and in the web inbox, because her record lists both accounts. In
@@ -22,8 +22,8 @@ has the rules.
 
 - The namespace. The server reads the records in the release namespace only.
 - Each `user`, the name that your policies use. For a person whose record lists no account, that is
-  a static token's user, or an OIDC username with its prefix. For a person who has an entry in
-  `slack.people`, it is the name there.
+  a static token's user, or an OIDC username with its prefix. When you come from an older release with entries in
+  `slack.people`, keep the name that each person has there.
 - Each account. `/kw whoami` in Slack shows a person whom kworkflow doesn't know their Slack
   account, and the web inbox shows a person their sign-in.
   `gh api users/octocat --jq .id` prints a GitHub ID.

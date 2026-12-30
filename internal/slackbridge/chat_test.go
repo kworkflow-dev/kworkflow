@@ -453,7 +453,7 @@ func TestNobodyElseShowsAMark(t *testing.T) {
 // TestAGuestIsNobodyElse has a person of another workspace, whose ID is Alice's here.
 func TestAGuestIsNobodyElse(t *testing.T) {
 	e, c, place := chatting(t)
-	e.config.People["slack:T2/UGUEST"] = Person{User: "guest"}
+	e.runs.records["slack:T2/UGUEST"] = "guest"
 	id := e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", Text: "hi", Bot: fakeslack.Human, More: map[string]any{"team": "T2"}})
 	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UGUEST", Text: "hi", Bot: fakeslack.Human, More: map[string]any{"team": "T2"}})
 	got := c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Messages
@@ -514,6 +514,7 @@ func TestARefusedMark(t *testing.T) {
 // TestWhatTheAgentReadsOfPosts has an agent get a thread with posts of each kind as context.
 func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	e, c, place := chatting(t)
+	e.runs.records["slack:T1/UBOB"] = "bob"
 	small := func(text string) chat.Part { p := lineOf(text); p.Small = true; return p }
 	over := approve("Merge it?")
 	over.Buttons, over.Note = nil, []chat.Piece{{Person: "UBOB"}, {Text: " approved."}}
@@ -662,7 +663,7 @@ func TestAThreadsFirstMessageComesOnce(t *testing.T) {
 func TestWhatAPersonCanStart(t *testing.T) {
 	e, c, place := chatting(t)
 	e.runs.requests = map[string][]inbox.RequestItem{"alice": {{Workflow: "w", Version: "v1", Text: "fix issue <n>"}, {Workflow: "hidden", Version: "v1", Text: "hide"}}}
-	c.config.Channels = append(c.config.Channels, Channel{Namespace: "team-a", Name: "hidden", Channel: "C2", Reader: Person{User: "watcher"}})
+	c.config.Channels = append(c.config.Channels, Channel{Namespace: "team-a", Name: "hidden", Channel: "C2", Reader: Reader{User: "watcher"}})
 	got := c.Requests(t.Context(), chat.RequestsCall{Place: place, Person: "UALICE"})
 	require.Equal(t, chat.Requests{Outcome: chat.Done, Agent: true, Requests: []chat.Request{{Namespace: "team-a", RequestItem: e.runs.requests["alice"][0]}}}, got)
 	require.Equal(t, chat.Requests{Outcome: chat.Refused, Reason: chat.Unmapped, Agent: true}, c.Requests(t.Context(), chat.RequestsCall{Place: place, Person: "UEVE"}))

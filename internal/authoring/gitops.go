@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -365,12 +365,11 @@ func (g *gitOps) shelfEntries(ctx context.Context, rootSHA string, shelves []she
 	for p := range prefixes {
 		ordered = append(ordered, p)
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		di, dj := strings.Count(ordered[i], "/"), strings.Count(ordered[j], "/")
-		if di != dj {
-			return di < dj
+	slices.SortFunc(ordered, func(a, b string) int {
+		if di, dj := strings.Count(a, "/"), strings.Count(b, "/"); di != dj {
+			return di - dj
 		}
-		return ordered[i] < ordered[j]
+		return strings.Compare(a, b)
 	})
 	fetched := map[string][]*github.TreeEntry{}
 	fetch := func(sha string) ([]*github.TreeEntry, error) {

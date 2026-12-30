@@ -73,8 +73,7 @@ func NewOIDC(ctx context.Context, issuer, clientID, caFile string, logger *slog.
 		o.verifier.Store(verifier)
 		return o, nil
 	}
-	var mismatch *oidc.IssuerMismatchError
-	if errors.As(err, &mismatch) {
+	if _, ok := errors.AsType[*oidc.IssuerMismatchError](err); ok {
 		return nil, fmt.Errorf("oidc issuer %s: %w", issuer, err)
 	}
 	logger.ErrorContext(ctx, "oidc issuer not reachable, retrying discovery", "issuer", issuer, "error", err)
@@ -110,8 +109,7 @@ func (o *OIDC) retry(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		var mismatch *oidc.IssuerMismatchError
-		if errors.As(err, &mismatch) {
+		if mismatch, ok := errors.AsType[*oidc.IssuerMismatchError](err); ok {
 			if !mismatched {
 				mismatched = true
 				o.logger.ErrorContext(ctx, "oidc issuer names another issuer, retrying discovery",

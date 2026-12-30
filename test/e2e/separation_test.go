@@ -4,10 +4,12 @@ package e2e
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
 func TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy(t *testing.T) {
@@ -32,7 +35,12 @@ func TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), MappedSystems: []string{"kubernetes"}}).SetupWithManager(mgr); err != nil {
+	g, watching := errgroup.WithContext(ctx)
+	persons, err := people.Watch(watching, g, cfg, testNS, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), MappedSystems: []string{"kubernetes"}, People: persons}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = mgr.Start(ctx) }()
@@ -78,6 +86,14 @@ func TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy(t *testing.T) {
 	if !apimeta.IsStatusConditionTrue(conditions(), "Compiled") {
 		t.Errorf("the warning must leave Compiled True: %+v", conditions())
 	}
+
+	alice := &v1alpha1.Person{Namespace: testNS, Name: "alice", Spec: v1alpha1.PersonSpec{User: "alice", Accounts: []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "42"}}}}
+	apply(t, ctx, kube, alice)
+	waitFor(t, time.Minute, "the condition to clear once a record lists a GitHub ID", func() bool { return unenforced() == nil })
+	if err := kube.Delete(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Minute, "the condition to return once the record is gone", func() bool { return unenforced() != nil })
 
 	edit(src, func() { src.Spec = v1alpha1.EventSourceSpec{Direct: &v1alpha1.DirectSource{}} })
 	waitFor(t, time.Minute, "the condition to clear once the source takes Kubernetes identities, which the inbox maps", func() bool { return unenforced() == nil })

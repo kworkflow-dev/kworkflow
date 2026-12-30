@@ -91,7 +91,7 @@ workflow. One image runs as six Deployments, split by what each may touch:
 
 | Component | Does | Holds |
 |---|---|---|
-| `controller` | Compiles resources, sets their `Compiled`, `CallsBlocked`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal |
+| `controller` | Compiles resources, sets their `Compiled`, `CallsBlocked`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal. Reads the Person records |
 | `worker` | Runs workflows, calls kagent, and carries out direct-mode approvals | The kagent credential. Trusts the response public keys. Reads kagent Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, and may `get` Workflows in the served ones. Mints tenant tokens. With direct-mode authoring, patches WorkflowTriggers, and creates and patches RemoteMCPServers in the authoring namespace. No other Kubernetes API |
 | `server` | Event gateway, inbox API and UI, JetStream and Kafka consumers | Source Secrets and the response signing key. No kagent credential |
 | `authoring` | Lets agents apply Workflows and WorkflowTriggers, follow their runs, and start and message runs of a Workflow whose `allowedStarters.agents` names them. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |
@@ -286,7 +286,8 @@ A real deployment must replace these:
   or a static token names, and refuses a responder with no account there. For webhooks of other profiles, shared tokens, NATS and
   Kafka, the sender chooses the initiator or names none. A step that excludes such an
   initiator fails with `InitiatorUnmapped` when its task would open, as does one whose
-  initiator is in a system the inbox knows no accounts in. The trigger reports sources
+  initiator is in a system the inbox knows no accounts in. The inbox also knows the GitHub
+  accounts that Person records list. The trigger reports sources
   whose runs would fail with a `SeparationOfDutiesUnenforced` condition. Only the issuer
   may set the account claims. A person who can set their own `github` claim can name
   another account and approve their own run.

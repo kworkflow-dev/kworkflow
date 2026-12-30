@@ -279,17 +279,18 @@ groups:
       - alert: KworkflowWatchFailing
         # client-go tries a failed list or watch again within a minute, so errors that keep coming
         # for 10 minutes are more than one short outage. One every 4 minutes keeps it pending.
-        expr: sum by (watch) (increase(kw_kube_watch_errors_total{job="kworkflow"}[5m])) > 0
+        expr: sum by (watch, container) (increase(kw_kube_watch_errors_total{job="kworkflow"}[5m])) > 0
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "The server can't watch its {{ $labels.watch }}"
+          summary: "The {{ $labels.container }} can't watch the {{ $labels.watch }}"
           description: >-
-            The server acts on the copy it has and misses each change since. With people, a person
-            who is suspended still acts. With triggers, a new or changed trigger does nothing. The
-            server's line "Failed to watch" has the cause, such as a missing Role. See "Alerts" in
-            docs/operations.md.
+            The process acts on the copy it has and misses each change since. With the people at the
+            server, a person who is suspended still acts. At the controller, only the condition
+            SeparationOfDutiesUnenforced is out of date. With triggers, a new or changed trigger does
+            nothing. The process's line "Failed to watch" has the cause, such as a missing Role. See
+            "Alerts" in docs/operations.md.
 
       - alert: KworkflowTriggerSkipped
         expr: sum by (namespace, source, reason) (kworkflow:failures:new15m{alert="KworkflowTriggerSkipped"}) > 0

@@ -46,6 +46,18 @@ tests:
           path: kind
           value: Role
       - equal:
+          path: rules[3]
+          value: {apiGroups: [kworkflow.dev], resources: [people], verbs: [list, watch]}
+        documentSelector:
+          path: kind
+          value: Role
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PEOPLE_NAMESPACE, value: kworkflow}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
           path: subjects[0]
           value: {kind: ServiceAccount, name: kw-controller, namespace: kworkflow}
         documentSelector:

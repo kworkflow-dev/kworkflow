@@ -184,7 +184,7 @@ func TestAWorkflowEditLandsAfterTheReadsRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &fakeSchedules{stored: map[string]temporalclient.ScheduleOptions{}, fired: map[string]time.Time{}}
-	if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s}).SetupWithManager(mgr); err != nil {
+	if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s, People: noRecords()}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -360,7 +360,7 @@ func TestADeniedWorkflowReadIsReportedAndSuspendStillPauses(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &fakeSchedules{stored: map[string]temporalclient.ScheduleOptions{}, fired: map[string]time.Time{}}
-	if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s}).SetupWithManager(mgr); err != nil {
+	if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s, People: noRecords()}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	mctx, cancel := context.WithCancel(ctx)
@@ -572,7 +572,7 @@ func TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s}).SetupWithManager(mgr); err != nil {
+		if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s, People: noRecords()}).SetupWithManager(mgr); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())

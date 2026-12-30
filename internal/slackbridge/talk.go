@@ -319,7 +319,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere, err = b.around(ctx, team, msg.Channel, *msg.Message, thread, unread, phrases)
+		around, _, elsewhere, err = b.around(ctx, team, msg.Channel, *msg.Message, thread, unread, phrases)
 	}
 
 	b.mu.Lock()

@@ -68,7 +68,7 @@ func (b *Bridge) ask(ctx context.Context, run, channel string, msg slack.Msg, pe
 	if answers {
 		if me, err := b.self(ctx); err == nil {
 			msgs, unread := thread()
-			around, _, err := b.around(ctx, me.TeamID, channel, msg, msgs, unread, nil)
+			around, _, _, err := b.around(ctx, me.TeamID, channel, msg, msgs, unread, nil)
 			if err != nil {
 				return sent, err
 			}

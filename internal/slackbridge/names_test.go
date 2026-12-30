@@ -2,9 +2,7 @@ package slackbridge
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -20,13 +18,14 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // TestAnAgentSeesAPersonByTheirRecord has erin, who has only a record, write in a thread from both of its Slack
-// accounts and ask an agent. The agent gets the record's name wherever it would get a name from slack.people, and the
-// thread behind her link. A stranger and people whom their record refuses keep their Slack IDs, dora's entry in
-// slack.people included. The bridge asks about each account in the thread once. Without an answer from the server the message waits,
-// and nobody becomes a stranger. A bridge that may not ask sends the message without her name, and logs that once.
+// accounts and ask an agent. The agent gets the names of the records of those who wrote there or behind her link. A
+// stranger and people whom their record refuses keep their Slack IDs, and so does gina, whom only mentions name. The
+// bridge asks once about each account that wrote, and about no other. Without an answer about one of them the message
+// waits, and nobody becomes a stranger. A bridge that may not ask sends the message without the names, and logs that once.
 func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
@@ -37,20 +36,24 @@ func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 		return v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/" + user}
 	}
 	erin, refused := record("erin", erinsAccount, account("UPHONE")), people.Answer{Refused: "the Person is suspended"}
-	p.accounts.Store(&map[v1alpha1.Account]people.Answer{erinsAccount: erin, account("UPHONE"): erin, account("UFRANK"): refused, account("UDORA"): refused})
+	p.accounts.Store(&map[v1alpha1.Account]people.Answer{
+		erinsAccount: erin, account("UPHONE"): erin, account("UFRANK"): refused, account("UDORA"): refused,
+		account("UHANA"): record("hana", account("UHANA")), account("UGINA"): record("gina", account("UGINA")),
+	})
 
 	says := func(thread, user, text string) string {
 		return p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: thread, User: user, Text: text, Bot: fakeslack.Human})
 	}
-	linked := says("", "UERIN", "the runbook")
+	const text = "ask <@UPHONE>, <@UHANA>, <@UGINA> or <@UEVE>"
+	linked := says("", "UHANA", "the runbook")
 	root := says("", "UALICE", "it is red")
 	for _, user := range []string{"UERIN", "UPHONE", "UERIN", "UFRANK", "UDORA", "UEVE"} {
 		says(root, user, "from "+user)
 	}
 	place := chat.Place{Service: service, Workspace: "T1", Channel: "CTALK", Thread: root}
-	merge := chat.Post{Key: "task/1", Kind: engine.KindDecision, Parts: []chat.Part{lineOf("Merge it?")}, Note: []chat.Piece{{Person: "UPHONE"}, {Text: " approved."}}}
+	merge := chat.Post{Key: "task/1", Kind: engine.KindDecision, Parts: []chat.Part{lineOf("Merge it?")}, Note: []chat.Piece{{Person: "UPHONE"}, {Text: ", "}, {Person: "UHANA"}, {Text: ", "}, {Person: "UDORA"}, {Text: " and "}, {Person: "UGINA"}, {Text: " approved."}}}
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: merge}, nil).Outcome)
-	last := says(root, "UERIN", "ask <@UPHONE> or <@UEVE> about "+permalink("CTALK", "", linked))
+	last := says(root, "UERIN", text+" about "+permalink("CTALK", "", linked))
 
 	type request struct {
 		Text    string
@@ -81,15 +84,14 @@ func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 		return true
 	}))
 	defer p.broken.Store(nil)
-	const text = "ask <@UPHONE> or <@UEVE>"
-	toAgent := func(ctx context.Context) chat.Result {
-		return c.MessageAgent(ctx, chat.AgentMessageCall{Place: place, Person: "UERIN", Message: last, Text: text}).Result
+	toAgent := func() chat.Result {
+		return c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UERIN", Message: last, Text: text}).Result
 	}
-	toRun := func(ctx context.Context) chat.Result {
-		return c.MessageRun(ctx, chat.RunMessageCall{Place: place, Person: "UERIN", Message: last, Text: text, Run: stubRun, Context: true}).Result
+	toRun := func() chat.Result {
+		return c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: "UERIN", Message: last, Text: text, Run: stubRun, Context: true}).Result
 	}
 	want := []string{
-		"erin person message: the runbook",
+		"hana person message: the runbook",
 		"alice person: it is red",
 		"erin person: from UERIN",
 		"erin person: from UPHONE",
@@ -97,44 +99,51 @@ func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 		"UFRANK unmapped: from UFRANK",
 		"UDORA unmapped: from UDORA",
 		"UEVE unmapped: from UEVE",
-		"kworkflow decision: Merge it? => erin approved.",
+		"kworkflow decision: Merge it? => erin, hana, dora and <@UGINA> approved.",
 	}
-	for name, send := range map[string]func(context.Context) chat.Result{"agent": toAgent, "run": toRun} {
+	for name, send := range map[string]func() chat.Result{"agent": toAgent, "run": toRun} {
 		sent = nil
 		clear(asked)
 		p.bridge.known.Clear()
-		require.Equal(t, chat.Result{Outcome: chat.Done}, send(t.Context()), name)
+		require.Equal(t, chat.Result{Outcome: chat.Done}, send(), name)
 		require.Len(t, sent, 1)
 		require.Equal(t, want, brief(sent[0].Context), name)
-		require.Equal(t, "ask erin or <@UEVE>", sent[0].Text, name)
-		require.Equal(t, map[string]int{"slack:T1/UALICE": 1, "slack:T1/UERIN": 2, "slack:T1/UPHONE": 2, "slack:T1/UFRANK": 1, "slack:T1/UDORA": 1, "slack:T1/UEVE": 2}, asked,
-			"one question about each account in the thread, one before about erin, who acts, and one about each whom she mentions")
+		require.Equal(t, "ask erin, hana, <@UGINA> or <@UEVE>", sent[0].Text, name)
+		require.Equal(t, map[string]int{"slack:T1/UALICE": 1, "slack:T1/UERIN": 2, "slack:T1/UPHONE": 1, "slack:T1/UFRANK": 1, "slack:T1/UDORA": 1, "slack:T1/UEVE": 1, "slack:T1/UHANA": 1}, asked,
+			"one question about each account that wrote, and one before about erin, who acts")
 
-		for status, answer := range map[string]func(http.ResponseWriter, *http.Request) bool{
-			"a server that is away": func(w http.ResponseWriter, _ *http.Request) bool {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return true
-			},
-			"a server that hangs": func(_ http.ResponseWriter, r *http.Request) bool { <-r.Context().Done(); return true },
-		} {
+		for _, silent := range []string{"UFRANK", "UHANA"} {
 			mu.Lock()
-			sent, admitted = nil, answer
+			sent, admitted = nil, func(w http.ResponseWriter, r *http.Request) bool {
+				about := r.Header.Get(inbox.AccountHeader) == "slack:T1/"+silent
+				if about {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				return about
+			}
 			mu.Unlock()
-			ctx, cancel := context.WithTimeout(t.Context(), 3*whoWait/2)
-			began := time.Now()
-			require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, send(ctx), "%s: %s", name, status)
-			require.Less(t, time.Since(began), 3*whoWait)
-			cancel()
-			require.Empty(t, sent, fmt.Sprintf("%s: %s", name, status))
+			require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, send(), "%s: no answer about %s", name, silent)
+			require.Empty(t, sent, "%s: no answer about %s", name, silent)
 		}
 		mu.Lock()
 		sent, admitted = nil, func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusForbidden); return true }
 		mu.Unlock()
-		require.Equal(t, chat.Result{Outcome: chat.Done}, send(t.Context()), "a bridge that may not ask still sends: %s", name)
-		require.Equal(t, []string{"UERIN unmapped message: the runbook", "alice person: it is red"}, brief(sent[0].Context)[:2])
+		require.Equal(t, chat.Result{Outcome: chat.Done}, send(), "a bridge that may not ask still sends: %s", name)
+		require.Equal(t, []string{"UHANA unmapped message: the runbook", "alice person: it is red"}, brief(sent[0].Context)[:2])
 		mu.Lock()
 		admitted = nil
 		mu.Unlock()
 	}
 	require.Equal(t, 1, strings.Count(p.logs.String(), "the inbox doesn't say who a Slack account is"), "the bridge says once that it may not ask")
+
+	mu.Lock()
+	sent, admitted = nil, func(_ http.ResponseWriter, r *http.Request) bool { <-r.Context().Done(); return true }
+	mu.Unlock()
+	// p's own client gives up sooner.
+	patient := New(p.fs.web(), &Inbox{URL: p.bridge.inbox.URL, TokenFile: p.token, HTTP: HTTPClient(time.Minute)}, p.bridge.config, time.Second, p.logger())
+	began := time.Now()
+	hung := patient.Chat().MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UERIN", Message: last, Text: text})
+	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, hung.Result, "a server that hangs")
+	require.Less(t, time.Since(began), whoWait+writersWait+testutil.Scale(3*time.Second), "a call to the bridge ends in time for the worker to hear of it")
+	require.Empty(t, sent)
 }

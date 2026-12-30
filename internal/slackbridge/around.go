@@ -91,9 +91,9 @@ const maxRequests = 20
 // around is the context of msg, a message from a mapped person in team. thread is what the
 // bridge read of msg's thread, or unread is why it couldn't. elsewhere says that the person
 // linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel). requests
-// are the phrases by which the person can start a run. It fails when the inbox doesn't say who somebody in it is
-// (TestAnAgentSeesAPersonByTheirRecord).
-func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, elsewhere bool, err error) {
+// are the phrases by which the person can start a run. known is who wrote in the threads it read. It fails when
+// the inbox doesn't say who one of them is (TestAnAgentSeesAPersonByTheirRecord).
+func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, known map[string]writer, elsewhere bool, err error) {
 	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files), Requests: requests[:min(len(requests), maxRequests)]}
 	root := cmp.Or(msg.ThreadTimestamp, msg.Timestamp)
 	missing := func(what string, err error) {
@@ -104,19 +104,40 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 			around.Missing = append(around.Missing, what)
 		}
 	}
-	place, known := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: root}, map[string]writer{}
 	whole := thread
 	if !slices.ContainsFunc(thread, func(m slack.Message) bool { return m.Timestamp == msg.Timestamp }) {
 		whole = append(slices.Clip(thread), slack.Message{Msg: msg})
 	}
-	if err := b.meet(ctx, place, whole, known); err != nil {
-		return nil, false, err
-	}
-	read := map[string][]*engine.ContextMessage{}
+	threads := map[string][]slack.Message{}
 	if unread != nil {
 		missing(engine.MissingThread, unread)
 	} else {
-		read[root] = b.said(team, thread, known)
+		threads[root] = thread
+	}
+	links := linksIn(msg.Text, b.me.Load().URL)
+	for _, l := range links[:min(len(links), maxLinks)] {
+		if _, ok := threads[l.thread]; ok || l.channel != channel {
+			continue
+		}
+		found, err := b.readAround(ctx, l.channel, l.thread)
+		if err != nil {
+			missing(engine.MissingLink, err)
+		}
+		threads[l.thread] = found
+	}
+	var ids []string
+	for _, m := range slices.Concat(append(slices.Collect(maps.Values(threads)), whole)...) {
+		if personWrote(m) {
+			ids = append(ids, writerOf(team, m))
+		}
+	}
+	place := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: root}
+	if known, err = b.writers(ctx, place, spotOf(place, ""), ids); err != nil {
+		return nil, nil, false, err
+	}
+	read := map[string][]*engine.ContextMessage{}
+	for ts, msgs := range threads {
+		read[ts] = b.said(team, msgs, known)
 	}
 	var own, others []*engine.ContextMessage
 	for _, m := range b.said(team, whole, known) {
@@ -131,7 +152,8 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 
 	var targets []*engine.ContextMessage
 	var linked [][]*engine.ContextMessage
-	for i, l := range linksIn(msg.Text, b.me.Load().URL) {
+	var opened []string
+	for i, l := range links {
 		if l.channel != channel {
 			elsewhere = true
 			missing(engine.MissingLink, nil)
@@ -141,24 +163,14 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 			missing(engine.MissingLink, nil)
 			continue
 		}
-		msgs, ok := read[l.thread]
-		if !ok {
-			found, err := b.readAround(ctx, l.channel, l.thread)
-			if err != nil {
-				missing(engine.MissingLink, err)
+		msgs := read[l.thread]
+		// The thread the person writes in is already there.
+		if l.thread != root && !slices.Contains(opened, l.thread) {
+			opened = append(opened, l.thread)
+			for _, m := range msgs {
+				m.Linked = engine.LinkedThread
 			}
-			if err := b.meet(ctx, place, found, known); err != nil {
-				return nil, false, err
-			}
-			msgs = b.said(team, found, known)
-			read[l.thread] = msgs
-			// The thread the person writes in is already there.
-			if l.thread != root {
-				for _, m := range msgs {
-					m.Linked = engine.LinkedThread
-				}
-				linked = append(linked, msgs)
-			}
+			linked = append(linked, msgs)
 		}
 		target := slices.IndexFunc(msgs, func(m *engine.ContextMessage) bool { return m.At.Equal(when(l.ts)) })
 		if target < 0 {
@@ -210,7 +222,7 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 		}
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("slack.context.messages", len(kept)), attribute.Int("slack.context.omitted", len(all)-len(kept)))
-	return around, elsewhere, nil
+	return around, known, elsewhere, nil
 }
 
 // byWorth orders a thread's messages as the bridge keeps them: the newest decision, the first
@@ -265,10 +277,11 @@ var noticeKeys = []string{"news", "back", "failed", "elsewhere", closedKey}
 
 // said is what people, bots, the agent and kworkflow said in msgs. It leaves out a run's first
 // message, the bridge's fixed answers, and Slack's notes, such as that someone joined. Who said it
-// comes from the IDs Slack gives (TestWhoSaysWhat). Their names are in known.
+// comes from the IDs Slack gives (TestWhoSaysWhat). known is who wrote in what an agent reads. A
+// mention names one of them or somebody in slack.people, and nobody else.
 func (b *apis) said(team string, msgs []slack.Message, known map[string]writer) []*engine.ContextMessage {
 	me := b.me.Load()
-	name := func(user string) string { return known[user].user }
+	name := func(user string) string { return cmp.Or(known[user].user, b.config.names(team)(user)) }
 	var out []*engine.ContextMessage
 	add := func(m engine.ContextMessage) *engine.ContextMessage {
 		m.Text = strings.TrimSpace(unescape(m.Text))
@@ -439,29 +452,6 @@ func personWrote(msg slack.Message) bool {
 // writerOf is the chat.Person.ID in team of the person who wrote msg.
 func writerOf(team string, msg slack.Message) string {
 	return personIn(chat.Place{Workspace: team}, cmp.Or(msg.Team, team), msg.User).ID
-}
-
-// mentions are the IDs of the people whom text mentions.
-func mentions(text string) (ids []string) {
-	for _, m := range mentioned.FindAllStringSubmatch(text, -1) {
-		ids = append(ids, m[1])
-	}
-	return ids
-}
-
-// meet asks the inbox about everybody whom said names in msgs and who isn't in known, and puts them there.
-func (b *apis) meet(ctx context.Context, place chat.Place, msgs []slack.Message, known map[string]writer) error {
-	var ids []string
-	for _, msg := range msgs {
-		if personWrote(msg) {
-			ids = append(ids, writerOf(place.Workspace, msg))
-		} else if msg.BotID == b.me.Load().BotID {
-			ids = append(ids, mentions(msg.Text)...)
-		}
-	}
-	met, err := b.writers(ctx, place, spotOf(place, ""), slices.DeleteFunc(ids, func(id string) bool { _, ok := known[id]; return ok }))
-	maps.Copy(known, met)
-	return err
 }
 
 // withNames puts names in place of mentions. name gives "" for somebody without one.

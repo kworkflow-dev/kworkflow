@@ -1313,13 +1313,16 @@ doesn't see when an answer depends on it, and not to guess.
   record's `user`, or someone in `slack.people`, by their name there. `unmapped` is anyone else, also a
   person whom their record refuses, such as a suspended one. `bot` is an app. Both go by Slack ID.
   `agent` is an agent's reply that the bridge posted. Typed text can't change these (`TestWhoSaysWhat`).
-- **Names in place of mentions.** In the person's own message and in kworkflow's posts, a mention of
-  someone whom kworkflow knows becomes their name. In what others wrote it stays a Slack ID.
-- **How the bridge knows the names.** For each message to an agent, it asks the server about each
-  account that wrote in the thread or that kworkflow's posts there mention. It asks once for each, ten at
-  a time. It does the same for a thread behind a link and for the mentions in the message. It asks about
-  nobody else, and the agent can't have it look anyone up. When the server doesn't answer, the message waits and is tried again, so no known person
-  becomes `unmapped`. When the server refuses the question, because
+- **Names in place of mentions.** In the person's own message and in kworkflow's posts, a mention becomes a
+  name when it is of someone in `slack.people`, or of someone who wrote in the thread or behind a link and
+  whom kworkflow knows. Anyone else stays a Slack ID there, also with a Person record, so nobody can learn
+  whose account an ID is by asking the agent. In what others wrote, every mention stays a Slack ID.
+- **How the bridge knows the names.** For each message to an agent, it asks the server once about each
+  account that wrote in the thread or in a thread behind one of the message's links, and about nobody else. So the
+  number of questions is the number of different writers in at most 4 threads, and has no other limit. It asks ten
+  at a time, for at most 10 seconds in all. If an answer about one writer is missing then, the message waits. The next
+  try asks about all of them again, so no known person becomes `unmapped`. With 1,000 writers, an answer
+  may take 100 ms on average. When the server refuses the question, because
   [the bridge lacks its grant](auth.md#a-slack-account-and-its-record), a person with only a record is
   `unmapped`, and the bridge logs an error once (`TestAnAgentSeesAPersonByTheirRecord`).
 - **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and

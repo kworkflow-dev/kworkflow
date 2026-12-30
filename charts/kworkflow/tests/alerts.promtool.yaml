@@ -859,10 +859,6 @@ tests:
         values: '1x20 0x3 1x40'
       - series: 'process_start_time_seconds{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '100x60'
-      - series: 'kw_slack_loop_progress_timestamp_seconds{loop="runs",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '0+60x60'
-      - series: 'kw_slack_loop_progress_timestamp_seconds{loop="conversations",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '0+60x60'
       - series: 'kw_slack_calls_total{method="chat.postMessage",outcome="ok",error="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
         values: '0+10x60'
       - series: 'kw_slack_calls_total{method="chat.postMessage",outcome="limited",error="ratelimited",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
@@ -1016,22 +1012,6 @@ tests:
           - exp_labels: {severity: warning, kind: post}
             exp_annotations: {summary: "Slack never showed something that people needed (post)", description: "Nothing tries again. In Tempo, search { span.slack.gave_up = \"post\" || span.chat.gave_up = \"post\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
       - {eval_time: 50m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
-  # One loop hangs while the other goes on.
-  - interval: 1m
-    input_series:
-      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '1x210'
-      - series: 'kw_slack_loop_progress_timestamp_seconds{loop="runs",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '0+60x20 1200x40'
-      - series: 'kw_slack_loop_progress_timestamp_seconds{loop="conversations",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
-        values: '0+60x60'
-    alert_rule_test:
-      - {eval_time: 30m, alertname: KworkflowSlackLoopStalled, exp_alerts: []}
-      - eval_time: 31m
-        alertname: KworkflowSlackLoopStalled
-        exp_alerts:
-          - exp_labels: {severity: critical, loop: runs, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
-            exp_annotations: {summary: "The Slack bridge's loop for runs has made no progress for 10 minutes", description: "Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod. See \"Slack alerts\" in docs/operations.md."}
   # The bridge takes no calls from the worker, and one that is down answers none.
   - interval: 1m
     input_series:

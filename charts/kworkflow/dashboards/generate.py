@@ -45,10 +45,10 @@ def panel(kind, title, x, y, w, h, targets, unit=None, desc=None, **extra):
     return p
 
 
-def stat(title, x, y, expr, unit=None, desc=None, steps=None, words=None):
+def stat(title, x, y, expr, unit=None, desc=None, steps=None, words=None, width=6):
     """steps are pairs of a color and the value it starts at, the first from None. words name values.
     Without steps, Grafana turns red at 80."""
-    p = panel("stat", title, x, y, 6, 4, [target(expr, instant=True)], unit, desc,
+    p = panel("stat", title, x, y, width, 4, [target(expr, instant=True)], unit, desc,
               options={"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value"})
     if steps:
         defaults = p.setdefault("fieldConfig", {"defaults": {}, "overrides": []})["defaults"]
@@ -344,16 +344,13 @@ BRIDGE = 'resource.service.name = "kworkflow-slack"'
 slack = dashboard("kw-slack", "kworkflow / Slack", [
     stat("Connected to Slack", 0, 0, "max(kw_slack_connected)",
          desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds. Empty in webhook mode, which has no connection. The panel for Slack's requests shows what arrives there.",
-         steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}),
-    stat("Last progress", 6, 0, "max(time() - kw_slack_loop_progress_timestamp_seconds)", "s",
-         "How long ago the slower of the bridge's loops got something done. Empty, because the bridge has no loops any more.",
-         steps=[("green", None), ("red", 600)]),
-    stat("Given up (24h)", 12, 0, total("24h", GAVE_UP),
+         steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}, width=8),
+    stat("Given up (24h)", 8, 0, total("24h", GAVE_UP),
          desc="What the bridge, or a thread in Temporal, stopped trying to do in Slack. The panel below has the kinds.",
-         steps=[("green", None), ("orange", 1)]),
-    stat("Failed calls to Slack (1h)", 18, 0, total("1h", CALLS),
+         steps=[("green", None), ("orange", 1)], width=8),
+    stat("Failed calls to Slack (1h)", 16, 0, total("1h", CALLS),
          desc="Calls that Slack refused, limited or didn't answer. The bridge tries most of them again.",
-         steps=[("green", None), ("orange", 1)]),
+         steps=[("green", None), ("orange", 1)], width=8),
     series("Failed calls to Slack", 0, 4, 12, 8,
            [target(counted("method, error", "1h", CALLS), "{{method}} {{error}}")],
            desc="Per hour, by Web API method and Slack's error. response_url is an answer to /kw, socket a lost connection, and socket.ack an acknowledgement of an event."),

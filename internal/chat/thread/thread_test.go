@@ -525,3 +525,17 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	run = with(run, "approve_plan", func(s *engine.StepState) { s.MessagesTo = "plan" })
 	require.Equal(t, "I'm waiting for a decision: Approve the plan. Nobody can give it in this channel, so give it in the inbox.\nOr reply here with a question or a change.", plain(askedElsewhere(run)))
 }
+
+// TestAnAgentThatAnsweredAnother has the line once, and only after the step that asked has ended, because
+// the step can still ask more.
+func TestAnAgentThatAnsweredAnother(t *testing.T) {
+	line := "In Write the fix, I checked what I did in Write a plan."
+	answered := func(run inbox.RunDetail) inbox.RunDetail {
+		run.AgentAnswers = []engine.AgentAnswers{{Step: "implement", By: "plan", Count: 2, Visit: "implement/1", At: *clock(9, 0)}}
+		return run
+	}
+	asking := answered(runs(pushing(), "implement", clock(9, 0)))
+	require.NotContains(t, plain(news(asking, time.Time{}, time.Time{}, nil)), line, "the step can still ask more")
+	done := answered(moves(runs(pushing(), "implement", clock(9, 0)), "implement", fixed, "pushed"))
+	require.Equal(t, 1, strings.Count(plain(news(done, time.Time{}, time.Time{}, nil)), line))
+}

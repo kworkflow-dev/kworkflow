@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -18,6 +20,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func lineOf(text string) chat.Part { return chat.Part{Line: []chat.Piece{{Text: text}}} }
@@ -93,6 +96,7 @@ func TestAPostWhoseBlocksSlackRefuses(t *testing.T) {
 			}
 			require.Len(t, e.posted(), 1)
 			require.Equal(t, tt.text, e.posted()[0].Text)
+			require.True(t, e.posted()[0].Plain, "Slack formats nothing in the text that goes without blocks")
 			require.Equal(t, tt.buttons, buttonLabels(e.posted()[0]))
 			require.NotContains(t, e.logs.String(), "Merge it?")
 		})
@@ -241,9 +245,17 @@ func TestWhatSlacksAnswersMean(t *testing.T) {
 			e, c, place := chatting(t)
 			_, err := c.self(t.Context())
 			require.NoError(t, err)
-			e.slack.Broken = func(_ string, w http.ResponseWriter, _ *http.Request) bool { tt.answer(w); return true }
+			var posts atomic.Int32
+			e.slack.Broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
+				if method == "chat.postMessage" {
+					posts.Add(1)
+				}
+				tt.answer(w)
+				return true
+			}
 			p := chat.Post{Key: "news/1", Parts: []chat.Part{lineOf("a")}}
 			require.Equal(t, chat.Posted{Result: tt.post}, c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil))
+			require.EqualValues(t, 1, posts.Load(), "no second try of the post, with other blocks or none")
 			require.Equal(t, tt.post, c.Change(t.Context(), chat.ChangeCall{Place: place, Message: place.Thread, Post: p}))
 			require.Equal(t, tt.post, c.Mark(t.Context(), chat.MarkCall{Place: place, Message: place.Thread, On: true}))
 			require.Equal(t, tt.post, c.Tell(t.Context(), chat.TellCall{Place: place, Person: "UALICE", Post: p}))
@@ -454,6 +466,20 @@ func TestAGuestIsNobodyElse(t *testing.T) {
 	require.Equal(t, "guest", e.talks.got()[0].as)
 	require.Equal(t, chat.Done, c.Tell(t.Context(), chat.TellCall{Place: place, Person: "T2/UGUEST", Post: chat.Post{Parts: []chat.Part{{Line: []chat.Piece{{Person: "T2/UGUEST"}}}}}}).Outcome)
 	require.Equal(t, "<@UGUEST>", toldTo(e.slack, "UGUEST")[0].Text)
+}
+
+// TestAnotherAppPostsForNoRun has another app copy the metadata of the bridge's posts. The thread would take the
+// approval or the run's end as posted already.
+func TestAnotherAppPostsForNoRun(t *testing.T) {
+	e, c, place := chatting(t)
+	for _, bot := range []string{"", "BOTHER"} {
+		e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, Text: "Plan A", Bot: bot,
+			Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": "task/task1"}}})
+	}
+	got := c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Messages
+	got = got[len(got)-2:]
+	require.Equal(t, []string{stubRun, "task/task1"}, []string{got[0].Run, got[0].Key})
+	require.Empty(t, got[1].Run+got[1].Key)
 }
 
 // TestATimeWithoutItsDate has Slack show only the time of day, in blocks and in text.
@@ -818,4 +844,35 @@ func TestAChannelWithoutAnAgent(t *testing.T) {
 	none := chat.Result{Outcome: chat.Refused, Reason: chat.NoAgent}
 	require.Equal(t, none, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: "1", Text: "hi"}).Result)
 	require.Equal(t, none, c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UALICE"}).Result)
+}
+
+// TestAHangingSendHoldsUpNoOtherThread has Slack take no post of one thread, and wants another thread's post
+// to go through meanwhile.
+func TestAHangingSendHoldsUpNoOtherThread(t *testing.T) {
+	e, c, place := chatting(t)
+	other := place
+	other.Thread = e.slack.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: "<@UKWORKFLOW> hi", Bot: fakeslack.Human})
+	hung, held := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	e.slack.StuckPost = func(p fakeslack.Post) {
+		if p.Method == "chat.postMessage" && p.Thread == place.Thread {
+			once.Do(func() { close(hung) })
+			<-held
+		}
+	}
+	slow := make(chan chat.Result, 1)
+	go func() { slow <- c.Post(t.Context(), chat.PostCall{Place: place, Post: approve("One?")}, nil).Result }()
+	<-hung
+	fast := make(chan chat.Result, 1)
+	go func() { fast <- c.Post(t.Context(), chat.PostCall{Place: other, Post: approve("Two?")}, nil).Result }()
+	select {
+	case r := <-fast:
+		require.Equal(t, chat.Done, r.Outcome)
+	case <-time.After(testutil.Scale(10 * time.Second)):
+		t.Fatal("a post waits for the thread whose send hangs")
+	}
+	release()
+	require.Equal(t, chat.Done, (<-slow).Outcome)
 }

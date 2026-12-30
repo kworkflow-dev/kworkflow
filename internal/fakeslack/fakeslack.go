@@ -499,7 +499,7 @@ func (f *Server) listed(w http.ResponseWriter, r *http.Request, keep func(Post) 
 		TooMany(w)
 		return
 	}
-	if f.Fail != nil && f.Fail(Post{Method: strings.TrimPrefix(r.URL.Path, "/api/"), Channel: r.Form.Get("channel")}) {
+	if f.Fail != nil && f.Fail(Post{Method: strings.TrimPrefix(r.URL.Path, "/api/"), Channel: r.Form.Get("channel"), TS: r.Form.Get("ts")}) {
 		f.Mu.Unlock()
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "internal_error"})
 		return

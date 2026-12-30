@@ -59,6 +59,7 @@ func TestWhatAnAskGets(t *testing.T) {
 		"struck out":                  {text: "~fix issue 78~", card: card},
 		"quoted":                      {text: `"fix issue 78"`, card: card},
 		"a link to a page":            {text: "fix issue https://example.com/a/b/issues/78", card: card},
+		"a link in other case":        {text: "fix issue https://example.com/A/B/issues/78", card: card},
 		"a link to another project":   {text: "fix issue https://example.com/x/y/issues/78", note: elsewhere("https://example.com/x/y/issues/78")},
 		"a link to a longer name":     {text: "fix issue https://example.com/a/bc/issues/78", note: elsewhere("https://example.com/a/bc/issues/78")},
 		"it says more":                {text: "fix issue 78, the plan is in https://example.com/1", card: strings.Replace(card, "\n[Start]", "\n~ Left out: \"the plan is in https://example.com/1\". Once it has started, reply here with anything it should know.\n[Start]", 1)},
@@ -291,4 +292,14 @@ func TestARequestWhereATriggerStartedTheRun(t *testing.T) {
 	} {
 		require.Equal(t, tt.other, match(requests, tt.text).otherWork(run, Subject{Workflow: tt.workflow, Title: tt.title}), name)
 	}
+}
+
+// TestAChangeWithoutACardReadsNothing has a message that asks for nothing, and its edit, read no page of the thread
+// and ask for no request.
+func TestAChangeWithoutACardReadsNothing(t *testing.T) {
+	w, e := newAsk(t, "the build is red")
+	w.after(0, func() { w.deliver(e); w.deliver(w.Edit(e, "the build is green")) })
+	w.lives()
+	require.Zero(t, w.Calls("ReadThread"))
+	require.Zero(t, w.Calls("Requests"))
 }

@@ -319,7 +319,7 @@ func TestAReadWaitsForTheServersAnswer(t *testing.T) {
 	p.broken.Store(&slow)
 	p.soon("an answer to each of the three", func() bool { return len(p.in(root.ts, "The budget test fails.")) == 3 })
 	require.EqualValues(t, 1, hers.Load(), "the server got erin's message once, under her account")
-	require.Zero(t, p.told("UERIN", runUnmapped)+p.told("UERIN", talkUnmapped), "she never hears that kworkflow can't match her")
+	require.Zero(t, p.told("UERIN", runUnmapped), "she never hears that kworkflow can't match her")
 }
 
 // TestAStaleAnswerLetsNobodyAct has the bridge hear that erin's record takes her, and then the record is

@@ -149,20 +149,18 @@ func TestNobodyApprovesTheirOwnRunUnderASecondName(t *testing.T) {
 func TestNamesThatDifferReadTheSameEverywhere(t *testing.T) {
 	differ := &inboxError{status: http.StatusForbidden, reason: inbox.NamesDiffer, message: "the inbox's words"}
 	other := &inboxError{status: http.StatusForbidden, message: "the inbox's words"}
-	for name, words := range map[string]func(error) string{"a message": messageRefusal, "a stop": stopRefusal, "a message to an agent": sendRefusal,
-		"a start": startRefusal, "an answer": func(err error) string { return refusal("I couldn't take your answer", err) }} {
+	for name, words := range map[string]func(error) string{"a stop": stopRefusal, "a start": func(err error) string { return refusal("The inbox didn't start the run", err) },
+		"an answer": func(err error) string { return refusal("I couldn't take your answer", err) }} {
 		require.Equal(t, namesDifferNote, words(differ), name)
 		require.NotEqual(t, namesDifferNote, words(other), name)
 	}
 }
 
-// A person whose record refuses them reads the same note whatever they tried, without the inbox's words. Everyone
-// in the thread reads the answer to a message for a run, so that one doesn't mention their account.
+// A person whose record refuses them reads the same note whatever they tried, without the inbox's words.
 func TestARefusedPersonReadsTheSameEverywhere(t *testing.T) {
 	refused := &inboxError{status: http.StatusForbidden, reason: inbox.PersonRefused, message: "the Person alice is suspended"}
-	for name, words := range map[string]func(error) string{"a stop": stopRefusal, "a message to an agent": sendRefusal,
-		"a start": startRefusal, "an answer": func(err error) string { return refusal("I couldn't take your answer", err) }} {
+	for name, words := range map[string]func(error) string{"a stop": stopRefusal, "a start": func(err error) string { return refusal("The inbox didn't start the run", err) },
+		"an answer": func(err error) string { return refusal("I couldn't take your answer", err) }} {
 		require.Equal(t, personRefusedNote, words(refused), name)
 	}
-	require.Equal(t, "I can't take messages from you here.", messageRefusal(refused))
 }

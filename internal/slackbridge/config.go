@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -57,7 +56,7 @@ type Config struct {
 	People   map[string]Person `json:"people"`
 	Channels []Channel         `json:"channels"`
 	// Agents maps a channel ID, or DirectMessages, to the agent that answers there. No agent
-	// answers anywhere else, as TestNothingAnswersWithoutAnAgent shows.
+	// answers anywhere else, as TestAChannelWithoutAnAgent shows.
 	Agents map[string]Agent `json:"agents,omitempty"`
 }
 
@@ -125,18 +124,6 @@ func (c Config) agent(channel string) (Agent, bool) {
 	}
 	a, ok := c.Agents[channel]
 	return a, ok
-}
-
-// named is the mapped person user names in the inbox, and one Slack user who acts as them.
-func (c Config) named(user string) (p Person, slackUser string, ok bool) {
-	for _, key := range slices.Sorted(maps.Keys(c.People)) {
-		if p := c.People[key]; p.User == user {
-			_, slackUser, _ := strings.Cut(key, "/")
-			p.account = strings.TrimPrefix(key, "slack:")
-			return p, slackUser, true
-		}
-	}
-	return Person{}, "", false
 }
 
 // person is who the Slack user acts as, if anyone.

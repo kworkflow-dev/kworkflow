@@ -14,6 +14,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // carol is somebody whom the bridge can't match.
@@ -295,6 +296,11 @@ func TestALinkToAnotherChannel(t *testing.T) {
 // TestALongReply takes several messages. When an answer of the chat service gets lost, only what isn't there
 // goes out again, and the next reply waits.
 func TestALongReply(t *testing.T) {
+	replied := map[string]string{"outcome": "replied"}
+	before := metricstest.Value(t, "kw_chat_agent_replies_total", replied)
+	defer func() {
+		require.EqualValues(t, 2, metricstest.Value(t, "kw_chat_agent_replies_total", replied)-before, "one count for each turn that got a reply")
+	}()
 	w, e := newTalk(t, bot+"one")
 	w.Split(1)
 	w.after(0, func() { w.deliver(e); w.say(alice, "two") })
@@ -414,4 +420,24 @@ func TestAMentionThatNobodyDelivered(t *testing.T) {
 	})
 	w.lives()
 	require.Empty(t, w.told(bob))
+}
+
+// TestALimitWithNoWait tries the post again after a pause, not at once.
+func TestALimitWithNoWait(t *testing.T) {
+	w, e := newTalk(t, bot+"one")
+	w.after(0, func() { w.deliver(e) })
+	before, paused := 0, false
+	w.then(func() {
+		before = w.Calls("Post")
+		w.Fail("Post", chattest.Limited(0))
+		w.answers(1, "A.")
+	})
+	w.after(2*time.Second, func() {
+		paused = true
+		require.Equal(t, before+1, w.Calls("Post"), "no second try within 2 seconds")
+	})
+	w.lives()
+	require.True(t, paused, "the thread was still waiting after 2 seconds")
+	require.Equal(t, before+2, w.Calls("Post"))
+	require.Len(t, w.shown(), 1)
 }

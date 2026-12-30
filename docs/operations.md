@@ -3084,6 +3084,13 @@ To fix it, remove `tokenPassthrough` from the server or model, or point the step
 agent that doesn't reach it. The check doesn't see kagent's install-wide token propagation
 setting. See [Tenancy](tenancy.md#what-kagent-does-and-does-not-do).
 
+### The page answers 403 behind a proxy
+
+A click on the inbox page gets 403 with `Kworkflow-Reason: cross_site`, and the server logs
+`request from another site refused` with the `Origin` and the `Host` that it saw. The two
+differ. Make the proxy pass `Host` on as the browser sent it, without a port, and serve the
+inbox over `https`. [The inbox](auth.md#the-inbox) has the rule.
+
 ## Large payloads
 
 By default every step output, decision and input is a payload in Temporal history, and

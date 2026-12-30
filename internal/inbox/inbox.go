@@ -283,23 +283,33 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	b.strangers = &httpx.Lines{}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// No other site may show the page in a frame, where its own clicks would count as the person's.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		_, _ = w.Write(page)
 	})
-	mux.HandleFunc("GET /v1/tasks", b.actingFor("tasks", b.listTasks))
-	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor("task", b.getTask))
-	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor("respond", b.respond))
-	mux.HandleFunc("GET /v1/admitted", b.actingFor("admitted", func(w http.ResponseWriter, _ *http.Request, person Identity, _ string) error {
-		httpx.WriteJSON(w, http.StatusOK, Admitted{Identity: person, Source: person.source})
-		return nil
-	}))
-	mux.HandleFunc("GET /v1/runs", b.actingFor("runs", b.listRuns))
-	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor("run", b.getRun))
-	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor("requests", b.listRequests))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor("start", b.startRun))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actOnRun())
-	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", b.actingFor("converse", b.converse))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", b.actingFor("conversations", b.listConversations))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", b.actingFor("conversation", b.getConversation))
+	for pattern, handler := range b.routes() {
+		mux.HandleFunc(pattern, handler)
+	}
+}
+
+func (b *Inbox) routes() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		"GET /v1/tasks":          b.actingFor("tasks", b.listTasks),
+		"GET /v1/tasks/{id...}":  b.actingFor("task", b.getTask),
+		"POST /v1/tasks/respond": b.actingFor("respond", b.respond),
+		"GET /v1/admitted": b.actingFor("admitted", func(w http.ResponseWriter, _ *http.Request, person Identity, _ string) error {
+			httpx.WriteJSON(w, http.StatusOK, Admitted{Identity: person, Source: person.source})
+			return nil
+		}),
+		"GET /v1/runs":                                              b.actingFor("runs", b.listRuns),
+		"GET /v1/runs/{namespace}/{id...}":                          b.actingFor("run", b.getRun),
+		"GET /v1/requests/{namespace}":                              b.actingFor("requests", b.listRequests),
+		"POST /v1/runs/{namespace}/{workflow}":                      b.actingFor("start", b.startRun),
+		"POST /v1/runs/{namespace}/{id...}":                         b.actOnRun(),
+		"POST /v1/conversations/{namespace}/{agent}/{key}/messages": b.actingFor("converse", b.converse),
+		"GET /v1/conversations/{namespace}/{agent}":                 b.actingFor("conversations", b.listConversations),
+		"GET /v1/conversations/{namespace}/{agent}/{key}":           b.actingFor("conversation", b.getConversation),
+	}
 }
 
 // waiting is a gauge of what waits in Temporal.
@@ -431,6 +441,19 @@ type Admitted struct {
 // TestARequestEndsBeforeTheBridgeGivesUp checks the 20 seconds and the 10.
 const requestTimeout = 20 * time.Second
 
+// CrossSite is the reason of the 403 for a request that changes something and comes from another site or
+// subdomain.
+const CrossSite = "cross_site"
+
+// A browser behind a login proxy sends the proxy's cookie with a request that another site makes.
+var (
+	crossOrigin  = http.NewCrossOriginProtection()
+	errCrossSite = &httpx.StatusError{Status: http.StatusForbidden, Reason: CrossSite,
+		Msg: "the browser sent this request from another site or subdomain, or its Origin and the Host that reached the inbox differ"}
+)
+
+const maxLoggedHeader = 128
+
 // actingFor passes next the person the caller acts for, and via, the caller when that is
 // someone else. It counts each request, those it refuses included, under route.
 func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Request, Identity, string) error) http.HandlerFunc {
@@ -443,6 +466,14 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 		defer cancel()
 		r = r.WithContext(ctx)
 		err := httpx.Recover(ctx, b.Logger, func() error {
+			if crossOrigin.Check(r) != nil {
+				b.strangers.Do(CrossSite, func() {
+					short := func(v string) string { return v[:min(len(v), maxLoggedHeader)] }
+					b.Logger.InfoContext(ctx, "request from another site refused", "route", route,
+						"origin", short(r.Header.Get("Origin")), "host", short(r.Host), "sec_fetch_site", short(r.Header.Get("Sec-Fetch-Site")))
+				})
+				return errCrossSite
+			}
 			caller, err := b.identify(r)
 			if err != nil {
 				return err

@@ -582,7 +582,7 @@ the entry's name and groups beside it. The server looks the account up in the re
 | One record lists the account, and `slack.people` gives the record's `user` or no name | The record's `user`, with its groups and accounts. The groups in `slack.people` count for nothing | |
 | One record lists the account, and `slack.people` gives another name | Nobody | 403 with `Kworkflow-Reason: names_differ`, and the same reason for a chat event |
 | No record lists it | Whoever `slack.people` names, with those groups. A suspended or broken record of that name still refuses them. With no name, nobody | With no name, 403 with `Kworkflow-Reason: no_record` |
-| The record is suspended or broken or has two GitHub IDs, or two records list the account | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, or the reason `suspended` for a chat event |
+| The record is suspended or broken or has two GitHub IDs, or two records list the account | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, and the same reason for a chat event |
 | The server hasn't listed the records, or [its copy may be too old](#how-old-the-servers-copy-may-be) | Unknown | 503 |
 
 Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
@@ -726,15 +726,15 @@ lacks a right. The answer doesn't say why. The server's log does, in the line
 | The server refuses them because | What they did | The note |
 |---|---|---|
 | The record is suspended or broken, or two records list the account | Wrote to the bot, or clicked | "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent." |
-| The same | Answered a task, started or stopped a run, or typed a `/kw` command | "I can't act for you right now. Ask an operator to check your kworkflow account." |
+| The same | Answered a task, started, stopped or interrupted a run, or typed a `/kw` command. Or wrote a message that the server admitted before the record refused them | "I can't act for you right now. Ask an operator to check your kworkflow account." |
 | [The names differ](#one-name-for-each-person) | Any of these | "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent." |
 
 For a message or a click, each bridge process sends its note at most once a minute for each
 person, and none for a message to other people. The inbox refuses an answer, a start or a stop
-on its own, and that note comes each time. So a suspended person who presses Stop can read both. When the
-inbox refuses a message for a run, everyone in the thread reads the bot's answer, so it says only "I
-can't take messages from you here." Tests: `TestASuspendedPersonHearsItOnce`,
-`TestARefusedPersonReadsTheSameEverywhere`.
+on its own, and that note comes each time. So a suspended person who presses Stop can read both. In a
+thread, a start, an interrupt and a message that the server admitted before get the second note also
+when the names differ. Tests: `TestASuspendedPersonHearsItOnce`,
+`TestARefusedPersonReadsTheSameEverywhere`, `TestARecordThatRefusesAMessage`.
 
 **A refused message stays refused.** It stays in Slack, and a thread reads its Slack thread again
 with each new message there. So the server and the thread note each refusal, and nothing that the
@@ -783,8 +783,9 @@ A suspension doesn't undo or stop what is already there:
   answer. When the refusal of the same message comes after that, the thread keeps trying and says
   so in public. The run gets the message after the suspension ends.
 - A message that the server admitted, and whose writer is suspended before the thread acts on it,
-  goes to the inbox in their name. The inbox refuses it, and the thread says that it couldn't
-  take the message, in public in a run's thread.
+  goes to the inbox in their name. The inbox refuses it, and only the writer hears why
+  (`TestARecordThatRefusesAMessage`). An agent that already works on a message finishes its turn, but the
+  thread doesn't post the answer (`TestARecordThatRefusesAfterTheQuestion`).
 
 #### How old the server's copy may be
 

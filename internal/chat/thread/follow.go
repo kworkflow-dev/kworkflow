@@ -69,7 +69,7 @@ func (t *thread) await(ctx workflow.Context, read workflow.Future, seen any) err
 
 // final says that a read that is refused for why stays refused. An operator can change the other reasons.
 func final(why chat.Reason) bool {
-	return why == chat.Gone || why == chat.Forbidden || why == chat.NotShown
+	return why == chat.Gone || why == chat.Forbidden || why == chat.PersonRefused || why == chat.NotShown
 }
 
 // refused notes that the thread may not read its run. One that ended long ago isn't listed any more,

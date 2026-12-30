@@ -178,7 +178,7 @@ func (t *thread) hearAgent(ctx workflow.Context) chat.Result {
 		}
 	case seen.Outcome == chat.Done || seen.Reason == chat.Gone || seen.Reason == chat.NoAgent:
 		t.lose(ctx, cmp.Or(seen.Reason, chat.Gone))
-	case seen.Reason == chat.Forbidden || seen.Reason == chat.Unmapped:
+	case seen.Reason == chat.Forbidden || seen.Reason == chat.Unmapped || seen.Reason == chat.PersonRefused:
 		t.Asked = slices.DeleteFunc(t.Asked, func(a Ask) bool {
 			if a.Person != first.Person {
 				return false
@@ -187,7 +187,11 @@ func (t *thread) hearAgent(ctx workflow.Context) chat.Result {
 			return true
 		})
 		t.readTalk = true
-		t.tellOne(ctx, first.Person, words(agentNoReply), first.Cause)
+		note := agentNoReply
+		if seen.Reason == chat.PersonRefused {
+			note = personRefused
+		}
+		t.tellOne(ctx, first.Person, words(note), first.Cause)
 	default:
 		// The next slow read comes soon. After a day the answer counts as lost
 		// (TestAnAnswerThatNobodyCanRead).

@@ -87,6 +87,8 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 			said = words(cantInterrupt)
 		case out.Reason == chat.Unmapped:
 			said = words(unmapped)
+		case out.Reason == chat.PersonRefused:
+			said = words(personRefused)
 		case out.Reason == chat.Forbidden:
 			said = words(mayNotCutIn)
 		case out.Reason == chat.Gone:

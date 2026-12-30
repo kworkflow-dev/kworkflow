@@ -182,13 +182,14 @@ func TestAChangedFirstMessage(t *testing.T) {
 // TestWhyTheAgentDidNotGetAMessage is for its writer alone.
 func TestWhyTheAgentDidNotGetAMessage(t *testing.T) {
 	for reason, want := range map[chat.Reason]string{
-		chat.Unmapped:  agentUnmapped,
-		chat.Forbidden: "You don't have access to me here, so I didn't take your message. Ask an operator for access.",
-		chat.Gone:      "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
-		chat.NoAgent:   "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
-		chat.TooLarge:  "Your message is over 4 KiB, so I didn't take it. Send it as shorter messages.",
-		chat.Full:      "This conversation has too many messages waiting, so I didn't take yours. Send it again after my next reply.",
-		chat.Invalid:   "I couldn't take your message. Tell an operator.",
+		chat.Unmapped:      agentUnmapped,
+		chat.PersonRefused: personRefused,
+		chat.Forbidden:     "You don't have access to me here, so I didn't take your message. Ask an operator for access.",
+		chat.Gone:          "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
+		chat.NoAgent:       "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
+		chat.TooLarge:      "Your message is over 4 KiB, so I didn't take it. Send it as shorter messages.",
+		chat.Full:          "This conversation has too many messages waiting, so I didn't take yours. Send it again after my next reply.",
+		chat.Invalid:       "I couldn't take your message. Tell an operator.",
 	} {
 		w, e := newTalk(t, bot+"hello")
 		outcome := chat.Refused

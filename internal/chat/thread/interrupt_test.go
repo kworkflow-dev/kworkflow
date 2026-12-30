@@ -298,6 +298,7 @@ func TestAPressThatInterruptsNothing(t *testing.T) {
 		"no such run":           {fault: refused(chat.Gone), want: nobodyToCutIn},
 		"no login":              {fault: refused(chat.Access), want: wontInterrupt},
 		"no account":            {fault: refused(chat.Unmapped), want: unmapped},
+		"the record refuses":    {fault: refused(chat.PersonRefused), want: personRefused},
 		"the inbox is down":     {fault: chattest.Unreadable, want: cantInterrupt},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -102,6 +102,19 @@ func TestReplies(t *testing.T) {
 	require.Equal(t, []string{unmapped}, w.told(chat.Person{ID: "UCAROL"}))
 }
 
+// TestARecordThatRefusesAMessage has alice's record refuse her after the thread took her message. She alone hears why.
+func TestARecordThatRefusesAMessage(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() {
+		w.Fail("MessageRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		w.say(alice, "use a channel")
+	})
+	w.then(func() { require.Equal(t, []string{personRefused}, w.told(alice)); require.Empty(t, w.posts()) })
+	w.then(w.close)
+	w.lives()
+}
+
 // TestTheRunsAgentAnswers has two quick messages, which get an answer each and in order.
 func TestTheRunsAgentAnswers(t *testing.T) {
 	w := newWorld(t, atWork())

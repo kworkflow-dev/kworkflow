@@ -84,6 +84,8 @@ func resultOf(err error, acts bool) chat.Result {
 		return unanswered
 	case reasonOf(err) == inbox.NoRecord:
 		return refused(chat.Unmapped)
+	case reasonOf(err) == inbox.PersonRefused || reasonOf(err) == inbox.NamesDiffer:
+		return refused(chat.PersonRefused)
 	case status == http.StatusTooManyRequests:
 		return chat.Result{Outcome: chat.Later, Reason: chat.Full}
 	default:

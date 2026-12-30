@@ -73,7 +73,7 @@ data:
 # The bridge may act in the inbox only for the people and groups its config names, as the
 # chart test "grants impersonate only on the people and groups the config names" shows. An
 # empty resourceNames would grant every name, so the chart leaves out a rule with no names,
-# as "grants no groups when the config names none" shows.
+# as "grants no groups when the config names none" and "grants no person when the config names nobody" show.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -81,10 +81,12 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 rules:
+  {{- if $users }}
   - apiGroups: [inbox.kworkflow.dev]
     resources: [people]
     verbs: [impersonate]
     resourceNames: {{ toJson $users }}
+  {{- end }}
   {{- if $groups }}
   - apiGroups: [inbox.kworkflow.dev]
     resources: [peoplegroups]

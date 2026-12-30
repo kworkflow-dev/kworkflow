@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -58,7 +59,7 @@ func NewGitOps(repo GitHub, runs engine.RunClient, namespace string, toolHosts [
 		namespace:  namespace,
 		idleBudget: idleBudget,
 		toolHosts:  toolHosts,
-		mode:       newGitOps(gh, repo, idleBudget),
+		mode:       newGitOps(gh, repo, idleBudget, logger),
 		runs:       runs,
 		land:       &mcp.Tool{Name: "proposeWorkflow", Description: "Compile a Workflow and its WorkflowTrigger and open a pull request that adds them under your name. They run once a person merges it."},
 		landTool:   &mcp.Tool{Name: "proposeTool", Description: "Open a pull request that adds a RemoteMCPServer under your name. It exists once a person merges it."},
@@ -126,7 +127,18 @@ type gitOps struct {
 	gh             *github.Client
 	repo           GitHub
 	watches, tools shelf
+	logger         *slog.Logger
+	mu             sync.Mutex
+	cache          map[string]cachedFile
 }
+
+// cachedFile is what list needs from a file whose blob SHA is sha.
+type cachedFile struct {
+	sha, author, digest string
+}
+
+// errUndecodable marks a file that list skips (TestGitOpsListSkipsAnUndecodableFile).
+var errUndecodable = errors.New("undecodable file")
 
 // shelf is where one kind of declaration lives: the file <dir>/<name>.yaml, and an agent's
 // pending change to it on the branch <prefix>/<agent>/<name>, so proposing again updates
@@ -142,10 +154,10 @@ func (s shelf) path(name string) string { return path.Join(s.dir, name+".yaml") 
 
 func (s shelf) branch(agent, name string) string { return s.prefix + "/" + agent + "/" + name }
 
-func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps {
+func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration, logger *slog.Logger) *gitOps {
 	// The branch prefixes keep the names earlier releases used, so their open pull requests
 	// are still found (TestGitOpsMode and TestGitOpsModeTools).
-	return &gitOps{gh: gh, repo: repo,
+	return &gitOps{gh: gh, repo: repo, logger: logger, cache: map[string]cachedFile{},
 		watches: shelf{noun: "watch", dir: repo.Dir, prefix: "kagent-workflows", read: func(content string) (string, string) {
 			wf, trig, err := decode(content)
 			if err != nil || wf.Labels[AuthoredBy] != trig.Labels[AuthoredBy] {
@@ -326,26 +338,61 @@ func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, e
 	return time.Time{}, nil
 }
 
-// list reads the agent's files on the shelf on the target branch, then marks each name the
-// agent has an open pull request for.
+// list reads the agent's files on the shelf, then marks each name the agent
+// has an open pull request for. The contents call can see a newer commit than the tree call,
+// so list caches a file only when both give the same SHA
+// (TestGitOpsListDoesNotCacheAFileChangedBetweenTreeAndContents).
 func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
-	items := map[string]*Receipt{}
-	_, entries, resp, err := g.gh.Repositories.GetContents(lookup(ctx), g.repo.Owner, g.repo.Repo, s.dir, &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
-	if err != nil && !notFound(resp) {
-		return nil, err
+	dir := strings.Trim(path.Clean("/"+s.dir), "/")
+	// GetTree doesn't escape its argument, and a directory's name may have # or %.
+	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, (&url.URL{Path: g.repo.Branch + ":" + dir}).EscapedPath(), false)
+	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict) {
+			tree = &github.Tree{}
+		} else {
+			return nil, err
+		}
 	}
-	for _, e := range entries {
-		name, ok := strings.CutSuffix(e.GetName(), ".yaml")
-		if e.GetType() != "file" || !ok {
+	if tree.GetTruncated() {
+		return nil, fmt.Errorf("the tree for %s:%s is truncated", g.repo.Branch, dir)
+	}
+	items := map[string]*Receipt{}
+	for _, e := range tree.Entries {
+		name, ok := strings.CutSuffix(e.GetPath(), ".yaml")
+		if e.GetType() != "blob" || !ok {
+			continue
+		}
+		p := s.path(name)
+		g.mu.Lock()
+		cached, hit := g.cache[p]
+		g.mu.Unlock()
+		if hit && cached.sha == e.GetSHA() {
+			if cached.author == agent {
+				r := item(items, name)
+				r.Digest, r.State = cached.digest, StateMerged
+			}
 			continue
 		}
 		f, err := g.read(ctx, s, name, g.repo.Branch)
 		if err != nil {
+			if errors.Is(err, errUndecodable) {
+				g.logger.WarnContext(ctx, "skipping undecodable file", "path", p, "error", err)
+				continue
+			}
 			return nil, err
 		}
-		if f != nil && f.author == agent {
-			r := item(items, name)
-			r.Digest, r.State = f.digest, StateMerged
+		if f != nil {
+			// For a symlink, mode 120000, GitHub replies with the target's content and the
+			// link's SHA, so a changed target would go unseen.
+			if f.sha == e.GetSHA() && e.GetMode() != "120000" {
+				g.mu.Lock()
+				g.cache[p] = cachedFile{sha: e.GetSHA(), author: f.author, digest: f.digest}
+				g.mu.Unlock()
+			}
+			if f.author == agent {
+				r := item(items, name)
+				r.Digest, r.State = f.digest, StateMerged
+			}
 		}
 	}
 	prefix := g.repo.Owner + ":" + s.branch(agent, "")
@@ -435,7 +482,7 @@ func (g *gitOps) openPull(ctx context.Context, branch string) (*github.PullReque
 
 // file is a declaration's file in the repository. author is the agent its objects name.
 type file struct {
-	content, author, digest string
+	content, author, digest, sha string
 }
 
 // read returns the file for name on the shelf at ref, a branch or a commit, or nil when
@@ -453,9 +500,9 @@ func (g *gitOps) read(ctx context.Context, s shelf, name, ref string) (*file, er
 	}
 	content, err := rc.GetContent()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errUndecodable, err)
 	}
-	f := &file{content: content}
+	f := &file{content: content, sha: rc.GetSHA()}
 	f.author, f.digest = s.read(content)
 	return f, nil
 }

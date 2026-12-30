@@ -42,9 +42,14 @@ type Repo struct {
 
 // New returns an empty repository with branch base, which accepts only token.
 func New(owner, name, base, token string) *Repo {
-	r := &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, refs: map[string]string{}}
+	r := NewEmpty(owner, name, base, token)
 	r.refs[base] = r.commit("", map[string]string{})
 	return r
+}
+
+// NewEmpty returns a repository with no branches or commits, which accepts only token.
+func NewEmpty(owner, name, base, token string) *Repo {
+	return &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, refs: map[string]string{}}
 }
 
 // SetToken rotates the token the repository accepts.
@@ -164,6 +169,7 @@ func (r *Repo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("PATCH "+prefix+"git/refs/heads/{branch...}", r.updateRef)
 	mux.HandleFunc("DELETE "+prefix+"git/refs/heads/{branch...}", r.deleteRef)
 	mux.HandleFunc("GET "+prefix+"git/commits/{sha}", r.getCommit)
+	mux.HandleFunc("GET "+prefix+"git/trees/{sha...}", r.getTree)
 	mux.HandleFunc("POST "+prefix+"git/commits", r.createCommit)
 	mux.HandleFunc("POST "+prefix+"git/trees", r.createTree)
 	mux.HandleFunc("GET "+prefix+"contents/{path...}", r.getContents)
@@ -294,6 +300,32 @@ func (r *Repo) getCommit(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, r.commitJSON(sha))
+}
+
+func (r *Repo) getTree(w http.ResponseWriter, req *http.Request) {
+	if len(r.refs) == 0 {
+		reply(w, http.StatusConflict, map[string]any{"message": "Git Repository is empty."})
+		return
+	}
+	branch, dir, _ := strings.Cut(req.PathValue("sha"), ":")
+	tree, ok := r.trees[r.refs[branch]]
+	if !ok || tree == nil {
+		notFound(w)
+		return
+	}
+	var entries []map[string]any
+	for _, file := range slices.Sorted(maps.Keys(tree)) {
+		d, name := path.Split(file)
+		if strings.TrimSuffix(d, "/") != dir {
+			continue
+		}
+		entries = append(entries, map[string]any{"sha": blobSHA(tree[file]), "path": name, "mode": "100644", "type": "blob"})
+	}
+	if len(entries) == 0 {
+		notFound(w)
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"sha": req.PathValue("sha"), "tree": entries})
 }
 
 func (r *Repo) createCommit(w http.ResponseWriter, req *http.Request) {

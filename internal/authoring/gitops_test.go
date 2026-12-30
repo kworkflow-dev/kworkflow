@@ -1,6 +1,9 @@
 package authoring_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,8 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -278,11 +283,17 @@ func TestGitOpsModeTools(t *testing.T) {
 // each GitHub request, with its number since the last reset of the counter, to intercept.
 func gitOpsServer(t *testing.T, repo *fakegithub.Repo, calls *atomic.Int64, intercept func(n int64, w http.ResponseWriter, r *http.Request)) (assistant, intruder *mcp.ClientSession) {
 	t.Helper()
+	return gitOpsServerWith(t, repo, calls, intercept, "clusters/production/workflows", "main", slog.Default())
+}
+
+// gitOpsServerWith is gitOpsServer with the GitHub directory, branch and logger chosen.
+func gitOpsServerWith(t *testing.T, repo *fakegithub.Repo, calls *atomic.Int64, intercept func(n int64, w http.ResponseWriter, r *http.Request), dir, branch string, logger *slog.Logger) (assistant, intruder *mcp.ClientSession) {
+	t.Helper()
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { intercept(calls.Add(1), w, r) }))
 	t.Cleanup(gh.Close)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
-	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "clusters/production/workflows"}, nil, testNS, toolHosts, 0, slog.Default())
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: branch, Dir: dir}, nil, testNS, toolHosts, 0, logger)
 	require.NoError(t, err)
 	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant", "intruder-token": "intruder"}.Verify))
 	t.Cleanup(web.Close)
@@ -445,4 +456,244 @@ spec:
 
 	mine := list(t, connect(t, web.URL, "assistant-token"))
 	require.Equal(t, []authoring.Receipt{{Name: "empty-branches", State: authoring.StateMerged}}, mine.Items, "a merged file the API server refuses has no digest")
+}
+
+// mergeWatch proposes yaml through cs and merges the pull request it opens.
+func mergeWatch(t *testing.T, repo *fakegithub.Repo, cs *mcp.ClientSession, yaml string) {
+	t.Helper()
+	_, msg := call(t, cs, "proposeWorkflow", map[string]any{"yaml": yaml})
+	require.Empty(t, msg)
+	require.NoError(t, repo.Merge(len(repo.Pulls())))
+}
+
+// lockedBuffer is a bytes.Buffer safe for the server's logger goroutine.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A file whose contents cannot be decoded is skipped and logged, so the
+// agent's merged watch still lists.
+func TestGitOpsListSkipsAnUndecodableFile(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	var logs lockedBuffer
+	assistant, intruder := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.HasSuffix(r.URL.Path, "/contents/clusters/production/workflows/bad.yaml") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "file", "name": "bad.yaml", "path": "clusters/production/workflows/bad.yaml", "sha": "0000000000000000000000000000000000000000", "encoding": "none", "content": ""})
+			return
+		}
+		repo.ServeHTTP(w, r)
+	}, "clusters/production/workflows", "main", slog.New(slog.NewTextHandler(&logs, nil)))
+	mergeWatch(t, repo, assistant, watch)
+	mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", "bad"))
+
+	armed.Store(true)
+	mine := list(t, assistant)
+	require.Len(t, mine.Items, 1)
+	require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
+	require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+	require.Contains(t, logs.String(), "skipping undecodable file")
+	require.Contains(t, logs.String(), "clusters/production/workflows/bad.yaml")
+}
+
+// A contents failure other than an undecodable body, here a 503, fails the list.
+func TestGitOpsListFailsOnAContentsError(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.HasSuffix(r.URL.Path, "/contents/clusters/production/workflows/bad.yaml") {
+			http.Error(w, `{"message": "try later"}`, http.StatusServiceUnavailable)
+			return
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+	mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", "bad"))
+
+	armed.Store(true)
+	res, err := assistant.CallTool(t.Context(), &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.True(t, res.IsError, res.Content)
+}
+
+// With many other agents' files merged, a second listMine reuses the cache
+// for every unchanged file, and a changed file is re-read on its new SHA.
+func TestGitOpsListCachesUnchangedFiles(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls, contents atomic.Int64
+	assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/contents/") {
+			contents.Add(1)
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+	for i := range 50 {
+		mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", fmt.Sprintf("other-%02d", i)))
+	}
+
+	calls.Store(0)
+	contents.Store(0)
+	first := list(t, assistant)
+	require.Len(t, first.Items, 1)
+	require.Equal(t, "jira-dashboard-watch", first.Items[0].Name)
+
+	calls.Store(0)
+	contents.Store(0)
+	second := list(t, assistant)
+	require.Equal(t, first, second)
+	require.LessOrEqual(t, calls.Load(), int64(8), "head, trees and the pull-request page only")
+	require.Zero(t, contents.Load(), "no file is fetched again")
+
+	mergeWatch(t, repo, assistant, strings.Replace(watch, "report the changes", "report the changes again", 1))
+	calls.Store(0)
+	contents.Store(0)
+	third := list(t, assistant)
+	require.Len(t, third.Items, 1)
+	require.NotEqual(t, first.Items[0].Digest, third.Items[0].Digest)
+	require.Equal(t, int64(1), contents.Load(), "only the changed file is re-read")
+}
+
+func TestGitOpsListFindsAWatchInEachDirectorySpelling(t *testing.T) {
+	for _, dir := range []string{"watches", "watches/", ".", "", "a#b", "100%"} {
+		t.Run(fmt.Sprintf("directory %q", dir), func(t *testing.T) {
+			repo := fakegithub.New("example", "gitops", "main", "token")
+			var calls atomic.Int64
+			assistant, _ := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+				repo.ServeHTTP(w, r)
+			}, dir, "main", slog.Default())
+			mergeWatch(t, repo, assistant, watch)
+			mine := list(t, assistant)
+			require.Len(t, mine.Items, 1)
+			require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
+			require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+		})
+	}
+}
+
+func TestGitOpsListReturnsForASlashedDirectory(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	serve := func(n int64, w http.ResponseWriter, r *http.Request) { repo.ServeHTTP(w, r) }
+	assistant, _ := gitOpsServerWith(t, repo, &calls, serve, "watches", "main", slog.Default())
+	mergeWatch(t, repo, assistant, watch)
+	slashed, _ := gitOpsServerWith(t, repo, &calls, serve, "/watches", "main", slog.Default())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	res, err := slashed.CallTool(ctx, &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.False(t, res.IsError, res.Content)
+	var mine authoring.Mine
+	data, _ := json.Marshal(res.StructuredContent)
+	require.NoError(t, json.Unmarshal(data, &mine))
+	require.Len(t, mine.Items, 1)
+	require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
+	require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+}
+
+// An empty repository answers 409 for a tree lookup and a missing branch 404;
+// both list as empty.
+func TestGitOpsListIsEmptyForAnEmptyRepositoryAndAMissingBranch(t *testing.T) {
+	t.Run("an empty repository", func(t *testing.T) {
+		repo := fakegithub.NewEmpty("example", "gitops", "main", "token")
+		var calls atomic.Int64
+		assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+			repo.ServeHTTP(w, r)
+		})
+		require.Empty(t, list(t, assistant).Items)
+	})
+	t.Run("a missing branch", func(t *testing.T) {
+		repo := fakegithub.New("example", "gitops", "main", "token")
+		var calls atomic.Int64
+		assistant, _ := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+			repo.ServeHTTP(w, r)
+		}, "clusters/production/workflows", "missing", slog.Default())
+		require.Empty(t, list(t, assistant).Items)
+	})
+}
+
+// A truncated tree could hide watches, so the list fails instead of
+// reporting a short list.
+func TestGitOpsListFailsOnATruncatedTree(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.Contains(r.URL.Path, "/git/trees/") {
+			rec := httptest.NewRecorder()
+			repo.ServeHTTP(rec, r)
+			if rec.Code == http.StatusOK {
+				var body map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					repo.ServeHTTP(w, r)
+					return
+				}
+				body["truncated"] = true
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(body)
+				return
+			}
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+
+	armed.Store(true)
+	res, err := assistant.CallTool(t.Context(), &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.True(t, res.IsError, res.Content)
+}
+
+// If a merge lands between the tree call and the contents call, the
+// contents reply's SHA differs from the tree entry's, so the changed
+// digest is not cached under the tree entry's SHA. After a revert to
+// the tree's version, the list reads the file again instead of serving
+// that wrong digest.
+func TestGitOpsListDoesNotCacheAFileChangedBetweenTreeAndContents(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	var pending atomic.Int32
+	assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		repo.ServeHTTP(w, r)
+		if armed.Load() && pending.Load() != 0 && strings.HasSuffix(r.URL.Path, "/git/trees/main:clusters/production/workflows") {
+			armed.Store(false)
+			_ = repo.Merge(int(pending.Swap(0)))
+		}
+	})
+	changed := strings.Replace(watch, "report the changes", "report the changes again", 1)
+	changedAgain := strings.Replace(changed, "report the changes again", "report the changes again and again", 1)
+	mergeWatch(t, repo, assistant, watch)
+	require.Len(t, list(t, assistant).Items, 1)
+	mergeWatch(t, repo, assistant, changed)
+
+	_, msg := call(t, assistant, "proposeWorkflow", map[string]any{"yaml": changedAgain})
+	require.Empty(t, msg)
+	pending.Store(int32(len(repo.Pulls())))
+	armed.Store(true)
+	mid := list(t, assistant)
+	require.Len(t, mid.Items, 1)
+
+	mergeWatch(t, repo, assistant, changed)
+	again := list(t, assistant)
+	require.Len(t, again.Items, 1)
+	require.NotEqual(t, mid.Items[0].Digest, again.Items[0].Digest)
 }

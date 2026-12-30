@@ -61,7 +61,7 @@ type Identity struct {
 	// Accounts names the person in other systems, by system, such as
 	// {"github": "octocat", "githubID": "583231"}.
 	Accounts map[string]string `json:"accounts,omitempty"`
-	// source is SourceRecord, SourceBridge or SourceSignIn, once actAs has set it.
+	// source is SourceRecord, SourceBridge, SourceReader or SourceSignIn, once actAs has set it.
 	source string
 	// signIn is the issuer, # and the subject of the ID token that the person signed in with, as an
 	// oidc account of a Person has it.
@@ -494,7 +494,7 @@ func (b *Inbox) signedIn(ctx context.Context, id Identity) (Identity, error) {
 }
 
 // Admitted is whom the inbox takes a caller of GET /v1/admitted for, and where the name and
-// groups come from: SourceRecord, SourceBridge or SourceSignIn.
+// groups come from: SourceRecord, SourceBridge, SourceReader or SourceSignIn.
 type Admitted struct {
 	Identity
 	Source string `json:"source"`
@@ -741,7 +741,7 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			continue
 		}
 		starter := engine.Starter{Initiator: m.Initiator, InitiatorSystem: m.InitiatorSystem, InitiatorAccounts: m.InitiatorAccounts}
-		if same, known := engine.StartedBy(starter, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceBridge) {
+		if same, known := engine.StartedBy(starter, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceBridge && id.source != SourceReader) {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})

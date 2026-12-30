@@ -41,7 +41,7 @@ import (
 )
 
 // impersonates maps a caller to the users and groups they may impersonate, as user:<name>
-// and group:<name>.
+// and group:<name>, and to the readers they may read as, as reader:<name>.
 type impersonates map[string][]string
 
 func (m impersonates) MayActForAccounts(_ context.Context, caller Identity, system string) (bool, error) {
@@ -55,6 +55,10 @@ func (m impersonates) mayImpersonate(_ context.Context, caller Identity, user st
 		}
 	}
 	return slices.Contains(m[caller.User], "user:"+user), nil
+}
+
+func (m impersonates) mayReadAs(_ context.Context, caller Identity, user string, groups []string) (bool, error) {
+	return len(groups) == 0 && slices.Contains(m[caller.User], "reader:"+user), nil
 }
 
 // openingData is the data an agent step's opening carried.
@@ -210,6 +214,10 @@ func TestImpersonationIsRefusedWithoutAChecker(t *testing.T) {
 // inbox.kworkflow.dev would.
 type anyone struct{}
 
+func (anyone) mayReadAs(context.Context, Identity, string, []string) (bool, error) {
+	return true, nil
+}
+
 func (anyone) mayImpersonate(context.Context, Identity, string, []string) (bool, error) {
 	return true, nil
 }
@@ -305,7 +313,7 @@ func TestImpersonationChecksAreBounded(t *testing.T) {
 
 	code, reviews = tasks("stranger-token")
 	require.Equal(t, http.StatusForbidden, code)
-	require.EqualValues(t, 1, reviews, "a caller with no grant")
+	require.EqualValues(t, 2, reviews, "a caller with no grant, asked about as a reader and as a person")
 	code, reviews = tasks("stranger-token")
 	require.Equal(t, http.StatusForbidden, code)
 	require.Zero(t, reviews, "a caller with no grant, again")
@@ -429,7 +437,7 @@ func TestImpersonatedNamesAreBounded(t *testing.T) {
 	for i := range 20 {
 		require.Equal(t, http.StatusForbidden, tasks(fmt.Sprintf("%0*d", maxImpersonatedName, i)))
 	}
-	require.EqualValues(t, 20, n.Load())
+	require.EqualValues(t, 40, n.Load(), "each name as a reader and as a person")
 	for _, key := range impersonators.answers.Keys() {
 		require.Len(t, key, sha256.Size)
 	}

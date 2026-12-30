@@ -32,6 +32,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -288,6 +289,97 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 			assert.Equal(c, caller == bridge && system == "slack", ok, "%s for the accounts of %s", caller, system)
 		}
 	}, 10*time.Second, 100*time.Millisecond)
+}
+
+// TestAReaderOnlyReads has a bridge that may read as a channel's reader, and act for Slack accounts, name the reader on
+// every route of the inbox. A GET or a HEAD passes. Any other method is refused. So is a made-up account beside
+// the name, a GET for a name or a group that the grant lacks, and one for a reader whose own record is suspended. With the
+// people grant too, as the chart gives it, the reading one still counts for a GET that it covers, and the other for the rest.
+func TestAReaderOnlyReads(t *testing.T) {
+	cfg := testutil.Envtest(t, envtest.Environment{}).Config
+	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
+	require.NoError(t, err)
+	const bridge = "kworkflow:slack-bridge"
+	rule := func(resource, name string) rbacv1.PolicyRule {
+		return rbacv1.PolicyRule{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{resource}, Verbs: []string{"impersonate"}, ResourceNames: []string{name}}
+	}
+	grant := func(role string, rules ...rbacv1.PolicyRule) {
+		require.NoError(t, kube.Create(t.Context(), &rbacv1.ClusterRole{Name: role, Rules: rules}))
+		require.NoError(t, kube.Create(t.Context(), &rbacv1.ClusterRoleBinding{
+			Name:     role,
+			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: role},
+			Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}},
+		}))
+	}
+	grant("slack-bridge-reads", rule("readers", "watcher"), rule("readergroups", "dev"), rule("chataccounts", "slack"))
+	var ib *Inbox
+	var mux *http.ServeMux
+	as := func(method, path, user, group, account string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer bridge-token")
+		r.Header.Set("Impersonate-User", user)
+		r.Header.Set("Impersonate-Group", group)
+		if account != "" {
+			r.Header.Set(AccountHeader, account)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	// fresh starts an inbox, because one keeps a refusal from before the authorizer sees a binding.
+	fresh := func() {
+		ib = &Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{"bridge-token": {User: bridge}}, Impersonation: &Impersonators{Kube: kube}, Logger: slog.New(slog.DiscardHandler)}
+		mux = http.NewServeMux()
+		ib.Routes(mux)
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		fresh()
+		for _, path := range []string{"/v1/tasks", "/v1/runs", "/v1/admitted"} {
+			w := as(http.MethodGet, path, "watcher", "dev", "")
+			assert.Equal(c, http.StatusOK, w.Code, "%s: %s", path, w.Body.String())
+		}
+	}, 10*time.Second, 100*time.Millisecond)
+	require.Equal(t, http.StatusOK, as(http.MethodHead, "/v1/tasks", "watcher", "dev", "").Code)
+	require.JSONEq(t, `{"user": "watcher", "groups": ["dev"], "source": "reader"}`, as(http.MethodGet, "/v1/admitted", "watcher", "dev", "").Body.String())
+	require.Equal(t, http.StatusForbidden, as(http.MethodGet, "/v1/runs", "alice", "dev", "").Code)
+	require.Equal(t, http.StatusForbidden, as(http.MethodGet, "/v1/runs", "watcher", "admins", "").Code)
+
+	writes := 0
+	for pattern := range ib.routes() {
+		method, path, _ := strings.Cut(pattern, " ")
+		path = strings.NewReplacer("{id...}", "w/1", "{namespace}", "team-a", "{workflow}", "w", "{agent}", "coder", "{key}", "C1").Replace(path)
+		require.NotContains(t, path, "{", "a wildcard that this test doesn't fill")
+		if method == http.MethodGet {
+			require.NotContains(t, as(method, path, "watcher", "dev", "").Body.String(), "not allowed to impersonate", pattern)
+			require.Equal(t, http.StatusForbidden, as(method, path, "watcher", "dev", "slack:T1/UNOBODY").Code, "%s with an account", pattern)
+			continue
+		}
+		paths := []string{path}
+		if strings.HasSuffix(pattern, "{id...}") {
+			paths = append(paths, path+messagesSuffix, path+cancelSuffix, path+interruptSuffix)
+		}
+		for _, path := range paths {
+			for _, account := range []string{"", "slack:T1/UNOBODY"} {
+				writes++
+				w := as(method, path, "watcher", "dev", account)
+				require.Equal(t, http.StatusForbidden, w.Code, "%s %s with the account %q: %s", method, path, account, w.Body.String())
+				require.Contains(t, w.Body.String(), "not allowed to", "it is the grant that refuses")
+			}
+		}
+	}
+	require.GreaterOrEqual(t, writes, 14)
+
+	ib.People = records{answers: map[string]people.Answer{"watcher": {Refused: "the Person watcher is suspended"}}}
+	require.Equal(t, PersonRefused, as(http.MethodGet, "/v1/runs", "watcher", "dev", "").Header().Get(httpx.ReasonHeader))
+
+	grant("slack-bridge-acts", rule("people", "watcher"), rule("peoplegroups", "dev"), rule("peoplegroups", "ops"))
+	const message = "/v1/runs/team-a/w/1" + messagesSuffix
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		fresh()
+		assert.NotContains(c, as(http.MethodPost, message, "watcher", "dev", "").Body.String(), "not allowed to impersonate")
+	}, 10*time.Second, 100*time.Millisecond)
+	require.JSONEq(t, `{"user": "watcher", "groups": ["dev"], "source": "reader"}`, as(http.MethodGet, "/v1/admitted", "watcher", "dev", "").Body.String())
+	require.JSONEq(t, `{"user": "watcher", "groups": ["ops"], "source": "bridge"}`, as(http.MethodGet, "/v1/admitted", "watcher", "ops", "").Body.String())
 }
 
 // TestServiceAccountTokensActOnlyForAPerson signs a bridge in with a ServiceAccount token,

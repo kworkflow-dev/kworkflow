@@ -42,6 +42,8 @@
 {{- $groups = concat $groups ($person.groups | default list) }}
 {{- end }}
 {{- $seen := dict }}
+{{- $readers := list }}
+{{- $readerGroups := list }}
 {{- range $slack.channels }}
 {{- if not (.reader | default dict).user }}
 {{- fail "slack.channels each need reader.user" }}
@@ -51,11 +53,11 @@
 {{- fail (printf "slack.channels has two items for namespace %q and name %q" .namespace (.name | default "")) }}
 {{- end }}
 {{- $_ := set $seen $key true }}
-{{- $users = append $users .reader.user }}
-{{- $groups = concat $groups (.reader.groups | default list) }}
+{{- $readers = append $readers .reader.user }}
+{{- $readerGroups = concat $readerGroups (.reader.groups | default list) }}
 {{- end }}
-{{- $users = $users | compact | uniq | sortAlpha }}
-{{- $groups = $groups | compact | uniq | sortAlpha }}
+{{- $users = concat $users $readers }}
+{{- $groups = concat $groups $readerGroups }}
 {{- $config := dict "people" ($slack.people | default dict) "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
 automountServiceAccountToken: false
@@ -71,7 +73,7 @@ data:
     {{- $config | nindent 4 }}
 ---
 # The bridge may act in the inbox only for the people and groups its config names, as the
-# chart test "grants impersonate only on the people and groups the config names" shows. An
+# chart test "grants impersonate only on the people, readers and groups the config names" shows. An
 # empty resourceNames would grant every name, so the chart leaves out a rule with no names,
 # as "grants no groups when the config names none" and "grants no person when the config names nobody" show.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -81,17 +83,14 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 rules:
-  {{- if $users }}
+  {{- /* A server from before the readers rules takes a channel's reader from the people rules, so they are in both. */}}
+  {{- range $rule := list (list "people" $users) (list "peoplegroups" $groups) (list "readers" $readers) (list "readergroups" $readerGroups) }}
+  {{- with last $rule | compact | uniq | sortAlpha }}
   - apiGroups: [inbox.kworkflow.dev]
-    resources: [people]
+    resources: [{{ first $rule }}]
     verbs: [impersonate]
-    resourceNames: {{ toJson $users }}
+    resourceNames: {{ toJson . }}
   {{- end }}
-  {{- if $groups }}
-  - apiGroups: [inbox.kworkflow.dev]
-    resources: [peoplegroups]
-    verbs: [impersonate]
-    resourceNames: {{ toJson $groups }}
   {{- end }}
   {{- $places := list }}
   {{- range $slack.channels }}

@@ -227,7 +227,7 @@ spec:
 			if !ok {
 				return kube.Create(ctx, obj, opts...)
 			}
-			names := map[string][]string{"people": {"alice", "watcher", "alice2"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
+			names := map[string][]string{"people": {"alice", "alice2"}, "readers": {"watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				slices.Contains([]string{"alice", "erin"}, review.Spec.User) && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil

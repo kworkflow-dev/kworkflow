@@ -36,11 +36,12 @@ import (
 // impersonation says whether a caller may act as a user and groups.
 type impersonation interface {
 	mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error)
+	mayReadAs(ctx context.Context, caller Identity, user string, groups []string) (bool, error)
 	MayActForAccounts(ctx context.Context, caller Identity, system string) (bool, error)
 }
 
 // Impersonators asks the API server whether the caller may impersonate people and
-// peoplegroups in inboxGroup by name, and whether a person may talk to an agent
+// peoplegroups, or readers and readergroups, in inboxGroup by name, and whether a person may talk to an agent
 // (Impersonators.mayConverse). The API server's own impersonation checks only core users,
 // groups, serviceaccounts and userextras, so the grant gives nothing in the cluster
 // (TestServiceAccountTokensActOnlyForAPerson). It keeps each answer, allow or deny,
@@ -76,15 +77,25 @@ const (
 var impersonationReviews, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_impersonation_reviews_total",
 	metric.WithDescription("SubjectAccessReviews the inbox sent to check impersonation, by outcome."))
 
+// mayImpersonate says whether caller may act as user with groups.
 func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
+	return i.mayName(ctx, caller, "people", user, "peoplegroups", groups)
+}
+
+// mayReadAs says whether caller may read as user with groups, such as a Slack channel's reader.
+func (i *Impersonators) mayReadAs(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
+	return i.mayName(ctx, caller, "readers", user, "readergroups", groups)
+}
+
+func (i *Impersonators) mayName(ctx context.Context, caller Identity, users, user, usersGroups string, groups []string) (bool, error) {
 	check := func(resource, name string) (bool, error) {
 		return i.allowed(ctx, caller, authorizationv1.ResourceAttributes{Verb: "impersonate", Group: inboxGroup, Resource: resource, Name: name}, impersonationReviews)
 	}
-	if ok, err := check("people", user); !ok || err != nil {
+	if ok, err := check(users, user); !ok || err != nil {
 		return false, err
 	}
 	for _, g := range groups {
-		if ok, err := check("peoplegroups", g); !ok || err != nil {
+		if ok, err := check(usersGroups, g); !ok || err != nil {
 			return false, err
 		}
 	}
@@ -164,8 +175,9 @@ type messageRequest struct {
 // actAs is the person the caller sends as: the caller, or the person the caller may act for.
 // That is the person whose record lists the account in AccountHeader, with the record's name,
 // groups and accounts. When no record lists it, or the caller sends none, it is the person the
-// Impersonate-User and Impersonate-Group headers name. via names the caller when it acts for
-// someone else.
+// Impersonate-User and Impersonate-Group headers name. A caller with the grant for readers alone
+// names somebody only on a GET or a HEAD without an account (TestAReaderOnlyReads). via names the
+// caller when it acts for someone else.
 func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via string, err error) {
 	account, name := r.Header.Get(AccountHeader), r.Header.Get("Impersonate-User")
 	if account != "" {
@@ -204,7 +216,15 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	if b.Impersonation == nil {
 		return Identity{}, "", httpx.Error(http.StatusForbidden, "impersonation is not allowed")
 	}
-	ok, err := b.Impersonation.mayImpersonate(r.Context(), caller, user, groups)
+	var ok bool
+	source := SourceReader
+	if reads := r.Method == http.MethodGet || r.Method == http.MethodHead; reads && account == "" {
+		ok, err = b.Impersonation.mayReadAs(r.Context(), caller, user, groups)
+	}
+	if !ok && err == nil {
+		source = SourceBridge
+		ok, err = b.Impersonation.mayImpersonate(r.Context(), caller, user, groups)
+	}
 	if err != nil {
 		b.Logger.ErrorContext(r.Context(), "check impersonation", "user", caller.User, "as", user, "error", err)
 		return Identity{}, "", errUnavailable
@@ -215,7 +235,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	if err := b.Admit(r.Context(), user); err != nil {
 		return Identity{}, "", err
 	}
-	person = Identity{User: user, Groups: groups, source: SourceBridge}
+	person = Identity{User: user, Groups: groups, source: source}
 	// byAccount checked that the caller may act for the accounts of this system (TestAnAccountNeedsTheGrant).
 	if system, id, ok := strings.Cut(account, ":"); ok {
 		person.Accounts, person.chats = map[string]string{system: id}, []string{system + ":" + id}

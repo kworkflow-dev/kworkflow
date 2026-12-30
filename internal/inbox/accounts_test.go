@@ -287,15 +287,18 @@ func TestABridgesNameListsATaskThatItCanNotCompare(t *testing.T) {
 	fromGitHub.Initiator, fromGitHub.InitiatorAccounts, fromGitHub.InitiatorSystem = "octocat", []string{"githubID:583231"}, engine.SystemGitHub
 	ib := &Inbox{
 		Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub)}}, Logger: slog.New(slog.DiscardHandler),
-		Impersonation: anyone{}, Tokens: Tokens{"bridge-token": {User: bridgeAccount}, "carol-token": {User: "carol"}},
+		Tokens: Tokens{"bridge-token": {User: bridgeAccount}, "carol-token": {User: "carol"}},
 		People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): aliceRecord()}},
 	}
-	mux := http.NewServeMux()
-	ib.Routes(mux)
-	list := func(token, account, user string) []string {
-		return listedIDs(t, callFor(mux, "/v1/tasks", token, account, user))
+	for _, grant := range []impersonation{impersonates{bridgeAccount: {"reader:reader", "accounts:slack"}}, impersonates{bridgeAccount: {"user:reader", "accounts:slack"}}} {
+		ib.Impersonation = grant
+		mux := http.NewServeMux()
+		ib.Routes(mux)
+		list := func(token, account, user string) []string {
+			return listedIDs(t, callFor(mux, "/v1/tasks", token, account, user))
+		}
+		require.Empty(t, list("carol-token", "", ""))
+		require.Equal(t, []string{"pr"}, list("bridge-token", "", "reader"), grant)
+		require.Empty(t, list("bridge-token", "slack:T1/U1", "alice"))
 	}
-	require.Empty(t, list("carol-token", "", ""))
-	require.Equal(t, []string{"pr"}, list("bridge-token", "", "reader"))
-	require.Empty(t, list("bridge-token", "slack:T1/U1", "alice"))
 }

@@ -2,9 +2,15 @@ package gateway
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"slices"
@@ -25,6 +31,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/durationpb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -543,4 +550,90 @@ func hungTemporal(t *testing.T) (client.Client, *hungFrontend) {
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 	return c, front
+}
+
+// startingFrontend is a Temporal frontend that takes every start.
+type startingFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+}
+
+func (startingFrontend) GetSystemInfo(context.Context, *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	return &workflowservice.GetSystemInfoResponse{}, nil
+}
+
+func (startingFrontend) StartWorkflowExecution(context.Context, *workflowservice.StartWorkflowExecutionRequest) (*workflowservice.StartWorkflowExecutionResponse, error) {
+	return &workflowservice.StartWorkflowExecutionResponse{RunId: "r"}, nil
+}
+
+// A certificate that Temporal or its client refuses is an outage, because it can be renewed or
+// put right within the hour, and then the same client starts the run.
+func TestARefusedCertificateIsAnOutage(t *testing.T) {
+	newCA := func() (*x509.Certificate, *ecdsa.PrivateKey) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		ca := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+		der, err := x509.CreateCertificate(rand.Reader, ca, ca, &key.PublicKey, key)
+		require.NoError(t, err)
+		ca, err = x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return ca, key
+	}
+	ca, caKey := newCA()
+	otherCA, otherKey := newCA()
+	trusted := x509.NewCertPool()
+	trusted.AddCert(ca)
+	issue := func(name string, valid time.Duration, by *x509.Certificate, byKey *ecdsa.PrivateKey) *tls.Certificate {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: []string{name}, NotAfter: time.Now().Add(valid)}, by, &key.PublicKey, byKey)
+		require.NoError(t, err)
+		return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	}
+	good := issue("temporal", time.Hour, ca, caKey)
+	expired := issue("temporal", -time.Hour, ca, caKey)
+	untrusted := issue("temporal", time.Hour, otherCA, otherKey)
+	for _, tc := range []struct {
+		name           string
+		server, client *tls.Certificate
+	}{
+		{"expired server", expired, good},
+		{"server for another name", issue("other", time.Hour, ca, caKey), good},
+		{"untrusted server", untrusted, good},
+		{"expired client", good, expired},
+		{"untrusted client", good, untrusted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var serverCert, clientCert atomic.Pointer[tls.Certificate]
+			serverCert.Store(tc.server)
+			clientCert.Store(tc.client)
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return serverCert.Load(), nil },
+				ClientCAs:      trusted, ClientAuth: tls.RequireAndVerifyClientCert,
+			})))
+			workflowservice.RegisterWorkflowServiceServer(srv, startingFrontend{})
+			go func() { _ = srv.Serve(lis) }()
+			t.Cleanup(srv.Stop)
+			c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default", ConnectionOptions: client.ConnectionOptions{TLS: &tls.Config{
+				RootCAs: trusted, ServerName: "temporal",
+				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return clientCert.Load(), nil },
+			}}})
+			require.NoError(t, err)
+			t.Cleanup(c.Close)
+			start := func() error {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				_, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "x", TaskQueue: "q"}, "wf")
+				return err
+			}
+			err = start()
+			require.ErrorContains(t, err, "tls: ")
+			require.False(t, deadLetterDue(err, defaultMaxDeliver, 0, nil), "dead-lettered on delivery maxDeliver: %v", err)
+			serverCert.Store(good)
+			clientCert.Store(good)
+			require.Eventually(t, func() bool { return start() == nil }, wait, tick, "a start with the renewed certificate")
+		})
+	}
 }

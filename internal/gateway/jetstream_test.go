@@ -532,6 +532,21 @@ func TestJetStreamDeadLettersAnOutageBeforeTheStreamsMaxAge(t *testing.T) {
 	}
 }
 
+// In an outage, a message past half its stream's MaxAge goes to the dead letters on its first failure.
+func TestJetStreamDeadLettersAnOldMessageOnItsFirstOutageFailure(t *testing.T) {
+	b := newBusWith(t, func(_ *server.Options, events *jetstream.StreamConfig) { events.MaxAge = time.Hour }, &fakeStarter{}, nil)
+	c := &natsConsumer{ctx: t.Context(), js: b.js, logger: slog.New(slog.DiscardHandler),
+		src: &v1alpha1.EventSource{Spec: v1alpha1.EventSourceSpec{NATS: &v1alpha1.NATSSource{DeadLetterSubject: "dead.bus"}}}}
+	for age, want := range map[time.Duration]string{25 * time.Minute: "NakWithDelay", 35 * time.Minute: "Term"} {
+		msg := &bodyMsg{}
+		meta := &jetstream.MsgMetadata{Stream: "EVENTS", NumDelivered: 1, Timestamp: time.Now().Add(-age)}
+		_, err := c.settle(t.Context(), msg, meta, nil, serviceerror.NewUnavailable("frontend down"), slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		require.Equal(t, []string{want}, msg.calls, "a message %s old", age)
+	}
+	require.Len(t, b.deadLetters(), 1)
+}
+
 // A login that can't read the stream's info dead-letters an outage failure at maxDeliver,
 // before the stream's MaxAge deletes the message.
 func TestJetStreamDeadLettersAnOutageAtMaxDeliverWithoutStreamInfo(t *testing.T) {

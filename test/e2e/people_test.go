@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,7 +106,8 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 // grant for Slack accounts sends her account beside her name, and the server takes her for
 // alice with the record's groups and her GitHub ID under githubID. Beside the name carol it
 // refuses the account, because the names differ. For an account that no record lists it takes
-// the bridge's name. A second record that lists alice's account makes
+// the bridge's name. A caller with the grant for readers alone reads as watcher and can't start
+// a run as watcher. A second record that lists alice's account makes
 // the account nobody's. A caller without the grant gets 403 for any account.
 func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 	kube, kubeconfig := testCluster(t)
@@ -126,20 +128,20 @@ func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 		}
 	}
 	objects := append([]ctrlclient.Object{&corev1.Namespace{Name: testNS}, alice},
-		append(bind("e2e-bridge", names("chataccounts", "slack"), names("people", "carol", "alice")), bind("e2e-old-bridge", names("people", "carol"))...)...)
+		append(bind("e2e-bridge", names("chataccounts", "slack"), names("people", "carol", "alice")), append(bind("e2e-old-bridge", names("people", "carol")), bind("e2e-reader", names("readers", "watcher"))...)...)...)
 	apply(t, t.Context(), kube, objects...)
 
 	dir := t.TempDir()
 	tokensFile := filepath.Join(dir, "tokens.json")
-	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bridge": {"user": "e2e-bridge"}, "e2e-old-bridge": {"user": "e2e-old-bridge"}}`), 0o600); err != nil {
+	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bridge": {"user": "e2e-bridge"}, "e2e-old-bridge": {"user": "e2e-old-bridge"}, "e2e-reader": {"user": "e2e-reader"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-account-server.log"),
 		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", tokensFile, "--event-namespaces", testNS}}
 	server.start()
 	t.Cleanup(server.crash)
-	admitted := func(token, account, name string) (int, string, inbox.Admitted) {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+server.addr("http")+"/v1/admitted", nil)
+	call := func(method, path, token, account, name string) (int, string, inbox.Admitted) {
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+server.addr("http")+path, strings.NewReader("{}"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,6 +158,9 @@ func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 		var who inbox.Admitted
 		_ = json.NewDecoder(resp.Body).Decode(&who)
 		return resp.StatusCode, resp.Header.Get(httpx.ReasonHeader), who
+	}
+	admitted := func(token, account, name string) (int, string, inbox.Admitted) {
+		return call(http.MethodGet, "/v1/admitted", token, account, name)
 	}
 	waitFor(t, 30*time.Second, "the server to take alice from her record", func() bool {
 		status, _, who := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
@@ -175,6 +180,12 @@ func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 	}
 	if status, _, who := admitted("e2e-old-bridge", "", "carol"); status != http.StatusOK || who.User != "carol" {
 		t.Fatalf("a bridge that sends no account: got %d and %+v", status, who)
+	}
+	if status, _, who := admitted("e2e-reader", "", "watcher"); status != http.StatusOK || who.User != "watcher" || who.Source != inbox.SourceReader {
+		t.Fatalf("a channel's reader: got %d and %+v", status, who)
+	}
+	if status, _, _ := call(http.MethodPost, "/v1/runs/"+testNS+"/w", "e2e-reader", "", "watcher"); status != http.StatusForbidden {
+		t.Fatalf("a run started as a channel's reader: got %d", status)
 	}
 	for _, account := range []string{"slack:T0123/U0456", "slack:T0123/U0999"} {
 		if status, reason, _ := admitted("e2e-old-bridge", account, "carol"); status != http.StatusForbidden || reason != "" {

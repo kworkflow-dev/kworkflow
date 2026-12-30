@@ -52,6 +52,7 @@ const maxAccount = 300
 const (
 	SourceRecord = "record"
 	SourceBridge = "bridge"
+	SourceReader = "reader"
 	SourceSignIn = "sign-in"
 )
 

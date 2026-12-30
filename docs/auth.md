@@ -627,11 +627,14 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   (`TestAReadWaitsForTheServersAnswer`).
 - **A channel's reader** is a name with no account, which the bridge uses to read a channel's
   runs and tasks. Only its GET requests carry that name (`TestTheBridgeOnlyReadsAsAReader`). The
-  server doesn't enforce that.
+  bridge has [a grant of its own](#a-grant-for-reading) for readers. The server takes that grant only for reading.
+  The chart also keeps each reader in the bridge's `people` rule for now, because a server from before the
+  reading grant needs it there. That rule still lets the bridge's token write as a reader.
 
 **Whom the server took someone for.** `GET /v1/admitted` answers a person whom the inbox takes with
 200 and their `user`, `groups`, `accounts` and `source`, and does nothing else. `source` is
-`record`, `bridge` for a name that a bridge sent, or `sign-in` when the name comes from a token.
+`record`, `bridge` for a name that a bridge sent, `reader` for one that it may only read as, or
+`sign-in` when the name comes from a token.
 For a caller with an ID token the answer also has `signIn`, the string to write into a record as
 an `oidc` account. A request's span has the source as `kworkflow.person_source`. A chat
 event's span has it as `chat.person_source`, and its `chat event` log line as `source`. At debug
@@ -1017,7 +1020,8 @@ run in this order. Test: `TestSendMessage`.
    user and groups and the name the review checked. It keeps at most 4,096 answers, and never
    keeps a failed review or one with an evaluation error. It keeps a hash of the key, not
    the names. Concurrent requests that need the same answer wait for one review, and a
-   request whose caller hung up starts no more reviews. So a request costs at most 33 reviews, and a
+   request whose caller hung up starts no more reviews. So a request costs at most 33 reviews, or 66
+   for a GET that has [a grant for reading](#a-grant-for-reading) for only some of its names. A
    repeat costs none. Tests:
    `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`,
    `TestImpersonatedNamesAreBounded`, `TestImpersonationStopsWhenTheCallerHangsUp`.
@@ -1159,10 +1163,10 @@ subjects:
 
 The last rule lets the bridge act for every person whose record lists a Slack account. The
 records, and not this rule, then say whom. Keep its `resourceNames`, because a rule without
-names grants every chat.
+names grants every chat. Give a name that the bridge only reads as [a grant for reading](#a-grant-for-reading) instead.
 
-The grant gives the bridge nothing in the cluster. No API serves `people`, `peoplegroups` or
-`chataccounts`, and RBAC accepts a rule that names them anyway. The API server's own
+The grants give the bridge nothing in the cluster. No API serves `people`, `peoplegroups`, `readers`,
+`readergroups` or `chataccounts`, and RBAC accepts a rule that names them anyway. The API server's own
 impersonation checks only core `users`, `groups`, `serviceaccounts` and `userextras`, so the
 bridge's pod can't use `kubectl --as alice@example.com`. A grant on core `users` or `groups`
 doesn't let a bridge act for anyone in the inbox either. Tests:
@@ -1183,9 +1187,9 @@ who caused a run from an event, list that person in `users` or in a policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, and as everyone whose record lists a Slack account in any workspace, wherever those people may. It can also send a made-up account beside a name from the grant, and act as that name with any group from the grant, whatever the person's record says of their real account. It can write as a channel's reader, which the bridge never does. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. A suspended record of that name still refuses. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, and as everyone whose record lists a Slack account in any workspace, wherever those people may. It can also send a made-up account beside a name from the grant, and act as that name with any group from the grant, whatever the person's record says of their real account. It can write as a channel's reader, which the bridge never does, because the chart still names readers in the `people` rule too. A name that is only in [`readers`](#a-grant-for-reading) can't write. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. A suspended record of that name still refuses. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
 | A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people and groups it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
-| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 33 reviews a request, and a kept answer costs none. A caller that sends new names on each request still costs up to 33 reviews a request, and a caller with no grant costs one review for each new user name. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
+| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 66 reviews for a GET and 33 for any other request, and a kept answer costs none. A caller that sends new names on each request still costs that many, and a caller with no grant costs two reviews for each new user name on a GET and one otherwise. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
 | A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
@@ -1194,6 +1198,28 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A sender floods a run's queue | The run refuses everyone's messages until an agent takes those that wait | At most 50 messages and 32 KiB wait. The sender of a refused message gets 429. `allowedSenders` says who may send. Test: `TestAFullQueueRefusesAMessage` |
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. Messages of only `<`, `>` and `&` take six times that. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
+
+#### A grant for reading
+
+A name that only needs to read, such as the reader of a Slack channel, gets `impersonate` on
+`readers` and `readergroups` instead of `people` and `peoplegroups`:
+
+```yaml
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [readers]
+    verbs: [impersonate]
+    resourceNames: [slack-reader]
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [readergroups]
+    verbs: [impersonate]
+    resourceNames: [oidc:payments]
+```
+
+The inbox takes this grant for a GET or a HEAD without a `Kworkflow-Account` header, and asks for it
+before `people` there. For any other request it asks for `people` and `peoplegroups` alone, and answers
+403 without them. No GET of the inbox starts a run or a conversation, or changes one. `TestAReaderOnlyReads`
+(envtest) calls every route of the inbox with this grant alone. A suspended
+[Person record](#people-and-their-records) with the reader's name refuses the reader too.
 
 ### Who may talk to a run's agent
 
@@ -1971,7 +1997,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, to record its events, and to `list` and `watch` the Person records (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
-| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record), and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, on the readers in `slack.channels` and their groups [for reading](#a-grant-for-reading), and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record), and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

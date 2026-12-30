@@ -1411,7 +1411,9 @@ with `Impersonate-User` and `Impersonate-Group`
   its last turn. If that person lacks `get`, the bridge posts no reply (`TestARestartReadsAsTheSender`).
 - **The grant.** The chart renders a ClusterRole that grants `impersonate` on `people` and
   `peoplegroups` in `inbox.kworkflow.dev`, limited by `resourceNames` to the users and groups
-  in `slack.people` and the channels' readers. It also grants `impersonate` on `chataccounts`
+  in `slack.people` and the channels' readers. It grants the readers and their groups on `readers` and
+  `readergroups` too, [for reading](auth.md#a-grant-for-reading) alone. A later release takes them out of
+  `people`. The chart also grants `impersonate` on `chataccounts`
   named `slack`, which lets the bridge act for the people whose records list a Slack account.
   It grants nothing in the cluster. A person who
   isn't in the grant gets 403 from the inbox, and the bridge tells them so.

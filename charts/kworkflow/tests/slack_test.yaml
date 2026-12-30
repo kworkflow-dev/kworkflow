@@ -8,7 +8,7 @@ set:
   server.inboxTokenReview.enabled: true
   slack.tokensSecret: slack-tokens
   slack.people:
-    slack:T1/U1: {user: alice@example.com, groups: ["oidc:eng"]}
+    slack:T1/U1: {user: alice@example.com, groups: ["oidc:eng", "oidc:qa"]}
     slack:T1/U2: {user: bob@example.com}
   slack.channels:
     - {namespace: team-a, name: review, channel: C1, reader: {user: watcher@example.com, groups: ["oidc:eng", "oidc:ops"]}}
@@ -20,7 +20,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: grants impersonate only on the people and groups the config names
+  - it: grants impersonate only on the people, readers and groups the config names
     set:
       slack.enabled: true
     asserts:
@@ -33,6 +33,14 @@ tests:
               resourceNames: [alice@example.com, bob@example.com, watcher@example.com]
             - apiGroups: [inbox.kworkflow.dev]
               resources: [peoplegroups]
+              verbs: [impersonate]
+              resourceNames: ["oidc:eng", "oidc:ops", "oidc:qa"]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [readers]
+              verbs: [impersonate]
+              resourceNames: [watcher@example.com]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [readergroups]
               verbs: [impersonate]
               resourceNames: ["oidc:eng", "oidc:ops"]
             - apiGroups: [inbox.kworkflow.dev]
@@ -59,6 +67,10 @@ tests:
           value:
             - apiGroups: [inbox.kworkflow.dev]
               resources: [people]
+              verbs: [impersonate]
+              resourceNames: [watcher@example.com]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [readers]
               verbs: [impersonate]
               resourceNames: [watcher@example.com]
             - apiGroups: [inbox.kworkflow.dev]
@@ -129,7 +141,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["config.json"]
-          pattern: '"slack:T1/U1": \{\s*"groups": \[\s*"oidc:eng"\s*\],\s*"user": "alice@example.com"'
+          pattern: '"slack:T1/U1": \{\s*"groups": \[\s*"oidc:eng",\s*"oidc:qa"\s*\],\s*"user": "alice@example.com"'
         documentSelector:
           path: kind
           value: ConfigMap

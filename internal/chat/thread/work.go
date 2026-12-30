@@ -56,7 +56,7 @@ const (
 
 // workOptions have Temporal call ShowWork again after each look, which adds no history and holds no worker's slot
 // meanwhile. A look that dies is called again too, with the state of the one before.
-var workOptions = workflow.ActivityOptions{StartToCloseTimeout: sendFor + answerWait, WaitForCancellation: true,
+var workOptions = workflow.ActivityOptions{StartToCloseTimeout: lateBy + 5*time.Second, WaitForCancellation: true,
 	RetryPolicy: &temporal.RetryPolicy{InitialInterval: 5 * time.Second, MaximumInterval: time.Minute}}
 
 // Pace is how fast the posts about an agent's work go out. Read is how often a task is read, Change how often a post
@@ -488,10 +488,8 @@ func (t *thread) followWork(ctx workflow.Context) {
 		} else if ctx.Err() == nil {
 			workflow.GetLogger(ctx).Warn("show a run's work", "run", t.Run, "error", err)
 		}
-		// A post of the last look can have said that the agent works, after the thread said it doesn't
-		// (TestAStatusIsTakenAwayAfterTheLastLook).
-		if text, _ := t.atWork(); text == "" && ctx.Err() == nil {
-			_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ShowStatus, Call[chat.StatusCall]{Place: t.in.Place, Call: chat.StatusCall{Place: t.in.Place}, Cause: t.cause}).Get(ctx, nil)
+		if text, _ := t.atWork(); text == "" {
+			t.stale, t.status = true, true
 		}
 		t.busy--
 	}

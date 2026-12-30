@@ -62,13 +62,22 @@ func (t *thread) atWork() (text, cause string) {
 
 // keepStatus shows what atWork says, and takes it away once nobody works. It isn't busy, so that no post waits for it
 // (TestAStuckStatus). A thread that continues as new leaves the text, which the next execution or the chat service
-// takes away.
+// takes away. A look at an agent's work that ends when nobody works sets stale, because its last post can have said
+// that the agent works (TestAStatusIsTakenAwayAfterTheLastLook).
 func (t *thread) keepStatus(ctx workflow.Context) {
 	var a *Activities
+	clear := func(ctx workflow.Context, cause string) {
+		_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ShowStatus, Call[chat.StatusCall]{Place: t.in.Place, Call: chat.StatusCall{Place: t.in.Place}, Cause: cause}).Get(ctx, nil)
+		t.status = false
+	}
 	for {
 		var text, cause string
-		if workflow.Await(ctx, func() bool { text, cause = t.atWork(); return text != "" }) != nil {
+		if workflow.Await(ctx, func() bool { text, cause = t.atWork(); return text != "" || t.stale }) != nil {
 			return
+		}
+		if t.stale = false; text == "" {
+			clear(ctx, t.cause)
+			continue
 		}
 		sent := t.sent
 		t.status = true
@@ -82,8 +91,7 @@ func (t *thread) keepStatus(ctx workflow.Context) {
 			return
 		}
 		if now, _ := t.atWork(); now == "" {
-			_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ShowStatus, Call[chat.StatusCall]{Place: t.in.Place, Call: chat.StatusCall{Place: t.in.Place}, Cause: cause}).Get(ctx, nil)
-			t.status = false
+			clear(ctx, cause)
 		}
 	}
 }

@@ -66,6 +66,11 @@ var tokens = []*regexp.Regexp{
 var contexts = []*regexp.Regexp{
 	// A header's value goes to the end of the header, with every cookie and word in it.
 	regexp.MustCompile(`(?i)(?:authorization|cookie)["']?\s*[:=]\s*["']?([^"'\r\n]+)`),
+	// A header in a quoted argument ends at the quote that closes it, and a bare one at the end of its line, though
+	// a cookie can hold quotes.
+	regexp.MustCompile(`(?i)'(?:authorization|cookie)\s*[:=]\s*([^'\r\n]+)`),
+	regexp.MustCompile(`(?i)"(?:authorization|cookie)\s*[:=]\s*([^"\r\n]+)`),
+	regexp.MustCompile(`(?i)(?:^|[\s,;(\[{])(?:authorization|cookie)\s*:\s*([^\r\n]+)`),
 	regexp.MustCompile(`(?i)bearer\s+([A-Za-z0-9._~+/=-]*[0-9._~+/=-][A-Za-z0-9._~+/=-]*|[a-z]{16,})`),
 	// token=abc, "password": "abc", \"password\": \"abc\", X-Api-Key: abc, --password abc, and a name that shows as a flag's value.
 	regexp.MustCompile(`(?i)` + secretName + `\\?["']?\]?\s*[:=]\s*(?:` + value + `)`),

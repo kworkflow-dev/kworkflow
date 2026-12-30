@@ -222,8 +222,8 @@ type thread struct {
 	busy    int
 	posting string
 	// status says that the chat may show what an agent does, and sent counts the posts, each of which takes that away.
-	status bool
-	sent   int
+	status, stale bool
+	sent          int
 	// holding says that the posts wait for the last look at an agent's work, and settled is the runAt at which a ShowWork
 	// found nothing more to show.
 	holding bool

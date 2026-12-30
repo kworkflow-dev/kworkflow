@@ -39,6 +39,13 @@ func workService(t *testing.T, ag *agent) *service {
 	return s
 }
 
+func (s *service) workWords() (out []string) {
+	for _, m := range s.works() {
+		out = append(out, wordsOf(m))
+	}
+	return out
+}
+
 func (s *service) works() (out []chattest.Message) {
 	for _, m := range s.Posts() {
 		if strings.HasPrefix(m.Key, workKey) {
@@ -208,14 +215,21 @@ func TestAStatusComesBackAfterAPost(t *testing.T) {
 	t.Parallel()
 	ag := &agent{state: taskWorking}
 	s := workService(t, ag)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("posts: %q", s.workWords())
+		}
+	})
 	run := fullRun(atWork())
 	place := s.begin(run)
 	s.show(place, run)
 	s.eventually(func() bool { return s.StatusOf(place) != "" })
 	for i := range 2 {
 		ag.add(taskWorking, says(fmt.Sprint("Stretch ", i, ".")), call(fmt.Sprint("c", i), "Read", "a.go"), result(fmt.Sprint("c", i), false))
-		time.Sleep(workPace.Post + 50*time.Millisecond)
-		s.eventually(func() bool { return len(s.works()) == i+1 })
+		word := fmt.Sprint("Stretch ", i, ".")
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return strings.Contains(wordsOf(m), word) })
+		}, testutil.Scale(30*time.Second), 50*time.Millisecond)
 		s.eventually(func() bool { return s.StatusOf(place) != "" })
 	}
 	require.Equal(t, "is working: Write the fix", s.StatusOf(place))
@@ -361,9 +375,6 @@ func TestTheQuestionComesAfterTheLastWork(t *testing.T) {
 // TestAStatusIsTakenAwayAfterTheLastLook has a post of the work reach the chat service after the run asked its question.
 // It says that the agent works, and the thread says that it doesn't.
 func TestAStatusIsTakenAwayAfterTheLastLook(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for the hold of the posts")
-	}
 	t.Parallel()
 	ag := &agent{state: taskWorking, step: "plan"}
 	s := workService(t, ag)
@@ -373,14 +384,14 @@ func TestAStatusIsTakenAwayAfterTheLastLook(t *testing.T) {
 	s.Fail("Post", chattest.Fault{Hold: hold})
 	ag.add(taskWorking, says("Plan."), call("c1", "Read", "a"))
 	s.show(place, planning)
-	time.Sleep(2 * time.Second)
+	time.Sleep(time.Second)
 	s.show(place, asking(planning))
 	s.eventually(s.asked)
 	ag.add(taskDone, result("c1", false))
 	close(hold)
 	s.eventually(func() bool { return len(s.works()) == 1 })
-	require.Eventually(t, func() bool { return s.StatusOf(place) == "" && s.Calls("Status") > 1 }, testutil.Scale(20*time.Second), 100*time.Millisecond)
-	time.Sleep(3 * time.Second)
+	require.Eventually(t, func() bool { return len(s.Statuses()) > 2 && s.StatusOf(place) == "" }, testutil.Scale(20*time.Second), 50*time.Millisecond, "%q", s.Statuses())
+	time.Sleep(time.Second)
 	require.Empty(t, s.StatusOf(place))
 }
 

@@ -857,7 +857,7 @@ length, and `TestASecretOverTheLimitStaysHidden` tries each place of the cut. It
 - a password in a URL, up to the last `@` before the path, such as `https://bot:hunter2@host`, and `sig=` in a query. The
   user and the host of the URL stay, also when the user is called `x-access-token`
 - a Slack or Discord webhook's token
-- the whole value of an `Authorization` or `Cookie` header, `Bearer` tokens, and the value of a header like `X-Api-Key`
+- the whole value of an `Authorization` or `Cookie` header, to the quote that closes it or the end of its line, whatever quotes it holds (`TestSecrets`), `Bearer` tokens, and the value of a header like `X-Api-Key`
 - the value of a name that ends in `password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`,
   `private_key`, `credential` or `cookie`, written `name=value`, `name: value`, `"name": "value"`, `\"name\": \"value\"`,
   `os.environ['NAME'] = 'value'` or `--name value`. A quoted value goes to its closing quote on its line, with its
@@ -924,9 +924,9 @@ heartbeat: IDs, numbers and times, never the agent's words. The history has no e
 - When the agents of a step end, the thread's questions and approvals wait for the last look for 8 seconds at most
   (`TestThePostsWaitForTheLastLook`), so the last work comes above the question (`TestTheQuestionComesAfterTheLastWork`). A look that Slack limits, or kagent doesn't answer, goes on for two minutes more
   without holding anything up (`TestALimitedLastLookIsNotLost`, `TestAnApprovalIsNotHeldUp`,
-  `TestAHungCallDoesNotHoldUpTheWork`, `TestAnAgentStillShowsAfterTheHold`). When the next step starts at once and Slack
-  limits changes, the old message can keep a running call until the look ends. The thread takes the status line away after
-  the last look, so it never says that an agent works while the thread waits for a person
+  `TestAHungCallDoesNotHoldUpTheWork`, `TestAnAgentStillShowsAfterTheHold`). When Slack limits changes at the end of a
+  step, its last stretch can be lost, and the old message keeps a running call for good. The thread takes the status line
+  away when the last look ends. While kagent's task works on after its step, the line can say so for up to two minutes
   (`TestAStatusIsTakenAwayAfterTheLastLook`). A run in the same step is not read again once its work shows
   (`TestAShownRunIsNotReadAgain`). The look ends as soon as a later step works, or the run is closed
   (`TestTheNextStepsWorkDoesNotWaitForTheLastLook`). A worker with one slot for activities still posts the approval, and a worker that

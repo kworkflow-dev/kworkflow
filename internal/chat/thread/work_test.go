@@ -631,3 +631,11 @@ func TestAPostAfterTheEndOfATaskDoesNotSayItWorks(t *testing.T) {
 	c.look()
 	require.Equal(t, 1, c.Calls("Status"))
 }
+
+// TestAWorkLookOutlastsItsLateness checks the timeouts of a look: it ends within the timeout, and a look that Temporal
+// calls again after the timeout of a dead one comes later than lateBy, so it reads the thread.
+func TestAWorkLookOutlastsItsLateness(t *testing.T) {
+	timeout, retry := workOptions.StartToCloseTimeout, workOptions.RetryPolicy.InitialInterval
+	require.Greater(t, timeout, lookFor)
+	require.Greater(t, timeout+retry-(Pace{}).withDefaults().Read, lateBy)
+}

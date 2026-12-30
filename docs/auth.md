@@ -386,6 +386,28 @@ the person is suspended.
 A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
 token. The inbox trusts no forwarded user header. It accepts one issuer.
 
+Behind such a proxy the browser holds the proxy's cookie and sends it with every request,
+even with one that a page of another site or subdomain makes. So the inbox refuses a
+request that changes something when it comes from another site or subdomain. That is every
+request but a GET, a HEAD and an OPTIONS, on every inbox route. `/codec/` is not covered,
+because Temporal's UI calls it from the origin in `server.codecCORSOrigin`
+([Temporal and the payload codec](#temporal-and-the-payload-codec)).
+
+- The answer is 403 with `Kworkflow-Reason: cross_site`. The server logs
+  `request from another site refused` with the route, `Origin`, `Host` and `Sec-Fetch-Site`.
+- The inbox reads the browser's `Sec-Fetch-Site` header. When a browser sends none, it
+  compares the host and port of `Origin` with `Host`. A browser sends none over plain
+  `http` to a name other than `localhost`, and no browser from before 2023 sends it.
+- So the proxy must pass `Host` on as the browser sent it, and the inbox needs `https`.
+  With a rewritten `Host` and no `Sec-Fetch-Site`, a person's own answer on the page gets
+  403. So does `Host: inbox.example.com:443` beside `Origin: https://inbox.example.com`.
+- A request with neither header passes, so a bridge and `curl` work as before.
+- The page answers with `Content-Security-Policy: frame-ancestors 'none'`, so no other
+  site can show it in a frame and have the person click in it.
+
+Tests: `TestTheInboxRefusesAPostFromAnotherSite`, which reads the routes from the inbox's
+route table, and `TestNoOtherSiteFramesThePage`.
+
 ### People and their records
 
 A person is a name. Workflows, policies and the audit log use that name. Today it comes from
@@ -1851,6 +1873,7 @@ nothing in Temporal and no Role for kagent.
 | Temporal connections couldn't use TLS or client authentication, so anything that reached the frontend read every tenant's runs and could answer any task as anyone. TLS stays opt-in |
 | A webhook or direct `secretRef` could name any Secret in the namespace, so a person who may write EventSources but not read Secrets could test guesses against it |
 | A task accepted any `Responder` that reached it through Temporal, so any client Temporal accepts could forge an approval or answer. The server now signs each response, and a task refuses one without the signature |
+| Behind a login proxy that keeps a cookie, a page of another site or subdomain could answer a task or start a run as the person who opened it, with its own request or with the inbox's page in a frame. The inbox now refuses such a request, and no other site may frame the page |
 | Static inbox tokens skipped the `system:` rule, so the token file could give a user the group `system:masters` for the runs-list check |
 | Any client Temporal accepts could poll the worker's task queue, and so decide a human task, or any step, with code of its own. The chart's [Temporal proxy](operations.md#let-only-the-worker-poll) now lets only the worker's certificate poll or answer tasks, or call `OperatorService` and `AdminService`. The proxy stays opt-in, and the frontend needs a NetworkPolicy that admits only the proxy |
 

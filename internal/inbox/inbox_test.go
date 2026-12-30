@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
@@ -1047,4 +1049,90 @@ func TestAWaveLeavesRoomForOtherRuns(t *testing.T) {
 	if parents[""] != 2 || parents[wave] != 50 || !got.Truncated {
 		t.Errorf("listed %v runs by parent, truncated %t, want both other runs, 50 called ones and truncated", parents, got.Truncated)
 	}
+}
+
+// inboxPosts are a path for each of the inbox's routes that change something, from the route table, so a new
+// route is covered without a change here.
+func inboxPosts(t *testing.T, b *Inbox) []string {
+	t.Helper()
+	var paths []string
+	for pattern := range b.routes() {
+		method, path, _ := strings.Cut(pattern, " ")
+		if method == http.MethodGet {
+			continue
+		}
+		require.Equal(t, http.MethodPost, method, "add %s to the methods that this test sends", method)
+		path = regexp.MustCompile(`\{[a-z]+\}`).ReplaceAllString(path, "x")
+		if rest, ok := strings.CutSuffix(path, "{id...}"); ok {
+			for _, suffix := range []string{messagesSuffix, cancelSuffix, interruptSuffix, "/other"} {
+				paths = append(paths, rest+"run"+suffix)
+			}
+			continue
+		}
+		paths = append(paths, path)
+	}
+	require.GreaterOrEqual(t, len(paths), 7)
+	return paths
+}
+
+func TestTheInboxRefusesAPostFromAnotherSite(t *testing.T) {
+	var logs bytes.Buffer
+	b := &Inbox{Tokens: Tokens{"alice-token": {User: "alice"}}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	mux := http.NewServeMux()
+	b.Routes(mux)
+	call := func(method, target string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, strings.NewReader(`{}`))
+		r.Header.Set("Authorization", "Bearer alice-token")
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	for _, path := range inboxPosts(t, b) {
+		for name, c := range map[string]struct {
+			target  string
+			headers map[string]string
+		}{
+			"a browser that says so": {"https://inbox.example" + path, map[string]string{"Sec-Fetch-Site": "cross-site"}},
+			"a subdomain":            {"https://inbox.example" + path, map[string]string{"Sec-Fetch-Site": "same-site"}},
+			"a browser that sends no Sec-Fetch-Site, by its Origin": {"https://inbox.example" + path, map[string]string{"Origin": "https://evil.example"}},
+			"a proxy that rewrites Host":                            {"http://server.kworkflow.svc:8080" + path, map[string]string{"Origin": "http://inbox.example"}},
+			"a Host with the default port":                          {"https://inbox.example:443" + path, map[string]string{"Origin": "https://inbox.example"}},
+		} {
+			w := call(http.MethodPost, c.target, c.headers)
+			require.Equal(t, http.StatusForbidden, w.Code, "%s: %s", path, name)
+			require.Equal(t, CrossSite, w.Header().Get(httpx.ReasonHeader), "%s: %s", path, name)
+			require.Contains(t, w.Body.String(), "Origin and the Host", "%s: %s", path, name)
+		}
+		for name, headers := range map[string]map[string]string{
+			"the inbox's own page":                         {"Sec-Fetch-Site": "same-origin", "Origin": "https://inbox.example"},
+			"the page in a browser with no Sec-Fetch-Site": {"Origin": "https://inbox.example"},
+			"a bridge or curl":                             nil,
+		} {
+			w := call(http.MethodPost, "https://inbox.example"+path, headers)
+			require.NotEqual(t, CrossSite, w.Header().Get(httpx.ReasonHeader), "%s: %s", path, name)
+		}
+	}
+	require.Equal(t, http.StatusOK, call(http.MethodGet, "https://inbox.example/v1/admitted", map[string]string{"Sec-Fetch-Site": "cross-site"}).Code, "a GET changes nothing")
+
+	logs.Reset()
+	b.strangers = &httpx.Lines{}
+	call(http.MethodPost, "https://inbox.example/v1/tasks/respond", map[string]string{"Origin": "https://evil.example/" + strings.Repeat("a", 500), "Sec-Fetch-Site": "cross-site"})
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &line), "one line: %s", logs.String())
+	require.Equal(t, "respond", line["route"])
+	require.Equal(t, "inbox.example", line["host"])
+	require.Equal(t, "cross-site", line["sec_fetch_site"])
+	require.Len(t, line["origin"], maxLoggedHeader)
+}
+
+func TestNoOtherSiteFramesThePage(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Inbox{Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "frame-ancestors 'none'", w.Header().Get("Content-Security-Policy"))
 }

@@ -295,6 +295,7 @@ Whoever pressed gets a private answer:
 | "I'm still in the middle of something. I'll read your message when I can stop, if there's time." | A second answer, a minute after the first one. The agent is still at work |
 | "I didn't interrupt anything." and where the message goes | No agent works that would get the message when it finishes, such as after a stop |
 | "You can't interrupt me. Only people who may send messages here can." | The person may not send the run a message |
+| "I can't act for you right now. Ask an operator to check your kworkflow account." | The person's [record refuses them](auth.md#what-a-suspension-stops) |
 | "You can't interrupt me: this is long over, or you don't have access to it." | The inbox shows this person no such run |
 | "I couldn't interrupt my work right now. Try again in a minute." | The server didn't answer within a minute. A second press is safe |
 | "I couldn't interrupt my work." | The inbox refuses the bridge, such as for a bad token. The bridge's log has the cause |
@@ -1224,7 +1225,8 @@ thread's first message to tell. The [trace](#find-out-why-in-tempo) says why.
 |---|---|
 | kworkflow doesn't know the person, who mentions the bot or writes to it directly | An operator must write a Person record with their Slack account |
 | The message has no text besides the mention, or only a file | The bot can only read text |
-| The inbox answers 403 | They don't have access to the bot here |
+| The person's [record refuses them](auth.md#what-a-suspension-stops) | An operator must check their kworkflow account. The bot may not have kept the message. If nothing comes of it, they try again once their account works |
+| The inbox answers another 403 | They don't have access to the bot here |
 | 404 | The bot isn't set up for this conversation, or they don't have access to it. The agent doesn't exist, or they may not reach it |
 | 413 | The message is over 4 KiB. The bridge doesn't split it, because each part would be a turn of its own |
 | 429 | Too many messages wait in this conversation |

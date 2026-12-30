@@ -45,6 +45,8 @@ func agentRefusal(r chat.Result) string {
 	switch r.Reason {
 	case chat.Unmapped:
 		return agentUnmapped
+	case chat.PersonRefused:
+		return maybeKept
 	case chat.Forbidden:
 		return "You don't have access to me here, so I didn't take your message. Ask an operator for access."
 	case chat.Gone, chat.NoAgent:

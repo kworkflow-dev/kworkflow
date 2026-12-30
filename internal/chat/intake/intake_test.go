@@ -426,7 +426,7 @@ func TestASuspendedPersonsEventsAreNotStored(t *testing.T) {
 	for _, e := range []chat.Event{r.written(alice, "100.0", true), r.written(alice, "100.1", false), r.clicked(chat.Start)} {
 		code, out := r.send(EventsPath, e)
 		require.Equal(t, http.StatusOK, code)
-		require.Equal(t, Outcome{Reason: Suspended}, out)
+		require.Equal(t, Outcome{Reason: inbox.PersonRefused}, out)
 	}
 	require.Len(t, signals, 2, "the thread hears of each message and of no click")
 	for _, s := range signals {
@@ -534,7 +534,7 @@ func TestARefusedAccountNeverFallsBackToTheBridgesName(t *testing.T) {
 	for _, e := range []chat.Event{r.written(alice, "100.0", true), r.written(chat.Person{ID: "U1"}, "100.1", true), r.clicked(chat.Start)} {
 		code, out := r.send(EventsPath, e)
 		require.Equal(t, http.StatusOK, code)
-		require.Equal(t, Outcome{Reason: Suspended}, out)
+		require.Equal(t, Outcome{Reason: inbox.PersonRefused}, out)
 	}
 	require.Len(t, *signals, 2, "the thread hears of each message and of no click")
 	for _, s := range *signals {
@@ -551,7 +551,7 @@ func TestARefusedAccountNeverFallsBackToTheBridgesName(t *testing.T) {
 	r.records, r.suspended = nil, []string{"alice"}
 	code, out = r.send(EventsPath, r.written(alice, "100.2", true))
 	require.Equal(t, http.StatusOK, code)
-	require.Equal(t, Outcome{Reason: Suspended}, out, "no record lists the account, and the record of the bridge's name is suspended")
+	require.Equal(t, Outcome{Reason: inbox.PersonRefused}, out, "no record lists the account, and the record of the bridge's name is suspended")
 	r.suspended = nil
 
 	r.unlistedAccounts = true
@@ -607,7 +607,7 @@ func TestARefusedFirstMessageIsNoRequestLater(t *testing.T) {
 	top.Thread = ""
 	r.suspended = []string{"alice"}
 	first, out := say(top, alice, chattest.Bot+" ship 7")
-	require.Equal(t, Outcome{Reason: Suspended}, out)
+	require.Equal(t, Outcome{Reason: inbox.PersonRefused}, out)
 	require.True(t, has(t, threads.Client, first.Place.ThreadID()))
 	ends(first.Place)
 
@@ -663,7 +663,7 @@ func TestARefusedMessageNeverReachesTheAgent(t *testing.T) {
 
 	r.suspended = []string{"alice"}
 	_, out = say(first.Place, "ship 7")
-	require.Equal(t, Outcome{Reason: Suspended}, out)
+	require.Equal(t, Outcome{Reason: inbox.PersonRefused}, out)
 	ends(first.Place)
 	r.suspended = nil
 	_, out = say(first.Place, "thanks")

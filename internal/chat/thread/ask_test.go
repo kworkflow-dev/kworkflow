@@ -78,6 +78,12 @@ func TestWhatAnAskGets(t *testing.T) {
 		"the inbox refuses": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Always("StartRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Forbidden}})
 		}, note: "I can't start that. Try again later."},
+		"the record refuses the question": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
+			w.Always("Requests", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		}, note: maybeKept},
+		"the record refuses the start": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
+			w.Always("StartRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		}, note: maybeKept},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, e := newAsk(t, bot+tt.text)

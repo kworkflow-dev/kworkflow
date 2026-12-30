@@ -422,6 +422,9 @@ func TestNoAnswerIsNotUnmapped(t *testing.T) {
 	require.Empty(t, list.Runs)
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unmapped}, resultOf(&inboxError{status: http.StatusForbidden, reason: inbox.NoRecord}, true),
 		"a thread's workflow tells an unknown person so, also when the bridge let them pass")
+	for _, reason := range []string{inbox.PersonRefused, inbox.NamesDiffer} {
+		require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}, resultOf(&inboxError{status: http.StatusForbidden, reason: reason}, true), reason)
+	}
 }
 
 // TestASlowAnswerKeepsAClickInTime has erin click while the server takes longer than whoWait to say who she is.

@@ -193,7 +193,7 @@ func TestTwoRunsInOneChannel(t *testing.T) {
 
 // TestAnOpenerWaitsOutARefusal that an operator can end, and gives up what stays refused.
 func TestAnOpenerWaitsOutARefusal(t *testing.T) {
-	for reason, opens := range map[chat.Reason]bool{chat.Access: true, chat.Caller: true, chat.Forbidden: false} {
+	for reason, opens := range map[chat.Reason]bool{chat.Access: true, chat.Caller: true, chat.Forbidden: false, chat.PersonRefused: false} {
 		t.Run(string(reason), func(t *testing.T) {
 			run := fixing()
 			w := newWorld(t, run)

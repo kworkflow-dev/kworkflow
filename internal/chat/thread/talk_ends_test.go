@@ -123,6 +123,23 @@ func TestAConversationThatIsGone(t *testing.T) {
 	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled, turnFailure("")}, w.shown())
 }
 
+// TestARecordThatRefusesAfterTheQuestion has alice's record refuse her while the agent works on her message. She
+// alone hears why no answer comes, and nobody reads the conversation in her name again.
+func TestARecordThatRefusesAfterTheQuestion(t *testing.T) {
+	w, e := newTalk(t, bot+"one")
+	reads := 0
+	w.after(0, func() { w.deliver(e) })
+	w.then(func() {
+		w.Always("ReadTurns", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		w.answers(1, "A.")
+	})
+	w.then(func() { reads = w.Calls("ReadTurns") })
+	w.after(time.Hour, func() { require.Equal(t, reads, w.Calls("ReadTurns")) })
+	w.lives()
+	require.Equal(t, []string{personRefused}, w.told(alice))
+	require.Empty(t, w.posts())
+}
+
 // TestAPersonWhoMayNotRead hears that nobody can post the answer, also when somebody who may read asked before
 // or after them.
 func TestAPersonWhoMayNotRead(t *testing.T) {

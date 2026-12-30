@@ -514,6 +514,9 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 	case sent.Reason == chat.Unmapped:
 		t.tellOne(ctx, r.Person, words(unmapped), r.Cause)
 		return "unmapped"
+	case sent.Reason == chat.PersonRefused:
+		t.tellOne(ctx, r.Person, words(maybeKept), r.Cause)
+		return "refused"
 	case sent.Reason == chat.Over:
 		r.Late = true
 	default:

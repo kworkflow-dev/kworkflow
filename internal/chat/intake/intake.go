@@ -72,9 +72,6 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// Suspended is the Reason of an event for the bot from a person whose record refuses them.
-const Suspended = "suspended"
-
 // NamesDiffer is the Reason of an event for the bot from a person whom the bridge names otherwise
 // than the record that lists their account does.
 const NamesDiffer = inbox.NamesDiffer
@@ -345,7 +342,7 @@ func (h *Handler) fromRecord(ctx context.Context, bridge inbox.Identity, place c
 		if status.Reason == inbox.NamesDiffer {
 			return false, NamesDiffer, nil
 		}
-		return false, Suspended, nil
+		return false, inbox.PersonRefused, nil
 	}
 	if found {
 		p.User = person.User
@@ -437,7 +434,7 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 		if refused == "" {
 			err = h.Callers.Admit(ctx, who.User)
 			if status, ok := errors.AsType[*httpx.StatusError](err); ok && status.Status == http.StatusForbidden {
-				refused = Suspended
+				refused = inbox.PersonRefused
 			}
 		}
 		if refused != "" {

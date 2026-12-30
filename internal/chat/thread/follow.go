@@ -67,9 +67,10 @@ func (t *thread) await(ctx workflow.Context, read workflow.Future, seen any) err
 	return read.Get(ctx, seen)
 }
 
-// final says that a read that is refused for why stays refused. An operator can change the other reasons.
+// final says that the thread gives its run up when why refuses each read for as long as loseAfter
+// (TestARunThatNobodyMayRead).
 func final(why chat.Reason) bool {
-	return why == chat.Gone || why == chat.Forbidden || why == chat.NotShown
+	return why == chat.Gone || why == chat.Forbidden || why == chat.PersonRefused || why == chat.NotShown
 }
 
 // refused notes that the thread may not read its run. One that ended long ago isn't listed any more,
@@ -95,7 +96,7 @@ func (t *thread) followTurns(ctx workflow.Context) {
 	for t.begin(ctx, func() bool { return t.readTurns && t.firstTurn() != nil }) {
 		t.readTurns = false
 		began := workflow.Now(ctx)
-		if first := t.firstTurn(); t.Closed.IsZero() {
+		if first := *t.firstTurn(); t.Closed.IsZero() {
 			call := chat.TurnsCall{Place: t.in.Place, Person: first.Person, Run: t.Run, After: first.Turn - 1}
 			var out chat.Turns
 			err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTurns, Call[chat.TurnsCall]{Place: t.in.Place, Call: call, Cause: first.Cause}).Get(ctx, &out)
@@ -105,10 +106,24 @@ func (t *thread) followTurns(ctx workflow.Context) {
 			for _, turn := range out.Conversation.Turns {
 				t.turns[turn.N] = turn
 			}
-			t.turnsAt, t.decide = began, true
+			if out.Reason == chat.PersonRefused {
+				t.missAnswers(ctx, first)
+			} else {
+				t.turnsAt = began
+			}
+			t.decide = true
 		}
 		t.busy--
 	}
+}
+
+// missAnswers gives up the answers to first's writer, whom their record refuses, and tells only them. The thread
+// then reads the turn that the next person waits for (TestARecordThatRefusesARunsAnswer).
+func (t *thread) missAnswers(ctx workflow.Context, first Reply) {
+	giveUp(ctx, t.in.Place, lostReply, chat.PersonRefused, "", first.Cause)
+	t.Owed = slices.DeleteFunc(t.Owed, func(r Reply) bool { return r.Turn > 0 && r.Person == first.Person })
+	t.readTurns = true
+	t.tellOne(ctx, first.Person, words(personRefused), first.Cause)
 }
 
 // firstTurn is the message with the earliest turn that the thread waits for, or nil.

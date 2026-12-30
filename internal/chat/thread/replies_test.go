@@ -102,6 +102,109 @@ func TestReplies(t *testing.T) {
 	require.Equal(t, []string{unmapped}, w.told(chat.Person{ID: "UCAROL"}))
 }
 
+// TestARecordThatRefusesAMessage has alice's record refuse her after the thread took her message. She alone hears why.
+func TestARecordThatRefusesAMessage(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() {
+		w.Fail("MessageRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		w.say(alice, "use a channel")
+	})
+	w.then(func() { require.Equal(t, []string{maybeKept}, w.told(alice)); require.Empty(t, w.posts()) })
+	w.then(w.close)
+	w.lives()
+}
+
+// TestARecordThatRefusesAMessageAfterAnOutage has the thread say to everyone that it keeps trying, before alice's
+// record refuses her. She alone hears that it doesn't, and what to do about the message.
+func TestARecordThatRefusesAMessageAfterAnOutage(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() { w.Always("MessageRun", chattest.Unreadable); w.say(alice, "use a channel") })
+	w.after(lateAfter+5*time.Second, func() {
+		require.Equal(t, []string{"<@UALICE>" + late}, w.shown())
+		w.Always("MessageRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+	})
+	w.after(10*time.Minute, func() {
+		require.Equal(t, []string{maybeKept}, w.told(alice))
+		require.Equal(t, []string{"<@UALICE>" + late}, w.shown())
+		w.Always("MessageRun", chattest.Fault{})
+		w.say(alice, "use a channel, please")
+	})
+	w.after(10*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, []string{"use a channel, please"}, w.Sent(stubRun))
+}
+
+// TestARefusalAfterALostAnswer has alice's record refuse the second try of what she asked for. The first try worked
+// and only its answer was lost, or it didn't arrive. The thread can't tell which, so she reads the same.
+func TestARefusalAfterALostAnswer(t *testing.T) {
+	message := func(t *testing.T) (*world, func()) {
+		w := newWorld(t, atWork())
+		w.begins()
+		return w, func() { w.say(alice, "use a channel") }
+	}
+	first := func(w *world, e chat.Event) (*world, func()) { return w, func() { w.deliver(e) } }
+	for name, tt := range map[string]struct {
+		method string
+		begin  func(*testing.T) (*world, func())
+		kept   func(*world) int
+	}{
+		"a message to a run":    {"MessageRun", message, func(w *world) int { return len(w.Sent(stubRun)) }},
+		"a start":               {"StartRun", func(t *testing.T) (*world, func()) { return first(newAsk(t, bot+"fix issue 78")) }, func(w *world) int { return len(w.Started()) }},
+		"a message to an agent": {"MessageAgent", func(t *testing.T) (*world, func()) { return first(newTalk(t, bot+"why?")) }, func(w *world) int { return len(w.Asked()) }},
+	} {
+		for try, fault := range map[string]chattest.Fault{
+			"it worked": {Lost: true}, "it didn't arrive": chattest.Unreadable, "nobody knows": {Result: chat.Result{Outcome: chat.Uncertain, Reason: chat.NoAnswer}},
+		} {
+			t.Run(name+", "+try, func(t *testing.T) {
+				w, send := tt.begin(t)
+				w.then(func() {
+					w.Always(tt.method, chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+					w.Fail(tt.method, fault)
+					send()
+				})
+				w.after(10*time.Minute, func() {
+					require.Equal(t, []string{maybeKept}, w.told(alice))
+					require.Equal(t, fault.Lost, tt.kept(w) == 1)
+					if tt.method == "StartRun" && fault.Lost {
+						w.opened(Shows{Run: w.Started()[0]})
+					}
+				})
+				w.after(time.Minute, func() {
+					if tt.method == "StartRun" && fault.Lost {
+						require.Contains(t, w.shown()[0], "{c:"+w.Started()[0]+"}", "the opener tells the thread of the run")
+						w.endAsked()
+					} else if tt.method == "MessageRun" {
+						w.close()
+					}
+				})
+				w.lives()
+			})
+		}
+	}
+}
+
+// TestARecordThatRefusesARunsAnswer has alice's record refuse her while the run's agent works on her message and
+// on bob's. She alone hears why no answer comes, and bob gets his at once.
+func TestARecordThatRefusesARunsAnswer(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() { w.say(alice, "why a channel?"); w.say(bob, "how far are you?") })
+	w.after(20*time.Second, func() {
+		w.Fail("ReadTurns", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		w.Reply(w.place, stubRun, 2, "Not far.")
+		w.reply(1, "It blocks.")
+	})
+	w.after(5*time.Second, func() {
+		require.Equal(t, []string{personRefused}, w.told(alice))
+		require.Equal(t, []string{passedOn + "\n> Not far."}, w.shown())
+	})
+	w.after(2*engine.RunTurnTimeout, func() { require.Len(t, w.shown(), 1); require.Len(t, w.told(alice), 1) })
+	w.then(w.close)
+	w.lives()
+}
+
 // TestTheRunsAgentAnswers has two quick messages, which get an answer each and in order.
 func TestTheRunsAgentAnswers(t *testing.T) {
 	w := newWorld(t, atWork())

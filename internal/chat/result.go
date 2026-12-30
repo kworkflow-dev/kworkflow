@@ -56,6 +56,8 @@ const (
 	Gone Reason = "gone"
 	// Unmapped means that the bridge acts for nobody with that ID.
 	Unmapped Reason = "unmapped"
+	// PersonRefused means that the person may do nothing, because of their Person record.
+	PersonRefused Reason = "person_refused"
 	// Forbidden means that the person may not do this.
 	Forbidden Reason = "forbidden"
 	// NoAgent means that no agent answers in the channel.
@@ -78,7 +80,7 @@ const (
 
 var (
 	outcomes = []Outcome{Done, Later, Refused, Uncertain}
-	reasons  = []Reason{Limited, Unavailable, Expired, Unsettled, Unreadable, NoAnswer, Content, Access, Gone, Unmapped, Forbidden, NoAgent,
+	reasons  = []Reason{Limited, Unavailable, Expired, Unsettled, Unreadable, NoAnswer, Content, Access, Gone, Unmapped, PersonRefused, Forbidden, NoAgent,
 		NotShown, Over, TooLarge, Full, Invalid, Caller, Other}
 )
 

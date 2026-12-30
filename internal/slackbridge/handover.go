@@ -16,6 +16,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 const (
@@ -70,7 +71,7 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 				because(out.Reason)
 			}
 			toOthers := e.Message.Others && !e.Message.Mention && !e.Direct
-			note := map[string]string{intake.Suspended: refusedNote, intake.NamesDiffer: namesDifferNote}[out.Reason]
+			note := map[string]string{inbox.PersonRefused: refusedNote, intake.NamesDiffer: namesDifferNote}[out.Reason]
 			if note != "" && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
 				once, _ := c.suspended.LoadOrStore(who.ID, &rate.Sometimes{Interval: suspendedEvery})
 				once.(*rate.Sometimes).Do(func() { c.tellWriter(ctx, e, who.ID, note) })

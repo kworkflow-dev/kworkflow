@@ -425,6 +425,7 @@ spec:
   accounts:
     - {system: slack, id: T0123/U0456}
     - {system: github, id: "583231"}
+    - {system: oidc, id: "https://id.example.com#a1b2c3"}
   suspended: false
 ```
 
@@ -435,6 +436,10 @@ spec:
   existed.
 - A sign-in or a static token keeps the name and the groups that it has without a record.
   The record's `groups` and `accounts` give a person who signs in nothing yet.
+- An `oidc` account names the person's sign-in at an identity provider, as the issuer, `#`
+  and the ID token's `sub` claim. An email address or a username can pass to another
+  person, and a subject can't within one issuer. Write the issuer as `server.oidc.issuer`
+  has it, byte for byte, with or without its last slash. No sign-in reads the account yet.
 - A person who acts in Slack from an account that a record lists is the record's person,
   with its groups and accounts. [A Slack account and its record](#a-slack-account-and-its-record)
   has the rules.
@@ -464,8 +469,11 @@ record by the provider's subject and not by the name. Test: `TestLookupByUser`.
 - A `spec.user` that starts or ends with white space.
 - A user or a group that starts with `system:`, `kworkflow:` or `machine:`.
 - More than 32 groups.
-- An account in a system other than `slack` and `github`.
+- An account in a system other than `slack`, `github` and `oidc`.
 - A `github` account whose `id` isn't a number of 1 to 19 digits, such as a login.
+- An `oidc` account whose `id` isn't the issuer, `#` and the subject, such as an email
+  address or a subject alone. The issuer has no `?`, blank or control character, and the
+  subject no control character.
 
 **What the server marks.** The CRD can't compute a hash. So the server checks the hashed
 name, and sets the condition `NameMismatch` on a record whose name is wrong. When two

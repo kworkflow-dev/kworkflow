@@ -1,7 +1,7 @@
 # People
 
 Three `Person` records. A record says who a person is: the name that Workflows and
-policies use, groups, and accounts in Slack and GitHub.
+policies use, groups, and accounts in Slack, in GitHub and at an identity provider.
 
 Today a record does two things. `suspended: true` refuses the person at every sign-in, with
 a static token, and when the Slack bridge acts for them. And a person who acts in Slack from
@@ -11,7 +11,8 @@ nothing. With the record she needs no entry in `slack.people` at all, and `/kw w
 Slack shows her the record's name, groups and accounts. So Alice can't approve a run that her GitHub
 account started, and can approve one that someone else's did. Her GitHub ID also clears the
 condition `SeparationOfDutiesUnenforced` from triggers on GitHub sources. A person needs no record to
-use kworkflow, and the `groups` and `accounts` give a person who signs in nothing yet. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
+use kworkflow, and the `groups` and `accounts` give a person who signs in nothing yet. Alice's
+`oidc` account names her sign-in by issuer and subject, and no sign-in reads it yet. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
 
 ## Files
 

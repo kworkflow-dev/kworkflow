@@ -246,8 +246,8 @@ name, and `u-` plus the first 32 hex digits of the user's SHA-256 otherwise.
 | `spec.user` | string | Required, 1 to 1,024 characters, can't change, no white space at its start or end, not starting with `system:`, `kworkflow:` or `machine:` | The person's name, as `humanPolicies`, `allowedStarters` and `allowedSenders` use it. The server matches it exactly, with no case folding |
 | `spec.groups` | list of strings | Optional, at most 32, each unique, none starting with `system:`, `kworkflow:` or `machine:` | The person's groups, for a person who acts in Slack from an account that the record lists. A sign-in doesn't read them yet |
 | `spec.accounts` | list | Optional, at most 16, each `system` and `id` pair once | The person's accounts in other systems. When two Persons list the same account, both get the `Conflict` condition and the account stands for neither |
-| `spec.accounts[].system` | `slack` or `github` | Required | The system |
-| `spec.accounts[].id` | string | Required, 1 to 256 characters | For `slack` the team and user as `T0123/U0456`. The team ID starts with `T` or `E` and the member ID with `U` or `W`, both in capitals and digits. For `github` the numeric user ID, as a string of 1 to 19 digits. The API server refuses a login |
+| `spec.accounts[].system` | `slack`, `github` or `oidc` | Required | The system |
+| `spec.accounts[].id` | string | Required, 1 to 512 characters | For `slack` the team and user as `T0123/U0456`. The team ID starts with `T` or `E` and the member ID with `U` or `W`, both in capitals and digits. For `github` the numeric user ID, as a string of 1 to 19 digits. The API server refuses a login. For `oidc` the person's sign-in, as the issuer, `#` and the ID token's `sub` claim, such as `https://id.example.com#a1b2c3`, with the issuer exactly as `server.oidc.issuer` has it. No sign-in reads it yet |
 | `spec.suspended` | boolean | Default `false` | `true` refuses the person at every sign-in, with a static token, and when a bridge acts for them |
 
 ## More examples

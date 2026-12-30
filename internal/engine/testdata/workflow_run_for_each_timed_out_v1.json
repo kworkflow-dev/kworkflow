@@ -27,7 +27,7 @@
         "workflowRunTimeout": "0s",
         "workflowTaskTimeout": "10s",
         "originalExecutionRunId": "01a2a513-ea59-716f-ab0d-f8407e6bf0a4",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "firstExecutionRunId": "01a2a513-ea59-716f-ab0d-f8407e6bf0a4",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
@@ -56,7 +56,7 @@
       "taskId": "1053688",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "2",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "a5785344-0e80-460d-a219-b0da39ffd1b1",
         "historySizeBytes": "1676",
         "workerVersion": {
@@ -72,7 +72,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "2",
         "startedEventId": "3",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -164,7 +164,7 @@
       "taskId": "1053708",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "6",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "beea3a01-b6b0-4ce9-ae4d-c7e54aff37b4",
         "attempt": 1,
         "workerVersion": {
@@ -180,7 +180,7 @@
       "activityTaskCompletedEventAttributes": {
         "scheduledEventId": "6",
         "startedEventId": "7",
-        "identity": "11371@macbook.local@"
+        "identity": "test"
       }
     },
     {
@@ -190,7 +190,7 @@
       "taskId": "1053710",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:00732c0b-b39b-4284-9808-9a0a837cab9c",
+          "name": "sticky:00732c0b-b39b-4284-9808-9a0a837cab9c",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -205,7 +205,7 @@
       "taskId": "1053718",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "9",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "bd10e52a-ad9e-467b-b06c-a378b10332ff",
         "historySizeBytes": "3326",
         "workerVersion": {
@@ -221,7 +221,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "9",
         "startedEventId": "10",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -370,7 +370,7 @@
       "taskId": "1053740",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:00732c0b-b39b-4284-9808-9a0a837cab9c",
+          "name": "sticky:00732c0b-b39b-4284-9808-9a0a837cab9c",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -385,7 +385,7 @@
       "taskId": "1053748",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "17",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "c3bbf414-266f-47f8-a88c-f66a39d25c82",
         "historySizeBytes": "5461",
         "workerVersion": {
@@ -401,7 +401,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "17",
         "startedEventId": "18",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -426,7 +426,7 @@
       "taskId": "1053812",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:00732c0b-b39b-4284-9808-9a0a837cab9c",
+          "name": "sticky:00732c0b-b39b-4284-9808-9a0a837cab9c",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -441,7 +441,7 @@
       "taskId": "1053816",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "21",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "9673c3f5-ef4d-47fa-820a-acf9dc429e81",
         "historySizeBytes": "5914",
         "workerVersion": {
@@ -463,7 +463,7 @@
           "source": "GoSDK",
           "applicationFailureInfo": {}
         },
-        "identity": "11371@macbook.local@"
+        "identity": "test"
       }
     },
     {
@@ -487,7 +487,7 @@
       "taskId": "1053842",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "24",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "5ac1a438-59b0-4bb1-b9de-c7a07c0ea99b",
         "historySizeBytes": "6267",
         "workerVersion": {
@@ -503,7 +503,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "24",
         "startedEventId": "25",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -550,7 +550,7 @@
       "taskId": "1053854",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
+          "name": "sticky:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -565,7 +565,7 @@
       "taskId": "1053861",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "29",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "3038b449-f189-41b6-94b4-a645c656b318",
         "historySizeBytes": "7285",
         "workerVersion": {
@@ -581,7 +581,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "29",
         "startedEventId": "30",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -615,7 +615,7 @@
       "taskId": "1053900",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
+          "name": "sticky:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -630,7 +630,7 @@
       "taskId": "1053904",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "33",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "eebed778-2166-4878-a290-d9fad6f26b19",
         "historySizeBytes": "7975",
         "workerVersion": {
@@ -646,7 +646,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "33",
         "startedEventId": "34",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -755,7 +755,7 @@
       "taskId": "1053916",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
+          "name": "sticky:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -770,7 +770,7 @@
       "taskId": "1053920",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "40",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "2a8e1588-0364-4f81-8a9b-d9faf0e3d3cb",
         "historySizeBytes": "9259",
         "workerVersion": {
@@ -786,7 +786,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "40",
         "startedEventId": "41",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },
@@ -880,7 +880,7 @@
       "taskId": "1053936",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
+          "name": "sticky:9ecf8215-e949-4b85-8a47-fd0fce974a4e",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestACancelledRunEndsCanceled-forEach_timeout_with_onFailure_continue,_then_a_wait,_cancelled_never-SYMGVN57"
         },
@@ -895,7 +895,7 @@
       "taskId": "1053943",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "46",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "requestId": "884f8ee9-e653-4801-9c19-b725af3e5ff3",
         "historySizeBytes": "10368",
         "workerVersion": {
@@ -911,7 +911,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "46",
         "startedEventId": "47",
-        "identity": "11371@macbook.local@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "820afafb2b551677a124d955e9e31ffd"
         },

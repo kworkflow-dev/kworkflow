@@ -1,5 +1,96 @@
 # Changelog
 
+## [0.39.0-alpha.11](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.10...v0.39.0-alpha.11) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **slack:** a chat thread can stop when one of its approvals ends while the workers are being upgraded, and an old worker decides on a read of the run that a new worker made. The workers then log a NonDeterminismError for the thread's workflow. Terminate that workflow. Upgrade while no approval is open to avoid it.
+* **inbox:** The server refuses to start with an --oidc-issuer that holds # or ?. An answer with an ID token now carries the person's sign-in, even with no Person records, and an older worker refuses such an answer. Upgrade the workers before the server, and roll the server back before the workers. A run that was open before the upgrade doesn't know its starter's sign-in.
+* **people:** when the API server is away for more than 5 minutes, the inbox answers 503 to everyone, with a static token too, and nobody can act in Slack until it is back. Before, the server went on with its last copy of the Person records.
+* **controller:** the controller needs --people-namespace and a Role to list and watch people there, and exits when the API server doesn't serve the Person kind. With the chart, apply the new CRDs before the upgrade, because Helm never upgrades them. The chart does the rest. Without the chart, apply the CRDs, then the Role, and then start the new controller with the flag. An older controller doesn't know the flag. Alertmanager routes that match every label of KworkflowWatchFailing must take the new label container. When every record with a GitHub ID conflicts with another or lists two IDs, a run from GitHub with an excludeInitiator task now fails at once with InitiatorUnmapped. Before, its task opened and nobody could answer it.
+* **engine:** 0.39.0-alpha.10 and older stored no accounts, and no release has InitiatorID. A run of an unreleased build that recorded it compares GitHub logins and not IDs after the upgrade. A person who started a run can no longer answer a task of that run that excludes the starter, also under another name, when the run and the person share an account. This doesn't cover a run that was open before the upgrade. During the rollout it doesn't cover a task that an old worker opened or an answer that an old server took. It also doesn't cover a run and an answer that share no account, such as a run from the web page and an answer from Slack without a GitHub ID on both. For those, suspend the person's record, wait until their runs have ended or cancel them, and then replace it. An account header that names github, githubID or kubernetes now gets 400. An old worker refuses a new server's answer that has a chat account. Upgrade the workers before the server, and roll the server back before the workers.
+* **slackbridge:** Upgrade the server before the Slack bridge. Until both are new, a person with a record and no entry in slack.people can't use Slack, as before. A call with Kworkflow-Account and no name, for an account that no record lists, gets 403 with Kworkflow-Reason no_record. A caller whose token is a person's used to act as itself there. A person under a new name can approve a run that they started under the old one. So suspend the record before you replace it with one that has another user, or delete it and add a slack.people entry under another name. Then wait until the person's runs have ended, or cancel them, and make the change.
+* **inbox:** Do these before the upgrade. For a person in slack.people whose Slack account a Person record lists, the two must give the same user. Write the record with the user that slack.people already gives. The person's open runs know them by that name, so don't change slack.people to fit a record. Where the two differ, the server refuses the person in Slack with the reason names_differ and logs "person refused" with account, person and bridge_name. The record's groups apply, and the groups in slack.people count for nothing, so move a group that only slack.people has into the record. Give each record one GitHub ID. The server refuses a person in Slack whose record lists two, and logs "person refused" with the reason "the Person lists more than one github account". The server refuses in Slack a person whose record has the condition Conflict, which two records with one account get, or NameMismatch, and a user that two records have. "kubectl get people -o yaml" shows the conditions. The API server refuses a Slack ID in a record that isn't <team ID>/<user ID>, such as T0123/U0456. It checks a stored record only when the record changes, so look over the Slack IDs of your records once. A bridge outside the chart needs impersonate on chataccounts named slack in inbox.kworkflow.dev, or the inbox answers it 403 for every person. The chart grants it. The grant covers every workspace. Once a record that isn't suspended lists a GitHub ID, a run from GitHub with an excludeInitiator task opens the task and no longer fails with InitiatorUnmapped. People whose record lists a GitHub ID answer it in Slack. A person who signs in can't answer it until their token or claim has githubID. A channel's reader lists such tasks, so Slack shows them. The server takes no events from a broker until it has listed the Person records. A server that may not list them logs "the event consumers wait for the Person records" at WARN and isn't ready. GET /v1/admitted answers with the person and no longer with an empty object.
+* **slackbridge:** a new worker can't replay a thread that got a refused person's message from a new server while an old worker ran, and an old worker can't replay an open thread that got one since the upgrade. The chart replaces server and worker in one release, so no order avoids it. After the upgrade or a rollback, terminate each ChatThread_v1 workflow that shows [TMPRL1100], and mention the bot in its thread to go on. This replaces the footer of 9fb73afb, which asked for an order.
+* **slackbridge:** upgrade the workers before the server. A thread that is open, gets a refused person's message from a new server while an old worker runs, and is still open on a new worker fails its replay there. Reset or terminate such a thread. This holds since 67480398.
+* **chart:** the chart needs Kubernetes 1.30 or later. Its defaults request 110m CPU and 320Mi more memory. Two servers can take a nats source's messages out of order. Set server.replicas, worker.replicas and controller.replicas to 1 to keep one of each.
+* **people:** apply the new CRDs before the upgrade. The server exits with "apply the new CRDs" when the API server doesn't serve the Person kind. The server needs --people-namespace and a Role on people there, both of which the chart sets. The inbox answers 503 until the server has listed the records, so the server needs the Kubernetes API server after it starts. A token file that names a user or group starting with system:, kworkflow: or machine: no longer loads. Open runs are not affected.
+* **chat:** open Slack threads must finish or be cancelled before the upgrade or a rollback. Let each open ChatThread_v1 workflow end, or terminate it. Open runs replay and go on.
+
+### Features
+
+* **api:** let a Person list an oidc account ([8b89482](https://github.com/kworkflow-dev/kworkflow/commit/8b894820e6723a86ebe6e6b66d7844d3c2b28920))
+* **api:** let a Person list an oidc account ([bef88ca](https://github.com/kworkflow-dev/kworkflow/commit/bef88ca85ac34c6f6320436032db86d14e840d25))
+* **chart:** run two servers, workers and controllers ([ef3bf2f](https://github.com/kworkflow-dev/kworkflow/commit/ef3bf2f6896c63b7e55288acfb3cd169163dfc79))
+* **chart:** run two servers, workers and controllers ([2a9de3d](https://github.com/kworkflow-dev/kworkflow/commit/2a9de3d4861d31a14f491ee230cc693aaf1f2cf2))
+* **chart:** run two Slack bridges in webhook mode ([b46b9db](https://github.com/kworkflow-dev/kworkflow/commit/b46b9db002064850c48875955826f44a2d29a69e))
+* **chart:** run two Slack bridges in webhook mode ([3676960](https://github.com/kworkflow-dev/kworkflow/commit/3676960a629d1a84ca5780c9c64555838354856d))
+* **chat:** leave messages between people in a run's thread alone ([285e9e0](https://github.com/kworkflow-dev/kworkflow/commit/285e9e0de63b60facc3c4d1131c995095f4c9e6a))
+* **chat:** tell a refused person why ([24f8d63](https://github.com/kworkflow-dev/kworkflow/commit/24f8d632e6e013bfe6d8e3173c9aaa0befa4e83d))
+* **chat:** tell a refused person why ([5b153f9](https://github.com/kworkflow-dev/kworkflow/commit/5b153f977e6cfd12b0aec41abfc0344ec3ac28d7))
+* **controller:** count Person records in the check on excludeInitiator ([8830ac7](https://github.com/kworkflow-dev/kworkflow/commit/8830ac7c8e5155506a9729d361f30fc824ac7b39))
+* **inbox:** log a bad account in tokens.json ([794802a](https://github.com/kworkflow-dev/kworkflow/commit/794802aeda3404a8c62821cf3030722024e7e70a))
+* **inbox:** make a sign-in the person of the record that lists it ([4411c50](https://github.com/kworkflow-dev/kworkflow/commit/4411c505f4c72c22ebb2bf01d35a5cc6b6b6cd8d))
+* **inbox:** make a sign-in the person of the record that lists it ([c840f16](https://github.com/kworkflow-dev/kworkflow/commit/c840f1603a8b87a9f9cccf8a9448159bc1592d85))
+* **inbox:** sign in to the page behind a login proxy ([eb2a218](https://github.com/kworkflow-dev/kworkflow/commit/eb2a2185937ca2de3ec055058b19be7ed95b8a9b))
+* **inbox:** sign in to the page behind a login proxy ([c065f6e](https://github.com/kworkflow-dev/kworkflow/commit/c065f6e802ccf93685adebf4e9a8878b9b7bdd9d))
+* **inbox:** take a person in Slack from the record of their account ([5615d75](https://github.com/kworkflow-dev/kworkflow/commit/5615d75bfdcaf428fdef30287716603c34d712d7))
+* **inbox:** tell a caller the sign-in that a record would list ([daa3a94](https://github.com/kworkflow-dev/kworkflow/commit/daa3a9496953402e06e8eeee775c6b86c00e46bf))
+* know a GitHub person by their numeric ID ([116da36](https://github.com/kworkflow-dev/kworkflow/commit/116da369bb0f0fbb6516a751267cb216945b7d51))
+* know a GitHub person by their numeric ID ([db70895](https://github.com/kworkflow-dev/kworkflow/commit/db70895e319deece2a44d92a87edf4a16ecdb6b8))
+* **people:** add the Person record and refuse a suspended person ([736c9b1](https://github.com/kworkflow-dev/kworkflow/commit/736c9b16c10aa393e030e6ecbfe6ba3ae8717c8c))
+* **people:** let nobody act on a copy of the records older than 5 minutes ([aba3def](https://github.com/kworkflow-dev/kworkflow/commit/aba3def54f7bdf7a6c657bfac5ab50a56c7ec167))
+* **slackbridge:** let a Person record alone be enough in Slack ([96a1f0a](https://github.com/kworkflow-dev/kworkflow/commit/96a1f0a49bcea49e5f811cea74f4cde025a7dbd0))
+* **slack:** take Slack's HTTP requests in webhook mode ([9f6ffb9](https://github.com/kworkflow-dev/kworkflow/commit/9f6ffb905c10021f34b205a06c6e2cc3edc4deb1))
+* **slack:** take Slack's HTTP requests in webhook mode ([e0c4652](https://github.com/kworkflow-dev/kworkflow/commit/e0c4652dac6959645fb1108c2985e32fe6d649fb))
+
+
+### Bug Fixes
+
+* **chart:** end the Slack warning once the signing secret is back ([97ced90](https://github.com/kworkflow-dev/kworkflow/commit/97ced908849d80dc43a303baa05db53cb67418c6))
+* **chart:** let no outsider fire a critical Slack alert ([f7fa99f](https://github.com/kworkflow-dev/kworkflow/commit/f7fa99fc6e6a879b9139e2cffd180faaa5fe0b6e))
+* **chart:** refuse a bad replicas value and say what counts per pod ([7c62cbe](https://github.com/kworkflow-dev/kworkflow/commit/7c62cbebd9c31438022139bb086013a940626085))
+* **chart:** refuse a replicas value that is too large ([3e3904c](https://github.com/kworkflow-dev/kworkflow/commit/3e3904cfc9490c17f64c8b6cae97d7e47ae0a931))
+* **chart:** take at most 999999 replicas ([ad419cb](https://github.com/kworkflow-dev/kworkflow/commit/ad419cbec12736013cc3cb82471e23ecfe6430a9))
+* **chat:** don't tell a refused person that nothing was kept ([74545f5](https://github.com/kworkflow-dev/kworkflow/commit/74545f55253afe3fa78bad2b493e51e336616e1a))
+* **chat:** take nothing from a message whose writer the server refuses ([6748039](https://github.com/kworkflow-dev/kworkflow/commit/674803984773b30528de5e286c5a721b878a1069))
+* **chat:** tell a refused person that a message wasn't kept ([5ed09fe](https://github.com/kworkflow-dev/kworkflow/commit/5ed09fe8be53383136f6ab7be32a672c280bdb03))
+* **deps:** update aws-sdk-go-v2 monorepo ([de040a8](https://github.com/kworkflow-dev/kworkflow/commit/de040a84df923f435c254be193749ff0fb0cb569))
+* **deps:** update module golang.org/x/tools to v0.54.0 ([45a3d26](https://github.com/kworkflow-dev/kworkflow/commit/45a3d26d8f68f8e84ec67fb220e367635f25010e))
+* **deps:** update module golang.org/x/tools to v0.54.0 ([05b21ca](https://github.com/kworkflow-dev/kworkflow/commit/05b21ca1e31a5ead7f44def0596e9fe506bb502c))
+* **engine:** keep an unlisted step's reply out of the run's report ([18d6712](https://github.com/kworkflow-dev/kworkflow/commit/18d6712f8020c94e13e82026beaaae76319cb129))
+* **engine:** know a run's starter by their accounts ([9c9bdbb](https://github.com/kworkflow-dev/kworkflow/commit/9c9bdbbbd95d5e6f07d44add7752275b6266b1a6))
+* **engine:** report on the reply to the message that sent the run back ([a576038](https://github.com/kworkflow-dev/kworkflow/commit/a5760382b6e6b3c10f2f15206a4b57bd410e676c))
+* **engine:** report on the reply to the message that sent the run back ([2db42ec](https://github.com/kworkflow-dev/kworkflow/commit/2db42ec9338a0db35bb75d2bf59b98a11a89bd81))
+* **engine:** show the prose in a reply that stands in for a report ([1724675](https://github.com/kworkflow-dev/kworkflow/commit/1724675a52b7381599f7bedb502aa952b14215cc))
+* **gateway:** give broken triggers no share of the expression time ([cc7e5df](https://github.com/kworkflow-dev/kworkflow/commit/cc7e5df1cc9a6c0fb1298c919827157abbc3fe1f))
+* **gateway:** give broken triggers no share of the expression time ([1e862e8](https://github.com/kworkflow-dev/kworkflow/commit/1e862e8bf7f3714b9b45cb02db0606402819a8e0))
+* give a GitHub ID its own key beside the login ([9c90800](https://github.com/kworkflow-dev/kworkflow/commit/9c908009e7260a6035b979c6d7a043153f6247d2))
+* **inbox:** give up after 20 seconds when no worker answers ([ed44325](https://github.com/kworkflow-dev/kworkflow/commit/ed4432540b5b863cfe76421be1c061a620a474c3))
+* **inbox:** give up after 20 seconds when no worker answers ([c5505c9](https://github.com/kworkflow-dev/kworkflow/commit/c5505c9c2e408130b55418c83680f8ea5383c34c))
+* **inbox:** refuse a request that another site makes ([088ab3a](https://github.com/kworkflow-dev/kworkflow/commit/088ab3a3cd024b8ee40d4d4e6647c0f4dae84412))
+* **inbox:** refuse a request that another site makes ([bdbb334](https://github.com/kworkflow-dev/kworkflow/commit/bdbb334ed55374123c8c158cfcd28f1b77cb8280))
+* **inbox:** say that something may go through only when it was sent ([7be2513](https://github.com/kworkflow-dev/kworkflow/commit/7be251328bbf8be33908fe749faa438c436ca4c6))
+* **metrics:** count a workflow task once when it runs again ([dfa575d](https://github.com/kworkflow-dev/kworkflow/commit/dfa575dc2ea175a03812c2433f8887c875acba2e))
+* **metrics:** count a workflow task once when it runs again ([e0b1471](https://github.com/kworkflow-dev/kworkflow/commit/e0b147199b2bd0b743af615455e57ed87d2c221b))
+* **metrics:** keep the counts of a throttled workflow task ([9fa050c](https://github.com/kworkflow-dev/kworkflow/commit/9fa050c95ff344a8b45ce865833cb2c9be0ad4ac))
+* **people:** answer the third review, but for the thread's own read ([0284145](https://github.com/kworkflow-dev/kworkflow/commit/028414591830b062e95eeb5236b89f174983569e))
+* **people:** answer the two reviews of the Person record ([49fdf42](https://github.com/kworkflow-dev/kworkflow/commit/49fdf420a4066570db853525371f0b910de879dd))
+* **slack:** bound what unsigned requests cost a bridge in webhook mode ([6d71103](https://github.com/kworkflow-dev/kworkflow/commit/6d711032e52fa9874618b28208bb340ccb791a1b))
+* **slackbridge:** let every 200 of the inbox mark nothing, whatever its body ([0388f3c](https://github.com/kworkflow-dev/kworkflow/commit/0388f3cdc0cd415bda01fc0da877142936acacd2))
+* **slackbridge:** mark a message only when the inbox refuses its writer as a person ([9fb73af](https://github.com/kworkflow-dev/kworkflow/commit/9fb73afbbe62f411360051fa7933a9c464a03918))
+* **slackbridge:** read again after a 408, and say what an upgrade does to open threads ([996218f](https://github.com/kworkflow-dev/kworkflow/commit/996218fadbb16b6cc0d577706e8522b71b462a12))
+* **slackbridge:** tell a suspended person to ask an operator when they click Stop ([6150d37](https://github.com/kworkflow-dev/kworkflow/commit/6150d3727012ac7673a1ced41778197a27be0a64))
+* **slackbridge:** tell a suspended person to ask an operator when they click Stop ([39a5367](https://github.com/kworkflow-dev/kworkflow/commit/39a53677016e75c5b2c7a53b4ae70e29a42738ac))
+* **slack:** keep an approval's buttons until its run says how it ended ([285b6e2](https://github.com/kworkflow-dev/kworkflow/commit/285b6e250949eacd5b7dea52396bcc6702a81201))
+* **slack:** start a body's three seconds before its first read ([ae45f1b](https://github.com/kworkflow-dev/kworkflow/commit/ae45f1b8a38a51533e00b72268fbe8117661e325))
+* **worker:** log that a stopping worker waits, and name what it can lose ([b87d6d1](https://github.com/kworkflow-dev/kworkflow/commit/b87d6d1e9f24f900a793178f2fa01266bf49d861))
+* **worker:** log the stop with its context ([644bd4d](https://github.com/kworkflow-dev/kworkflow/commit/644bd4df063c52b0b59b6be05b9d936eeddc93e1))
+* **worker:** wait for the calls that a stopping worker has out ([2a494ce](https://github.com/kworkflow-dev/kworkflow/commit/2a494ced5be2454426e022c0e743c261e4d3eac5))
+* **worker:** wait for the calls that a stopping worker has out ([05779f7](https://github.com/kworkflow-dev/kworkflow/commit/05779f728cf74e3d09ad7d0c7c9e01b85a9e39b6))
+* **worker:** write the log key as at_most ([b5bb1d1](https://github.com/kworkflow-dev/kworkflow/commit/b5bb1d13f35ccf39b2cb646257e211adf1211767))
+
 ## [0.39.0-alpha.10](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.9...v0.39.0-alpha.10) (2026-12-28)
 
 

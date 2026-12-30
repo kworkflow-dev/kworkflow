@@ -890,15 +890,16 @@ heartbeat: IDs, numbers and times, never the agent's words. The history has no e
 
 - The first message of an agent comes at the first look, a few seconds after the agent has a task, with all that it did so
   far (`TestTheFirstPostComesAtOnce`). It stays open for a minute: each stretch of work after it joins it.
-- A thread gets at most one new message a minute for the work, however many agents work. When the minute is over, the
-  next stretch that has words after a tool call ends the open message and starts a new one, which takes all that came
-  since, so the thread never falls behind the agent, and when a turn ends all of it shows
-  (`TestTheWorkKeepsUpWithTheAgent`). An agent without a message waits until the minute is over, so agents that end
-  together make one message in a minute and the others follow, one for each minute (`TestThePaceHoldsOverRestarts`,
-  `TestAThreadShowsFewAgents`). The minute counts from the newest message in the thread, also after a restart.
+- Each agent gets at most one new message a minute for its work. When its minute is over, the next stretch that has words
+  after a tool call ends its open message and starts a new one, which takes all that came since, so the thread never
+  falls behind the agent, and when a turn ends all of it shows (`TestTheWorkKeepsUpWithTheAgent`). The minute is the
+  agent's own, so agents don't wait for each other: three agents that work together each open a message a minute, and
+  agents that end together all show their last stretch at once (`TestEachAgentHasItsOwnPace`,
+  `TestAThreadShowsFewAgents`, `TestAgentsThatEndTogetherShowAll`). The minute counts from the newest message of that
+  agent, also after a restart (`TestThePaceHoldsOverRestarts`).
 - A thread shows the first five agents of a step, and looks for an agent that began later once a minute
   (`TestAnAgentThatBeginsLaterShows`). A message that more than five of them share is not built.
-- The newest message of an agent changes at most every 10 seconds, so five agents change up to 30 messages a minute. A change
+- The newest message of an agent changes at most every 10 seconds, so five agents change up to 30 messages a minute, and open up to 5 more. A change
   that Slack limits waits for as long as Slack says, and the next one has all of it (`TestARateLimitIsHonoured`).
 - A message has at most 2,000 characters of the agent's words and the latest 20 tool calls. Of 200 calls with no words between, the
   message says "Ran 200 tools" and lists the latest 20 (`TestManyCallsAreOnePost`, `TestTheWorstPostIsOneMessage`).
@@ -921,9 +922,13 @@ heartbeat: IDs, numbers and times, never the agent's words. The history has no e
   it showed, while the answer to a post is also lost, can post that message again.
 - When Slack refuses a message, the work in it is not shown, and the next stretch gets a message. The run is not held up.
 - When the agents of a step end, the thread's questions and approvals wait for the last look for 8 seconds at most
-  (`TestThePostsWaitForTheLastLook`). A look that Slack limits, or kagent doesn't answer, goes on for two minutes more
+  (`TestThePostsWaitForTheLastLook`), so the last work comes above the question (`TestTheQuestionComesAfterTheLastWork`). A look that Slack limits, or kagent doesn't answer, goes on for two minutes more
   without holding anything up (`TestALimitedLastLookIsNotLost`, `TestAnApprovalIsNotHeldUp`,
-  `TestAHungCallDoesNotHoldUpTheWork`). The look ends as soon as a later step works, or the run is closed
+  `TestAHungCallDoesNotHoldUpTheWork`, `TestAnAgentStillShowsAfterTheHold`). When the next step starts at once and Slack
+  limits changes, the old message can keep a running call until the look ends. The thread takes the status line away after
+  the last look, so it never says that an agent works while the thread waits for a person
+  (`TestAStatusIsTakenAwayAfterTheLastLook`). A run in the same step is not read again once its work shows
+  (`TestAShownRunIsNotReadAgain`). The look ends as soon as a later step works, or the run is closed
   (`TestTheNextStepsWorkDoesNotWaitForTheLastLook`). A worker with one slot for activities still posts the approval, and a worker that
   stops ends as fast as with `short` (`TestAStoppingWorkerEndsAtOnce`).
 - A run that started before this setting, or whose agent's runtime saves no tool calls, shows what it can.
@@ -1694,7 +1699,7 @@ arrive either.
   up to 20 changes a minute, and from about 50 on Slack can answer 429. The threads don't share a pace. After a 429, a
   thread changes nothing for as long as Slack asks, and then shows the newest text, so a task that ended can keep its
   buttons for that long (`TestALimitedChangeWaits`). With `conversation.detail: full`, a run whose agents work adds up to
-  6 changes a minute for each of up to five agents that work, at most 10 seconds apart, and at most one new message a minute.
+  6 changes a minute for each of up to five agents that work, at most 10 seconds apart, and one new message a minute for each of them.
   - No post or answer waits for that change (`TestAChangeWhileOneIsOnItsWay`). When Slack refuses
     only the blocks, the message changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses
     that too, the thread tries again and still gets its posts (`TestWhatHappensMeanwhileMakesOnePost`).

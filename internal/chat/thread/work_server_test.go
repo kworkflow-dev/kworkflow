@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -317,4 +319,147 @@ func TestAThreadThatContinuesAsNewPostsNoWorkAgain(t *testing.T) {
 		keys = append(keys, m.Key)
 	}
 	require.Equal(t, []string{"work/t1/0", "work/t1/2", "work/t1/4", "work/t1/6"}, keys)
+}
+
+// asking is run at its approval.
+func asking(run inbox.RunDetail) inbox.RunDetail {
+	next := moves(run, "plan", planned, "approve_plan")
+	next.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	return next
+}
+
+func (s *service) asked() bool {
+	return slices.ContainsFunc(s.Posts(), func(m chattest.Message) bool { return m.Key == taskKey+gateTask(1) })
+}
+
+// TestTheQuestionComesAfterTheLastWork has the last stretch of an agent and the run's question come together. The
+// stretch comes first.
+func TestTheQuestionComesAfterTheLastWork(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking, step: "plan"}
+	s := workService(t, ag)
+	s.pace = Pace{Read: 5 * time.Second, Change: time.Second, Post: 2 * time.Second}
+	planning := fullRun(runs(pushing(), "plan", clock(9, 0)))
+	place := s.begin(planning)
+	ag.add(taskWorking, says("First."), call("c1", "Read", "a"), result("c1", false))
+	s.show(place, planning)
+	s.eventually(func() bool { return len(s.works()) == 1 })
+	time.Sleep(3 * time.Second)
+	ag.add(taskDone, says("Last stretch."), call("c2", "Edit", "b"), result("c2", false), says("answer"))
+	s.show(place, asking(planning))
+	s.eventually(func() bool { return s.asked() && len(s.works()) == 2 })
+	works := s.works()
+	var question string
+	for _, m := range s.Posts() {
+		if m.Key == taskKey+gateTask(1) {
+			question = m.ID
+		}
+	}
+	require.Less(t, works[1].ID, question, "the last work comes above the question")
+}
+
+// TestAStatusIsTakenAwayAfterTheLastLook has a post of the work reach the chat service after the run asked its question.
+// It says that the agent works, and the thread says that it doesn't.
+func TestAStatusIsTakenAwayAfterTheLastLook(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the hold of the posts")
+	}
+	t.Parallel()
+	ag := &agent{state: taskWorking, step: "plan"}
+	s := workService(t, ag)
+	planning := fullRun(runs(pushing(), "plan", clock(9, 0)))
+	place := s.begin(planning)
+	hold := make(chan struct{})
+	s.Fail("Post", chattest.Fault{Hold: hold})
+	ag.add(taskWorking, says("Plan."), call("c1", "Read", "a"))
+	s.show(place, planning)
+	time.Sleep(2 * time.Second)
+	s.show(place, asking(planning))
+	s.eventually(s.asked)
+	ag.add(taskDone, result("c1", false))
+	close(hold)
+	s.eventually(func() bool { return len(s.works()) == 1 })
+	require.Eventually(t, func() bool { return s.StatusOf(place) == "" && s.Calls("Status") > 1 }, testutil.Scale(20*time.Second), 100*time.Millisecond)
+	time.Sleep(3 * time.Second)
+	require.Empty(t, s.StatusOf(place))
+}
+
+// TestAgentsThatEndTogetherShowAll has three agents end together with a last stretch each while the next step begins. All
+// three stretches show, and the next step's work shows at once.
+func TestAgentsThatEndTogetherShowAll(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking, step: "plan", ids: []string{"t1", "t2", "t3"}}
+	next := &agent{state: taskWorking, items: []item{says("Coding."), call("d1", "Edit", "b")}}
+	s := newIdleService(t, 0)
+	s.pace, s.tasks = workPace, ag.tasks
+	s.readTask = func(ctx context.Context, task engine.AgentTask) (*kagent.Task, error) {
+		if task.ID == "n1" {
+			return next.read(ctx, task)
+		}
+		return ag.read(ctx, task)
+	}
+	t.Cleanup(s.work())
+	planning := fullRun(runs(pushing(), "plan", clock(9, 0)))
+	place := s.begin(planning)
+	ag.add(taskWorking, says("First."), call("c1", "Read", "a"), result("c1", false))
+	s.show(place, planning)
+	s.eventually(func() bool { return len(s.works()) == 3 })
+	time.Sleep(workPace.Post + 100*time.Millisecond)
+	ag.add(taskDone, says("Last."), call("c2", "Edit", "b"), result("c2", false), says("answer"))
+	ag.mu.Lock()
+	ag.step, ag.ids = "implement", []string{"n1"}
+	ag.mu.Unlock()
+	s.show(place, fullRun(atWork()))
+	s.eventually(func() bool {
+		last := 0
+		for _, m := range s.works() {
+			if strings.Contains(wordsOf(m), "Last.") {
+				last++
+			}
+		}
+		return last == 3 && slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return m.Key == "work/n1/0" })
+	})
+}
+
+// TestAnAgentStillShowsAfterTheHold has the step end while the agent still works. The posts wait for its last look no
+// longer than the hold, and its later work still shows, below the question.
+func TestAnAgentStillShowsAfterTheHold(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits past the hold of the posts")
+	}
+	t.Parallel()
+	ag := &agent{state: taskWorking, step: "plan"}
+	s := workService(t, ag)
+	planning := fullRun(runs(pushing(), "plan", clock(9, 0)))
+	place := s.begin(planning)
+	ag.add(taskWorking, says("First."), call("c1", "Read", "a"), result("c1", false))
+	s.show(place, planning)
+	s.eventually(func() bool { return len(s.works()) == 1 })
+	s.show(place, asking(planning))
+	s.eventually(s.asked)
+	time.Sleep(lastLookFor + 2*time.Second)
+	ag.add(taskWorking, says("Late."), call("c2", "Read", "b"), result("c2", false))
+	s.eventually(func() bool {
+		return slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return strings.Contains(wordsOf(m), "Late.") })
+	})
+}
+
+// TestAShownRunIsNotReadAgain has an agent end and its work show. The thread then reads nothing more of it while the run
+// stays in the same step.
+func TestAShownRunIsNotReadAgain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits to see that nothing more happens")
+	}
+	t.Parallel()
+	ag := &agent{state: taskDone, step: "plan"}
+	s := workService(t, ag)
+	planning := fullRun(runs(pushing(), "plan", clock(9, 0)))
+	place := s.begin(planning)
+	ag.add(taskDone, says("All."), call("c1", "Read", "a"), result("c1", false), says("answer"))
+	s.show(place, planning)
+	s.eventually(func() bool { return len(s.works()) == 1 })
+	time.Sleep(2 * time.Second)
+	reads := ag.reads.Load()
+	time.Sleep(4 * time.Second)
+	require.Equal(t, reads, ag.reads.Load())
 }

@@ -81,8 +81,8 @@ type WorkCall struct {
 // workState is what a look hands to the next in its heartbeat: IDs, numbers and times. None of the agent's words.
 type workState struct {
 	Tasks []*taskWork
-	// Posted is when a post of the thread's work last went out, and Due when the next look is due.
-	Posted, Due time.Time
+	// Due is when the next look is due.
+	Due time.Time
 	// Unread says that the posts of an earlier look may be missing here: it died, or an earlier ShowWork ended.
 	Unread bool
 }
@@ -92,7 +92,9 @@ type taskWork struct {
 	engine.AgentTask
 	From, Until     int
 	Message, Digest string
-	Changed         time.Time
+	// Changed is when the newest post changed, and Posted when it came. The pace of new posts is for each task
+	// (TestAThreadShowsFewAgents).
+	Changed, Posted time.Time
 	// Retry is when the chat service lets us try again, and Unsure the SendBy of a try whose answer was lost.
 	Retry, Unsure time.Time
 	// Ended says that the task waits or is over, and Done that its posts show all of its work.
@@ -263,8 +265,10 @@ func (w *workShow) recover(ctx context.Context) bool {
 		for _, m := range page.Messages {
 			if id, from, ok := workKeyOf(m.Key); ok && m.Person == nil && m.Run == w.c.Call.Run {
 				found[id] = newest{m.ID, from}
-				if m.At.After(w.st.Posted) {
-					w.st.Posted = m.At
+				for _, s := range w.st.Tasks {
+					if s.ID == id && m.At.After(s.Posted) {
+						s.Posted = m.At
+					}
 				}
 			}
 		}
@@ -308,7 +312,7 @@ func saved(work []kagent.Work) []kagent.Work {
 func (w *workShow) show(ctx context.Context, s *taskWork, work []kagent.Work) {
 	to := len(work)
 	for s.From < to {
-		end, recent := to, time.Since(w.st.Posted) < w.pace.Post
+		end, recent := to, time.Since(s.Posted) < w.pace.Post
 		running := false
 		for i := s.From; i < to && !recent; i++ {
 			running = running || work[i].Call != nil && !work[i].Call.Done
@@ -345,7 +349,7 @@ func (w *workShow) put(ctx context.Context, s *taskWork, work []kagent.Work, end
 	if s.Message == "" {
 		posted, _ := callChat(ctx, w, "post", chat.PostCall{Attempt: try, Place: w.c.Place, Post: post}, (*chat.Client).Post)
 		if out = posted.Result; out.Outcome == chat.Done {
-			s.Message, w.st.Posted = posted.Messages[0], now
+			s.Message, s.Posted = posted.Messages[0], now
 			if !s.Ended {
 				callChat(ctx, w, "status", chat.StatusCall{Place: w.c.Place, Text: w.c.Call.Status}, (*chat.Client).Status)
 			}
@@ -452,6 +456,8 @@ func (t *thread) followWork(ctx workflow.Context) {
 		return ok && t.runAt.After(t.settled) && len(t.Posts) == 0
 	}) {
 		watch, stop := workflow.WithCancel(ctx)
+		// The posts hold from the start, so the last work comes above a question (TestTheQuestionComesAfterTheLastWork).
+		t.holding = true
 		shown := workflow.ExecuteActivity(workflow.WithActivityOptions(watch, workOptions), a.ShowWork,
 			Call[WorkCall]{Place: t.in.Place, Call: WorkCall{Run: t.Run, Step: step, Title: named(t.run.Descriptions, step), Status: statusWorking + named(t.run.Descriptions, step), Shown: t.Worked}, Cause: t.cause})
 		_ = workflow.Await(ctx, func() bool {
@@ -459,15 +465,14 @@ func (t *thread) followWork(ctx workflow.Context) {
 			return shown.IsReady() || t.stopping || !ok || now != step
 		})
 		if !shown.IsReady() && !t.stopping {
-			t.holding = true
 			_, _ = workflow.AwaitWithTimeout(ctx, lastLookFor, shown.IsReady)
-			t.holding = false
-			if t.Closed.IsZero() && !t.over() {
-				_, _ = workflow.AwaitWithTimeout(ctx, lingerFor-lastLookFor, func() bool {
-					_, next := t.working()
-					return shown.IsReady() || t.stopping || next || !t.Closed.IsZero()
-				})
-			}
+		}
+		t.holding = false
+		if !shown.IsReady() && !t.stopping && t.Closed.IsZero() && !t.over() {
+			_, _ = workflow.AwaitWithTimeout(ctx, lingerFor-lastLookFor, func() bool {
+				_, next := t.working()
+				return shown.IsReady() || t.stopping || next || !t.Closed.IsZero()
+			})
 		}
 		if shown.IsReady() {
 			// The run says at its next read whether another turn began.
@@ -482,6 +487,11 @@ func (t *thread) followWork(ctx workflow.Context) {
 			maps.Copy(t.Worked, now)
 		} else if ctx.Err() == nil {
 			workflow.GetLogger(ctx).Warn("show a run's work", "run", t.Run, "error", err)
+		}
+		// A post of the last look can have said that the agent works, after the thread said it doesn't
+		// (TestAStatusIsTakenAwayAfterTheLastLook).
+		if text, _ := t.atWork(); text == "" && ctx.Err() == nil {
+			_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ShowStatus, Call[chat.StatusCall]{Place: t.in.Place, Call: chat.StatusCall{Place: t.in.Place}, Cause: t.cause}).Get(ctx, nil)
 		}
 		t.busy--
 	}

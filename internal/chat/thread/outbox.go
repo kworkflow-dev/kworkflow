@@ -130,7 +130,7 @@ const gone = "gone"
 // that the chat service doesn't take yet.
 func (t *thread) post(ctx workflow.Context) {
 	for t.pause(ctx, func() []Sending {
-		if t.holding {
+		if _, working := t.working(); t.holding && !working {
 			return nil
 		}
 		return t.Posts[:min(1, len(t.Posts))]

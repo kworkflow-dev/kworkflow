@@ -25,10 +25,9 @@ import (
 
 // item is one thing an agent did: words, a call, or the result of a call.
 type item struct {
-	text, thought     string
-	id, name, input   string
-	result, failed    bool
-	other, resultText string
+	text, thought   string
+	id, name, input string
+	result, failed  bool
 }
 
 func says(text string) item              { return item{text: text} }
@@ -376,18 +375,48 @@ func TestThePaceHoldsOverRestarts(t *testing.T) {
 	require.Equal(t, 2, b.Calls("Post"))
 }
 
-// TestAThreadShowsFewAgents has seven agents work and end together. It shows five, the first to tell their tasks, and
-// makes one new post in a minute for all of them.
+// TestAThreadShowsFewAgents has seven agents work at once. It follows five, the first to tell their tasks, and each
+// of them posts at once. The minute of a new post is that of its agent, so agents that end together don't wait for
+// each other.
 func TestAThreadShowsFewAgents(t *testing.T) {
 	b := newBench(t)
 	b.a.Pace.Post = time.Minute
 	b.agent.ids = []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7"}
-	b.agent.add(taskDone, says("Mine."), call("c1", "Read", "a"), result("c1", false))
+	b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"), result("c1", false))
 	for range 4 {
 		b.look()
 	}
 	require.Len(t, b.st.Tasks, maxAgents)
-	require.Len(t, b.works(), 1, "one new post a minute for the thread")
+	require.Len(t, b.works(), maxAgents, "a post for each of the five")
+	b.agent.add(taskDone, says("More."), call("c2", "Read", "b"), result("c2", false))
+	b.look()
+	require.Len(t, b.works(), maxAgents)
+	require.Equal(t, 2, len(toolsOf(b.works()[0])), "the end of an agent joins its open post")
+}
+
+// TestEachAgentHasItsOwnPace has three agents work at once. Each posts at the first look, and each opens its next post
+// when its own minute is over, whatever the others did.
+func TestEachAgentHasItsOwnPace(t *testing.T) {
+	b := newBench(t)
+	b.agent.ids = []string{"t1", "t2", "t3"}
+	stretch := func(i int) {
+		id := fmt.Sprint("c", i)
+		b.agent.add(taskWorking, says(fmt.Sprint("Stretch ", i, ".")), call(id, "Read", id), result(id, false))
+	}
+	stretch(0)
+	b.look()
+	require.Len(t, b.works(), 3)
+	for i := 1; i <= 2; i++ {
+		stretch(i)
+		time.Sleep(b.a.Pace.Post + 10*time.Millisecond)
+		b.look()
+	}
+	counts := map[string]int{}
+	for _, m := range b.works() {
+		task, _, _ := workKeyOf(m.Key)
+		counts[task]++
+	}
+	require.Equal(t, map[string]int{"t1": 3, "t2": 3, "t3": 3}, counts)
 }
 
 // TestARateLimitIsHonoured has the chat service limit a post and then a change, which the look after the wait does.
@@ -587,4 +616,18 @@ func TestAPostMasksOnlyWhatItShows(t *testing.T) {
 	require.Less(t, time.Since(began), 2*time.Second)
 	require.NotContains(t, string(raw), "Zq8Lm2")
 	require.Contains(t, string(raw), "•••")
+}
+
+// TestAPostAfterTheEndOfATaskDoesNotSayItWorks has an agent that ended with all its work in one post, which takes the
+// status line away and must not bring it back.
+func TestAPostAfterTheEndOfATaskDoesNotSayItWorks(t *testing.T) {
+	b := newBench(t)
+	b.agent.add(taskDone, says("One."), call("c1", "Read", "a"), result("c1", false))
+	b.look()
+	require.Len(t, b.works(), 1)
+	require.Zero(t, b.Calls("Status"))
+	c := newBench(t)
+	c.agent.add(taskWorking, says("One."), call("c1", "Read", "a"), result("c1", false))
+	c.look()
+	require.Equal(t, 1, c.Calls("Status"))
 }

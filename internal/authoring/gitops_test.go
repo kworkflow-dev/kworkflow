@@ -1,6 +1,7 @@
 package authoring_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -445,4 +446,96 @@ spec:
 
 	mine := list(t, connect(t, web.URL, "assistant-token"))
 	require.Equal(t, []authoring.Receipt{{Name: "empty-branches", State: authoring.StateMerged}}, mine.Items, "a merged file the API server refuses has no digest")
+}
+
+// mergeWatch proposes yaml through cs and merges the pull request it opens.
+func mergeWatch(t *testing.T, repo *fakegithub.Repo, cs *mcp.ClientSession, yaml string) {
+	t.Helper()
+	_, msg := call(t, cs, "proposeWorkflow", map[string]any{"yaml": yaml})
+	require.Empty(t, msg)
+	require.NoError(t, repo.Merge(len(repo.Pulls())))
+}
+
+// A file whose contents cannot be decoded is skipped and logged, so the
+// agent's merged watch still lists.
+func TestGitOpsListSkipsAnUndecodableFile(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.HasSuffix(r.URL.Path, "/contents/clusters/production/workflows/bad.yaml") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "file", "name": "bad.yaml", "path": "clusters/production/workflows/bad.yaml", "sha": "0000000000000000000000000000000000000000", "encoding": "none", "content": ""})
+			return
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+	mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", "bad"))
+
+	armed.Store(true)
+	mine := list(t, assistant)
+	require.Len(t, mine.Items, 1)
+	require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
+	require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+}
+
+// A contents failure other than an undecodable body, here a 503, fails the list.
+func TestGitOpsListFailsOnAContentsError(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.HasSuffix(r.URL.Path, "/contents/clusters/production/workflows/bad.yaml") {
+			http.Error(w, `{"message": "try later"}`, http.StatusServiceUnavailable)
+			return
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+	mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", "bad"))
+
+	armed.Store(true)
+	res, err := assistant.CallTool(t.Context(), &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.True(t, res.IsError, res.Content)
+}
+
+// With many other agents' files merged, a second listMine reuses the cache
+// for every unchanged file, and a changed file is re-read on its new SHA.
+func TestGitOpsListCachesUnchangedFiles(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls, contents atomic.Int64
+	assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/contents/") {
+			contents.Add(1)
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+	for i := range 50 {
+		mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", fmt.Sprintf("other-%02d", i)))
+	}
+
+	calls.Store(0)
+	contents.Store(0)
+	first := list(t, assistant)
+	require.Len(t, first.Items, 1)
+	require.Equal(t, "jira-dashboard-watch", first.Items[0].Name)
+
+	calls.Store(0)
+	contents.Store(0)
+	second := list(t, assistant)
+	require.Equal(t, first, second)
+	require.LessOrEqual(t, calls.Load(), int64(8), "head, trees and the pull-request page only")
+	require.Zero(t, contents.Load(), "no file is fetched again")
+
+	mergeWatch(t, repo, assistant, strings.Replace(watch, "report the changes", "report the changes again", 1))
+	calls.Store(0)
+	contents.Store(0)
+	third := list(t, assistant)
+	require.Len(t, third.Items, 1)
+	require.NotEqual(t, first.Items[0].Digest, third.Items[0].Digest)
+	require.Equal(t, int64(1), contents.Load(), "only the changed file is re-read")
 }

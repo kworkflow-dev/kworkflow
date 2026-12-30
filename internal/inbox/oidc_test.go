@@ -445,6 +445,8 @@ func shortOIDCRetry(t *testing.T) {
 	t.Cleanup(func() { oidcRetry = old })
 }
 
+var aliceClaims = map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}}
+
 func oidcInbox(t *testing.T, idp *testutil.Issuer, logger *slog.Logger) (*OIDC, func(string) int) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -472,16 +474,14 @@ func TestNewOIDCStartsWhenIssuerIsDownAndRecovers(t *testing.T) {
 	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
 	require.Nil(t, o.verifier.Load())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(aliceClaims)))
 	require.Equal(t, http.StatusUnauthorized, send("not-a-token"))
 	require.Equal(t, http.StatusUnauthorized, send("a.b.c.d"))
 	require.Eventually(t, func() bool { return idp.Discoveries() >= 3 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
 
 	idp.SetMode(testutil.IssuerUp)
-	require.Eventually(t, func() bool {
-		return send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})) == http.StatusOK
-	}, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Eventually(t, func() bool { return send(idp.Sign(aliceClaims)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
 }
@@ -506,7 +506,7 @@ func TestNewOIDCRetriesPastALaterMismatch(t *testing.T) {
 	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
 	require.Nil(t, o.verifier.Load())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(aliceClaims)))
 
 	idp.SetMode(testutil.IssuerWrong)
 	require.Eventually(t, func() bool { return strings.Count(logs.String(), "oidc issuer names another issuer") >= 1 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
@@ -517,7 +517,7 @@ func TestNewOIDCRetriesPastALaterMismatch(t *testing.T) {
 	require.Contains(t, logs.String(), "https://other.example")
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(aliceClaims)))
 
 	// A down try ends the mismatch run, so naming another issuer again logs again.
 	idp.SetMode(testutil.IssuerDown)
@@ -527,9 +527,7 @@ func TestNewOIDCRetriesPastALaterMismatch(t *testing.T) {
 	require.Eventually(t, func() bool { return strings.Count(logs.String(), "oidc issuer names another issuer") == 2 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
 
 	idp.SetMode(testutil.IssuerUp)
-	require.Eventually(t, func() bool {
-		return send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})) == http.StatusOK
-	}, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Eventually(t, func() bool { return send(idp.Sign(aliceClaims)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	require.Equal(t, 2, strings.Count(logs.String(), "oidc issuer names another issuer"), logs.String())
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
@@ -543,14 +541,12 @@ func TestNewOIDCRetriesPastADocumentWithoutJWKSURI(t *testing.T) {
 	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
 	require.Nil(t, o.verifier.Load())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(aliceClaims)))
 	require.Eventually(t, func() bool { return idp.Discoveries() >= 3 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
 	require.Zero(t, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 
 	idp.SetMode(testutil.IssuerUp)
-	require.Eventually(t, func() bool {
-		return send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})) == http.StatusOK
-	}, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Eventually(t, func() bool { return send(idp.Sign(aliceClaims)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 }
 
@@ -569,14 +565,11 @@ func TestNewOIDCTrustsTheGivenCA(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, idp.URL, o.Issuer)
 	require.NotNil(t, o.verifier.Load())
-	// Without the CA the discovery fetch fails, which is an outage, not a bad
-	// CA file: the call returns a usable OIDC with no verifier yet.
 	untrusted, err := NewOIDC(t.Context(), idp.URL, "inbox", "", discard)
 	require.NoError(t, err)
-	require.Nil(t, untrusted.verifier.Load())
-	// A CA file that holds no certificate still fails the call.
-	_, err = NewOIDC(t.Context(), idp.URL, "inbox", filepath.Join(t.TempDir(), "empty.pem"), discard)
-	require.Error(t, err)
+	require.Nil(t, untrusted.verifier.Load(), "the system roots trusted a private CA")
+	_, err = NewOIDC(t.Context(), idp.URL, "inbox", filepath.Join(t.TempDir(), "missing.pem"), discard)
+	require.Error(t, err, "a CA file that is not there")
 }
 
 // TestAPersonsRefusedIDTokenGets401WithTokenReviewOn sends ID tokens the inbox or the

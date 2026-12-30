@@ -46,19 +46,16 @@ type OIDC struct {
 	logger   *slog.Logger
 }
 
-// oidcRetry is how often a discovery that failed at start is tried again. Tests
-// shorten it.
 var oidcRetry = 10 * time.Second
 
-// errOIDCNotReady is returned by identify while no discovery has succeeded yet.
-// Inbox.identify maps it to a 503, as it maps httpx.IssuerDown.
+// errOIDCNotReady says that the server has not read the discovery document yet. Inbox.identify answers it with a 503.
 var errOIDCNotReady = errors.New("oidc issuer not loaded")
 
-// NewOIDC tries once to read the issuer's discovery document. caFile, if set, is
-// the only CA the issuer is trusted under. A bad CA and a discovery document that
-// names another issuer fail the call. Any other first failure returns a usable
-// OIDC with no verifier, and a goroutine on ctx keeps trying every oidcRetry
-// until one succeeds. The caller sets the claims and prefixes.
+// NewOIDC reads the issuer's discovery document. caFile, if set, is the only CA the
+// issuer is trusted under. It fails on a bad CA file and on a document that names another
+// issuer. After any other failure it returns an OIDC that refuses ID tokens with
+// errOIDCNotReady, and tries again every oidcRetry until ctx ends. The caller sets the
+// claims and prefixes.
 func NewOIDC(ctx context.Context, issuer, clientID, caFile string, logger *slog.Logger) (*OIDC, error) {
 	client, err := httpx.IssuerClient(caFile)
 	if err != nil {
@@ -95,9 +92,8 @@ func (o *OIDC) discover(ctx context.Context) (*oidc.IDTokenVerifier, error) {
 	return provider.Verifier(&oidc.Config{ClientID: o.clientID}), nil
 }
 
-// retry reads the discovery document until one succeeds or ctx ends. A mismatch
-// after the first try is logged once per run of consecutive mismatches and
-// retried, not fatal. Other failures are silent: NewOIDC logged the outage.
+// retry logs another issuer's name once until the answer changes. It logs no other
+// failure, because NewOIDC logged the outage.
 func (o *OIDC) retry(ctx context.Context, every time.Duration) {
 	mismatched := false
 	for {

@@ -68,9 +68,32 @@ func statusOf(err error) int {
 	return 0
 }
 
+// actor is whom a call acts for: an account, or a channel's Reader.
+type actor interface{ headers(http.Header) }
+
+// account is a Slack account as <team>/<user>, which the inbox looks for in the Person records. The empty account
+// is the bridge itself.
+type account string
+
+func (a account) headers(h http.Header) {
+	if a != "" {
+		h.Set(inbox.AccountHeader, service+":"+string(a))
+	}
+	// An empty name keeps a server that doesn't know the account header from taking the bridge's own token for
+	// the person (TestNoAnswerIsNotUnmapped).
+	h.Set("Impersonate-User", "")
+}
+
+func (r Reader) headers(h http.Header) {
+	h.Set("Impersonate-User", r.User)
+	for _, g := range r.Groups {
+		h.Add("Impersonate-Group", g)
+	}
+}
+
 // call sends body as JSON to path, acting for as, who did something in Slack, and decodes the answer
 // into out.
-func (c *Inbox) call(ctx context.Context, method, path string, as Person, body, out any) error {
+func (c *Inbox) call(ctx context.Context, method, path string, as account, body, out any) error {
 	err := c.send(ctx, method, path, as, body, out)
 	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "person"))
 	return err
@@ -86,7 +109,7 @@ func (c *Inbox) read(ctx context.Context, path string, ch Channel, out any) erro
 // requests are the phrases of the Workflows in namespace that person may start. There are none in a
 // namespace that the person may not read. A 403 with a reason is an
 // error, because it is about the person (TestWhyAPersonCanStartNothing).
-func (c *Inbox) requests(ctx context.Context, namespace string, person Person) ([]inbox.RequestItem, error) {
+func (c *Inbox) requests(ctx context.Context, namespace string, person account) ([]inbox.RequestItem, error) {
 	var out struct{ Requests []inbox.RequestItem }
 	err := c.call(ctx, http.MethodGet, "/v1/requests/"+url.PathEscape(namespace), person, nil, &out)
 	if status := statusOf(err); status == http.StatusForbidden && reasonOf(err) == "" || status == http.StatusNotFound {
@@ -116,15 +139,11 @@ const (
 )
 
 // who is whom the bridge acts for when the Slack user of team does something, and whether it tries at all.
-// For an account that slack.people names it asks nothing, and the inbox ignores that name.
-// For any other account it asks the inbox whether a record lists the account. Without an
+// It asks the inbox whether a record lists the account. Without an
 // answer the person passes, and the inbox decides on the call (TestNoAnswerIsNotUnmapped).
-func (b *apis) who(ctx context.Context, team, user string) (Person, bool) {
-	p, ok := b.config.person(team, user)
-	if ok {
-		return p, true
-	}
-	if k, hit := b.known.Load(p.account); hit && time.Since(k.(lookup).at) < whoFor {
+func (b *apis) who(ctx context.Context, team, user string) (account, bool) {
+	p := account(team + "/" + user)
+	if k, hit := b.known.Load(p); hit && time.Since(k.(lookup).at) < whoFor {
 		return p, k.(lookup).known
 	}
 	ctx, cancel := context.WithTimeout(ctx, whoWait)
@@ -134,8 +153,8 @@ func (b *apis) who(ctx context.Context, team, user string) (Person, bool) {
 		return p, true
 	}
 	b.unasked(ctx, err)
-	ok = err != nil && reasonOf(err) != inbox.NoRecord || who.Source == inbox.SourceRecord
-	b.known.Store(p.account, lookup{known: ok, at: time.Now()})
+	ok := err != nil && reasonOf(err) != inbox.NoRecord || who.Source == inbox.SourceRecord
+	b.known.Store(p, lookup{known: ok, at: time.Now()})
 	return p, ok
 }
 
@@ -150,7 +169,7 @@ func (b *apis) unasked(ctx context.Context, err error) {
 
 // ask is whom the inbox takes person for. A 200 with another body, such as a proxy's login page, is an error
 // with that status (TestWhatTheInboxSaysOfAWriter).
-func (c *Inbox) ask(ctx context.Context, person Person) (who inbox.Admitted, err error) {
+func (c *Inbox) ask(ctx context.Context, person account) (who inbox.Admitted, err error) {
 	err = c.call(ctx, http.MethodGet, "/v1/admitted", person, nil, &who)
 	if errors.Is(err, errNotTheAnswer) {
 		err = &inboxError{status: http.StatusOK, message: err.Error()}
@@ -159,13 +178,13 @@ func (c *Inbox) ask(ctx context.Context, person Person) (who inbox.Admitted, err
 }
 
 // start starts r as person, for the thread at. The same key gets the same run.
-func (c *Inbox) start(ctx context.Context, r request, at place, person Person) (started inbox.Started, err error) {
+func (c *Inbox) start(ctx context.Context, r request, at place, person account) (started inbox.Started, err error) {
 	body := map[string]any{"input": r.Input, "id": r.Key, "version": r.Version, "thread": at.String()}
 	err = c.call(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(r.Namespace)+"/"+url.PathEscape(r.Workflow), person, body, &started)
 	return started, err
 }
 
-func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, out any) error {
+func (c *Inbox) send(ctx context.Context, method, path string, as actor, body, out any) error {
 	token, err := os.ReadFile(c.TokenFile)
 	if err != nil {
 		return err
@@ -184,15 +203,7 @@ func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, 
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	req.Header.Set("Content-Type", "application/json")
-	if as.account != "" {
-		req.Header.Set(inbox.AccountHeader, service+":"+as.account)
-	}
-	// An empty name keeps a server that doesn't know the account header from taking the bridge's own token for
-	// the person (TestNoAnswerIsNotUnmapped).
-	req.Header.Set("Impersonate-User", as.User)
-	for _, g := range as.Groups {
-		req.Header.Add("Impersonate-Group", g)
-	}
+	as.headers(req.Header)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err

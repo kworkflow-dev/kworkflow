@@ -517,8 +517,8 @@ slack:
   # -- Lets nobody act any more. Leave it empty, and list each person's Slack account in their
   # Person record (people.records). Someone without a record can read threads but not act. An
   # entry from an older release maps slack:<team ID>/<user ID> to {user, groups}. The install fails
-  # unless people.records gives that user the same account and groups. A later release removes this
-  # value.
+  # unless people.records gives that user the same account and each of those groups. A later release
+  # removes this value.
   people: {}
   # -- Where runs go: each item posts the runs whose IDs start with
   # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,

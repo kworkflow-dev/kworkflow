@@ -1043,7 +1043,7 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
 	fs.StringVar(&f.inboxURL, "inbox-url", "", "Base URL of the inbox API the bridge calls, such as http://kworkflow-server:8080")
 	fs.StringVar(&f.inboxToken, "inbox-token", "", "File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call")
-	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people, runs to channels and channels to agents")
+	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping runs to channels and channels to agents")
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
 	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-. Set it for Socket Mode, and leave out --slack-signing-secret")
 	fs.StringVar(&f.signingSecret, "slack-signing-secret", "", "File holding the Slack app's signing secret. Set it for webhook mode, and leave out --slack-app-token. Read on every request")

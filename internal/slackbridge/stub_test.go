@@ -280,7 +280,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *lockedBuffer) {
 	var logs lockedBuffer
 	b := New(fs.web(),
 		&Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
-		Config{Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Person{User: "watcher"}}}},
+		Config{Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Reader{User: "watcher"}}}},
 		slog.New(slog.NewTextHandler(&logs, nil)))
 	return s, b, fs, &logs
 }

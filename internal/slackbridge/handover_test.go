@@ -344,10 +344,8 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
 	before := p.fs.Connects()
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
-		// Everyone else acts through a record alone. No record lists dora's account, so the server lets nobody act for her.
-		People: map[string]Person{"slack:T1/UDORA": {User: "dora"}},
-		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
-			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
+		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Reader{User: "watcher"}},
+			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Reader{User: "watcher"}}},
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
 	}, p.logger())
 	if p.lookEvery > 0 {

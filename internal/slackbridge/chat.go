@@ -174,7 +174,7 @@ func accountIn(place chat.Place, id string) (team, user string) {
 	return team, user
 }
 
-func (b *apis) whoIn(ctx context.Context, place chat.Place, id string) (Person, bool) {
+func (b *apis) whoIn(ctx context.Context, place chat.Place, id string) (account, bool) {
 	team, user := accountIn(place, id)
 	return b.who(ctx, team, user)
 }
@@ -289,7 +289,7 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 		out.Edited = when(m.Edited.Timestamp)
 	}
 	text := c.unmentioned(m.Text)
-	out.Text = strings.TrimSpace(asTyped(withNames(text, c.config.names(team))))
+	out.Text = strings.TrimSpace(asTyped(text))
 	if !byPerson(m.BotID, m.User, m.SubType) {
 		msg := slack.Message{Msg: m}
 		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
@@ -307,9 +307,6 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 		return out
 	}
 	person := personIn(place, team, m.User)
-	if p, ok := c.config.person(team, m.User); ok {
-		person.User = p.User
-	}
 	out.Person = &person
 	out.Mention, out.Others = text != m.Text, anyMention.MatchString(text)
 	out.Files = fileNames(m.Files)
@@ -386,7 +383,7 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 	for _, message := range messages {
 		if p := message.Person; p != nil {
 			w := writers[p.ID]
-			p.User, message.Refused = cmp.Or(p.User, w.user), w.refused
+			p.User, message.Refused = w.user, w.refused
 		}
 		encoded, _ := json.Marshal(message)
 		if size += len(encoded) + 1; size > chat.MaxPage {
@@ -401,8 +398,8 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 	return out
 }
 
-// writer is what the inbox says of someone in a thread: the user of their Person record, or else their name in
-// slack.people, and whether it refuses them as a person. Someone whom it refuses has no name here.
+// writer is what the inbox says of someone in a thread: the user of their Person record, and whether it refuses them
+// as a person. Someone whom it refuses has no name here.
 type writer struct {
 	user    string
 	refused bool
@@ -421,9 +418,8 @@ func (b *apis) writers(ctx context.Context, place chat.Place, at spot, ids []str
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
 		g.Go(func() error {
 			team, user := accountIn(place, id)
-			person, _ := b.config.person(team, user)
-			who, err := b.inbox.ask(ctx, person)
-			w := writer{user: person.User}
+			who, err := b.inbox.ask(ctx, account(team+"/"+user))
+			var w writer
 			switch reason := reasonOf(err); {
 			case err == nil && who.Source == inbox.SourceRecord:
 				w.user = who.User

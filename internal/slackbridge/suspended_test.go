@@ -74,10 +74,15 @@ func aSuspendedPersonHearsItOnce(t *testing.T, p *wholePath) {
 	acked(p.say("", "UALICE", bot+"ship 998"))
 	p.press(card, "Approve")
 	require.Len(t, told(), 1, "one note a minute")
-	refused := p.fs.Sent(func(q fakeslack.Post) bool {
-		return q.Method == "chat.postEphemeral" && q.User == "UALICE" && strings.HasPrefix(q.Text, "I couldn't take your answer")
-	})
-	require.Len(t, refused, 1, "the inbox refuses her answer, and she hears that")
+	notes := func(text string) []fakeslack.Post {
+		return p.fs.Sent(func(q fakeslack.Post) bool {
+			return q.Method == "chat.postEphemeral" && q.User == "UALICE" && q.Text == text
+		})
+	}
+	p.soon("the same words for her approval", func() bool { return len(notes(personRefusedNote)) == 1 })
+	run := p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == asked.ts && strings.Contains(q.Text, "Run ID: ") })[0]
+	p.press(run, "Stop")
+	p.soon("the same words for her stop", func() bool { return len(notes(personRefusedNote)) == 2 })
 	require.InDelta(t, before, gaveUp(), 0)
 	all, marked, _ = hers()
 	require.Equal(t, 3, all, "her first message and two replies")

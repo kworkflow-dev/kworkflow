@@ -104,8 +104,10 @@ A person whose [record](auth.md#people-and-their-records) is suspended gets none
 A private note says "I can't take messages from you right now. Ask an operator to check
 your kworkflow account." They get it at most once a minute from each bridge, for a message
 to the bot or a click, and not for a message to other people
-(`TestASuspendedPersonHearsItOnce`). The bot doesn't act on such a message
-later, except in the cases under
+(`TestASuspendedPersonHearsItOnce`). A click on Stop or on an answer that the server
+refuses because of the record gets "I can't act for you right now. Ask an operator to check
+your kworkflow account." each time (`TestARefusedPersonReadsTheSameEverywhere`). The bot
+doesn't act on such a message later, except in the cases under
 [what a suspension doesn't stop](auth.md#people-and-their-records).
 
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`

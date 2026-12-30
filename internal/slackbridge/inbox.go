@@ -51,7 +51,7 @@ func reasonOf(err error) string {
 // accountNote is what a person hears whose account the inbox refuses, whatever they tried. It is empty for any
 // other refusal.
 func accountNote(err error) string {
-	return map[string]string{inbox.NamesDiffer: namesDifferNote, inbox.NoRecord: runUnmapped}[reasonOf(err)]
+	return map[string]string{inbox.NamesDiffer: namesDifferNote, inbox.NoRecord: runUnmapped, inbox.PersonRefused: personRefusedNote}[reasonOf(err)]
 }
 
 // noAnswer says that err tells nothing of the person: the inbox didn't answer, or it refused the bridge.

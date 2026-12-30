@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -32,7 +31,7 @@ import (
 // serverOn starts the server as a subprocess against the API server of kubeconfig, with static
 // tokens for alice and bob and the Person records in the namespace people. flags follow the
 // server's others.
-func serverOn(t *testing.T, kubeconfigOf []byte, flags ...string) (cmd *exec.Cmd, url string, output *bytes.Buffer) {
+func serverOn(t *testing.T, kubeconfigOf []byte, flags ...string) (cmd *exec.Cmd, url string, output *lockedBuffer) {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens.json")
 	if err := os.WriteFile(tokens, []byte(`{"alice-token": {"user": "alice"}, "bob-token": {"user": "bob"}}`), 0o600); err != nil {
@@ -46,13 +45,13 @@ func serverOn(t *testing.T, kubeconfigOf []byte, flags ...string) (cmd *exec.Cmd
 
 // processOn starts kworkflow with args as a subprocess against the API server of kubeconfig,
 // with the Person records in the namespace people and no Temporal.
-func processOn(t *testing.T, kubeconfigOf []byte, args ...string) (*exec.Cmd, *bytes.Buffer) {
+func processOn(t *testing.T, kubeconfigOf []byte, args ...string) (*exec.Cmd, *lockedBuffer) {
 	t.Helper()
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
 	if err := os.WriteFile(kubeconfig, kubeconfigOf, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output := &bytes.Buffer{}
+	output := &lockedBuffer{}
 	cmd := exec.Command(os.Args[0])
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig, "TEMPORAL_ADDRESS=127.0.0.1:1", "OIDC_ISSUER=", "EVENT_NAMESPACES=",
@@ -111,7 +110,9 @@ func TestTheServerRefusesASuspendedPerson(t *testing.T) {
 }
 
 // The server may list what its triggers need and not the people, as when the chart's Role is
-// missing. /readyz says that the Person records aren't listed, until the Role is there.
+// missing. /readyz says that the Person records aren't listed, until the Role is there. When the
+// Role goes again, the server says that nothing confirms its copy, and stays ready, because
+// events don't need the people.
 func TestTheServerIsReadyOnceThePeopleAreListed(t *testing.T) {
 	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
 	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
@@ -154,11 +155,16 @@ func TestTheServerIsReadyOnceThePeopleAreListed(t *testing.T) {
 	if err := kube.Create(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	untilReadyz(t, metricsAddr, output, "200", func(code int, _ string) bool { return code == http.StatusOK })
+	ok := func(code int, _ string) bool { return code == http.StatusOK }
+	untilReadyz(t, metricsAddr, output, "200", ok)
+	require.NoError(t, kube.Delete(t.Context(), binding))
+	require.Eventually(t, func() bool { return strings.Contains(output.String(), "the copy of the people isn't confirmed") },
+		testutil.Scale(60*time.Second), 50*time.Millisecond)
+	untilReadyz(t, metricsAddr, output, "200", ok)
 }
 
 // untilReadyz waits until is holds for the answer of /readyz at metricsAddr.
-func untilReadyz(t *testing.T, metricsAddr string, output *bytes.Buffer, what string, is func(code int, body string) bool) {
+func untilReadyz(t *testing.T, metricsAddr string, output *lockedBuffer, what string, is func(code int, body string) bool) {
 	t.Helper()
 	readyz := func() (int, string) {
 		resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + metricsAddr + "/readyz")
@@ -267,13 +273,13 @@ func TestTheServerAndTheControllerStopWithoutThePersonCRD(t *testing.T) {
 		t.Fatalf("the CRDs other than people: %v, %v", older, err)
 	}
 	kubeconfig := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: older, ErrorIfCRDPathMissing: true}).KubeConfig
-	stops := func(cmd *exec.Cmd, output *bytes.Buffer) {
+	stops := func(cmd *exec.Cmd, output *lockedBuffer) {
 		t.Helper()
 		exited := make(chan error, 1)
 		go func() { exited <- cmd.Wait() }()
 		select {
 		case err := <-exited:
-			if err == nil || !bytes.Contains(output.Bytes(), []byte("apply the new CRDs")) {
+			if err == nil || !strings.Contains(output.String(), "apply the new CRDs") {
 				t.Errorf("exit: %v, want a failure that says to apply the new CRDs\n%s", err, output)
 			}
 		case <-time.After(testutil.Scale(60 * time.Second)):

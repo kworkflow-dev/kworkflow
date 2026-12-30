@@ -799,6 +799,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	g.Go(func() error { persons.WriteConditions(ctx, kube.Status()); return nil })
+	g.Go(func() error { persons.Confirm(ctx, kube); return nil })
 	ib.People = persons
 	if f.tenancy {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}

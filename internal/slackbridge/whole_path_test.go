@@ -347,8 +347,8 @@ func aReplyWhileTheServerIsDown(t *testing.T, p *wholePath) {
 }
 
 // TestAMentionWhileTheServerIsDown tells the writer once, and counts as lost when Slack won't send it again. A mention
-// in a thread of people is the same, because the server doesn't know the thread. Someone who isn't in the config gets no
-// note, and their message doesn't count.
+// in a thread of people is the same, because the server doesn't know the thread. Someone who isn't in the config may
+// have a record, so they get the note too, and their message doesn't count as lost.
 func TestAMentionWhileTheServerIsDown(t *testing.T) {
 	onBothTransports(t, aMentionWhileTheServerIsDown)
 }
@@ -362,6 +362,8 @@ func aMentionWhileTheServerIsDown(t *testing.T, p *wholePath) {
 	before := lost()
 	stranger := p.say("", "UMALLORY", "<@"+fakeslack.BotUser+"> ship it")
 	p.unstored(stranger)
+	p.soon("the note for someone whom the config lacks", func() bool { return len(toldTo(p.fs, "UMALLORY")) == 1 })
+	require.Equal(t, notNow, toldTo(p.fs, "UMALLORY")[0].Text)
 	p.again(stranger, "a-strangers-last", lastRetry)
 	m := p.ask()
 	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })
@@ -376,7 +378,7 @@ func aMentionWhileTheServerIsDown(t *testing.T, p *wholePath) {
 	people := p.fs.Add(fakeslack.Post{Channel: "CREVIEW", User: "UBOB", Text: "It's red.", Bot: fakeslack.Human})
 	p.say(people, "UALICE", "<@"+fakeslack.BotUser+"> ship it")
 	p.soon("the second note", func() bool { return len(toldTo(p.fs, "UALICE")) == 2 })
-	require.Empty(t, toldTo(p.fs, "UMALLORY"))
+	require.Len(t, toldTo(p.fs, "UMALLORY"), 1)
 }
 
 // TestSlackSaysThatAnAgentWorks while one works on a run, and no longer once the run waits for a person.

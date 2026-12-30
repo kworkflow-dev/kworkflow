@@ -2,6 +2,7 @@ package people
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -729,4 +732,202 @@ func TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns(t *testing.T) {
 		answer, err := x.Lookup(t.Context(), "alice")
 		return err == nil && strings.Contains(answer.Refused, "suspended")
 	}, suspensionSeen, 50*time.Millisecond, "alice still acts %s after the API server came back", suspensionSeen)
+}
+
+// confirm has x compare its copy with live every 20 ms and answer for a second after the last match.
+func confirm(t *testing.T, x *Index, live ctrlclient.Reader) {
+	t.Helper()
+	x.maxAge, x.confirmEvery = time.Second, 20*time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); x.Confirm(ctx, live) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+// The watch breaks and stays broken. While no record changes, the copy still matches and alice
+// goes on. Once an admin suspends her, she and everyone else get no answer within the limit. When
+// the watch is back, she is refused, and nothing lets her act in between.
+func TestASuspensionThatTheWatchMissesHoldsWithinTheLimit(t *testing.T) {
+	cfg, kube := cluster(t)
+	proxy, through := cut(t, cfg)
+	alice := person("alice", func(p *v1alpha1.Person) {
+		p.Spec.Accounts = []v1alpha1.Account{slack("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "42"}}
+	})
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	x := watch(t, through, kube)
+	wait := testutil.Scale(30 * time.Second)
+	require.Eventually(t, func() bool { return statusOf(t, kube, "alice", ConditionConflict) == metav1.ConditionFalse }, wait, 20*time.Millisecond)
+	confirm(t, x, kube)
+	matched := func(after time.Time) func() bool {
+		return func() bool { at := x.confirmed.Load(); return at != nil && at.After(after) }
+	}
+	require.Eventually(t, matched(time.Now()), wait, 5*time.Millisecond)
+
+	proxy.set(true)
+	require.Eventually(t, matched(time.Now().Add(x.maxAge)), wait, 5*time.Millisecond, "a broken watch that misses nothing")
+	require.Eventually(t, func() bool {
+		answer, err := x.Lookup(t.Context(), "alice")
+		return err == nil && answer.Person != nil
+	}, wait, 5*time.Millisecond)
+
+	acting := alice.DeepCopy()
+	alice.Spec.Suspended = true
+	require.NoError(t, kube.Patch(t.Context(), &alice, ctrlclient.MergeFrom(acting)))
+	require.Eventually(t, func() bool {
+		_, err := x.Lookup(t.Context(), "alice")
+		return errors.Is(err, ErrOld)
+	}, wait, 5*time.Millisecond)
+	_, err := x.Account(t.Context(), slack("T1/U1"))
+	require.ErrorIs(t, err, ErrOld)
+	holds, err := x.Holds(t.Context(), v1alpha1.AccountGitHub)
+	require.NoError(t, err)
+	require.True(t, holds, "the gateway goes on with the copy")
+	require.NoError(t, x.Listed(t.Context()), "/readyz stays ready")
+
+	proxy.set(false)
+	deadline := time.Now().Add(testutil.Scale(60 * time.Second))
+	for answer, err := x.Lookup(t.Context(), "alice"); !strings.Contains(answer.Refused, "suspended"); answer, err = x.Lookup(t.Context(), "alice") {
+		require.Nil(t, answer.Person, "alice acts on the old copy")
+		require.True(t, time.Now().Before(deadline), "no refusal: %v", err)
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// away is a reader that fails while down is set.
+type away struct {
+	ctrlclient.Reader
+	down atomic.Bool
+}
+
+func (a *away) List(ctx context.Context, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+	if a.down.Load() {
+		return errors.New("the API server is away")
+	}
+	return a.Reader.List(ctx, list, opts...)
+}
+
+// Nobody can say whether a copy is current while the API server doesn't answer, so the limit counts
+// then too. The gauge says since when.
+func TestACopyThatNothingConfirmsStopsAnswering(t *testing.T) {
+	cfg, kube := cluster(t)
+	lines := make(logged, 1)
+	x := watchWith(t, cfg, kube.Status(), slog.New(slog.NewTextHandler(lines, nil)))
+	live := &away{Reader: kube}
+	confirm(t, x, live)
+	answers := func(want error) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			_, err := x.Lookup(t.Context(), "alice")
+			return errors.Is(err, want)
+		}, testutil.Scale(20*time.Second), 5*time.Millisecond)
+	}
+	answers(nil)
+	live.down.Store(true)
+	answers(ErrOld)
+	line := <-lines
+	require.Contains(t, line, "level=WARN")
+	require.Contains(t, line, "the API server is away")
+	require.InDelta(t, x.confirmed.Load().Unix(), metricstest.Value(t, "kw_people_confirmed_timestamp_seconds", nil), 0)
+	live.down.Store(false)
+	answers(nil)
+}
+
+// moving is a reader for Confirm while the records never rest. After each list one record changes,
+// one goes and one comes, and x has all three before it compares. So no list equals the copy.
+type moving struct {
+	ctrlclient.Client
+	x      *Index
+	name   string
+	starts []time.Time
+	// moved is closed after 20 lists.
+	moved chan struct{}
+	// wrong says that a comparison confirmed another time than that of the list before it.
+	wrong atomic.Bool
+	// stuck, when set, makes the list hold a change that x never gets.
+	stuck atomic.Pointer[func(*metav1.PartialObjectMetadataList)]
+}
+
+func (m *moving) List(ctx context.Context, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+	ctx = context.WithoutCancel(ctx)
+	n := len(m.starts)
+	if n >= 3 && (m.x.confirmed.Load().Before(m.starts[n-3]) || m.x.confirmed.Load().After(m.starts[n-2])) {
+		m.wrong.Store(true)
+	}
+	if m.starts = append(m.starts, time.Now()); n == 20 {
+		close(m.moved)
+	}
+	if err := m.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if stuck := m.stuck.Load(); stuck != nil {
+		(*stuck)(list.(*metav1.PartialObjectMetadataList))
+	}
+	changes, goes, comes := person(m.name), person(fmt.Sprintf("%s-%d", m.name, n)), person(fmt.Sprintf("%s-%d", m.name, n+1))
+	round := fmt.Sprintf("round-%d", n)
+	patch := fmt.Appendf(nil, `{"spec":{"groups":[%q]}}`, round)
+	if err := errors.Join(m.Patch(ctx, &changes, ctrlclient.RawPatch(types.MergePatchType, patch)), m.Delete(ctx, &goes), m.Create(ctx, &comes)); err != nil {
+		return err
+	}
+	for start := time.Now(); time.Since(start) < testutil.Scale(20*time.Second); time.Sleep(time.Millisecond) {
+		records, err := m.x.records(ctx)
+		if err != nil {
+			return err
+		}
+		has := func(name string, group ...v1alpha1.PrincipalName) bool {
+			return slices.ContainsFunc(records, func(p v1alpha1.Person) bool { return p.Name == name && slices.Equal(p.Spec.Groups, group) })
+		}
+		if has(m.name, v1alpha1.PrincipalName(round)) && has(comes.Name) && !has(goes.Name) {
+			return nil
+		}
+	}
+	return errors.New("the copy doesn't follow")
+}
+
+func move(t *testing.T, x *Index, kube ctrlclient.Client, name string) *moving {
+	t.Helper()
+	for _, p := range []v1alpha1.Person{person(name), person(name + "-0")} {
+		require.NoError(t, kube.Create(t.Context(), &p))
+	}
+	m := &moving{Client: kube, x: x, name: name, moved: make(chan struct{})}
+	confirm(t, x, m)
+	return m
+}
+
+// An import changes records faster than the server can compare them. The copy follows, so each
+// comparison still confirms the list before it.
+func TestRecordsThatKeepChangingDoNotStopTheAnswers(t *testing.T) {
+	cfg, kube := cluster(t)
+	m := move(t, watch(t, cfg, kube), kube, "bob")
+	<-m.moved
+	require.False(t, m.wrong.Load(), "a comparison confirmed nothing, or the time of its own list")
+}
+
+// The watch misses one change and delivers all others.
+func TestAWatchThatIsStuckOnOneRecordStopsTheAnswers(t *testing.T) {
+	cfg, kube := cluster(t)
+	alice := person("alice")
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	isAlice := func(p metav1.PartialObjectMetadata) bool { return p.Name == "alice" }
+	for name, stuck := range map[string]func(*metav1.PartialObjectMetadataList){
+		"changed": func(l *metav1.PartialObjectMetadataList) {
+			l.Items[slices.IndexFunc(l.Items, isAlice)].ResourceVersion = l.ResourceVersion
+		},
+		"came": func(l *metav1.PartialObjectMetadataList) {
+			dave := metav1.PartialObjectMetadata{}
+			dave.Name, dave.UID, dave.ResourceVersion = "dave", "dave", l.ResourceVersion
+			l.Items = append(l.Items, dave)
+		},
+		"went": func(l *metav1.PartialObjectMetadataList) { l.Items = slices.DeleteFunc(l.Items, isAlice) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := watch(t, cfg, kube)
+			m := move(t, x, kube, name)
+			<-m.moved
+			m.stuck.Store(&stuck)
+			require.Eventually(t, func() bool {
+				_, err := x.Lookup(t.Context(), "alice")
+				return errors.Is(err, ErrOld)
+			}, testutil.Scale(20*time.Second), 5*time.Millisecond)
+		})
+	}
 }

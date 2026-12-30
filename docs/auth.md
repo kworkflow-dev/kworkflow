@@ -497,8 +497,54 @@ Role on `people` stays there. Tests: `TestLookupByUser`,
 (envtest), `TestTheServerIsReadyOnceThePeopleAreListed` (envtest).
 
 Once the records are listed, the server answers from its copy, and `/readyz` stays ready.
-A server that loses the Role then, or whose watch fails for another reason, goes on with
-the copy and misses a later suspension. `kw_kube_watch_errors_total{watch="people"}`
+Every 30 seconds it reads the metadata of all records from the API server and compares it
+with the copy. The copy is confirmed when it has every change that the API server had. After
+5 minutes without that, the inbox answers 503 to everyone until the copy is confirmed again:
+
+- **The API server is away or refuses the read.** After 5 minutes nobody can use the inbox
+  or act in Slack, with a static token either. Nobody can say then who was suspended
+  meanwhile. Test: `TestACopyThatNothingConfirmsStopsAnswering` (envtest).
+- **The watch is broken.** It stops nobody while no record changes. From the first change
+  that the watch misses, the 5 minutes count, even if it delivers all others. Tests:
+  `TestASuspensionThatTheWatchMissesHoldsWithinTheLimit` and
+  `TestAWatchThatIsStuckOnOneRecordStopsTheAnswers` (envtest).
+- **Many records change, as in an import.** It stops nobody. The copy may lack a change that
+  was made during a comparison. Then the server checks that the copy has every change from
+  the comparison before. Test:
+  `TestRecordsThatKeepChangingDoNotStopTheAnswers` (envtest).
+- **Someone restored etcd from a backup.** Restart the server and the controller after it. The
+  restored records can have [smaller resource versions](https://etcd.io/docs/v3.6/op-guide/recovery/)
+  than the copy, and then the comparison takes the old copy for a newer one. So a person whom
+  the restored record suspends can go on acting. The 5 minutes don't count, and no alert
+  fires. The watch may not notice either. client-go resumes it at the last version it saw
+  and doesn't list the records again, and the API server
+  [may wait](https://kubernetes.io/docs/reference/using-api/api-concepts/#unavailable-resource-versions)
+  for that version to come. No test here covers a restore.
+
+The comparison needs resource versions that are growing numbers. Kubernetes
+[promises that](https://kubernetes.io/docs/reference/using-api/api-concepts/#resource-versions)
+for custom resources from 1.35 on. The chart also installs on 1.30 to 1.34, which don't
+promise it. If a version isn't a number, the server never confirms its copy, and after
+5 minutes the inbox refuses everyone.
+
+While the inbox refuses everyone:
+
+- **What people hear.** The inbox page and the API say "temporarily unavailable". In Slack,
+  the bot tells whoever writes to it that it can't take the message right now, also someone who isn't in
+  `slack.people`. Slack sends the message three more times within about six minutes. `/kw whoami` says that
+  kworkflow doesn't answer. Nobody reads that they are suspended or unknown.
+- **What goes on.** `/readyz` stays ready and events start runs, because events don't need to know a person.
+  For each event the gateway asks the inbox whether any record holds a GitHub ID (`Inbox.Maps`).
+  The inbox and the controller answer that from their copy at any age. The answer lets nobody
+  act, and a wrong "no" would fail the runs that start meanwhile.
+
+Each server makes its own comparison. With 1,000 records one read was about 1 MB and took
+14 ms against a local API server.
+
+The gauge `kw_people_confirmed_timestamp_seconds` says when the copy was last confirmed. The
+alert [`KworkflowPeopleOutOfDate`](operations.md#alerts) fires after 2.5 minutes without that,
+so before anyone is refused. The log line `the copy of the people isn't confirmed` gives the
+reason each time. `kw_kube_watch_errors_total{watch="people"}`
 counts each list or watch that the API server refuses or that fails with an error, and
 the alert [`KworkflowWatchFailing`](operations.md#alerts) fires when they keep coming for
 10 minutes.
@@ -527,7 +573,7 @@ in the records:
 | One record lists the account, and `slack.people` gives another name | Nobody | 403 with `Kworkflow-Reason: names_differ`, and the same reason for a chat event |
 | No record lists it | Whoever `slack.people` names, with those groups, as before records. A record of that name still refuses a suspended person. With no name, nobody | As before. With no name, 403 with `Kworkflow-Reason: no_record` |
 | The record is suspended or broken, two records list the account, two records have the record's `user`, or the record lists two GitHub IDs | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, or the reason `suspended` for a chat event |
-| The server hasn't listed the records | Unknown | 503 |
+| The server hasn't listed the records, or its copy may be too old | Unknown | 503 |
 
 Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 `TestAnAccountBeforeThePeopleAreListed` (`internal/inbox`), `TestTheServerNamesWhoDidIt`,
@@ -748,7 +794,9 @@ then on. It doesn't undo or stop what is already there:
   thread.
 
 **How soon a suspension applies.** The server learns of a change through its watch. When
-the watch drops, the server keeps its copy, so a person suspended meanwhile still acts.
+the watch drops, the server keeps its copy, so a person suspended meanwhile still acts, for
+at most 5 minutes. After that the server lets [nobody](#people-and-their-records) act until its
+copy is confirmed again.
 After a 3-second outage the server refuses that person within 15 seconds of the API
 server's return. Test: `TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns`
 (envtest). After a longer outage the watch retries less often. client-go's reflector

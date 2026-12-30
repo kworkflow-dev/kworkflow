@@ -157,12 +157,12 @@ func TestAStarterOnTheWebIsKnownUnderALaterRecord(t *testing.T) {
 	second := identified(t, ib, sign(map[string]any{"sub": "c2"}))
 	for name, id := range map[string]Identity{"from Slack": inSlack, "from her second sign-in": second} {
 		require.Equal(t, "carla", id.User, name)
-		require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(carol.User, engine.SystemInbox, carol.ids(), id.User, id.Accounts, id.chats...), name)
+		require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: carol.User, InitiatorSystem: engine.SystemInbox, InitiatorAccounts: carol.ids()}, id.User, id.Accounts, id.chats...), name)
 	}
 
 	ib.People = records{}
 	again := identified(t, ib, sign(map[string]any{"sub": "c1", "email": "carol@example.com"}))
-	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal("carla", engine.SystemInbox, inSlack.ids(), again.User, again.Accounts, again.chats...))
+	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: "carla", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: inSlack.ids()}, again.User, again.Accounts, again.chats...))
 }
 
 // go-oidc takes a token of Google with iss accounts.google.com for the issuer https://accounts.google.com. The
@@ -192,7 +192,7 @@ func TestARecordAndATokenThatDisagreeOnGitHub(t *testing.T) {
 	id := identified(t, ib, sign(map[string]any{"sub": "a1", "github_id": 424242, "login": "octocat"}))
 	require.Equal(t, map[string]string{"githubID": "583231", "oidc": issuer + "#a1"}, id.Accounts)
 	for _, started := range []string{"githubID:583231", "githubID:424242"} {
-		require.Equal(t, engine.StartedThis, engine.InitiatorRefusal("octocat", engine.SystemGitHub, []string{started}, id.User, id.Accounts, id.chats...), started)
+		require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: "octocat", InitiatorSystem: engine.SystemGitHub, InitiatorAccounts: []string{started}}, id.User, id.Accounts, id.chats...), started)
 	}
 	require.Equal(t, 1, bytes.Count(log.Bytes(), []byte("two GitHub IDs")), log.String())
 	require.NotContains(t, log.String(), "424242")
@@ -202,7 +202,7 @@ func TestARecordAndATokenThatDisagreeOnGitHub(t *testing.T) {
 	id = identified(t, ib, sign(map[string]any{"sub": "a1", "github_id": 583231, "login": "octocat"}))
 	require.Equal(t, map[string]string{"githubID": "583231", "github": "octocat", "oidc": issuer + "#a1"}, id.Accounts)
 	require.Empty(t, log.String(), "the same ID twice is no contradiction")
-	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal("octocat", engine.SystemGitHub, nil, id.User, id.Accounts, id.chats...))
+	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: "octocat", InitiatorSystem: engine.SystemGitHub}, id.User, id.Accounts, id.chats...))
 
 	id = identified(t, ib, sign(map[string]any{"sub": "d1", "github_id": 424242, "login": "octocat"}))
 	require.Equal(t, map[string]string{"githubID": "424242", "github": "octocat", "oidc": issuer + "#d1"}, id.Accounts)

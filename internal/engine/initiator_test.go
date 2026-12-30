@@ -1,6 +1,9 @@
 package engine_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -135,5 +138,43 @@ func TestAWorkflowReadsWhichSystemVerifiedItsInitiator(t *testing.T) {
 				t.Errorf("output = %q, want %q", res.Output["initiator"], tt.want)
 			}
 		})
+	}
+}
+
+// TestTheJSONOfAStarterStaysTheSame has the JSON from before Starter existed. Histories and open runs
+// hold it, and a worker of one release reads what another wrote.
+func TestTheJSONOfAStarterStaysTheSame(t *testing.T) {
+	const (
+		alice    = `"Initiator":"alice","InitiatorSystem":"inbox","InitiatorUnmapped":true,"InitiatorAccounts":["githubID:1","slack:T1/U1"]`
+		run      = `{"Definition":{"Version":0,"Namespace":"","Name":"","Digest":"","Steps":null,"Output":null},"Input":null,"Event":null,%s}`
+		step     = `{"Namespace":"","Workflow":"","Step":"","Agent":"","Message":"","Data":null,"Policy":null,%s,"Timeout":0}`
+		task     = `{"Namespace":"","Workflow":"","Step":"","Kind":"","Title":"","Questions":null,"Tools":null,"Policy":{"Users":null,"Groups":null,"ExcludeInitiator":false,"Deadline":0,"FailOnDeadline":false},"Deadline":0,%s}`
+		response = `{"responder":"alice","chats":["githubID:1","slack:T1/U1"],"approved":false}`
+		sender   = `{"user":"alice","chats":["githubID:1","slack:T1/U1"]}`
+	)
+	accounts := []string{"githubID:1", "slack:T1/U1"}
+	starter := engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorUnmapped: true, InitiatorAccounts: accounts}
+	same(t, fmt.Sprintf(run, alice), engine.RunInput{Starter: starter})
+	same(t, fmt.Sprintf(step, alice), engine.AgentStepInput{Starter: starter})
+	same(t, fmt.Sprintf(task, alice), engine.TaskInput{Starter: starter})
+	same(t, fmt.Sprintf(run, `"Initiator":""`), engine.RunInput{})
+	same(t, fmt.Sprintf(step, `"Initiator":""`), engine.AgentStepInput{})
+	same(t, fmt.Sprintf(task, `"Initiator":""`), engine.TaskInput{})
+	same(t, `{"EventID":"e","Initiator":"alice","InitiatorAccounts":["githubID:1","slack:T1/U1"],"InitiatorSystem":"inbox","InitiatorUnmapped":true}`,
+		engine.DispatchInput{EventID: "e", Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorUnmapped: true, InitiatorAccounts: accounts})
+	same(t, `{"EventID":"e"}`, engine.DispatchInput{EventID: "e"})
+	same(t, response, engine.Response{Responder: "alice", CheckedAccounts: accounts})
+	same(t, sender, engine.Sender{User: "alice", CheckedAccounts: accounts})
+}
+
+// same checks that old decodes to want, and that want encodes to the bytes of old.
+func same[T any](t *testing.T, old string, want T) {
+	t.Helper()
+	var got T
+	if err := json.Unmarshal([]byte(old), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%s decodes to %+v (%v), want %+v", old, got, err, want)
+	}
+	if b, err := json.Marshal(want); err != nil || string(b) != old {
+		t.Errorf("%T encodes to\n%s (%v), want\n%s", want, b, err, old)
 	}
 }

@@ -26,7 +26,7 @@ func canRespond(in TaskInput, r Response) error {
 		return rejection(ErrIneligible, "responder is required")
 	}
 	if in.Policy.ExcludeInitiator {
-		if refusal := InitiatorRefusal(in.Initiator, in.InitiatorSystem, in.InitiatorAccounts, r.Responder, r.Accounts, r.Chats...); refusal != "" {
+		if refusal := InitiatorRefusal(in.Starter, r.Responder, r.Accounts, r.CheckedAccounts...); refusal != "" {
 			return rejection(ErrIneligible, "%s", refusal)
 		}
 	}
@@ -42,32 +42,31 @@ func canRespond(in TaskInput, r Response) error {
 }
 
 // InitiatorRefusal says why user, with accounts in other systems, may not answer a task
-// that excludes the run's initiator, or returns "" when they may. started is the run's
-// InitiatorAccounts, and chats are the user's accounts that the inbox checked. With a system, a
-// user whom nothing compares with the initiator is refused. A task with no system was opened
-// before systems were recorded, and it refuses a user whose username or any account matches the
-// initiator in any case.
-func InitiatorRefusal(initiator, system string, started []string, user string, accounts map[string]string, chats ...string) string {
-	same, known := StartedBy(initiator, system, started, user, accounts, chats...)
+// that excludes the run's starter, or returns "" when they may. chats are the user's accounts that
+// the inbox checked. When the starter has a system, a user whom nothing compares with the
+// initiator is refused. A task with no system was opened before systems were recorded, and it
+// refuses a user whose username or any account matches the initiator in any case.
+func InitiatorRefusal(starter Starter, user string, accounts map[string]string, chats ...string) string {
+	same, known := StartedBy(starter, user, accounts, chats...)
 	switch {
 	case same:
 		return StartedThis
 	case known:
 		return ""
-	case system == SystemGitHub && accounts[SystemGitHub]+accounts[GitHubIDAccount] != "":
+	case starter.InitiatorSystem == SystemGitHub && accounts[SystemGitHub]+accounts[GitHubIDAccount] != "":
 		return fmt.Sprintf("the inbox can't tell that %s didn't start this: it has a GitHub login for one of the two people and only a GitHub ID for the other", user)
 	}
-	return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
+	return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", starter.InitiatorSystem, user)
 }
 
 // StartedBy says whether user is the run's initiator, and whether anything compares the two.
 // The arguments are InitiatorRefusal's.
-func StartedBy(initiator, system string, started []string, user string, accounts map[string]string, chats ...string) (same, known bool) {
-	if system == "" {
+func StartedBy(starter Starter, user string, accounts map[string]string, chats ...string) (same, known bool) {
+	if starter.InitiatorSystem == "" {
 		names := append(slices.Collect(maps.Values(accounts)), user)
-		return initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) }), true
+		return starter.Initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, starter.Initiator) }), true
 	}
-	return sameAccount(initiator, system, started, user, accounts, chats...)
+	return sameAccount(starter, user, accounts, chats...)
 }
 
 // StartedThis is what a task that excludes the run's initiator tells the initiator.
@@ -91,32 +90,32 @@ func AccountIDs(accounts map[string]string, chats ...string) []string {
 const GitHubIDAccount = "githubID"
 
 // sameAccount says whether user is the run's initiator, and whether the two can be compared at
-// all. A user with one of the accounts in started is the initiator under any name
-// (TestTheStartersAccountMayNotApprove). Otherwise it compares the user's account in system
-// with initiator, a name that system verified. On GitHub two IDs that differ are two people,
-// and it compares the logins in any case only when one side has no ID. In SystemInbox the account
-// is the user's inbox name, and nobody has one in SystemAgent or with no system
+// all. A user with one of the starter's accounts is the initiator under any name
+// (TestTheStartersAccountMayNotApprove). Otherwise it compares the user's account in the
+// starter's system with Initiator, a name that system verified. On GitHub two IDs that differ are
+// two people, and it compares the logins in any case only when one side has no ID. In SystemInbox
+// the account is the user's inbox name, and nobody has one in SystemAgent or with no system
 // (TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem).
-func sameAccount(initiator, system string, started []string, user string, accounts map[string]string, chats ...string) (same, known bool) {
+func sameAccount(starter Starter, user string, accounts map[string]string, chats ...string) (same, known bool) {
 	mine := AccountIDs(accounts, chats...)
-	if slices.ContainsFunc(started, func(a string) bool { return slices.Contains(mine, a) }) {
+	if slices.ContainsFunc(starter.InitiatorAccounts, func(a string) bool { return slices.Contains(mine, a) }) {
 		return true, true
 	}
-	name := accounts[system]
-	switch system {
+	name := accounts[starter.InitiatorSystem]
+	switch starter.InitiatorSystem {
 	case SystemGitHub:
 		hasID := func(a string) bool { return strings.HasPrefix(a, GitHubIDAccount+":") }
-		if slices.ContainsFunc(started, hasID) && slices.ContainsFunc(mine, hasID) {
+		if slices.ContainsFunc(starter.InitiatorAccounts, hasID) && slices.ContainsFunc(mine, hasID) {
 			return false, true
 		}
-		known = initiator != "" && name != ""
-		return known && strings.EqualFold(initiator, name), known
+		known = starter.Initiator != "" && name != ""
+		return known && strings.EqualFold(starter.Initiator, name), known
 	case SystemInbox:
 		name = user
 	case SystemAgent, "":
 		return false, false
 	}
-	return name != "" && name == initiator, name != ""
+	return name != "" && name == starter.Initiator, name != ""
 }
 
 // Maps says whether has holds for a key that names people's accounts in system.

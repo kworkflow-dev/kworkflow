@@ -243,14 +243,10 @@ const (
 	SystemAgent      = "agent"
 )
 
-// RunInput starts a workflow run. It carries the whole definition, so history is the
-// revision pin. The compiler's copy shares no storage with the CR
-// (TestCompiledDefinitionSharesNoStorageWithTheCR).
-type RunInput struct {
-	Definition ir.Definition
-	Input      map[string]any
-	Event      map[string]any
-	Initiator  string
+// Starter is who started a run. DispatchInput and LoadInput have the fields themselves, because their
+// JSON leaves out an empty Initiator. TestTheJSONOfAStarterStaysTheSame shows it for DispatchInput.
+type Starter struct {
+	Initiator string
 	// InitiatorSystem is the system Initiator is a name in, such as github or kubernetes,
 	// when the gateway verified the name. It is empty when the sender chose the name.
 	// InitiatorUnmapped says someone sent the event but the inbox can't tell a responder
@@ -261,6 +257,16 @@ type RunInput struct {
 	// the GitHub user ID of an event's sender, or the accounts of a person who started the run
 	// through the inbox.
 	InitiatorAccounts []string `json:",omitempty"`
+}
+
+// RunInput starts a workflow run. It carries the whole definition, so history is the
+// revision pin. The compiler's copy shares no storage with the CR
+// (TestCompiledDefinitionSharesNoStorageWithTheCR).
+type RunInput struct {
+	Definition ir.Definition
+	Input      map[string]any
+	Event      map[string]any
+	Starter
 	// Via is the caller that started the run for Initiator through the inbox, or "".
 	Via string `json:",omitempty"`
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
@@ -326,12 +332,9 @@ type AgentStepInput struct {
 	Message   string
 	Data      map[string]any
 	Policy    *ir.Policy
-	Initiator string
-	// InitiatorSystem, InitiatorUnmapped and InitiatorAccounts are the run's.
-	InitiatorSystem   string   `json:",omitempty"`
-	InitiatorUnmapped bool     `json:",omitempty"`
-	InitiatorAccounts []string `json:",omitempty"`
-	Timeout           time.Duration
+	// Starter is the run's.
+	Starter
+	Timeout time.Duration
 	// Item is the index of the forEach item the step runs for, and nil outside a forEach.
 	Item *int `json:",omitempty"`
 	// SessionIdleBudget is the definition's.
@@ -402,11 +405,8 @@ type TaskInput struct {
 	// DeadlineAt is when the task times out, the time the inbox shows. It is zero in tasks
 	// started before it existed, which time out Deadline after they start.
 	DeadlineAt time.Time `json:",omitzero"`
-	Initiator  string
-	// InitiatorSystem, InitiatorUnmapped and InitiatorAccounts are the run's.
-	InitiatorSystem   string   `json:",omitempty"`
-	InitiatorUnmapped bool     `json:",omitempty"`
-	InitiatorAccounts []string `json:",omitempty"`
+	// Starter is the run's.
+	Starter
 	// Item is the index of the forEach item the task is for, and nil outside a forEach.
 	Item *int `json:",omitempty"`
 	// DiscussWith is the agent stage that answers a message sent while the task is open, or
@@ -423,8 +423,8 @@ type Response struct {
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the responder in other systems, by system, as the inbox knows them.
 	Accounts map[string]string `json:"accounts,omitempty"`
-	// Chats are the responder's chat accounts and sign-ins that the inbox checked, each as system:id.
-	Chats []string `json:"chats,omitempty"`
+	// CheckedAccounts are the responder's chat accounts and sign-ins that the inbox checked, each as system:id.
+	CheckedAccounts []string `json:"chats,omitempty"`
 	// Approved answers an approval or tool approval.
 	Approved bool `json:"approved"`
 	// Answers holds one list per question.

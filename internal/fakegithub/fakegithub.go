@@ -47,8 +47,7 @@ func New(owner, name, base, token string) *Repo {
 	return r
 }
 
-// NewEmpty returns a repository with no branches or commits, as GitHub
-// answers 409 for a tree lookup on one, which accepts only token.
+// NewEmpty returns a repository with no branches or commits, which accepts only token.
 func NewEmpty(owner, name, base, token string) *Repo {
 	return &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, refs: map[string]string{}}
 }

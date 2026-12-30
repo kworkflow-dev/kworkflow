@@ -571,8 +571,6 @@ func TestGitOpsListCachesUnchangedFiles(t *testing.T) {
 	require.Equal(t, int64(1), contents.Load(), "only the changed file is re-read")
 }
 
-// The directory is cleaned before the tree call, so a trailing slash and the
-// root spellings all find the same merged watch.
 func TestGitOpsListFindsAWatchInEachDirectorySpelling(t *testing.T) {
 	for _, dir := range []string{"watches", "watches/", ".", "", "a#b", "100%"} {
 		t.Run(fmt.Sprintf("directory %q", dir), func(t *testing.T) {
@@ -590,8 +588,6 @@ func TestGitOpsListFindsAWatchInEachDirectorySpelling(t *testing.T) {
 	}
 }
 
-// A leading slash is cleaned the same way, so a watch merged through a
-// server on watches lists through a second server on /watches.
 func TestGitOpsListReturnsForASlashedDirectory(t *testing.T) {
 	repo := fakegithub.New("example", "gitops", "main", "token")
 	var calls atomic.Int64

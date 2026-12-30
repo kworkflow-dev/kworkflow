@@ -132,15 +132,12 @@ type gitOps struct {
 	cache          map[string]cachedFile
 }
 
-// cachedFile is what a list caches for one file path, checked against the
-// tree's blob SHA. It holds only the decoded author and digest, not the
-// file content, so a cache hit skips the fetch entirely.
+// cachedFile is what list needs from a file whose blob SHA is sha.
 type cachedFile struct {
 	sha, author, digest string
 }
 
-// errUndecodable marks a read whose GetContent failed, so List can skip and
-// log that file alone instead of failing the whole list.
+// errUndecodable marks a file that list skips (TestGitOpsListSkipsAnUndecodableFile).
 var errUndecodable = errors.New("undecodable file")
 
 // shelf is where one kind of declaration lives: the file <dir>/<name>.yaml, and an agent's
@@ -342,14 +339,12 @@ func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, e
 }
 
 // list reads the agent's files on the shelf, then marks each name the agent
-// has an open pull request for. A file whose blob SHA the cache already
-// holds reuses its author and digest without a fetch. A file is cached only
-// when the contents reply carries the tree entry's SHA. An undecodable file
-// is logged and skipped, uncached; other errors fail the list.
+// has an open pull request for. The contents call can see a newer commit than the tree call,
+// so list caches a file only when both give the same SHA
+// (TestGitOpsListDoesNotCacheAFileChangedBetweenTreeAndContents).
 func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
 	dir := strings.Trim(path.Clean("/"+s.dir), "/")
-	// GetTree does not escape its argument, so a directory with # or % in
-	// its name would truncate the URL or fail to parse.
+	// GetTree doesn't escape its argument, and a directory's name may have # or %.
 	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, (&url.URL{Path: g.repo.Branch + ":" + dir}).EscapedPath(), false)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict) {
@@ -387,8 +382,8 @@ func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*githu
 			return nil, err
 		}
 		if f != nil {
-			// A symlink's contents reply carries the link's SHA, not the
-			// target's, so the SHA check cannot tell a changed target.
+			// For a symlink, mode 120000, GitHub replies with the target's content and the
+			// link's SHA, so a changed target would go unseen.
 			if f.sha == e.GetSHA() && e.GetMode() != "120000" {
 				g.mu.Lock()
 				g.cache[p] = cachedFile{sha: e.GetSHA(), author: f.author, digest: f.digest}

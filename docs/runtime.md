@@ -1276,7 +1276,7 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
   bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that
   passes a message through reaches the limit sooner than its length suggests. Workflows don't declare their inputs yet
-  ([#83](https://github.com/kworkflow-dev/kworkflow/issues/83)), so nothing checks the
+  ([ROADMAP](../ROADMAP.md)), so nothing checks the
   input against what the Workflow reads. Send the keys the Workflow's expressions read. A
   missing key fails the expression that reads it, as it would with a trigger. Text in the
   input is data, so put what a person writes in an agent step's `data`, as for an event.

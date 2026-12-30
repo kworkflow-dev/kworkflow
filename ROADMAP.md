@@ -44,8 +44,6 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 **More than one OIDC issuer.** The inbox trusts one issuer. Accept a list, checking each token against the issuer named in its `iss`, so a cluster can sign people in through its IdP and through a chat bridge at once.
 
-**A Slack bridge.** People should reach agents and answer inbox tasks from Slack as themselves. A bridge component would map Slack users to people, issue short-lived tokens for them, and show human tasks with Approve and Reject buttons that act as the person who tapped.
-
 **Tool calls as the person who caused the run.** A tool call uses the namespace's service credential, so the server sees one identity for every run. Per-user OAuth delegation would let a person connect their account once and let a step call the server as that person, only for a verified initiator.
 
 ## Agents and tools
@@ -55,8 +53,6 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 **Containers and sandboxed checks.** Some checks need more than CEL or an MCP tool. One later option is a WASM module that the worker runs with no I/O, referenced by digest. Another is a step that runs a container as a Kubernetes Job under its own executor identity. A step that starts an Argo Workflow and waits for it could cover heavy container work instead.
 
 **Route a step to the owning agent.** `agentRef.name` is fixed, so a triage agent can't hand work to the agent that owns the problem. Let the name be a template, required to match a label selector the worker enforces, and require a human policy on such a step.
-
-**Agents that start workflows.** An agent has no safe way to start another workflow. An MCP tool such as `emitEvent` would post a CloudEvent to a `direct` source under the agent's own Kubernetes identity, so RBAC decides which sources each agent may write to.
 
 **Exact cleanup of a failed agent opening.** After a failed send, the engine finds the kagent task by resending the opening, which can briefly create a task that never existed. Choosing the A2A `contextId` ourselves would let cleanup list the tasks in that context and cancel them without sending anything, if kagent accepts a client-chosen context ID.
 
@@ -72,7 +68,7 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 ## Authoring
 
-**Start a run by hand.** Testing a Workflow today means a `direct` source, a trigger and a curl. Add `POST /v1/runs` to the inbox API, authorised by RBAC on a `workflows/run` subresource, and a button in the inbox UI.
+**Start a run from the inbox page.** People start runs with `POST /v1/runs/{namespace}/{workflow}` or with `/kw start` in Slack. The inbox page has no button for it.
 
 **Refuse a Workflow that doesn't compile.** The controller reports a compile error as a condition after the API server has stored the Workflow. A validating webhook that runs the compiler would refuse it at `kubectl apply`, as `kworkflow compile` does in CI.
 
@@ -82,7 +78,7 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 ## Integrations and catalog
 
-**A catalog of workflow and agent templates.** Concrete integrations, such as a PR reviewer or alert triage, should live outside the framework as installable templates. Publish each as an OCI Helm chart built on a shared library chart, with Workflow bodies kept as static files because Helm templating breaks `${{ }}`, and index them on Artifact Hub once there are several. [software-factory](https://github.com/kworkflow-dev/software-factory) is the repository for the software development templates. They are still designs, and it has no chart yet.
+**A catalog of workflow and agent templates.** Concrete integrations, such as a PR reviewer or alert triage, should live outside the framework as installable templates. Publish each as an OCI Helm chart built on a shared library chart, with Workflow bodies kept as static files because Helm templating breaks `${{ }}`, and index them on Artifact Hub once there are several. [factories](https://github.com/kworkflow-dev/factories) is the repository for the software development templates. They are still designs, and it has no chart yet.
 
 **agentregistry integration.** agentregistry can't yet store a workflow template or deploy to kagent 1.x. Recheck when it supports kagent 1.x, and consider publishing the skill and MCP servers there for discovery.
 

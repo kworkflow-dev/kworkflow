@@ -897,8 +897,8 @@ production. Use webhook mode to run more than one bridge. Any bridge can take an
 event that one bridge fails goes to another on Slack's next try. Webhook mode needs a public HTTPS
 address with a valid certificate. Socket Mode needs none, and is the simpler start.
 
-To set it up, follow [Set it up](#set-it-up) with these changes. Nobody has followed these steps
-against the real Slack yet. Where a step rests on our reading of Slack's pages, it says so.
+To set it up, follow [Set it up](#set-it-up) with these changes. We tried events and clicks with two
+bridges in a real workspace on 2026-12-29, without the chart and without `/kw`.
 
 1. Create the app from [slack-app-manifest-webhook.yaml](slack-app-manifest-webhook.yaml), with
    your host in the three URLs. Slack can't reach the URL yet and may say so. Skip the step that
@@ -931,10 +931,8 @@ against the real Slack yet. Where a step rests on our reading of Slack's pages, 
    ```
 
 5. In the app's settings, under **Event Subscriptions**, have Slack check the URL again. The bridge
-   answers the check once its signature is right, and Slack shows the URL as verified. Slack's page
-   on the check says to verify the request and doesn't say that Slack signs it. We read it as
-   signed like every other request. If it isn't, this step fails with a 401 in
-   `kw_slack_requests_total`, and webhook mode can't be set up.
+   answers the check once its signature is right, and Slack shows the URL as verified. Slack signs
+   this check like every other request.
 
 To move an app from Socket Mode, keep the time short in which neither way works:
 

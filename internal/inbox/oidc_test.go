@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -446,67 +445,11 @@ func shortOIDCRetry(t *testing.T) {
 	t.Cleanup(func() { oidcRetry = old })
 }
 
-const (
-	idpDown = iota
-	idpWrong
-	idpUp
-)
-
-// fakeIDP serves discovery and keys, in whichever mode it is set to.
-type fakeIDP struct {
-	server *httptest.Server
-	mode   atomic.Int32
-	sign   func(map[string]any) string
-}
-
-func newFakeIDP(t *testing.T) *fakeIDP {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
-	require.NoError(t, err)
-	idp := &fakeIDP{}
-	idp.mode.Store(idpDown)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		switch idp.mode.Load() {
-		case idpDown:
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case idpWrong:
-			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": "https://other.example", "jwks_uri": idp.server.URL + "/keys"})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": idp.server.URL, "jwks_uri": idp.server.URL + "/keys"})
-		}
-	})
-	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
-	})
-	idp.server = httptest.NewServer(mux)
-	t.Cleanup(idp.server.Close)
-	idp.sign = func(overrides map[string]any) string {
-		claims := map[string]any{
-			"iss": idp.server.URL, "aud": "inbox", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
-			"email": "alice@example.com", "groups": []string{"team-a"},
-		}
-		for k, v := range overrides {
-			if v == nil {
-				delete(claims, k)
-			} else {
-				claims[k] = v
-			}
-		}
-		token, err := jwt.Signed(signer).Claims(claims).Serialize()
-		require.NoError(t, err)
-		return token
-	}
-	return idp
-}
-
-func oidcInbox(t *testing.T, idp *fakeIDP, logger *slog.Logger) (*OIDC, func(string) int) {
+func oidcInbox(t *testing.T, idp *testutil.Issuer, logger *slog.Logger) (*OIDC, func(string) int) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	o, err := NewOIDC(ctx, idp.server.URL, "inbox", "", logger)
+	o, err := NewOIDC(ctx, idp.URL, "inbox", "", logger)
 	require.NoError(t, err)
 	o.UserClaim, o.UserPrefix = "email", ""
 	o.GroupsClaim, o.GroupsPrefix = "groups", "oidc:"
@@ -523,58 +466,92 @@ func oidcInbox(t *testing.T, idp *fakeIDP, logger *slog.Logger) (*OIDC, func(str
 
 func TestNewOIDCStartsWhenIssuerIsDownAndRecovers(t *testing.T) {
 	shortOIDCRetry(t)
-	idp := newFakeIDP(t)
+	idp := testutil.NewIssuer(t)
+	idp.SetMode(testutil.IssuerDown)
 	var logs syncBuffer
 	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
 	require.Nil(t, o.verifier.Load())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.sign(nil)))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
 	require.Equal(t, http.StatusUnauthorized, send("not-a-token"))
-	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, http.StatusUnauthorized, send("a.b.c.d"))
+	require.Eventually(t, func() bool { return idp.Discoveries() >= 3 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
 
-	idp.mode.Store(idpUp)
-	require.Eventually(t, func() bool { return send(idp.sign(nil)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	idp.SetMode(testutil.IssuerUp)
+	require.Eventually(t, func() bool {
+		return send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})) == http.StatusOK
+	}, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
 }
 
 func TestNewOIDCFailsWhenFirstDiscoveryNamesAnotherIssuer(t *testing.T) {
-	idp := newFakeIDP(t)
-	idp.mode.Store(idpWrong)
-	o, err := NewOIDC(t.Context(), idp.server.URL, "inbox", "", slog.New(slog.DiscardHandler))
+	idp := testutil.NewIssuer(t)
+	idp.SetMode(testutil.IssuerWrong)
+	o, err := NewOIDC(t.Context(), idp.URL, "inbox", "", slog.New(slog.DiscardHandler))
 	require.Error(t, err)
 	require.Nil(t, o)
 	var mismatch *oidc.IssuerMismatchError
 	require.ErrorAs(t, err, &mismatch)
-	require.Equal(t, idp.server.URL, mismatch.Provided)
+	require.Equal(t, idp.URL, mismatch.Provided)
 	require.Equal(t, "https://other.example", mismatch.Discovered)
 }
 
 func TestNewOIDCRetriesPastALaterMismatch(t *testing.T) {
 	shortOIDCRetry(t)
-	idp := newFakeIDP(t)
+	idp := testutil.NewIssuer(t)
+	idp.SetMode(testutil.IssuerDown)
 	var logs syncBuffer
 	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
 	require.Nil(t, o.verifier.Load())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.sign(nil)))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
 
-	idp.mode.Store(idpWrong)
+	idp.SetMode(testutil.IssuerWrong)
 	require.Eventually(t, func() bool { return strings.Count(logs.String(), "oidc issuer names another issuer") >= 1 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
-	time.Sleep(50 * time.Millisecond)
+	asked := idp.Discoveries()
+	require.Eventually(t, func() bool { return idp.Discoveries() > asked+2 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer names another issuer"), logs.String())
-	require.Contains(t, logs.String(), idp.server.URL)
+	require.Contains(t, logs.String(), idp.URL)
 	require.Contains(t, logs.String(), "https://other.example")
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
 	require.Equal(t, http.StatusOK, send("alice-token"))
-	require.Equal(t, http.StatusServiceUnavailable, send(idp.sign(nil)))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
 
-	idp.mode.Store(idpUp)
-	require.Eventually(t, func() bool { return send(idp.sign(nil)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
-	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer names another issuer"), logs.String())
+	// A down try ends the mismatch run, so naming another issuer again logs again.
+	idp.SetMode(testutil.IssuerDown)
+	asked = idp.Discoveries()
+	require.Eventually(t, func() bool { return idp.Discoveries() > asked }, testutil.Scale(10*time.Second), 5*time.Millisecond)
+	idp.SetMode(testutil.IssuerWrong)
+	require.Eventually(t, func() bool { return strings.Count(logs.String(), "oidc issuer names another issuer") == 2 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
+
+	idp.SetMode(testutil.IssuerUp)
+	require.Eventually(t, func() bool {
+		return send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})) == http.StatusOK
+	}, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Equal(t, 2, strings.Count(logs.String(), "oidc issuer names another issuer"), logs.String())
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
+}
+
+func TestNewOIDCRetriesPastADocumentWithoutJWKSURI(t *testing.T) {
+	shortOIDCRetry(t)
+	idp := testutil.NewIssuer(t)
+	idp.SetMode(testutil.IssuerNoKeys)
+	var logs syncBuffer
+	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
+	require.Nil(t, o.verifier.Load())
+	require.Equal(t, http.StatusOK, send("alice-token"))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})))
+	require.Eventually(t, func() bool { return idp.Discoveries() >= 3 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
+	require.Zero(t, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
+
+	idp.SetMode(testutil.IssuerUp)
+	require.Eventually(t, func() bool {
+		return send(idp.Sign(map[string]any{"email": "alice@example.com", "groups": []string{"team-a"}})) == http.StatusOK
+	}, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
 }
 
 // An issuer behind a private CA is reached only when that CA is given.

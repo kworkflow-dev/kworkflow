@@ -64,9 +64,6 @@ func NewOIDC(ctx context.Context, issuer, clientID, caFile string, logger *slog.
 	if err != nil {
 		return nil, err
 	}
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
 	o := &OIDC{Issuer: issuer, client: client, clientID: clientID, logger: logger}
 	verifier, err := o.discover(ctx)
 	if err == nil {
@@ -77,7 +74,7 @@ func NewOIDC(ctx context.Context, issuer, clientID, caFile string, logger *slog.
 		return nil, fmt.Errorf("oidc issuer %s: %w", issuer, err)
 	}
 	logger.ErrorContext(ctx, "oidc issuer not reachable, retrying discovery", "issuer", issuer, "error", err)
-	go o.retry(ctx)
+	go o.retry(ctx, oidcRetry)
 	return o, nil
 }
 
@@ -86,27 +83,33 @@ func (o *OIDC) discover(ctx context.Context) (*oidc.IDTokenVerifier, error) {
 	if err != nil {
 		return nil, err
 	}
+	var doc struct {
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := provider.Claims(&doc); err != nil {
+		return nil, err
+	}
+	if doc.JWKSURI == "" {
+		return nil, fmt.Errorf("oidc issuer %s: discovery document has no jwks_uri", o.Issuer)
+	}
 	return provider.Verifier(&oidc.Config{ClientID: o.clientID}), nil
 }
 
 // retry reads the discovery document until one succeeds or ctx ends. A mismatch
 // after the first try is logged once per run of consecutive mismatches and
 // retried, not fatal. Other failures are silent: NewOIDC logged the outage.
-func (o *OIDC) retry(ctx context.Context) {
+func (o *OIDC) retry(ctx context.Context, every time.Duration) {
 	mismatched := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(oidcRetry):
+		case <-time.After(every):
 		}
 		verifier, err := o.discover(ctx)
 		if err == nil {
 			o.verifier.Store(verifier)
 			o.logger.InfoContext(ctx, "oidc issuer reachable", "issuer", o.Issuer)
-			return
-		}
-		if ctx.Err() != nil {
 			return
 		}
 		if mismatch, ok := errors.AsType[*oidc.IssuerMismatchError](err); ok {

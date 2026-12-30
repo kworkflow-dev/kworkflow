@@ -151,7 +151,7 @@ func TestAStarterOnTheWebIsKnownUnderALaterRecord(t *testing.T) {
 	carla := record("carla", slackAccount("T1/U9"), signInAccount("c1"), signInAccount("c2"))
 	ib.People = records{answers: map[string]people.Answer{"carla": carla}, accounts: map[v1alpha1.Account]people.Answer{
 		slackAccount("T1/U9"): carla, signInAccount("c1"): carla, signInAccount("c2"): carla}}
-	inSlack, found, err := ib.Account(t.Context(), "slack", "T1/U9", "")
+	inSlack, found, err := ib.Account(t.Context(), "slack", "T1/U9")
 	require.NoError(t, err)
 	require.True(t, found)
 	second := identified(t, ib, sign(map[string]any{"sub": "c2"}))

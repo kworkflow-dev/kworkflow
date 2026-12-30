@@ -94,16 +94,15 @@ type wholePath struct {
 	clicks atomic.Int32
 	// issue makes each ask one for its own run.
 	issue int
-	// entries are the bridge's slack.people at the next connect, in place of alice and dora.
-	entries map[string]Person
 	// secretFile, when set, has the bridges take Slack's requests in webhook mode, signed with webhookSecret.
 	secretFile string
 	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
 	lookEvery time.Duration
 	bridge    *Bridge
-	// people answers for the Person records, which are none until a test stores an answer.
+	// people is the answer about alice's name, which refuses nobody until a test stores one.
 	people atomic.Pointer[people.Answer]
-	// accounts are what the records say of each account, once a test stores them.
+	// accounts are what the records say of each account, beside alice's record. A test can store another
+	// answer for her account.
 	accounts atomic.Pointer[map[v1alpha1.Account]people.Answer]
 	// readerWrote says that the bridge sent something else than a GET in a reader's name.
 	readerWrote atomic.Bool
@@ -227,7 +226,7 @@ spec:
 			if !ok {
 				return kube.Create(ctx, obj, opts...)
 			}
-			names := map[string][]string{"people": {"alice", "alice2"}, "readers": {"watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
+			names := map[string][]string{"readers": {"watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
 				slices.Contains([]string{"alice", "erin"}, review.Spec.User) && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
@@ -286,7 +285,12 @@ func (p *wholePath) Lookup(_ context.Context, user string) (people.Answer, error
 
 func (p *wholePath) Account(_ context.Context, account v1alpha1.Account) (people.Answer, error) {
 	if accounts := p.accounts.Load(); accounts != nil {
-		return (*accounts)[account], nil
+		if answer, ok := (*accounts)[account]; ok {
+			return answer, nil
+		}
+	}
+	if account == alicesAccount {
+		return record("alice", alicesAccount), nil
 	}
 	return people.Answer{}, nil
 }
@@ -339,13 +343,9 @@ func (p *wholePath) serve() (stop func()) {
 func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	p.t.Helper()
 	before := p.fs.Connects()
-	// The server lets the bridge act for alice, and not for dora.
-	entries := map[string]Person{"slack:T1/UALICE": {User: "alice"}, "slack:T1/UDORA": {User: "dora"}}
-	if p.entries != nil {
-		entries = p.entries
-	}
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
-		People: entries,
+		// Everyone else acts through a record alone. No record lists dora's account, so the server lets nobody act for her.
+		People: map[string]Person{"slack:T1/UDORA": {User: "dora"}},
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},

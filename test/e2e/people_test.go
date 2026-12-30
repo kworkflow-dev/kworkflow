@@ -103,11 +103,12 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 
 // TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount starts the server binary against an
 // API server that holds alice's record, with a Slack account and a GitHub ID. A bridge with the
-// grant for Slack accounts sends her account beside her name, and the server takes her for
-// alice with the record's groups and her GitHub ID under githubID. Beside the name carol it
-// refuses the account, because the names differ. For an account that no record lists it takes
-// the bridge's name. A caller with the grant for readers alone reads as watcher and can't start
-// a run as watcher. A second record that lists alice's account makes
+// grant for Slack accounts sends her account beside a name, and the server takes her for
+// alice with the record's groups and her GitHub ID under githubID, whatever the name. An account
+// that no record lists is nobody's, also beside carol's name, whom the bridge may act for. A
+// caller with the grant for people acts as alice through her record and not as carol, who has none.
+// A caller with the grant for readers alone reads as watcher and can't start a run or answer a
+// task as watcher. A second record that lists alice's account makes
 // the account nobody's. A caller without the grant gets 403 for any account.
 func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 	kube, kubeconfig := testCluster(t)
@@ -128,12 +129,12 @@ func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 		}
 	}
 	objects := append([]ctrlclient.Object{&corev1.Namespace{Name: testNS}, alice},
-		append(bind("e2e-bridge", names("chataccounts", "slack"), names("people", "carol", "alice")), append(bind("e2e-old-bridge", names("people", "carol")), bind("e2e-reader", names("readers", "watcher"))...)...)...)
+		append(bind("e2e-bridge", names("chataccounts", "slack"), names("people", "carol", "alice")), append(bind("e2e-by-name", names("people", "carol", "alice")), bind("e2e-reader", names("readers", "watcher"))...)...)...)
 	apply(t, t.Context(), kube, objects...)
 
 	dir := t.TempDir()
 	tokensFile := filepath.Join(dir, "tokens.json")
-	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bridge": {"user": "e2e-bridge"}, "e2e-old-bridge": {"user": "e2e-old-bridge"}, "e2e-reader": {"user": "e2e-reader"}}`), 0o600); err != nil {
+	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bridge": {"user": "e2e-bridge"}, "e2e-by-name": {"user": "e2e-by-name"}, "e2e-reader": {"user": "e2e-reader"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-account-server.log"),
@@ -166,29 +167,33 @@ func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 		status, _, who := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
 		return status == http.StatusOK && who.User == "alice"
 	})
-	_, _, who := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
 	want := inbox.Admitted{Source: inbox.SourceRecord, User: "alice", Groups: []string{"dev"},
 		Accounts: map[string]string{"slack": "T0123/U0456", engine.GitHubIDAccount: "583231"}}
-	if !reflect.DeepEqual(who, want) {
-		t.Fatalf("alice by her account: got %+v, want %+v", who, want)
+	for _, name := range []string{"alice", "carol", ""} {
+		if status, _, who := admitted("e2e-bridge", "slack:T0123/U0456", name); status != http.StatusOK || !reflect.DeepEqual(who, want) {
+			t.Fatalf("alice by her account beside the name %q: got %d and %+v, want %+v", name, status, who, want)
+		}
 	}
-	if status, reason, _ := admitted("e2e-bridge", "slack:T0123/U0456", "carol"); status != http.StatusForbidden || reason != inbox.NamesDiffer {
-		t.Fatalf("alice's account beside the name carol: got %d with the reason %q", status, reason)
+	if status, reason, _ := admitted("e2e-bridge", "slack:T0123/U0999", "carol"); status != http.StatusForbidden || reason != inbox.NoRecord {
+		t.Fatalf("an account that no record lists: got %d with the reason %q", status, reason)
 	}
-	if status, _, who := admitted("e2e-bridge", "slack:T0123/U0999", "carol"); status != http.StatusOK || who.User != "carol" || who.Source != inbox.SourceBridge {
-		t.Fatalf("an account that no record lists: got %d and %+v", status, who)
+	delete(want.Accounts, "slack")
+	if status, _, who := admitted("e2e-by-name", "", "alice"); status != http.StatusOK || !reflect.DeepEqual(who, want) {
+		t.Fatalf("alice by her name: got %d and %+v, want %+v", status, who, want)
 	}
-	if status, _, who := admitted("e2e-old-bridge", "", "carol"); status != http.StatusOK || who.User != "carol" {
-		t.Fatalf("a bridge that sends no account: got %d and %+v", status, who)
+	if status, reason, _ := admitted("e2e-by-name", "", "carol"); status != http.StatusForbidden || reason != inbox.NoRecord {
+		t.Fatalf("a name that no record has: got %d with the reason %q", status, reason)
 	}
 	if status, _, who := admitted("e2e-reader", "", "watcher"); status != http.StatusOK || who.User != "watcher" || who.Source != inbox.SourceReader {
 		t.Fatalf("a channel's reader: got %d and %+v", status, who)
 	}
-	if status, _, _ := call(http.MethodPost, "/v1/runs/"+testNS+"/w", "e2e-reader", "", "watcher"); status != http.StatusForbidden {
-		t.Fatalf("a run started as a channel's reader: got %d", status)
+	for _, path := range []string{"/v1/runs/" + testNS + "/w", "/v1/tasks/respond"} {
+		if status, _, _ := call(http.MethodPost, path, "e2e-reader", "", "watcher"); status != http.StatusForbidden {
+			t.Fatalf("POST %s as a channel's reader: got %d", path, status)
+		}
 	}
 	for _, account := range []string{"slack:T0123/U0456", "slack:T0123/U0999"} {
-		if status, reason, _ := admitted("e2e-old-bridge", account, "carol"); status != http.StatusForbidden || reason != "" {
+		if status, reason, _ := admitted("e2e-by-name", account, "alice"); status != http.StatusForbidden || reason != "" {
 			t.Fatalf("%s from a caller without the grant: got %d with the reason %q", account, status, reason)
 		}
 	}

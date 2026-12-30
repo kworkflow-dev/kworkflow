@@ -61,7 +61,7 @@ type Identity struct {
 	// Accounts names the person in other systems, by system, such as
 	// {"github": "octocat", "githubID": "583231"}.
 	Accounts map[string]string `json:"accounts,omitempty"`
-	// source is SourceRecord, SourceBridge, SourceReader or SourceSignIn, once actAs has set it.
+	// source is SourceRecord, SourceReader or SourceSignIn, once actAs has set it.
 	source string
 	// signIn is the issuer, # and the subject of the ID token that the person signed in with, as an
 	// oidc account of a Person has it.
@@ -398,10 +398,9 @@ func outcomeOf(err error) string {
 var (
 	errUnavailable     = httpx.ErrUnavailable
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
-	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
+	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by "+AccountHeader+" or Impersonate-User")
 	errRefused         = &httpx.StatusError{Status: http.StatusForbidden, Msg: "this person may not use kworkflow. Ask an administrator", Reason: PersonRefused}
-	errNamesDiffer     = &httpx.StatusError{Status: http.StatusForbidden, Msg: "the chat app's name for this person isn't the user of their Person record. Ask an administrator to make the two agree", Reason: NamesDiffer}
-	errNoRecord        = &httpx.StatusError{Status: http.StatusForbidden, Msg: "no Person record lists this account", Reason: NoRecord}
+	errNoRecord        = &httpx.StatusError{Status: http.StatusForbidden, Msg: "no Person record has this account or name. Ask an administrator for one", Reason: NoRecord}
 	errCrossSite       = &httpx.StatusError{Status: http.StatusForbidden, Reason: CrossSite,
 		Msg: "the browser sent this request from another site or subdomain, or its Origin and the Host that reached the inbox differ"}
 )
@@ -410,9 +409,7 @@ var (
 const (
 	// PersonRefused is for a person whose record refuses them.
 	PersonRefused = "person_refused"
-	// NamesDiffer is for a person whom a bridge names otherwise than the record that lists their account does.
-	NamesDiffer = "names_differ"
-	// NoRecord is for an account that no Person record lists, when the caller names nobody beside it.
+	// NoRecord is for an account that no Person record lists, and for a name that no record has.
 	NoRecord = "no_record"
 	// CrossSite is for a request that changes something and comes from another site or subdomain.
 	CrossSite = "cross_site"
@@ -456,7 +453,7 @@ func (b *Inbox) signedIn(ctx context.Context, id Identity) (Identity, error) {
 		return id, b.Admit(ctx, id.User)
 	}
 	oidc := string(v1alpha1.AccountOIDC)
-	person, found, err := b.personOf(ctx, oidc, id.signIn, "")
+	person, found, err := b.personOf(ctx, oidc, id.signIn)
 	if err != nil {
 		return Identity{}, err
 	}
@@ -494,7 +491,7 @@ func (b *Inbox) signedIn(ctx context.Context, id Identity) (Identity, error) {
 }
 
 // Admitted is whom the inbox takes a caller of GET /v1/admitted for, and where the name and
-// groups come from: SourceRecord, SourceBridge, SourceReader or SourceSignIn.
+// groups come from: SourceRecord, SourceReader or SourceSignIn.
 type Admitted struct {
 	Identity
 	Source string `json:"source"`
@@ -724,10 +721,10 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 }
 
 // items reads the tasks, less any that excludes id as the initiator, or as someone whom nothing
-// compares with the initiator. A name that a bridge sent can carry no accounts, so for it only
-// the first holds. A channel's reader lists such a task, the chat shows it, and the answer of
+// compares with the initiator. A channel's reader can carry no accounts, so for one only
+// the first holds. The reader lists such a task, the chat shows it, and the answer of
 // whoever clicks is checked as theirs (TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack in
-// internal/slackbridge, TestABridgesNameListsATaskThatItCanNotCompare).
+// internal/slackbridge, TestAReaderListsATaskThatItCanNotCompare).
 func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.WorkflowExecutionInfo) ([]TaskItem, error) {
 	items := []TaskItem{}
 	for _, exec := range running {
@@ -741,7 +738,7 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			continue
 		}
 		starter := engine.Starter{Initiator: m.Initiator, InitiatorSystem: m.InitiatorSystem, InitiatorAccounts: m.InitiatorAccounts}
-		if same, known := engine.StartedBy(starter, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceBridge && id.source != SourceReader) {
+		if same, known := engine.StartedBy(starter, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceReader) {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})

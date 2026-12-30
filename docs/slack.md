@@ -51,8 +51,8 @@ What the bridge does:
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
 - **`/kw whoami`** tells the person, and nobody else, whom kworkflow takes them for: their
-  name, groups and accounts, and whether these come from their
-  [Person record](auth.md#people-and-their-records) or from `slack.people`. A person whom
+  name, groups and accounts from their
+  [Person record](auth.md#people-and-their-records). A person whom
   kworkflow doesn't know reads their Slack account in the form that a record takes, to pass on to
   an operator. A person whose record is suspended or broken reads that the bridge can't act for
   them. When the server refuses the bridge's question, the person reads that the bridge isn't
@@ -839,18 +839,22 @@ You need a Slack workspace where you may install apps, and the kworkflow chart w
 
 5. Invite the bot to each channel the bridge posts to or an agent answers in, with
    `/invite @kworkflow`. The bot posts only to channels it is a member of.
-6. Set the chart values and upgrade the release. Set `slack.channels`, `slack.agents` or both:
+6. Set the chart values and upgrade the release. Set `slack.channels`, `slack.agents` or both. Each person who acts in
+   Slack needs a [Person record](auth.md#people-and-their-records) with their Slack account:
 
    ```yaml
+   people:
+     records:
+       - user: alice@example.com
+         groups: ["oidc:payments"]
+         accounts:
+           - {system: slack, id: T0123ABCD/U0456EFGH}   # <team ID>/<user ID>
    server:
      inboxTokenReview:
        enabled: true
    slack:
      enabled: true
      tokensSecret: slack-tokens
-     people:
-       # slack:<team ID>/<user ID>: the inbox person the Slack user acts as.
-       "slack:T0123ABCD/U0456EFGH": {user: alice@example.com, groups: ["oidc:payments"]}
      channels:
        - namespace: payments
          name: release-review   # a WorkflowTrigger's name, or a Workflow's for /kw start
@@ -860,7 +864,8 @@ You need a Slack workspace where you may install apps, and the kworkflow chart w
        C0789IJKL: {namespace: payments, name: coder}   # answers mentions in the channel
    ```
 
-A user's ID is under **Copy member ID** in their Slack profile. The team ID is in the
+`/kw whoami` shows a person whom kworkflow doesn't know their account in this form. A user's ID is also under
+**Copy member ID** in their Slack profile. The team ID is in the
 workspace's URL in Slack's web client, `https://app.slack.com/client/T…/…`. A channel's ID
 is at the bottom of its **About** tab.
 
@@ -1127,8 +1132,7 @@ slack:
 around a message. It is `thread` by default. With `none`, the agent gets only the messages
 sent to it.
 
-Each person also needs a Person record with their Slack account or a mapping in
-`slack.people`, and the verbs `create` and `get` on the
+Each person also needs a Person record with their Slack account, and the verbs `create` and `get` on the
 agent's conversations ([who may talk to an agent](auth.md#who-may-talk-to-an-agent)).
 With `create` alone, a person can send a message and the bridge can't read the reply as them.
 
@@ -1291,21 +1295,22 @@ doesn't see when an answer depends on it, and not to guess.
 
 - **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
   whose [Person record](auth.md#a-slack-account-and-its-record) lists the Slack account, by the
-  record's `user`, or someone in `slack.people`, by their name there. `unmapped` is anyone else, also a
+  record's `user`. `unmapped` is anyone else, also a
   person whom their record refuses, such as a suspended one. `bot` is an app. Both go by Slack ID.
   `agent` is an agent's reply that the bridge posted. Typed text can't change these (`TestWhoSaysWhat`).
 - **Names in place of mentions.** In the person's own message and in kworkflow's posts, a mention becomes a
-  name when it is of someone in `slack.people`, or of someone who wrote in the thread or behind a link and
+  name when it is of someone who wrote in the thread or behind a link and
   whom kworkflow knows. Anyone else stays a Slack ID there, also with a Person record, so nobody can learn
   whose account an ID is by asking the agent. In what others wrote, every mention stays a Slack ID.
+  While `slack.people` still has entries, the people in it go by their name there in all of this.
 - **How the bridge knows the names.** For each message to an agent, it asks the server once about each
   account that wrote in the thread or in a thread behind one of the message's links, and about nobody else. So the
   number of questions is the number of different writers in at most 4 threads, and has no other limit. It asks ten
   at a time, for at most 10 seconds in all. If an answer about one writer is missing then, the message waits. The next
   try asks about all of them again, so no known person becomes `unmapped`. With 1,000 writers, an answer
-  may take 100 ms on average. When the server refuses the question, because
-  [the bridge lacks its grant](auth.md#a-slack-account-and-its-record), a person with only a record is
-  `unmapped`, and the bridge logs an error once (`TestAnAgentSeesAPersonByTheirRecord`).
+  may take 100 ms on average. The message also waits while the server refuses the question, because
+  [the bridge lacks its grant](auth.md#a-slack-account-and-its-record), and the bridge logs an error once
+  (`TestAnAgentSeesAPersonByTheirRecord`).
 - **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and
   `outcome` says how it ended, such as "alice@example.com approved.", or that nobody has answered
   yet. The text can come from an agent or an issue, so only `outcome` says what was decided. A
@@ -1371,9 +1376,8 @@ longer when it is found often.
 
 The bridge signs in to the inbox with a projected token for its ServiceAccount, with the
 audience in `server.inboxTokenReview.audience`. The kubelet rotates the token, and the bridge
-reads it again on every call. A ServiceAccount may act in the inbox only for a person, named
-with `Impersonate-User` and `Impersonate-Group`
-([impersonation](auth.md#who-may-send-a-run-a-message)).
+reads it again on every call. A ServiceAccount may act in the inbox only for a person. The bridge
+names the person's Slack account, and [their record](auth.md#a-slack-account-and-its-record) says who that is.
 
 - **Reading runs.** For each channel, the bridge lists and reads runs as the channel's
   `reader`. So the channel shows the runs in namespaces the reader may read, and only the
@@ -1388,33 +1392,27 @@ with `Impersonate-User` and `Impersonate-Group`
   ([who sees runs](auth.md#who-sees-run-data)).
 - **Acting.** A reply, a click or a `/kw` command runs as the person whose
   [Person record](auth.md#a-slack-account-and-its-record) lists the Slack account, with the
-  record's groups and accounts. With no such record it runs as the person that `slack.people`
-  maps the Slack user to, with that person's groups. A person with a record needs no entry in
-  `slack.people`. If they have one, it must give
-  [the same name as the record](auth.md#one-name-for-each-person), and its groups count for
-  nothing. The inbox takes at most 32 groups for one person and refuses the call with 400 past that. The key's team is the user's own
+  record's groups and accounts. Without such a record nobody acts, and
+  `/kw whoami` shows the person the account to give an operator. The account's team is the user's own
   workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
   Only members of the workspace that installed the app can run a command, so a command's
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless
-  `slack.people` or a Person record names them under their own workspace.
+  a Person record lists their account in their own workspace.
 - **Talking to an agent.** The bridge sends each message as the person who wrote it. It reads
   the turns as one person in the thread, and as a turn's sender while that turn runs, because
   the inbox shows a task only to that person. It reads each conversation as the person who sent the message of
   its last turn. If that person lacks `get`, the bridge posts no reply (`TestTheBridgeOnlyReadsAsAReader`,
   `TestAPersonWhoMayNotRead`).
-- **The grant.** The chart renders a ClusterRole that grants `impersonate` on `people` and
-  `peoplegroups` in `inbox.kworkflow.dev`, limited by `resourceNames` to the users and groups
-  in `slack.people` and the channels' readers. It grants the readers and their groups on `readers` and
-  `readergroups` too, [for reading](auth.md#a-grant-for-reading) alone. A later release takes them out of
-  `people`. The chart also grants `impersonate` on `chataccounts`
-  named `slack`, which lets the bridge act for the people whose records list a Slack account.
-  It grants nothing in the cluster. A person who
-  isn't in the grant gets 403 from the inbox, and the bridge tells them so.
+- **The grant.** The chart renders a ClusterRole that grants `impersonate` in `inbox.kworkflow.dev` on
+  `chataccounts` named `slack`, which lets the bridge act for the people whose records list a Slack
+  account. It also grants the channels' readers and their groups on `readers` and
+  `readergroups`, [for reading](auth.md#a-grant-for-reading) alone, each by its name. While `slack.people` has
+  entries, it grants the users in it on `people` too, [for the upgrade](operations.md#records-in-place-of-slackpeople).
+  It grants nothing in the cluster.
 
-A person from `slack.people` has no GitHub or Kubernetes account, so a task that sets
-`excludeInitiator` refuses their answer, unless the run was started through the inbox. Give
-the person a record with their Slack account and their GitHub ID, and they can answer a
-task of a run from GitHub that someone else started. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
+A task that sets `excludeInitiator` refuses the answer of a person whose record has no GitHub ID when the
+run came from GitHub. Give the record their GitHub ID, and they can answer a
+task of a run that someone else started. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
 
 ## Find out why in Tempo
 
@@ -1530,8 +1528,8 @@ arrive either.
   - No read finds a click, or a message to the bot in a thread where the bot hasn't written yet. When the server is
     down, the bridge tells the writer of such a message that it can't take the message now, and to send it again if no
     answer comes in ten minutes. Slack sends the event three more times, over about six minutes. When the server takes
-    none of them, the message counts in `kw_slack_gave_up_total` as an `event`. Someone who isn't in `slack.people` gets
-    the note too, because the bridge can't ask whether a record lists them, and their message doesn't count
+    none of them, the message counts in `kw_slack_gave_up_total` as an `event`. A stranger gets the note too, and
+    their message counts, because nobody can say then whether a record lists them
     (`TestAMentionWhileTheServerIsDown`). The same holds while the server can't tell who is suspended and answers 503. When the bridge itself has no
     connection, nobody hears of it.
   - The bridge doesn't look for messages outside these threads. A request for a run or a first message to an

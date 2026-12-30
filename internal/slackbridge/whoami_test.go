@@ -164,7 +164,10 @@ func TestARecordAloneIsEnough(t *testing.T) {
 
 		p.answers(erinsAccount, erinsRecord())
 		require.Equal(t, "You are *erin* in kworkflow. You are in these groups: ops. Your accounts: GitHub user ID 42, Slack T1/UERIN. I know this from your Person record.", p.whoami("UERIN"))
-		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from my settings, because no Person record lists your Slack account.", p.whoami("UALICE"))
+		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from your Person record.", p.whoami("UALICE"))
+		require.Equal(t, "I don't know you yet. Ask an operator for a Person record with your Slack account, `T1/UDORA`.", p.whoami("UDORA"), "she is only in slack.people")
+		p.pressAs("UDORA", task, "Approve")
+		p.soon("the same for what she does", func() bool { return p.told("UDORA", runUnmapped) > 0 })
 		p.pressAs("UERIN", task, "Approve")
 		require.NoError(t, run.Get(t.Context(), nil))
 		require.Contains(t, p.command("UERIN", "runs"), "runs, newest first", "the server takes the record's name from the bridge")
@@ -174,7 +177,7 @@ func TestARecordAloneIsEnough(t *testing.T) {
 		p.eventually("her message, stored under the record's name", func() bool {
 			return strings.Contains(p.logs.String(), `"kind":"message","outcome":"stored","reason":"","source":"record"`)
 		})
-		require.NotContains(t, p.logs.String(), "not allowed to act for this person", "her click reached the thread too")
+		require.NotContains(t, p.logs.String(), "not allowed to act for", "her click reached the thread too")
 	})
 }
 
@@ -224,7 +227,8 @@ func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 		}
 		return refused
 	}))
-	require.Equal(t, []string{"alice", "", ""}, names(), "a bridge that may not ask can't name her")
+	unasked := p.bridge.Chat().ReadThread(t.Context(), chat.ReadCall{Place: chat.Place{Service: service, Workspace: "T1", Channel: "CTALK", Thread: root.ts}})
+	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, unasked.Result, "a bridge that may not ask makes no stranger of her")
 	require.Equal(t, 1, strings.Count(p.logs.String(), "the inbox doesn't say who a Slack account is"), "and says so once")
 
 	p.broken.Store(nil)
@@ -350,7 +354,7 @@ func TestAStaleAnswerLetsNobodyAct(t *testing.T) {
 // and a record that refuses let the person through to the call, where the server decides. So does a server that
 // refuses the question, which the bridge logs once. The bridge sends no name for the account, and an empty one
 // on every call, so a server that doesn't know the account header refuses and never takes the bridge's own
-// token for the person. A person of slack.people costs no question.
+// token for the person. An account that slack.people names costs no question.
 func TestNoAnswerIsNotUnmapped(t *testing.T) {
 	var asked atomic.Int32
 	var answer atomic.Pointer[http.HandlerFunc]
@@ -408,7 +412,7 @@ func TestNoAnswerIsNotUnmapped(t *testing.T) {
 		require.Equal(t, map[bool]int{true: 1}[c.logged], strings.Count(logs.String(), `"level":"ERROR"`), c.name)
 		who, known := b.who(t.Context(), "T1", "U1")
 		require.True(t, known)
-		require.Equal(t, Person{User: "alice", account: "T1/U1"}, who, "the entry as it is, for the server to compare with a record")
+		require.Equal(t, Person{User: "alice", account: "T1/U1"}, who, "the entry as it is")
 		require.Equal(t, map[bool]int32{true: 1, false: 2}[c.kept], asked.Load(), c.name)
 	}
 
@@ -420,9 +424,7 @@ func TestNoAnswerIsNotUnmapped(t *testing.T) {
 	require.Empty(t, list.Runs)
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unmapped}, resultOf(&inboxError{status: http.StatusForbidden, reason: inbox.NoRecord}, true),
 		"a thread's workflow tells an unknown person so, also when the bridge let them pass")
-	for _, reason := range []string{inbox.PersonRefused, inbox.NamesDiffer} {
-		require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}, resultOf(&inboxError{status: http.StatusForbidden, reason: reason}, true), reason)
-	}
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}, resultOf(&inboxError{status: http.StatusForbidden, reason: inbox.PersonRefused}, true))
 }
 
 // TestASlowAnswerKeepsAClickInTime has erin click while the server takes longer than whoWait to say who she is.

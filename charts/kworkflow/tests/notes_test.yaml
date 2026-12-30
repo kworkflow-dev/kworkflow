@@ -30,6 +30,22 @@ tests:
       - notMatchRegexRaw:
           pattern: enabled=true
 
+  - it: says to delete slack.people only when it is set
+    set:
+      slack.enabled: true
+      slack.people:
+        slack:T1/U1: {user: alice}
+    asserts:
+      - matchRegexRaw:
+          pattern: Delete\nslack.people from your values
+
+  - it: says nothing of slack.people without it
+    set:
+      slack.enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: slack.people
+
   - it: says nothing is off when nothing is
     set:
       podMonitor.enabled: true

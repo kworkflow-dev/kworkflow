@@ -69,6 +69,10 @@ GitHub ID belong to one person, and whether that person is suspended. The identi
 organization manages its people. kworkflow needs a small copy, and Kubernetes can hold it,
 control who reads it and tell every server about a change.
 
+A person acts in Slack only through their record. Up to 0.39.0-alpha.12 the bridge's
+settings could name people too. The server then had to compare two names for one person, and a stolen bridge
+token could give anyone in the settings any granted group.
+
 We turned down Postgres. It would be one more service to run in two copies and to back up.
 If it held people beside Kubernetes, the two could disagree about who is suspended.
 

@@ -453,7 +453,7 @@ func TestNobodyElseShowsAMark(t *testing.T) {
 // TestAGuestIsNobodyElse has a person of another workspace, whose ID is Alice's here.
 func TestAGuestIsNobodyElse(t *testing.T) {
 	e, c, place := chatting(t)
-	e.config.People["slack:T2/UGUEST"] = Person{User: "guest"}
+	e.runs.records["slack:T2/UGUEST"] = "guest"
 	id := e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", Text: "hi", Bot: fakeslack.Human, More: map[string]any{"team": "T2"}})
 	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UGUEST", Text: "hi", Bot: fakeslack.Human, More: map[string]any{"team": "T2"}})
 	got := c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Messages
@@ -514,6 +514,7 @@ func TestARefusedMark(t *testing.T) {
 // TestWhatTheAgentReadsOfPosts has an agent get a thread with posts of each kind as context.
 func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 	e, c, place := chatting(t)
+	e.config.People = map[string]Person{"slack:T1/UBOB": {User: "bob"}}
 	small := func(text string) chat.Part { p := lineOf(text); p.Small = true; return p }
 	over := approve("Merge it?")
 	over.Buttons, over.Note = nil, []chat.Piece{{Person: "UBOB"}, {Text: " approved."}}

@@ -16,7 +16,7 @@ import (
 )
 
 // TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack runs a Workflow whose reviewers exclude the starter, for an
-// event that the GitHub user 583231 sent. Alice is in slack.people, which knows no GitHub account, so the inbox
+// event that the GitHub user 583231 sent. Alice's record knows no GitHub account, so the inbox
 // can't tell that she didn't start the run and refuses her click. With a record that lists her Slack account and
 // that GitHub ID, she is the starter and is refused as such. With another GitHub ID her click approves.
 func TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack(t *testing.T) {
@@ -118,42 +118,6 @@ func TestTheBridgeOnlyReadsAsAReader(t *testing.T) {
 	require.Equal(t, http.MethodGet, last.Method)
 	require.Equal(t, "watcher", last.Header.Get("Impersonate-User"))
 	require.Empty(t, last.Header.Values(inbox.AccountHeader))
-}
-
-// TestNobodyApprovesTheirOwnRunUnderASecondName has slack.people call alice "alice" while the record that lists
-// her Slack account calls her "alice.smith". She started the run as alice through the inbox, which compares
-// names. Her message and her click are refused with words for an operator to act on, and the run stays open. Once both
-// names are alice, she is refused as the starter.
-func TestNobodyApprovesTheirOwnRunUnderASecondName(t *testing.T) {
-	p := newWholePath(t)
-	defer p.serve()()
-	bridge, stopBridge := p.connect()
-	defer stopBridge()
-	defer p.work(bridge)()
-
-	run, task := p.shipIt("by-alice", engine.RunInput{Initiator: "alice", InitiatorSystem: engine.SystemInbox}, "alice, alice.smith")
-
-	p.answers(alicesAccount, record("alice.smith", alicesAccount))
-	p.ask()
-	p.soon("words for an operator to act on, for a message", func() bool { return p.told("UALICE", namesDifferNote) == 1 })
-	p.press(task, "Approve")
-	p.soon("the same words for a click", func() bool { return p.told("UALICE", namesDifferNote) == 2 })
-	p.stillOpen(run.GetID())
-
-	p.answers(alicesAccount, record("alice", alicesAccount))
-	p.press(task, "Approve")
-	p.soon("a refusal of the starter", func() bool { return p.told("UALICE", engine.StartedThis) == 1 })
-}
-
-// Whatever a person tried, a refusal for names that differ reads the same, and another 403 doesn't.
-func TestNamesThatDifferReadTheSameEverywhere(t *testing.T) {
-	differ := &inboxError{status: http.StatusForbidden, reason: inbox.NamesDiffer, message: "the inbox's words"}
-	other := &inboxError{status: http.StatusForbidden, message: "the inbox's words"}
-	for name, words := range map[string]func(error) string{"a stop": stopRefusal, "a start": func(err error) string { return refusal("The inbox didn't start the run", err) },
-		"an answer": func(err error) string { return refusal("I couldn't take your answer", err) }} {
-		require.Equal(t, namesDifferNote, words(differ), name)
-		require.NotEqual(t, namesDifferNote, words(other), name)
-	}
 }
 
 // A person whose record refuses them reads the same note whatever they tried, without the inbox's words.

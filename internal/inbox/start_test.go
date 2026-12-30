@@ -114,7 +114,7 @@ func TestStartRun(t *testing.T) {
 		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "bridge-token": {User: bridge}},
 		Access:        readableBy{"alice": {"team-a"}, "eve": {"team-a"}},
 		Impersonation: impersonates{bridge: {"user:alice", "user:eve", "accounts:slack"}},
-		People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/UALICE"): record("alice",
+		People: records{answers: named("alice", "eve").answers, accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/UALICE"): record("alice",
 			slackAccount("T1/UALICE"), slackAccount("T2/UALICE"), gitHubAccount("583231"))}},
 		SigningKey: inboxkey.Key,
 		Logger:     slog.New(slog.DiscardHandler),

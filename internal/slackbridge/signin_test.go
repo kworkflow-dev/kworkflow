@@ -44,7 +44,6 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 		someone.Person.Spec.Groups = []v1alpha1.PrincipalName{"ops"}
 	}
 	p.accounts.Store(&map[v1alpha1.Account]people.Answer{alicesAccount: alice, signIn("a1"): alice, signIn("b1"): bob})
-	p.entries = map[string]Person{}
 
 	defer p.serve()()
 	bridge, stopBridge := p.connect()

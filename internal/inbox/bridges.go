@@ -51,28 +51,25 @@ const maxAccount = 300
 // Where an Identity's name and groups come from.
 const (
 	SourceRecord = "record"
-	SourceBridge = "bridge"
 	SourceReader = "reader"
 	SourceSignIn = "sign-in"
 )
 
 // Account is the person whose record lists the account id in system, and whether a record
-// lists it. name is what the bridge calls them, or "". It refuses a person whose record
-// refuses them, an account that two records list, a name that two records have and a
-// record with two GitHub IDs (TestABridgeActsForTheRecordOfAnAccount). It refuses a name
-// that isn't the record's user, so that nobody acts under two names
-// (TestAPersonActsUnderOneName). It answers 503 while the records aren't listed
+// lists it. It refuses a person whose record refuses them, an account that two records list, a
+// name that two records have and a record with two GitHub IDs
+// (TestABridgeActsForTheRecordOfAnAccount). It answers 503 while the records aren't listed
 // (TestAnAccountBeforeThePeopleAreListed).
-func (b *Inbox) Account(ctx context.Context, system, id, name string) (Identity, bool, error) {
+func (b *Inbox) Account(ctx context.Context, system, id string) (Identity, bool, error) {
 	if slices.Contains([]string{engine.SystemGitHub, engine.GitHubIDAccount, engine.SystemKubernetes, string(v1alpha1.AccountOIDC)}, system) {
 		return Identity{}, false, httpx.Error(http.StatusBadRequest, AccountHeader+" must name an account in a chat")
 	}
-	return b.personOf(ctx, system, id, name)
+	return b.personOf(ctx, system, id)
 }
 
 // personOf is the person whose record lists the account id in system, as Account describes. The
 // account is a chat account that the caller may act for, or the sign-in of a verified ID token.
-func (b *Inbox) personOf(ctx context.Context, system, id, name string) (Identity, bool, error) {
+func (b *Inbox) personOf(ctx context.Context, system, id string) (Identity, bool, error) {
 	if b.People == nil {
 		return Identity{}, false, nil
 	}
@@ -81,13 +78,23 @@ func (b *Inbox) personOf(ctx context.Context, system, id, name string) (Identity
 	if p == nil {
 		return Identity{}, false, err
 	}
-	// Of the record's chat accounts and sign-ins, Accounts names the one of this call
-	// (TestABridgeActsForTheRecordOfAnAccount).
-	person := Identity{User: string(p.Spec.User), Accounts: map[string]string{system: id}, source: SourceRecord}
 	// The name is checked as a sign-in's is, which also refuses a name that two records have.
-	if err := b.Admit(ctx, person.User); err != nil {
+	if err := b.Admit(ctx, string(p.Spec.User)); err != nil {
 		return Identity{}, false, err
 	}
+	person, err := b.identityOf(ctx, p)
+	if err != nil {
+		return Identity{}, false, err
+	}
+	// Of the record's chat accounts and sign-ins, Accounts names the one of this call
+	// (TestABridgeActsForTheRecordOfAnAccount).
+	person.Accounts[system] = id
+	return person, true, nil
+}
+
+// identityOf is the person of the record p, with its groups and accounts.
+func (b *Inbox) identityOf(ctx context.Context, p *v1alpha1.Person) (Identity, error) {
+	person := Identity{User: string(p.Spec.User), Accounts: map[string]string{}, source: SourceRecord}
 	for _, g := range p.Spec.Groups {
 		person.Groups = append(person.Groups, string(g))
 	}
@@ -102,42 +109,36 @@ func (b *Inbox) personOf(ctx context.Context, system, id, name string) (Identity
 		// An identity holds one GitHub ID. With two, the one left out could have started a run
 		// that this person then approves.
 		if person.Accounts[engine.GitHubIDAccount] != "" {
-			b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "person", person.User, "reason", "the Person lists more than one github account")
-			return Identity{}, false, errRefused
+			b.Logger.InfoContext(ctx, "person refused", "audit", true, "person", person.User, "reason", "the Person lists more than one github account")
+			return Identity{}, errRefused
 		}
 		// A record holds the numeric ID, and engine.SystemGitHub is the key of a login.
 		person.Accounts[engine.GitHubIDAccount] = a.ID
 	}
-	if name != "" && name != person.User {
-		b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "person", person.User, "bridge_name", name,
-			"reason", "the bridge's name for the account isn't the user of the Person that lists it")
-		return Identity{}, false, errNamesDiffer
-	}
-	return person, true, nil
+	return person, nil
 }
 
 // byAccount is the person of the account that header names, when caller may act for the
-// accounts of its system and a record lists it. name is what caller calls them.
-func (b *Inbox) byAccount(ctx context.Context, caller Identity, header, name string) (Identity, bool, error) {
+// accounts of its system and a record lists it.
+func (b *Inbox) byAccount(ctx context.Context, caller Identity, header string) (Identity, error) {
 	system, id, ok := strings.Cut(header, ":")
 	if !ok || system == "" || id == "" || len(header) > maxAccount {
-		return Identity{}, false, httpx.Error(http.StatusBadRequest, AccountHeader+" must be <system>:<id>")
+		return Identity{}, httpx.Error(http.StatusBadRequest, AccountHeader+" must be <system>:<id>")
 	}
 	if b.Impersonation == nil {
-		return Identity{}, false, httpx.Error(http.StatusForbidden, "impersonation is not allowed")
+		return Identity{}, httpx.Error(http.StatusForbidden, "impersonation is not allowed")
 	}
 	allowed, err := b.Impersonation.MayActForAccounts(ctx, caller, system)
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "check impersonation", "user", caller.User, "system", system, "error", err)
-		return Identity{}, false, errUnavailable
+		return Identity{}, errUnavailable
 	}
 	if !allowed {
-		return Identity{}, false, httpx.Error(http.StatusForbidden, "not allowed to act for the accounts of this chat")
+		return Identity{}, httpx.Error(http.StatusForbidden, "not allowed to act for the accounts of this chat")
 	}
-	return b.Account(ctx, system, id, name)
-}
-
-// MayActFor says whether bridge may act for user.
-func (i *Impersonators) MayActFor(ctx context.Context, bridge Identity, user string) (bool, error) {
-	return i.mayImpersonate(ctx, bridge, user, nil)
+	person, found, err := b.Account(ctx, system, id)
+	if err == nil && !found {
+		err = errNoRecord
+	}
+	return person, err
 }

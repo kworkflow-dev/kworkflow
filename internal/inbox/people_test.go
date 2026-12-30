@@ -45,6 +45,15 @@ func (r records) Lookup(_ context.Context, user string) (people.Answer, error) {
 	return r.answers[user], r.err
 }
 
+// named are records of users that list no account and no group.
+func named(users ...string) records {
+	answers := map[string]people.Answer{}
+	for _, user := range users {
+		answers[user] = record(user)
+	}
+	return records{answers: answers}
+}
+
 const refusalReason = "the Person bob is suspended"
 
 // Bob's record is suspended. Alice has a record, and carol has none. Each entrance refuses
@@ -57,7 +66,7 @@ func TestASuspendedPersonIsRefusedAtEveryEntrance(t *testing.T) {
 		Temporal: &fakeTemporal{}, OIDC: o, Impersonation: anyone{}, Logger: slog.New(slog.NewJSONHandler(&log, nil)),
 		Tokens: Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}, "carol-token": {User: "carol"}, "bridge-token": {User: "bridge"}},
 		People: records{answers: map[string]people.Answer{
-			"alice": {Person: &v1alpha1.Person{}},
+			"alice": record("alice"),
 			"bob":   {Refused: refusalReason},
 		}},
 	}
@@ -88,7 +97,7 @@ func TestASuspendedPersonIsRefusedAtEveryEntrance(t *testing.T) {
 		"static token without a record": tasks("carol-token", ""),
 		"OIDC sign-in without a record": tasks(sign(standard(map[string]any{"sub": "carol"})), ""),
 		"bridge with a record":          tasks("bridge-token", "alice"),
-		"bridge without a record":       tasks("bridge-token", "carol"),
+		"reader without a record":       tasks("bridge-token", "carol"),
 	} {
 		require.Equal(t, http.StatusOK, w.Code, name+": "+w.Body.String())
 	}

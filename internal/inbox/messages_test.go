@@ -40,20 +40,15 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-// impersonates maps a caller to the users and groups they may impersonate, as user:<name>
-// and group:<name>, and to the readers they may read as, as reader:<name>.
+// impersonates maps a caller to the people they may act for, as user:<name>, the chat systems whose
+// accounts they may act for, as accounts:<system>, and the readers they may read as, as reader:<name>.
 type impersonates map[string][]string
 
 func (m impersonates) MayActForAccounts(_ context.Context, caller Identity, system string) (bool, error) {
 	return slices.Contains(m[caller.User], "accounts:"+system), nil
 }
 
-func (m impersonates) mayImpersonate(_ context.Context, caller Identity, user string, groups []string) (bool, error) {
-	for _, g := range groups {
-		if !slices.Contains(m[caller.User], "group:"+g) {
-			return false, nil
-		}
-	}
+func (m impersonates) mayImpersonate(_ context.Context, caller Identity, user string) (bool, error) {
 	return slices.Contains(m[caller.User], "user:"+user), nil
 }
 
@@ -101,7 +96,8 @@ func TestSendMessage(t *testing.T) {
 			"bridge2-token": {User: "system:serviceaccount:kw:other"},
 		},
 		Access:        readableBy{"alice": {"team-a"}, "dave": {"team-a"}, "eve": {"team-a"}},
-		Impersonation: impersonates{bridge: {"user:alice", "user:eve", "group:eng"}},
+		Impersonation: impersonates{bridge: {"user:alice", "user:eve"}},
+		People:        named("alice", "eve"),
 		SigningKey:    inboxkey.Key,
 		Logger:        slog.New(slog.DiscardHandler),
 	}).Routes(mux)
@@ -157,7 +153,6 @@ func TestSendMessage(t *testing.T) {
 		{"text over 4 KiB", "alice-token", fmt.Sprintf(`{"text": %q}`, strings.Repeat("x", engine.MaxMessageSize)), nil, http.StatusRequestEntityTooLarge},
 		{"control characters over 4 KiB as JSON", "alice-token", `{"text": "` + strings.Repeat(`\u0001`, engine.MaxMessageSize/6) + `"}`, nil, http.StatusRequestEntityTooLarge},
 		{"a bridge for a reader not in the list", "bridge-token", `{"text": "hi"}`, []string{"eve"}, http.StatusForbidden},
-		{"a bridge for a group it may not impersonate", "bridge-token", `{"text": "hi"}`, []string{"alice", "admins"}, http.StatusForbidden},
 		{"a caller without the grant", "bridge2-token", `{"text": "hi"}`, []string{"alice"}, http.StatusForbidden},
 	} {
 		code, body := send(tt.token, tt.body, tt.impersonate...)
@@ -218,7 +213,7 @@ func (anyone) mayReadAs(context.Context, Identity, string, []string) (bool, erro
 	return true, nil
 }
 
-func (anyone) mayImpersonate(context.Context, Identity, string, []string) (bool, error) {
+func (anyone) mayImpersonate(context.Context, Identity, string) (bool, error) {
 	return true, nil
 }
 
@@ -330,7 +325,7 @@ func TestImpersonationChecksAreBounded(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
-			ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", names(32))
+			ok, err := i.mayReadAs(t.Context(), Identity{User: "bridge"}, "alice", names(32))
 			assert.NoError(t, err)
 			assert.True(t, ok)
 		})
@@ -357,7 +352,7 @@ func TestAKeptImpersonationAnswerExpires(t *testing.T) {
 	clock := clocktesting.NewFakeClock(time.Now())
 	i := &Impersonators{Kube: kube, clock: clock}
 	may := func() bool {
-		ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
+		ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice")
 		require.NoError(t, err)
 		return ok
 	}
@@ -373,7 +368,7 @@ func TestAKeptImpersonationAnswerExpires(t *testing.T) {
 
 	clock.Step(10*time.Second + time.Millisecond)
 	failing = true
-	_, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
+	_, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice")
 	require.Error(t, err)
 	failing, granted = false, true
 	require.True(t, may(), "a failed review is not kept")
@@ -397,7 +392,7 @@ func TestImpersonationAnswersAreKeptPerCaller(t *testing.T) {
 	}).Build()
 	i := &Impersonators{Kube: kube}
 	may := func(caller Identity) bool {
-		ok, err := i.mayImpersonate(t.Context(), caller, "alice", nil)
+		ok, err := i.mayImpersonate(t.Context(), caller, "alice")
 		require.NoError(t, err)
 		return ok
 	}
@@ -463,10 +458,10 @@ func TestImpersonationStopsWhenTheCallerHangsUp(t *testing.T) {
 	for g := range 32 {
 		groups = append(groups, fmt.Sprintf("team-%d", g))
 	}
-	_, err := i.mayImpersonate(ctx, Identity{User: "bridge"}, "alice", groups)
+	_, err := i.mayReadAs(ctx, Identity{User: "bridge"}, "alice", groups)
 	require.ErrorIs(t, err, context.Canceled)
 	require.EqualValues(t, 1, n.Load())
-	ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
+	ok, err := i.mayReadAs(t.Context(), Identity{User: "bridge"}, "alice", nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.EqualValues(t, 1, n.Load(), "the review the caller left still kept its answer")
@@ -592,6 +587,7 @@ func TestRespondForAPerson(t *testing.T) {
 			"other-token":  {User: "kworkflow:other-bridge"},
 		},
 		Impersonation: impersonates{bridge: {"user:alice", "user:dave", "user:eve"}},
+		People:        named("alice", "dave", "eve"),
 		SigningKey:    inboxkey.Key,
 		Logger:        slog.New(slog.DiscardHandler),
 	}).Routes(mux)

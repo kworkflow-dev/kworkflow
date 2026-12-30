@@ -345,9 +345,9 @@ func TestARefusalOfAPersonIsNotTheReaders(t *testing.T) {
 	person, reader := refusals("person"), refusals("reader")
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: approve("One?")}, nil).Outcome)
 	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[0], "UALICE", "Approve"), c))
-	require.InDelta(t, person+1, refusals("person"), 0, "the click")
+	require.InDelta(t, person+2, refusals("person"), 0, "who she is, and the click")
 	c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: place.Thread, Text: "hi"})
-	require.InDelta(t, person+3, refusals("person"), 0, "the click, and the two calls of the message")
+	require.InDelta(t, person+3, refusals("person"), 0, "who wrote in the thread, so nothing sends the message")
 	require.InDelta(t, reader, refusals("reader"), 0)
 }
 

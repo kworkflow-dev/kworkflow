@@ -44,17 +44,29 @@ func (r *slackRoom) Channel() chat.Place {
 	return chat.Place{Service: service, Workspace: "T1", Channel: "C1"}
 }
 
-// told are the events that Events took.
+// told are the events that Events took. It names who did each from records, as the server does.
 type told struct {
-	events []chat.Event
-	err    error
+	records map[string]string
+	events  []chat.Event
+	err     error
 }
 
 func (h *told) Deliver(_ context.Context, e chat.Event) error {
-	if h.err == nil {
-		h.events = append(h.events, e)
+	if h.err != nil {
+		return h.err
 	}
-	return h.err
+	named := func(p *chat.Person) {
+		team, user := accountIn(e.Place, p.ID)
+		p.User = h.records[service+":"+team+"/"+user]
+	}
+	if e.Message.Person != nil {
+		named(e.Message.Person)
+	}
+	if e.Click != nil {
+		named(&e.Click.Person)
+	}
+	h.events = append(h.events, e)
+	return nil
 }
 
 // event has the bridge take msg as Slack's Socket Mode sends it.
@@ -65,7 +77,7 @@ func (r *slackRoom) event(msg map[string]any) []chat.Event {
 	require.NoError(r.t, err)
 	e, err := slackevents.ParseEvent(raw, slackevents.OptionNoVerifyToken())
 	require.NoError(r.t, err)
-	var got told
+	got := told{records: r.runs.records}
 	require.NoError(r.t, r.TakeEvent(r.t.Context(), e, &got))
 	return got.events
 }
@@ -210,7 +222,7 @@ func (r *slackRoom) Notes(person string) (out []string) {
 
 func (r *slackRoom) Press(id string, person chat.Person, label string) chat.Event {
 	r.t.Helper()
-	var got told
+	got := told{records: r.runs.records}
 	require.NoError(r.t, r.TakeClick(r.t.Context(), pressed(r.t, r.post(id), person.ID, label), &got))
 	return only(r.t, got.events)
 }

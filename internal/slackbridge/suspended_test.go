@@ -47,7 +47,7 @@ func aSuspendedPersonHearsItOnce(t *testing.T, p *wholePath) {
 	hers := func() (all, refused int, r chat.Result) {
 		thread := bridge.ReadThread(t.Context(), chat.ReadCall{Place: p.place(asked.ts)})
 		for _, m := range thread.Messages {
-			if m.Person != nil && m.Person.User == "alice" {
+			if m.Person != nil && m.Person.ID == "UALICE" {
 				all++
 				if m.Refused {
 					refused++
@@ -132,8 +132,6 @@ func TestWhyAPersonCanStartNothing(t *testing.T) {
 	call := chat.RequestsCall{Place: p.place("1.000001"), Person: "UALICE"}
 	p.answers(alicesAccount, people.Answer{Refused: "the Person alice is suspended"})
 	require.Equal(t, chat.Requests{Outcome: chat.Refused, Reason: chat.PersonRefused}, bridge.Requests(t.Context(), call))
-	p.answers(alicesAccount, record("alice.smith", alicesAccount))
-	require.Equal(t, chat.Requests{Outcome: chat.Refused, Reason: chat.PersonRefused}, bridge.Requests(t.Context(), call))
 	p.answers(alicesAccount, record("alice", alicesAccount))
 	forbids := func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusForbidden); return true }
 	p.broken.Store(&forbids)
@@ -141,8 +139,8 @@ func TestWhyAPersonCanStartNothing(t *testing.T) {
 }
 
 // TestWhatTheInboxSaysOfAWriter has the inbox answer the bridge's question about alice in each way. Only its refusal
-// of her as a person marks her messages. Another answer about her marks nothing, and the thread goes on with her
-// message. An answer about the bridge or the server, or none, has the thread read again.
+// of her as a person marks her messages. After any other answer that doesn't name her, or none, the thread reads again.
+// So she never becomes a stranger there.
 func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
@@ -182,8 +180,6 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 	asks(func(thread string) {
 		p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: thread, User: "UDORA", Text: "<@UBOB> lunch?", Bot: fakeslack.Human})
 	})
-	// The server is older than the route.
-	says(http.StatusNotFound, "", "")
 	m := asks(func(string) {})
 
 	place := chat.Place{Service: service, Workspace: "T1", Channel: "CTALK", Thread: m.ts}
@@ -194,15 +190,16 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 		marked bool
 		want   chat.Result
 	}{
-		{http.StatusOK, "", "{}", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusOK, "", "<html>Sign in</html>", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusOK, "", "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusOK, "", "[]", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusOK, "", `{"a":`, false, chat.Result{Outcome: chat.Done}},
+		{http.StatusOK, "", `{"user": "alice", "source": "record"}`, false, chat.Result{Outcome: chat.Done}},
 		{http.StatusForbidden, inbox.PersonRefused, "", true, chat.Result{Outcome: chat.Done}},
-		{http.StatusForbidden, "", "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusNotFound, "", "", false, chat.Result{Outcome: chat.Done}},
-		{http.StatusBadRequest, "", "", false, chat.Result{Outcome: chat.Done}},
+		{http.StatusOK, "", "{}", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusOK, "", "<html>Sign in</html>", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusOK, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusOK, "", "[]", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusOK, "", `{"a":`, false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusForbidden, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusNotFound, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		{http.StatusBadRequest, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
 		{http.StatusUnauthorized, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
 		{http.StatusRequestTimeout, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
 		{http.StatusTooManyRequests, "", "", false, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
@@ -221,6 +218,7 @@ func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 			if message.Person != nil {
 				hers++
 				require.Equal(t, c.marked, message.Refused, "%d %s", c.status, c.reason)
+				require.Equal(t, map[bool]string{false: "alice"}[c.marked], message.Person.User)
 			}
 		}
 		require.Equal(t, 3, hers)

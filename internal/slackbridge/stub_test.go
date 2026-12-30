@@ -25,6 +25,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -66,6 +67,8 @@ type stubInbox struct {
 	// start a run, by the run's ID.
 	requests map[string][]inbox.RequestItem
 	starts   map[string]startBody
+	// records are the people whose records list a Slack account, by the header that names it.
+	records map[string]string
 	// place is the conversation.place of the runs it starts.
 	place ir.Place
 	// keyed makes the input the concurrency key.
@@ -136,11 +139,33 @@ func (s *stubInbox) open(run inbox.RunDetail) {
 
 const stubRun = "run/team-a/w/1"
 
-// newStub returns a bridge on a stub inbox and a fake Slack. Alice of T1 is mapped.
+// asRecords has next see the person whose record lists the caller's account, and refuses any other account, as the
+// inbox does. It ignores the name beside an account.
+func (s *stubInbox) asRecords(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if account := r.Header.Get(inbox.AccountHeader); account != "" {
+			s.mu.Lock()
+			user := s.records[account]
+			s.mu.Unlock()
+			if user == "" {
+				w.Header().Set(httpx.ReasonHeader, inbox.NoRecord)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			r.Header.Set("Impersonate-User", user)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// newStub returns a bridge on a stub inbox and a fake Slack. A record lists Alice's account in T1.
 func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *lockedBuffer) {
-	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}, discussed: map[string]bool{}, starts: map[string]startBody{}}
+	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}, discussed: map[string]bool{}, starts: map[string]startBody{},
+		records: map[string]string{"slack:T1/UALICE": "alice"}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/admitted", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, struct{}{}) })
+	mux.HandleFunc("GET /v1/admitted", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{"user": r.Header.Get("Impersonate-User"), "source": inbox.SourceRecord})
+	})
 	mux.HandleFunc("GET /v1/requests/{namespace}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -247,7 +272,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *lockedBuffer) {
 		writeJSON(w, engine.Decision{Approved: a.Approved, Answers: a.Answers})
 	})
 	mux.HandleFunc("POST "+intake.EventsPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, intake.Outcome{Stored: true}) })
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(s.asRecords(mux))
 	t.Cleanup(srv.Close)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
@@ -255,8 +280,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *lockedBuffer) {
 	var logs lockedBuffer
 	b := New(fs.web(),
 		&Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
-		Config{People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
-			Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Person{User: "watcher"}}}},
+		Config{Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Person{User: "watcher"}}}},
 		slog.New(slog.NewTextHandler(&logs, nil)))
 	return s, b, fs, &logs
 }
@@ -383,7 +407,7 @@ func (s *stubTalks) got() []sentMessage {
 }
 
 // newTalkStub is newStub with team-a/coder answering in channel C1 and team-a/helper direct
-// messages. Alice and Bob of T1 are mapped.
+// messages. Records list the accounts of Alice and Bob in T1.
 func newTalkStub(t *testing.T) (*stubTalks, *stubInbox, *Bridge, *fakeSlack, *lockedBuffer) {
 	runs, b, fs, logs := newStub(t)
 	s := &stubTalks{turns: map[string][]engine.Turn{}, ids: map[string]int{}, tasks: map[string][]inbox.TaskItem{}, clock: time.Unix(1700000000, 0)}
@@ -394,11 +418,11 @@ func newTalkStub(t *testing.T) (*stubTalks, *stubInbox, *Bridge, *fakeSlack, *lo
 	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", s.serve)
 	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", s.serve)
 	mux.Handle("/", httputil.NewSingleHostReverseProxy(rest))
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(runs.asRecords(mux))
 	t.Cleanup(srv.Close)
 	b.inbox.URL = srv.URL
+	runs.records["slack:T1/UBOB"] = "bob"
 	b.logger = slog.New(slog.NewJSONHandler(logs, nil))
-	b.config.People["slack:T1/UBOB"] = Person{User: "bob"}
 	b.config.Agents = map[string]Agent{"C1": {Namespace: "team-a", Name: "coder"}, DirectMessages: {Namespace: "team-a", Name: "helper"}}
 	return s, runs, b, fs, logs
 }

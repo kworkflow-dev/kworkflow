@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.39.0-alpha.12](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.11...v0.39.0-alpha.12) (2026-12-30)
+
+
+### Features
+
+* **inbox:** give a channel's reader a grant for reading ([bfc3be6](https://github.com/kworkflow-dev/kworkflow/commit/bfc3be60a8ebe638c8608eeb745662f28c6d8bac))
+* **inbox:** give a channel's reader a grant for reading ([c869093](https://github.com/kworkflow-dev/kworkflow/commit/c8690936ba40f54245459b8d695d2dcb504ae7a3))
+* **slackbridge:** name people from their records for an agent ([03ae76b](https://github.com/kworkflow-dev/kworkflow/commit/03ae76baf6913aed0f9e16627f1829a6da762ecf))
+* **slackbridge:** name people from their records for an agent ([f2b0125](https://github.com/kworkflow-dev/kworkflow/commit/f2b012534f96801a26d8c316e1d3dca6a5376d0d))
+
+
+### Bug Fixes
+
+* **chart:** grant the Slack bridge no person when the values name none ([0000d9b](https://github.com/kworkflow-dev/kworkflow/commit/0000d9b17301bd4a628ba154d3e709543813ca37))
+* **chart:** grant the Slack bridge no person when the values name none ([b968aa1](https://github.com/kworkflow-dev/kworkflow/commit/b968aa1724e0f81ce73a4a18a02dd9f7a7419ffd))
+* **slackbridge:** ask only about those who wrote what an agent reads ([7275b53](https://github.com/kworkflow-dev/kworkflow/commit/7275b538956cfb37ff262e66d50fd5a501f4c205))
+
 ## [0.39.0-alpha.11](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.10...v0.39.0-alpha.11) (2026-12-30)
 
 

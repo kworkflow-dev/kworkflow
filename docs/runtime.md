@@ -160,15 +160,26 @@ server settles it the way it would answer an HTTP sender:
 
 An outage is a call to Temporal or Kubernetes that can't connect, times out or is
 throttled, as while Temporal restarts, or the server shutting down. A panic in the server counts as one
-(test `TestAPanicOnAMessageRedeliversIt`). The server redelivers a message that fails that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
+(test `TestAPanicOnAMessageRedeliversIt`). So does an expired, untrusted or wrong certificate on
+the connection to Temporal, because someone can renew it within the hour
+(test `TestARefusedCertificateIsAnOutage`). The server redelivers a message that fails that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
 it has had at least `maxDeliver` deliveries. Then it dead-letters the message.
 
 A stream with a `MaxAge` deletes a message that waits too long. When the source has a
 `deadLetterSubject`, the server checks the message's age on each delivery that fails in an
 outage. If the next delivery would come after the message is half the `MaxAge` old, the
 server dead-letters it then, even before delivery `maxDeliver`. So the server dead-letters a
-message that is already that old on its first failed delivery. Without a dead-letter subject, the
-server redelivers the message for the hour, and the stream can delete it before then.
+message that is already that old on its first failed delivery, even in an outage of a few seconds
+(test `TestJetStreamDeadLettersAnOldMessageOnItsFirstOutageFailure`). That is on purpose. Each
+server pod handles one message at a time per source, so retries of an old message take time from the messages
+that wait with it. The stream deletes those at their `MaxAge` too. You can send a dead letter again, but not
+a deleted message. After the outage, publish each dead letter again to the subject in its `Kw-Subject` header.
+When its `Kw-Error` is a timeout, look for the run first, because the start can still have reached Temporal.
+
+Without a dead-letter subject, the server redelivers the message for the hour, and the stream
+can delete it before then. The stream also deletes a message that reaches its `MaxAge` before
+its first delivery, as in a long backlog. The server writes no dead letter for it. Give the
+stream a `MaxAge` well over your longest outage plus the time to work through the backlog.
 
 The server reads `MaxAge` from the stream's info. When the login may not read it, the server
 logs a warning and dead-letters the message on delivery `maxDeliver`, as for any other
@@ -244,7 +255,8 @@ answer an HTTP sender:
 | A malformed CloudEvent, or any other failure on attempt `maxDeliver` (default 5) that isn't an outage | Produced to `deadLetterTopic` with the original key and headers, plus `kw-error`, `kw-topic`, `kw-partition` and `kw-offset` headers, then committed. Without a dead-letter topic, the message is dropped and committed. |
 
 An outage is a call to Temporal or Kubernetes that can't connect, times out or is
-throttled, or the server shutting down. A panic in the server counts as one. The server retries a
+throttled, or the server shutting down. A panic in the server counts as one, and so does an
+expired, untrusted or wrong certificate on the connection to Temporal. The server retries a
 message that fails that way until the delays
 between its attempts add up to an hour, about 67 attempts, and it has had at least
 `maxDeliver` attempts. Then the server dead-letters it. For that hour, the later messages on

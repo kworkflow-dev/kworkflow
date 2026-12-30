@@ -331,8 +331,10 @@ func (c *natsConsumer) settle(ctx context.Context, msg jetstream.Msg, meta *jets
 }
 
 // expiring reports whether the message's next delivery would come after half the stream's
-// MaxAge. Without a dead-letter subject it reports false. When the stream's info can't be
-// read, it reports whether the message has had maxDeliver deliveries
+// MaxAge, even on the first one (TestJetStreamDeadLettersAnOldMessageOnItsFirstOutageFailure).
+// Retries of an old message take time from the messages that wait with it, and the stream
+// deletes those at their MaxAge too. Without a dead-letter subject it reports false. When the
+// stream's info can't be read, it reports whether the message has had maxDeliver deliveries
 // (TestJetStreamDeadLettersAnOutageInTime, TestJetStreamRedeliversAnOutageWhenStreamInfoFails,
 // TestJetStreamDeadLettersAnOutageAtMaxDeliverWithoutStreamInfo).
 func (c *natsConsumer) expiring(ctx context.Context, meta *jetstream.MsgMetadata) bool {

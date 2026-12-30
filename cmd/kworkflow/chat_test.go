@@ -64,7 +64,7 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 		require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{Name: ns}))
 	}
 	caller := installPart(t, admin, "slack", "CHAT_CALLER",
-		"slack.enabled=true,slack.tokensSecret=slack,slack.agents.C1.namespace=team-a,slack.agents.C1.name=coder,slack.people.slack:T1/U1.user=alice",
+		"slack.enabled=true,slack.tokensSecret=slack,slack.agents.C1.namespace=team-a,slack.agents.C1.name=coder,slack.channels[0].namespace=team-a,slack.channels[0].channel=C3,slack.channels[0].reader.user=watcher",
 		"server.inboxTokenReview.enabled=true,responseSigning.publicKeys={k}")
 	token := func(ns, name string, audiences ...string) string { return mintToken(t, admin, ns, name, audiences...) }
 
@@ -113,7 +113,7 @@ func TestTheBridgeServesOnlyTheWorker(t *testing.T) {
 		may  func(context.Context, inbox.Identity, string) (bool, error)
 		name string
 		want bool
-	}{{grants.MayReport, "slack/C1", true}, {grants.MayReport, "slack/C2", false}, {grants.MayReport, "slack/direct", false}, {grants.MayActFor, "alice", true}, {grants.MayActFor, "bob", false}} {
+	}{{grants.MayReport, "slack/C1", true}, {grants.MayReport, "slack/C2", false}, {grants.MayReport, "slack/direct", false}, {grants.MayActForAccounts, "slack", true}, {grants.MayActForAccounts, "teams", false}} {
 		ok, err := c.may(t.Context(), slack, c.name)
 		require.NoError(t, err)
 		require.Equal(t, c.want, ok, c.name)

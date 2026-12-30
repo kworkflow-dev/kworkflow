@@ -48,6 +48,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -796,14 +797,14 @@ func TestRespond(t *testing.T) {
 		(&Inbox{
 			Temporal:      f,
 			Tokens:        Tokens{"bridge-token": {User: "bridge"}, "alice-token": {User: "alice"}},
-			Impersonation: impersonates{"bridge": {"user:alice", "group:eng"}},
+			Impersonation: impersonates{"bridge": {"user:alice"}},
+			People:        records{answers: map[string]people.Answer{"alice": aliceRecord()}},
 			SigningKey:    inboxkey.Key,
 			Logger:        slog.New(slog.DiscardHandler),
 		}).Routes(mux)
 		r := httptest.NewRequest(http.MethodPost, "/v1/tasks/respond", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer bridge-token")
 		r.Header.Set("Impersonate-User", "alice")
-		r.Header.Add("Impersonate-Group", "eng")
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -812,7 +813,8 @@ func TestRespond(t *testing.T) {
 		resp := f.updates[0].Args[0].(engine.Response)
 		require.Equal(t, "alice", resp.Responder)
 		require.Equal(t, "bridge", resp.Via)
-		require.Equal(t, []string{"eng"}, resp.Groups)
+		require.Equal(t, []string{"ops"}, resp.Groups)
+		require.Equal(t, []string{"slack:T1/U1"}, resp.CheckedAccounts)
 		require.True(t, inboxkey.Keys.Verify(workflow.Execution{ID: "task-1", RunID: "r-task-1"}, resp))
 		resp.Via = ""
 		require.False(t, inboxkey.Keys.Verify(workflow.Execution{ID: "task-1", RunID: "r-task-1"}, resp), "the signature covers via")

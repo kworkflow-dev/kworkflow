@@ -57,7 +57,7 @@ func TestAClickIsOneTrace(t *testing.T) {
 				chains++
 			}
 		}
-		assert.Equal(collect, 2, chains, "the answer to the task, and the event for the thread")
+		assert.Equal(collect, 3, chains, "who she is, the answer to the task, and the event for the thread")
 	}, testutil.Scale(5*time.Second), 10*time.Millisecond)
 }
 

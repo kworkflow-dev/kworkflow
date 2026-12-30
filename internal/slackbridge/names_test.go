@@ -25,8 +25,7 @@ import (
 // accounts and ask an agent. The agent gets the names of the records of those who wrote there or behind her link. A
 // stranger and people whom their record refuses keep their Slack IDs, and so does gina, whom only mentions name. The
 // bridge asks once about each account that wrote, and about no other. Without an answer about one of them the message
-// waits, and nobody becomes a stranger. A bridge that may not ask sends the message without the names, and logs that
-// once, though the first refusal is about alice, whom slack.people names.
+// waits, and nobody becomes a stranger. It waits too while the bridge may not ask, which the bridge logs once.
 func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
@@ -127,18 +126,10 @@ func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 			require.Empty(t, sent, "%s: no answer about %s", name, silent)
 		}
 		mu.Lock()
-		warnings := func() int { return strings.Count(p.logs.String(), "the inbox doesn't say whether it takes a writer") }
-		before := warnings()
-		sent, admitted = nil, func(w http.ResponseWriter, r *http.Request) bool {
-			for r.Header.Get(inbox.AccountHeader) != "slack:T1/UALICE" && warnings() == before && r.Context().Err() == nil {
-				time.Sleep(time.Millisecond)
-			}
-			w.WriteHeader(http.StatusForbidden)
-			return true
-		}
+		sent, admitted = nil, func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusForbidden); return true }
 		mu.Unlock()
-		require.Equal(t, chat.Result{Outcome: chat.Done}, send(), "a bridge that may not ask still sends: %s", name)
-		require.Equal(t, []string{"UHANA unmapped message: the runbook", "alice person: it is red"}, brief(sent[0].Context)[:2])
+		require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, send(), "a bridge that may not ask: %s", name)
+		require.Empty(t, sent)
 		mu.Lock()
 		admitted = nil
 		mu.Unlock()

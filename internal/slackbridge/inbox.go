@@ -51,7 +51,7 @@ func reasonOf(err error) string {
 // accountNote is what a person hears whose account the inbox refuses, whatever they tried. It is empty for any
 // other refusal.
 func accountNote(err error) string {
-	return map[string]string{inbox.NamesDiffer: namesDifferNote, inbox.NoRecord: runUnmapped, inbox.PersonRefused: personRefusedNote}[reasonOf(err)]
+	return map[string]string{inbox.NoRecord: runUnmapped, inbox.PersonRefused: personRefusedNote}[reasonOf(err)]
 }
 
 // noAnswer says that err tells nothing of the person: the inbox didn't answer, or it refused the bridge.
@@ -116,8 +116,8 @@ const (
 )
 
 // who is whom the bridge acts for when the Slack user of team does something, and whether it tries at all.
-// It sends the name that slack.people gives, which the inbox compares with the record's, and asks nothing.
-// For any other account it sends no name, and asks the inbox whether a record lists the account. Without an
+// For an account that slack.people names it asks nothing, and the inbox ignores that name.
+// For any other account it asks the inbox whether a record lists the account. Without an
 // answer the person passes, and the inbox decides on the call (TestNoAnswerIsNotUnmapped).
 func (b *apis) who(ctx context.Context, team, user string) (Person, bool) {
 	p, ok := b.config.person(team, user)
@@ -133,15 +133,15 @@ func (b *apis) who(ctx context.Context, team, user string) (Person, bool) {
 	if noAnswer(err) {
 		return p, true
 	}
-	b.unasked(ctx, p, err)
+	b.unasked(ctx, err)
 	ok = err != nil && reasonOf(err) != inbox.NoRecord || who.Source == inbox.SourceRecord
 	b.known.Store(p.account, lookup{known: ok, at: time.Now()})
 	return p, ok
 }
 
-// unasked logs, once in a process, that the inbox refused to say who p is, when slack.people doesn't name p.
-func (b *apis) unasked(ctx context.Context, p Person, err error) {
-	if p.User == "" && err != nil && reasonOf(err) == "" {
+// unasked logs, once in a process, that the inbox refused to say who an account is.
+func (b *apis) unasked(ctx context.Context, err error) {
+	if err != nil && reasonOf(err) == "" {
 		b.noGrant.Do(func() {
 			b.logger.ErrorContext(ctx, "the inbox doesn't say who a Slack account is, so nobody acts with a Person record alone. Check the bridge's grant on chataccounts and that the server is as new as the bridge", "error", causeOf(err))
 		})

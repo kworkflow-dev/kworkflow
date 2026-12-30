@@ -347,8 +347,8 @@ func aReplyWhileTheServerIsDown(t *testing.T, p *wholePath) {
 }
 
 // TestAMentionWhileTheServerIsDown tells the writer once, and counts as lost when Slack won't send it again. A mention
-// in a thread of people is the same, because the server doesn't know the thread. Someone who isn't in the config may
-// have a record, so they get the note too, and their message doesn't count as lost.
+// in a thread of people is the same, because the server doesn't know the thread. Nobody can say whether a stranger has
+// a record, so they get the note too, and their message counts.
 func TestAMentionWhileTheServerIsDown(t *testing.T) {
 	onBothTransports(t, aMentionWhileTheServerIsDown)
 }
@@ -362,18 +362,18 @@ func aMentionWhileTheServerIsDown(t *testing.T, p *wholePath) {
 	before := lost()
 	stranger := p.say("", "UMALLORY", "<@"+fakeslack.BotUser+"> ship it")
 	p.unstored(stranger)
-	p.soon("the note for someone whom the config lacks", func() bool { return len(toldTo(p.fs, "UMALLORY")) == 1 })
+	p.soon("the note for a stranger", func() bool { return len(toldTo(p.fs, "UMALLORY")) == 1 })
 	require.Equal(t, notNow, toldTo(p.fs, "UMALLORY")[0].Text)
 	require.Empty(t, toldTo(p.fs, "UMALLORY")[0].Thread, "a note about a first message goes to the channel")
 	p.again(stranger, "a-strangers-last", lastRetry)
+	p.soon("the count of the stranger's", func() bool { return lost() == before+1 })
 	m := p.ask()
 	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })
 	require.Equal(t, notNow, toldTo(p.fs, "UALICE")[0].Text)
 	p.again(m, m.envelope, 1)
-	require.Equal(t, before, lost(), "the stranger's message counts")
-	p.again(m, "the-last", lastRetry)
-	p.soon("the count", func() bool { return lost() > before })
 	require.Equal(t, before+1, lost())
+	p.again(m, "the-last", lastRetry)
+	p.soon("the count", func() bool { return lost() == before+2 })
 	require.Len(t, toldTo(p.fs, "UALICE"), 1)
 	require.False(t, p.fs.Acked(m.envelope))
 	people := p.fs.Add(fakeslack.Post{Channel: "CREVIEW", User: "UBOB", Text: "It's red.", Bot: fakeslack.Human})

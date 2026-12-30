@@ -34,7 +34,7 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 		{common, tools,
 			"temporal.proxy.enabled=true,temporal.proxy.replicas=3,temporal.tls.certManager.issuerRef.name=ca",
 			"slack.enabled=true,slack.tokensSecret=slack,server.inboxTokenReview.enabled=true,slack.mode=webhook,slack.webhook.replicas=3",
-			"slack.people.slack:T1/U1.user=alice,slack.agents.directMessages.namespace=kagent,slack.agents.directMessages.name=a",
+			"slack.agents.directMessages.namespace=kagent,slack.agents.directMessages.name=a",
 			"authoring.gitops.enabled=true,authoring.gitops.replicas=3,authoring.gitops.repository=o/r,authoring.gitops.tokenSecret=gh"},
 		{common, "authoring.enabled=true,authoring.policy.enabled=true,authoring.approvers.users={alice}"},
 		{common, "quickstart.enabled=true"},

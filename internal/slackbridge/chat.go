@@ -84,7 +84,7 @@ func resultOf(err error, acts bool) chat.Result {
 		return unanswered
 	case reasonOf(err) == inbox.NoRecord:
 		return refused(chat.Unmapped)
-	case reasonOf(err) == inbox.PersonRefused || reasonOf(err) == inbox.NamesDiffer:
+	case reasonOf(err) == inbox.PersonRefused:
 		return refused(chat.PersonRefused)
 	case status == http.StatusTooManyRequests:
 		return chat.Result{Outcome: chat.Later, Reason: chat.Full}
@@ -413,7 +413,6 @@ type writer struct {
 // and the thread asks about all of them again (TestAReadWaitsForTheServersAnswer).
 func (b *apis) writers(ctx context.Context, place chat.Place, at spot, ids []string) (map[string]writer, error) {
 	var mu sync.Mutex
-	var odd sync.Once
 	out := map[string]writer{}
 	ctx, cancel := context.WithTimeout(ctx, writersWait)
 	defer cancel()
@@ -428,16 +427,16 @@ func (b *apis) writers(ctx context.Context, place chat.Place, at spot, ids []str
 			switch reason := reasonOf(err); {
 			case err == nil && who.Source == inbox.SourceRecord:
 				w.user = who.User
-			case err == nil, reason == inbox.NoRecord:
-			case reason == inbox.PersonRefused || reason == inbox.NamesDiffer:
+			case reason == inbox.NoRecord:
+			case reason == inbox.PersonRefused:
 				w = writer{refused: true}
 			case noAnswer(err):
 				return err
 			default:
-				b.unasked(ctx, person, err)
-				odd.Do(func() {
-					b.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
-				})
+				// It says nothing of the person, so to go on would make a stranger of someone with a record
+				// (TestWhatTheInboxSaysOfAWriter).
+				b.unasked(ctx, err)
+				return errNotTheAnswer
 			}
 			mu.Lock()
 			defer mu.Unlock()

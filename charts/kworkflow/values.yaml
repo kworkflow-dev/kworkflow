@@ -349,8 +349,8 @@ people:
   # A person needs no record to sign in. A record suspends a person, and whoever acts from a
   # Slack account or signs in with an oidc account that it lists is its person. Write a Slack
   # account as <team ID>/<user ID>, and an oidc account as <issuer>#<subject>, with the issuer as
-  # server.oidc.issuer has it. Give a record one GitHub ID. When slack.people has an entry for a
-  # Slack account, its user must be the record's. Apply the CRDs before an upgrade that adds
+  # server.oidc.issuer has it. Give a record one GitHub ID. Nobody acts in Slack without a record
+  # that lists their Slack account. Apply the CRDs before an upgrade that adds
   # records, because Helm doesn't upgrade CRDs. Apply a long list as Person objects instead, because
   # Helm keeps the release in one Secret of at most 1 MiB. See
   # docs/auth.md#people-and-their-records.
@@ -487,12 +487,12 @@ authoring:
     toolHosts: []
 
 slack:
-  # -- Runs the Slack bridge, which posts each run to a thread in its channel and lets mapped
-  # people reply, answer tasks, talk to agents and use /kw as themselves. With mode socket it connects
+  # -- Runs the Slack bridge, which posts each run to a thread in its channel and lets people
+  # with a Person record reply, answer tasks, talk to agents and use /kw as themselves. With mode socket it connects
   # to Slack and needs no inbound route. It signs in to the inbox with a projected
-  # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
-  # impersonate on the users and groups that people and channels name, and lets it act for whoever's
-  # Person record lists a Slack account, and for no one else.
+  # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart lets it act for
+  # whoever's Person record lists a Slack account, and read as the readers that channels names,
+  # and for no one else.
   # Temporal keeps the threads: the bridge hands the server what people do in Slack, and the worker
   # posts through the bridge on port 8080, which a NetworkPolicy opens to the worker's pods alone. So it
   # needs worker.enabled and server.enabled too. See docs/slack.md, and
@@ -514,12 +514,11 @@ slack:
   # for each request, so a changed Secret needs no restart. A bridge that finds none at its start
   # doesn't start.
   tokensSecret: ""
-  # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
-  # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
-  # server.oidc.groupsPrefix. The inbox takes at most 32 groups for one person. Anyone else
-  # can read threads but not act. A person whose Person record (people.records) lists their Slack
-  # account needs no entry here. If they have one, give the record's user, or the server refuses
-  # the person in Slack. The groups here then count for nothing.
+  # -- Lets nobody act any more. Leave it empty, and list each person's Slack account in their
+  # Person record (people.records). Someone without a record can read threads but not act. An
+  # entry from an older release maps slack:<team ID>/<user ID> to {user, groups}. The install fails
+  # unless people.records gives that user the same account and groups. A later release removes this
+  # value.
   people: {}
   # -- Where runs go: each item posts the runs whose IDs start with
   # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,

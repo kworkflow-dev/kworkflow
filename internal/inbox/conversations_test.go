@@ -35,9 +35,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -109,7 +111,8 @@ func newFakeConversation() (*fakeConversation, *Inbox) {
 			"alice": {User: "alice"}, "sender": {User: "sender"}, "reader": {User: "reader"}, "eve": {User: "eve"},
 			"bridge": {User: bridgeSA}, "other": {User: otherSA},
 		},
-		Impersonation: impersonates{bridgeSA: {"user:alice", "user:eve", "group:eng"}},
+		Impersonation: impersonates{bridgeSA: {"user:alice", "user:eve"}},
+		People:        named("alice", "eve"),
 		Conversations: &Conversations{
 			Temporal: f,
 			Agents:   fake.NewClientBuilder().WithObjects(agent("team-a", "coder"), agent("team-a", "secret"), agent("team-b", "coder"), agent("team-b", "helper")).Build(),
@@ -168,7 +171,6 @@ func TestWhoMayTalkToAnAgent(t *testing.T) {
 		{"a bridge for a person with the grant", nil, "team-a/coder/k", "bridge", []string{"alice", "eng"}, 202, 200},
 		{"a bridge for a person without it, though the bridge has it", nil, "team-a/coder/k", "bridge", []string{"eve"}, 403, 403},
 		{"a bridge for a person it may not impersonate", nil, "team-a/coder/k", "bridge", []string{"reader"}, 403, 403},
-		{"a bridge for a group it may not impersonate", nil, "team-a/coder/k", "bridge", []string{"alice", "admins"}, 403, 403},
 		{"a ServiceAccount as itself, though it has the grant", nil, "team-a/coder/k", "bridge", nil, 403, 403},
 		{"a caller without the impersonation grant", nil, "team-a/coder/k", "other", []string{"alice"}, 403, 403},
 		{"an unknown agent, to a person who may not talk to it", nil, "team-a/nobody/k", "alice", nil, 403, 403},
@@ -337,6 +339,7 @@ func inboxOnTemporal(t *testing.T, plan func(int) []fakea2a.Stage) (*Inbox, *fak
 		},
 		Access:        readableBy{"alice": {"team-a"}, "bob": {"team-a"}},
 		Impersonation: impersonates{bridgeSA: {"user:alice", "user:bob"}, otherSA: {"user:alice"}},
+		People:        named("alice", "bob"),
 		Conversations: &Conversations{
 			Temporal: testutil.OnQueue{Client: tc, Queue: queue},
 			Agents:   fake.NewClientBuilder().WithObjects(agent("team-a", "coder")).Build(),
@@ -547,7 +550,7 @@ func (everyoneTalks) mayConverse(context.Context, Identity, string, string, stri
 // conversations.
 func TestLookalikeKeysNameDifferentConversations(t *testing.T) {
 	f, b := newFakeConversation()
-	b.Conversations.Access, b.Impersonation = everyoneTalks{}, anyone{}
+	b.Conversations.Access, b.Impersonation, b.People = everyoneTalks{}, anyone{}, named("bob")
 	names := map[string]string{}
 	for _, tt := range []struct{ caller, as, key string }{
 		{"a/b", "", "c"}, {"a", "", "b%2Fc"},
@@ -602,16 +605,10 @@ func TestAConversationRequestEndsBeforeTheBridgeGivesUp(t *testing.T) {
 			},
 		}).Build()}
 		b.Impersonation, b.Conversations.Access = slow, slow
-		for _, method := range []string{http.MethodPost, http.MethodGet} {
-			path := "/v1/conversations/team-a/coder/k"
-			if method == http.MethodPost {
-				path += "/messages"
-			}
-			start := time.Now()
-			w := callAs(routes(b), method, path, "bridge", `{"text": "hi"}`, method, "g1", "g2", "g3")
-			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-			require.Equal(t, 20*time.Second, time.Since(start))
-		}
+		start := time.Now()
+		w := callAs(routes(b), http.MethodGet, "/v1/conversations/team-a/coder/k", "bridge", "", "watcher", "g1", "g2", "g3")
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+		require.Equal(t, 20*time.Second, time.Since(start))
 		time.Sleep(time.Minute)
 	})
 }
@@ -679,19 +676,19 @@ func TestConversationAnswersAreKeptPerQuestion(t *testing.T) {
 	require.Equal(t, 6, asked, "the second round is answered from what the first kept")
 }
 
-// A grant to act for a person is not one to act for the group of that name.
-func TestAKeptAnswerForAPersonIsNotOneForAGroup(t *testing.T) {
+// A grant to read as a reader is not one to read with the group of that name.
+func TestAKeptAnswerForAReaderIsNotOneForAGroup(t *testing.T) {
 	i := &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 			review := obj.(*authorizationv1.SubjectAccessReview)
-			review.Status.Allowed = review.Spec.ResourceAttributes.Resource == "people"
+			review.Status.Allowed = review.Spec.ResourceAttributes.Resource == "readers"
 			return nil
 		},
 	}).Build()}
-	may, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "admins", nil)
+	may, err := i.mayReadAs(t.Context(), Identity{User: "bridge"}, "admins", nil)
 	require.NoError(t, err)
 	require.True(t, may)
-	may, err = i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "admins", []string{"admins"})
+	may, err = i.mayReadAs(t.Context(), Identity{User: "bridge"}, "admins", []string{"admins"})
 	require.NoError(t, err)
 	require.False(t, may)
 }
@@ -722,7 +719,6 @@ func TestConversationsAskTheAuthorizerByName(t *testing.T) {
 		RoleRef: rbacv1.RoleRef{APIGroup: group, Kind: "ClusterRole", Name: "admin"}, Subjects: []rbacv1.Subject{user("admin")}}))
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{Name: "bridge", Rules: []rbacv1.PolicyRule{
 		{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice", "bob"}},
-		{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"peoplegroups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
 	}}))
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRoleBinding{Name: "bridge",
 		RoleRef: rbacv1.RoleRef{APIGroup: group, Kind: "ClusterRole", Name: "bridge"}, Subjects: []rbacv1.Subject{user(bridgeSA)}}))
@@ -733,6 +729,9 @@ func TestConversationsAskTheAuthorizerByName(t *testing.T) {
 		b.Tokens = Tokens{"alice": {User: "alice", Groups: []string{"oidc:eng"}}, "bob": {User: "bob"}, "author": {User: "author"}, "admin": {User: "admin"}, "talker": {User: "talker"}, "bridge": {User: bridgeSA}}
 		grants := &Impersonators{Kube: kube}
 		b.Impersonation, b.Conversations.Access = grants, grants
+		member := record("bob")
+		member.Person.Spec.Groups = []v1alpha1.PrincipalName{"oidc:eng"}
+		b.People = records{answers: map[string]people.Answer{"alice": record("alice"), "bob": member}}
 		if tenancy {
 			b.Access = &Access{Kube: kube, Namespaces: []string{"team-a", "team-b"}}
 		}
@@ -757,8 +756,8 @@ func TestConversationsAskTheAuthorizerByName(t *testing.T) {
 			{"a rule on all of kworkflow.dev and api.kagent.dev", "team-a/coder/k", "author", nil, 403, 403},
 			{"the built-in admin role", "team-a/coder/k", "admin", nil, 403, 404},
 			{"the grant without read of the namespace", "team-a/coder/k", "talker", nil, 202, 404},
-			{"a bridge for the group", "team-a/coder/k", "bridge", []string{"bob", "oidc:eng"}, 202, 202},
-			{"a bridge for a person outside the group", "team-a/coder/k", "bridge", []string{"alice"}, 403, 404},
+			{"a bridge for a person whose record has the group", "team-a/coder/k", "bridge", []string{"bob"}, 202, 202},
+			{"a bridge for a person whose record lacks the group that the bridge names", "team-a/coder/k", "bridge", []string{"alice", "oidc:eng"}, 403, 404},
 			{"a bridge for a person it may not impersonate", "team-a/coder/k", "bridge", []string{"talker"}, 403, 403},
 		} {
 			for tenancy, want := range map[bool]int{false: tt.off, true: tt.on} {

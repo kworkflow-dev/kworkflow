@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
@@ -74,6 +75,7 @@ func TestTheWorstPostIsOneMessage(t *testing.T) {
 		return 0
 	}
 	require.Equal(t, 20, planned(e.posted()[0]))
+	require.LessOrEqual(t, utf8.RuneCountInString(e.posted()[0].Text), maxUpdate, "the text that goes with the blocks")
 	post.Parts[2].Tools[0].Mark = chat.Failed
 	require.Equal(t, chat.Done, c.Change(t.Context(), chat.ChangeCall{Place: place, Message: out.Messages[0], Post: post}).Outcome)
 	require.Equal(t, 1, e.slack.Methods["chat.update"])

@@ -304,13 +304,19 @@ func replyLost(err error) bool {
 	return ok && app.Details(&lost) == nil && lost
 }
 
-// ToolCalls is how many tool calls agents made in their current turns, and when the latest was. Tasks are the tasks
-// of the agents at work, so that a thread can read what they do. AwaitTask tells no more about an agent at work than
-// these and its task (TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask).
+// ToolCalls is how many tool calls agents made in their current turns, and when the latest was. Tasks are those of
+// the agents at work, which ReadToolCalls sets for a thread and no API returns. AwaitTask tells no more about an agent
+// at work than the count, the time and its task (TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask).
 type ToolCalls struct {
 	Count  int         `json:"count"`
 	Latest time.Time   `json:"latest,omitzero"`
-	Tasks  []AgentTask `json:"tasks,omitempty"`
+	Tasks  []AgentTask `json:"-"`
+}
+
+// polled is what AwaitTask's failure carries.
+type polled struct {
+	ToolCalls
+	Task AgentTask `json:"task"`
 }
 
 // AgentTask is a task in kagent that an agent works on for a run. Began is when the agent's turn began.
@@ -320,6 +326,22 @@ type AgentTask struct {
 	ID        string    `json:"id"`
 	Tenant    bool      `json:"tenant,omitempty"`
 	Began     time.Time `json:"began,omitzero"`
+}
+
+// ReadAgentTasks reads the name of the current step of the run with workflow ID run, and the tasks of its agents at work.
+func ReadAgentTasks(ctx context.Context, c RunClient, run string) (string, []AgentTask, error) {
+	v, err := ReadRun(ctx, c, run, time.Time{})
+	if err != nil {
+		return "", nil, err
+	}
+	now := v.Current()
+	if now == nil || now.Agents == 0 {
+		return "", nil, nil
+	}
+	if err := ReadToolCalls(ctx, c, &v); err != nil || now.ToolCalls == nil {
+		return "", nil, err
+	}
+	return now.Name, now.ToolCalls.Tasks, nil
 }
 
 // ReadTask reads the task t as AwaitTask does.
@@ -353,7 +375,7 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 	// waiting step is not an error on every poll.
 	count, latest := task.ToolCalls()
 	return nil, temporal.NewApplicationErrorWithOptions("task has not changed", errNoChange,
-		temporal.ApplicationErrorOptions{NextRetryDelay: PollInterval, Category: temporal.ApplicationErrorCategoryBenign, Details: []any{ToolCalls{Count: count, Latest: latest, Tasks: []AgentTask{{Namespace: in.Namespace, Agent: in.Agent, ID: in.TaskID, Tenant: in.Tenant}}}}})
+		temporal.ApplicationErrorOptions{NextRetryDelay: PollInterval, Category: temporal.ApplicationErrorCategoryBenign, Details: []any{polled{ToolCalls{Count: count, Latest: latest}, AgentTask{Namespace: in.Namespace, Agent: in.Agent, ID: in.TaskID, Tenant: in.Tenant}}}})
 }
 
 // DeliverInput relays one human decision to kagent.

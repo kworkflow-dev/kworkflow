@@ -330,15 +330,15 @@ func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
 			if last.GetType() != errNoChange || last.GetDetails() == nil {
 				return nil
 			}
-			var calls ToolCalls
+			var calls polled
 			// The SDK encodes a failure's details without the client's converter, so without encryption.
 			if err := converter.GetDefaultDataConverter().FromPayloads(last.GetDetails(), &calls); err != nil {
 				return err
 			}
 			all.Count += calls.Count
-			for _, task := range calls.Tasks {
-				task.Began = d.WorkflowStartTime
-				all.Tasks = append(all.Tasks, task)
+			if calls.Task.ID != "" {
+				calls.Task.Began = d.WorkflowStartTime
+				all.Tasks = append(all.Tasks, calls.Task)
 			}
 			if calls.Latest.After(all.Latest) {
 				all.Latest = calls.Latest

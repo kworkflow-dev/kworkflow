@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -36,169 +36,218 @@ const (
 	wordsStart = 1800
 	// maxWorked is how many tasks the thread remembers the progress of.
 	maxWorked = 100
-	// workFor is how long one ShowWork runs before the workflow cancels it and starts the next, so that none outlasts a
-	// stopping worker (TestNoActivityOutlastsAStoppingWorker).
-	workFor = engine.LongestActivity - 30*time.Second
-	// stopBy is how soon ShowWork ends at the latest once the workflow cancels it, and heartbeatFor how long it may
-	// go without a heartbeat.
-	stopBy       = 5 * time.Second
-	heartbeatFor = 5 * time.Second
+	// maxAgents is how many agents of a step a thread shows, the first to tell their tasks. A message that several of
+	// them share is not built (TestAThreadShowsFewAgents).
+	maxAgents = 5
+	// lookFor is how long one look takes at most, and lateBy how late a look may begin before the one that came
+	// before it is taken to have died.
+	lookFor = 10 * time.Second
+	lateBy  = 20 * time.Second
+	// lastLookFor is how long the thread's posts wait for the last look at an agent's work (TestAnApprovalIsNotHeldUp), and
+	// lingerFor how long that look goes on trying after that, because the chat service limits it or kagent doesn't answer, unless
+	// the thread is over.
+	lastLookFor = 8 * time.Second
+	lingerFor   = 2 * time.Minute
 )
 
+// workOptions have Temporal call ShowWork again after each look, which adds no history and holds no worker's slot
+// meanwhile. A look that dies is called again too, with the state of the one before.
+var workOptions = workflow.ActivityOptions{StartToCloseTimeout: sendFor + answerWait, WaitForCancellation: true,
+	RetryPolicy: &temporal.RetryPolicy{InitialInterval: 5 * time.Second, MaximumInterval: time.Minute}}
+
 // Pace is how fast the posts about an agent's work go out. Read is how often a task is read, Change how often a post
-// changes at most, and Post how often a new one comes.
+// changes at most, and Post how often a new one comes in a thread.
 type Pace struct{ Read, Change, Post time.Duration }
 
 func (p Pace) withDefaults() Pace {
 	return Pace{Read: cmp.Or(p.Read, 5*time.Second), Change: cmp.Or(p.Change, 10*time.Second), Post: cmp.Or(p.Post, time.Minute)}
 }
 
-// WorkCall shows what the agents at Tasks do for Run, whose current step Title names. Shown is how much of each
+// WorkCall shows what the agents of Run's step Step do. Title says what the step is. Shown is how much of each
 // task's kagent.Task.Work other posts have, by the task's ID.
 type WorkCall struct {
 	Run   string
+	Step  string
 	Title string
-	Tasks []engine.AgentTask
 	Shown map[string]int `json:",omitempty"`
 }
 
-// showing is a task as its posts show it. The newest post is message, with the work from number from to until.
-type showing struct {
+// workState is what a look hands to the next in its heartbeat: IDs, numbers and times. None of the agent's words.
+type workState struct {
+	Tasks []*taskWork
+	// Posted is when a post of the thread's work last went out, and Due when the next look is due.
+	Posted, Due time.Time
+	// Unread says that the posts of an earlier look may be missing here: it died, or an earlier ShowWork ended.
+	Unread bool
+}
+
+// taskWork is a task as its posts show it. The newest post is Message, with the work from number From to Until.
+type taskWork struct {
 	engine.AgentTask
-	from, until int
-	message     string
-	digest      string
-	changed     time.Time
-	// retry is when the chat service lets us try again, and unsure the SendBy of a try whose answer was lost.
-	retry, unsure time.Time
-	// ended says that the task waits or is over, and done that its posts show all of its work.
-	ended, done bool
+	From, Until     int
+	Message, Digest string
+	Changed         time.Time
+	// Retry is when the chat service lets us try again, and Unsure the SendBy of a try whose answer was lost.
+	Retry, Unsure time.Time
+	// Ended says that the task waits or is over, and Done that its posts show all of its work.
+	Ended, Done bool
+	// Fails counts the reads in a row that failed.
+	Fails int
 }
 
-type workShow struct {
-	a      *Activities
-	c      Call[WorkCall]
-	tasks  []*showing
-	posted time.Time
-	quiet  bool
-	// read says that the posts of an earlier try were looked for.
-	read bool
-	// again says that a try before this one may have posted.
-	again bool
-	warn  func(string, ...any)
-}
-
-// ShowWork posts what the agents of c.Call.Tasks write and which tools they use, and changes the newest post of each,
-// until they all wait or end, or the workflow cancels it. It returns the next Shown. The agent's words stay out of
-// Temporal's history.
-//
-// It heartbeats on its own, so that no call to the chat service or to kagent can make Temporal lose it
-// (TestAHungCallDoesNotHoldUpTheWork). After a failure Temporal calls it again. It reads the thread for the newest post
-// of each task, and goes on with that, and its first post asks the bridge to look for one that a lost answer hid
-// (TestAWorkerThatDiesBetweenAPostAndItsAnswer).
-func (a *Activities) ShowWork(ctx context.Context, c Call[WorkCall]) (map[string]int, error) {
-	log := activity.GetLogger(ctx)
-	return a.showWork(ctx, c, activity.GetInfo(ctx).Attempt > 1, func() { activity.RecordHeartbeat(context.WithoutCancel(ctx)) }, log.Warn)
-}
-
-func (a *Activities) showWork(ctx context.Context, c Call[WorkCall], again bool, heartbeat func(), warn func(string, ...any)) (map[string]int, error) {
-	w := &workShow{a: a, c: c, again: again, warn: warn}
-	for _, task := range c.Call.Tasks {
-		w.tasks = append(w.tasks, &showing{AgentTask: task, from: c.Call.Shown[task.ID]})
-	}
-	if a.ReadTask == nil || len(c.Call.Tasks) == 0 {
-		return w.shown(), nil
-	}
-	beating, stopBeating := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopBeating()
-	go func() {
-		for tick := time.NewTicker(time.Second); ; {
-			select {
-			case <-tick.C:
-				heartbeat()
-			case <-beating.Done():
-				return
-			}
-		}
-	}()
-	look := time.NewTicker(a.Pace.withDefaults().Read)
-	defer look.Stop()
-	for {
-		last := false
-		select {
-		case <-look.C:
-		case <-ctx.Done():
-			last = true
-		}
-		var ended bool
-		func() {
-			// A look that the cancel finds under way ends, and the last one works after it. None takes longer than stopBy.
-			lookCtx := ctx
-			if last {
-				lookCtx = context.WithoutCancel(ctx)
-			}
-			lookCtx, stop := context.WithTimeout(lookCtx, stopBy)
-			defer stop()
-			ended = w.look(lookCtx, last)
-		}()
-		if last || ended {
-			return w.shown(), nil
-		}
-		w.quiet = true
-	}
-}
-
-func (w *workShow) shown() map[string]int {
+func (st *workState) shown() map[string]int {
 	out := map[string]int{}
-	for _, s := range w.tasks {
-		out[s.ID] = s.from
+	for _, s := range st.Tasks {
+		out[s.ID] = s.From
 	}
 	return out
 }
 
-// look shows what is new, and says whether no agent works any more.
-func (w *workShow) look(ctx context.Context, last bool) bool {
-	if !w.read && !w.recover(ctx) {
-		return false
-	}
-	ended := true
-	for _, s := range w.tasks {
-		if s.done {
-			continue
+func (st *workState) active() (n int) {
+	for _, s := range st.Tasks {
+		if !s.Done {
+			n++
 		}
-		task, err := w.a.ReadTask(ctx, s.AgentTask)
-		if err != nil {
-			w.warn("read a task of a run", "run", w.c.Call.Run, "error", err)
-			ended = false
-			continue
-		}
-		state := task.Status.State
-		s.ended = state.IsTerminal() || state == kagent.StateInputRequired
-		work := saved(task.Work())
-		w.show(ctx, s, work, last && !s.ended)
-		s.done = s.ended && s.from >= len(work)
-		ended = ended && s.done
 	}
-	return ended
+	return n
 }
 
-// recover reads the thread for the newest post of each task, which a try before this one made. A task goes on with
-// that post when the workflow doesn't have it as done, which is when Shown is at most where the post begins. It
-// says whether the thread could be read.
+type workShow struct {
+	a     *Activities
+	c     Call[WorkCall]
+	st    *workState
+	pace  Pace
+	quiet bool
+	warn  func(string, ...any)
+}
+
+// ShowWork posts what the agents of c.Call.Step write and which tools they use, and changes the newest post of each.
+// It makes one look and then has Temporal call it again, as ShowStatus does, until all that the agents did shows. Its
+// state is in the heartbeat. The agent's words stay out of Temporal's history.
+//
+// A look that begins long after it was due follows a dead one, so it reads the thread for the newest post of each task,
+// and its first post asks the bridge to look for one that a lost answer hid (TestAWorkerThatDiesBetweenAPostAndItsAnswer).
+func (a *Activities) ShowWork(ctx context.Context, c Call[WorkCall]) (map[string]int, error) {
+	info := activity.GetInfo(ctx)
+	var st workState
+	if info.Attempt > 1 && activity.HasHeartbeatDetails(ctx) && activity.GetHeartbeatDetails(ctx, &st) != nil {
+		st = workState{}
+	}
+	wait, done := a.look(ctx, c, &st, int(info.Attempt), activity.GetLogger(ctx).Warn)
+	activity.RecordHeartbeat(context.WithoutCancel(ctx), st)
+	if done || ctx.Err() != nil {
+		return st.shown(), nil
+	}
+	return nil, temporal.NewApplicationErrorWithOptions("the agent may still work", "Again", temporal.ApplicationErrorOptions{NextRetryDelay: wait, Category: temporal.ApplicationErrorCategoryBenign})
+}
+
+// look makes the look number attempt of a ShowWork. It says how long to wait for the next, and whether all shows.
+func (a *Activities) look(ctx context.Context, c Call[WorkCall], st *workState, attempt int, warn func(string, ...any)) (wait time.Duration, done bool) {
+	pace := a.Pace.withDefaults()
+	if a.ReadTask == nil || a.Tasks == nil {
+		return 0, true
+	}
+	ctx, stop := context.WithTimeout(ctx, lookFor)
+	defer stop()
+	// A look after the first calls in no sampled trace (TestAWorkLeavesOneTrace).
+	w := &workShow{a: a, c: c, st: st, pace: pace, quiet: attempt > 1, warn: warn}
+	if attempt > 1 && (st.Due.IsZero() || time.Now().After(st.Due.Add(lateBy))) {
+		st.Unread = true
+	}
+	if len(st.Tasks) == 0 {
+		if added, err := w.more(ctx); err != nil || !added {
+			return pace.Read, false
+		}
+	}
+	if st.Unread && !w.recover(ctx) {
+		return pace.Read, false
+	}
+	for _, s := range st.Tasks {
+		if !s.Done {
+			w.look(ctx, s)
+		}
+	}
+	wait = pace.Read
+	if st.active() == 0 {
+		if added, err := w.more(ctx); err == nil && !added {
+			return 0, true
+		}
+	}
+	for _, s := range st.Tasks {
+		if !s.Done && s.Retry.After(time.Now()) {
+			wait = max(wait, time.Until(s.Retry))
+		}
+	}
+	st.Due = time.Now().Add(wait)
+	return wait, false
+}
+
+// more adds the agents of the step that the state lacks, up to maxAgents at work, and says whether there are any.
+func (w *workShow) more(ctx context.Context) (added bool, err error) {
+	step, tasks, err := w.a.Tasks(ctx, w.c.Call.Run)
+	if err != nil {
+		w.warn("read the tasks of a run", "run", w.c.Call.Run, "error", err)
+		return false, err
+	}
+	if step != w.c.Call.Step {
+		return false, nil
+	}
+	for _, task := range tasks {
+		if w.st.active() >= maxAgents || slices.ContainsFunc(w.st.Tasks, func(s *taskWork) bool { return s.ID == task.ID }) {
+			continue
+		}
+		from, known := w.c.Call.Shown[task.ID]
+		w.st.Tasks = append(w.st.Tasks, &taskWork{AgentTask: task, From: from})
+		w.st.Unread = w.st.Unread || known
+		added = true
+	}
+	return added, nil
+}
+
+// look reads s's task and shows what is new.
+func (w *workShow) look(ctx context.Context, s *taskWork) {
+	task, err := w.a.ReadTask(ctx, s.AgentTask)
+	if err != nil {
+		w.warn("read a task of a run", "run", w.c.Call.Run, "error", err)
+		if s.Fails++; s.Fails >= 12 {
+			s.Done = true
+		}
+		return
+	}
+	s.Fails = 0
+	state := task.Status.State
+	s.Ended = state.IsTerminal() || state == kagent.StateInputRequired
+	work := saved(task.Work())
+	w.show(ctx, s, work)
+	s.Done = s.Ended && s.From >= len(work)
+}
+
+// callChat is a call to the chat service in the trace of what started ShowWork, or in none after the first look.
+func callChat[In, Out any](ctx context.Context, w *workShow, name string, in In, send func(*chat.Client, context.Context, In) Out) (Out, bool) {
+	c := Call[In]{Place: w.c.Place, Call: in, Cause: w.c.Cause}
+	if w.quiet {
+		ctx, c.Cause = unsampled(ctx, w.c.Cause), ""
+	}
+	return do(ctx, w.a, name, c, send)
+}
+
+// recover reads the thread for the newest post of each task, which a look before this one made. A task goes on with
+// that post when the workflow doesn't have it as done, which is when Shown is at most where the post begins. A task
+// without a post may have one that the chat service doesn't show yet.
 func (w *workShow) recover(ctx context.Context) bool {
-	since := w.c.Call.Tasks[0].Began
-	for _, s := range w.tasks {
-		if s.Began.Before(since) {
+	since := time.Now()
+	for _, s := range w.st.Tasks {
+		if !s.Done && s.Began.Before(since) {
 			since = s.Began
 		}
 	}
 	found := map[string]chat.Message{}
 	read := chat.ReadCall{Place: w.c.Place, Since: since}
 	for {
-		page, ok := do(w.callContext(ctx), w.a, "read thread", Call[chat.ReadCall]{Place: w.c.Place, Call: read, Cause: w.c.Cause}, (*chat.Client).ReadThread)
+		page, ok := callChat(ctx, w, "read thread", read, (*chat.Client).ReadThread)
 		switch {
 		case !ok || page.Outcome == chat.Refused:
-			w.read = true
+			w.st.Unread = false
 			return true
 		case page.Outcome != chat.Done:
 			return false
@@ -206,6 +255,9 @@ func (w *workShow) recover(ctx context.Context) bool {
 		for _, m := range page.Messages {
 			if id, _, ok := workKeyOf(m.Key); ok && m.Person == nil && m.Run == w.c.Call.Run {
 				found[id] = m
+				if m.At.After(w.st.Posted) {
+					w.st.Posted = m.At
+				}
 			}
 		}
 		if page.Next == "" {
@@ -213,17 +265,16 @@ func (w *workShow) recover(ctx context.Context) bool {
 		}
 		read.Cursor = page.Next
 	}
-	for _, s := range w.tasks {
+	for _, s := range w.st.Tasks {
 		if m, ok := found[s.ID]; ok {
-			if _, from, _ := workKeyOf(m.Key); from >= s.from {
-				s.from, s.message = from, m.ID
+			if _, from, _ := workKeyOf(m.Key); from >= s.From {
+				s.From, s.Message = from, m.ID
 			}
+		} else if !s.Done && s.Message == "" {
+			s.Unsure = time.Now()
 		}
 	}
-	w.read = true
-	if w.again {
-		w.posted = time.Now()
-	}
+	w.st.Unread = false
 	return true
 }
 
@@ -241,26 +292,6 @@ func workKeyOf(key string) (task string, from int, ok bool) {
 	return rest[:i], from, err == nil
 }
 
-// callContext puts the calls after the first of a ShowWork in no sampled trace, so that one call every few seconds
-// leaves none (TestAWorkLeavesOneTrace).
-func (w *workShow) cause() string {
-	if w.quiet {
-		return ""
-	}
-	return w.c.Cause
-}
-
-func (w *workShow) callContext(ctx context.Context) context.Context {
-	if !w.quiet {
-		return ctx
-	}
-	sc := spanContext(w.c.Cause)
-	if !sc.IsValid() {
-		sc = trace.SpanContextFromContext(ctx)
-	}
-	return trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceFlags(sc.TraceFlags().WithSampled(false)))
-}
-
 // saved is work without the text at its end. That is the step's answer, or not whole yet.
 func saved(work []kagent.Work) []kagent.Work {
 	for len(work) > 0 && work[len(work)-1].Call == nil {
@@ -269,65 +300,50 @@ func saved(work []kagent.Work) []kagent.Work {
 	return work
 }
 
-// show brings the posts of s up to date with work. With pause, the workflow wants the last post whole, so what runs
-// now goes to the next ShowWork, below what comes in between.
-func (w *workShow) show(ctx context.Context, s *showing, work []kagent.Work, pause bool) {
-	pace := w.a.Pace.withDefaults()
+// show brings the posts of s up to date with work. A post stays open while a call in it runs, so that the call shows
+// how it ended there, whatever came between. A stretch of work after a call gets a post of its own once a minute has
+// passed since the thread's last, and else joins the newest.
+func (w *workShow) show(ctx context.Context, s *taskWork, work []kagent.Work) {
 	to := len(work)
-	if i := slices.IndexFunc(work[min(s.from, to):], func(w kagent.Work) bool { return w.Call != nil && !w.Call.Done }); pause && i >= 0 {
-		to = s.from + i
-	}
-	final := s.ended || pause
-	if pause && s.message == "" && !slices.ContainsFunc(work[min(s.from, to):to], func(w kagent.Work) bool { return w.Call != nil }) {
-		return // The words come with the call that they are about.
-	}
-	for s.from < to {
-		end, recent := to, time.Since(w.posted) < pace.Post
-		// A text after a call begins a new stretch, which gets a post of its own unless there was one just now.
-		for i := max(s.from+1, s.until); i < to && !recent; i++ {
-			if work[i].Call == nil && work[i-1].Call != nil {
+	for s.From < to {
+		end, recent := to, time.Since(w.st.Posted) < w.pace.Post
+		running := false
+		for i := s.From; i < to && !recent; i++ {
+			running = running || work[i].Call != nil && !work[i].Call.Done
+			if i >= max(s.From+1, s.Until) && !running && work[i].Call == nil && work[i-1].Call != nil {
 				end = i
 				break
 			}
 		}
-		closes := end < to || final
-		if recent && s.message == "" && !closes {
+		closes := end < to || s.Ended
+		if s.Message == "" && recent {
 			return
 		}
 		shows := w.put(ctx, s, work, end, closes)
 		if !closes || !shows {
 			return
 		}
-		s.from, s.until, s.message, s.digest = end, 0, "", ""
-	}
-	if pause && s.message != "" && s.from < len(work) {
-		// The post begins with the call that still runs, so that call stays in it.
-		w.put(ctx, s, work, s.from+1, true)
-		s.from, s.until, s.message, s.digest = s.from+1, 0, "", ""
+		s.From, s.Until, s.Message, s.Digest = end, 0, "", ""
 	}
 }
 
-// put has the newest post of s show work from s.from to end, and says whether it does.
-func (w *workShow) put(ctx context.Context, s *showing, work []kagent.Work, end int, closes bool) bool {
+// put has the newest post of s show work from s.From to end, and says whether it does.
+func (w *workShow) put(ctx context.Context, s *taskWork, work []kagent.Work, end int, closes bool) bool {
 	now := time.Now()
-	if now.Before(s.retry) {
+	if now.Before(s.Retry) {
 		return false
 	}
-	post := chat.Post{Key: fmt.Sprint(workKey, s.ID, "/", s.from), Run: w.c.Call.Run, Parts: w.parts(s, work[s.from:end], now, closes)}
+	post := chat.Post{Key: fmt.Sprint(workKey, s.ID, "/", s.From), Run: w.c.Call.Run, Parts: w.parts(s, work[s.From:end], now, closes)}
 	digest := digestOf(post)
-	if s.message != "" && (s.digest == digest || !closes && now.Sub(s.changed) < w.a.Pace.withDefaults().Change) {
-		return s.digest == digest
+	if s.Message != "" && (s.Digest == digest || !closes && now.Sub(s.Changed) < w.pace.Change) {
+		return s.Digest == digest
 	}
-	try := chat.Attempt{SendBy: now.Add(stopBy), Unsure: s.unsure}
-	if s.message == "" && w.again && s.unsure.IsZero() {
-		try.Unsure = now
-	}
+	try := chat.Attempt{SendBy: now.Add(lookFor), Unsure: s.Unsure}
 	var out chat.Result
-	ctx = w.callContext(ctx)
-	if s.message == "" {
-		posted, _ := do(ctx, w.a, "post", Call[chat.PostCall]{Place: w.c.Place, Call: chat.PostCall{Attempt: try, Place: w.c.Place, Post: post}, Cause: w.cause()}, (*chat.Client).Post)
+	if s.Message == "" {
+		posted, _ := callChat(ctx, w, "post", chat.PostCall{Attempt: try, Place: w.c.Place, Post: post}, (*chat.Client).Post)
 		if out = posted.Result; out.Outcome == chat.Done && len(posted.Messages) == 1 {
-			s.message, w.posted, w.quiet = posted.Messages[0], now, true
+			s.Message, w.st.Posted = posted.Messages[0], now
 			if !try.Unsure.IsZero() {
 				digest = "" // It can be a post of an earlier try, with other words.
 			}
@@ -335,29 +351,30 @@ func (w *workShow) put(ctx context.Context, s *showing, work []kagent.Work, end 
 			out = chat.Result{Outcome: chat.Uncertain, Reason: chat.NoAnswer}
 		}
 	} else {
-		out, _ = do(ctx, w.a, "change", Call[chat.ChangeCall]{Place: w.c.Place, Call: chat.ChangeCall{Attempt: try, Place: w.c.Place, Message: s.message, Post: post}, Cause: w.cause()}, (*chat.Client).Change)
+		out, _ = callChat(ctx, w, "change", chat.ChangeCall{Attempt: try, Place: w.c.Place, Message: s.Message, Post: post}, (*chat.Client).Change)
 	}
 	switch out.Outcome {
 	case chat.Done:
-		s.digest, s.changed, s.unsure, s.until = digest, now, time.Time{}, end
+		s.Digest, s.Changed, s.Unsure, s.Until = digest, now, time.Time{}, end
 		return true
 	case chat.Uncertain:
-		s.unsure = try.SendBy
-		s.retry = now.Add(cmp.Or(out.Wait, w.a.Pace.withDefaults().Read))
+		s.Unsure = try.SendBy
+		s.Retry = now.Add(cmp.Or(out.Wait, w.pace.Read))
 	case chat.Later:
-		s.retry = now.Add(cmp.Or(out.Wait, w.a.Pace.withDefaults().Read))
+		s.Retry = now.Add(cmp.Or(out.Wait, w.pace.Read))
 	case chat.Refused:
 		// The next stretch gets a post of its own, and the run goes on.
 		w.warn("the chat service refused a post of a run's work", "run", w.c.Call.Run, "post", post.Key, "reason", out.Reason)
-		s.from, s.until, s.message, s.digest, s.unsure = end, 0, "", "", time.Time{}
+		s.From, s.Until, s.Message, s.Digest, s.Unsure = end, 0, "", "", time.Time{}
 	}
 	return false
 }
 
 // parts is the post of s about work: a line that names the piece of work where a reader needs it, the agent's words,
-// and under them its tool calls. Everything the agent wrote has its secrets hidden before anything is cut, because a
-// cut can leave the start of one that nothing recognizes (TestASecretOverTheLimitStaysHidden).
-func (w *workShow) parts(s *showing, work []kagent.Work, now time.Time, closes bool) []chat.Part {
+// and under them its tool calls. The secrets in everything the agent wrote are hidden before
+// anything is cut, so that a cut can't leave the start of one that nothing recognizes. TestASecretOverTheLimitStaysHidden
+// cuts at each place around the limit.
+func (w *workShow) parts(s *taskWork, work []kagent.Work, now time.Time, closes bool) []chat.Part {
 	var said []string
 	var tools []chat.Tool
 	for _, item := range work {
@@ -374,10 +391,10 @@ func (w *workShow) parts(s *showing, work []kagent.Work, now time.Time, closes b
 		case closes:
 			mark = chat.ToDo
 		}
-		tools = append(tools, chat.Tool{Name: oneLine(item.Call.Name, maxName), Input: oneLine(mask.Secrets(item.Call.Input), maxInput), Mark: mark})
+		tools = append(tools, chat.Tool{Name: oneLine(mask.Secrets(item.Call.Name), maxName), Input: oneLine(mask.Secrets(item.Call.Input), maxInput), Mark: mark})
 	}
 	var parts []chat.Part
-	if s.from == 0 || len(w.tasks) > 1 {
+	if s.From == 0 || w.st.active() > 1 {
 		began := s.Began
 		if began.IsZero() {
 			began = now
@@ -402,52 +419,58 @@ func oneLine(text string, n int) string {
 	return string(r)
 }
 
-// workTasks are the tasks of the agents that work on the run's current step, when its thread shows their work.
-func (t *thread) workTasks() []engine.AgentTask {
+// working says which step the thread shows the agents of: the run's current step, when its Workflow asks for
+// conversation.detail full and agents work on it.
+func (t *thread) working() (step string, ok bool) {
 	if t.unread || t.run == nil || t.run.Detail != ir.DetailFull || !t.Closed.IsZero() || t.over() || t.run.Stopping {
-		return nil
+		return "", false
 	}
-	step := t.run.Current()
-	if step == nil || step.Agents == 0 || step.ToolCalls == nil {
-		return nil
+	now := t.run.Current()
+	if now == nil || now.Agents == 0 {
+		return "", false
 	}
-	return step.ToolCalls.Tasks
+	return now.Name, true
 }
 
-// followWork shows the work of the agents of the run's current step, in posts below the latest message. After a message of
-// a person or a post of the thread's own, the work goes on below it (TestAThreadShowsTheWorkOfAFullRun).
+// followWork shows the work of the agents of the run's current step. The thread's posts wait for the last look at that
+// work for lastLookFor, and the look goes on after that for lingerFor if the chat service or kagent holds it up.
 func (t *thread) followWork(ctx workflow.Context) {
 	var a *Activities
-	var started []engine.AgentTask
-	for t.begin(ctx, func() bool { return len(t.workTasks()) > 0 && t.runAt.After(t.settled) && len(t.Posts) == 0 }) {
-		started = slices.Clone(t.workTasks())
-		wrote, sent := t.Wrote, t.sent
-		t.watching = true
+	var step string
+	for t.begin(ctx, func() bool {
+		now, ok := t.working()
+		step = now
+		return ok && t.runAt.After(t.settled) && len(t.Posts) == 0
+	}) {
 		watch, stop := workflow.WithCancel(ctx)
-		options := workflow.ActivityOptions{StartToCloseTimeout: engine.LongestActivity, HeartbeatTimeout: heartbeatFor, WaitForCancellation: true,
-			RetryPolicy: &temporal.RetryPolicy{InitialInterval: 5 * time.Second, MaximumInterval: time.Minute}}
-		shown := workflow.ExecuteActivity(workflow.WithActivityOptions(watch, options), a.ShowWork,
-			Call[WorkCall]{Place: t.in.Place, Call: WorkCall{Run: t.Run, Title: named(t.run.Descriptions, t.run.Current().Name), Tasks: started, Shown: t.Worked}, Cause: t.cause})
-		_, _ = workflow.AwaitWithTimeout(ctx, workFor, func() bool {
-			now := t.workTasks()
-			return shown.IsReady() || t.stopping || len(now) == 0 || t.Wrote != wrote || t.sent != sent || !slices.EqualFunc(now, started, func(a, b engine.AgentTask) bool { return a.ID == b.ID })
+		shown := workflow.ExecuteActivity(workflow.WithActivityOptions(watch, workOptions), a.ShowWork,
+			Call[WorkCall]{Place: t.in.Place, Call: WorkCall{Run: t.Run, Step: step, Title: named(t.run.Descriptions, step), Shown: t.Worked}, Cause: t.cause})
+		_ = workflow.Await(ctx, func() bool {
+			now, ok := t.working()
+			return shown.IsReady() || t.stopping || !ok || now != step
 		})
+		if !shown.IsReady() && !t.stopping {
+			t.holding = true
+			_, _ = workflow.AwaitWithTimeout(ctx, lastLookFor, shown.IsReady)
+			t.holding = false
+			if t.Closed.IsZero() && !t.over() {
+				_, _ = workflow.AwaitWithTimeout(ctx, lingerFor-lastLookFor, func() bool { return shown.IsReady() || t.stopping })
+			}
+		}
 		if shown.IsReady() {
-			// The run says soon that the turn is over. Until a read shows more work, there is none.
+			// The run says at its next read whether another turn began.
 			t.settled = t.runAt
-			readSoon(ctx, &t.readRun)
 		}
 		stop()
 		var now map[string]int
 		if err := shown.Get(ctx, &now); err == nil {
-			t.Worked = now
+			if t.Worked == nil {
+				t.Worked = map[string]int{}
+			}
+			maps.Copy(t.Worked, now)
 		} else if ctx.Err() == nil {
 			workflow.GetLogger(ctx).Warn("show a run's work", "run", t.Run, "error", err)
 		}
-		t.watching = false
 		t.busy--
 	}
 }
-
-// holds says that the posts wait until the agent's last work shows, because a question or the end comes after it.
-func (t *thread) holds() bool { return t.watching && len(t.workTasks()) == 0 }

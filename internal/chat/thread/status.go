@@ -68,7 +68,7 @@ func (t *thread) keepStatus(ctx workflow.Context) {
 	for {
 		var text, cause string
 		// A post of the agent's work takes the text away, and shows what the agent does better.
-		if workflow.Await(ctx, func() bool { text, cause = t.atWork(); return text != "" && len(t.workTasks()) == 0 }) != nil {
+		if workflow.Await(ctx, func() bool { _, working := t.working(); text, cause = t.atWork(); return text != "" && !working }) != nil {
 			return
 		}
 		sent := t.sent
@@ -89,17 +89,23 @@ func (t *thread) keepStatus(ctx workflow.Context) {
 	}
 }
 
+// unsampled is ctx in the trace of cause, or in ctx's own when cause has none, with no sampling. A call that goes on
+// every few seconds then leaves no span, where its first call did.
+func unsampled(ctx context.Context, cause string) context.Context {
+	sc := spanContext(cause)
+	if !sc.IsValid() {
+		sc = trace.SpanContextFromContext(ctx)
+	}
+	return trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceFlags(sc.TraceFlags().WithSampled(false)))
+}
+
 // ShowStatus shows c.Call and then has Temporal call it again after statusEvery, until the workflow cancels it or the
 // chat service refuses the text. So it takes no history, and no worker's slot while it waits.
 func (a *Activities) ShowStatus(ctx context.Context, c Call[chat.StatusCall]) error {
 	callCtx, call, again := ctx, c, activity.GetInfo(ctx).Attempt > 1
 	if again {
 		// A call a minute for each thread would crowd the traces (TestAStatusLeavesOneTrace).
-		sc := spanContext(c.Cause)
-		if !sc.IsValid() {
-			sc = trace.SpanContextFromContext(ctx)
-		}
-		callCtx, call.Cause = trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceFlags(sc.TraceFlags().WithSampled(false))), ""
+		callCtx, call.Cause = unsampled(ctx, c.Cause), ""
 	}
 	out, ok := do(callCtx, a, "status", call, (*chat.Client).Status)
 	if !ok {

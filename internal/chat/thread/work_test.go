@@ -1,8 +1,10 @@
 package thread
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,6 +57,11 @@ type agent struct {
 	items []item
 	hold  chan struct{}
 	reads atomic.Int32
+	// step is the step of the tasks, and ids are their IDs, or just t1.
+	step string
+	ids  []string
+	// gone makes a read fail.
+	gone bool
 }
 
 func (a *agent) add(state string, items ...item) {
@@ -63,15 +70,33 @@ func (a *agent) add(state string, items ...item) {
 	a.state, a.items = state, append(a.items, items...)
 }
 
+// tasks are the tasks of the agents at work, of the step that a is on.
+func (a *agent) tasks(context.Context, string) (string, []engine.AgentTask, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []engine.AgentTask
+	ids := a.ids
+	if len(ids) == 0 {
+		ids = []string{"t1"}
+	}
+	for _, id := range ids {
+		out = append(out, engine.AgentTask{ID: id, Began: time.Now().Add(-time.Hour)})
+	}
+	return cmp.Or(a.step, "implement"), out, nil
+}
+
 func (a *agent) read(ctx context.Context, _ engine.AgentTask) (*kagent.Task, error) {
 	a.reads.Add(1)
 	a.mu.Lock()
-	hold, state := a.hold, a.state
+	hold, state, gone := a.hold, a.state, a.gone
 	var artifacts []map[string]any
 	for _, i := range a.items {
 		artifacts = append(artifacts, i.artifact())
 	}
 	a.mu.Unlock()
+	if gone {
+		return nil, errors.New("task not found")
+	}
 	if hold != nil {
 		select {
 		case <-hold:
@@ -86,46 +111,62 @@ func (a *agent) read(ctx context.Context, _ engine.AgentTask) (*kagent.Task, err
 
 const taskWorking, taskDone = "TASK_STATE_WORKING", "TASK_STATE_COMPLETED"
 
-// bench is the activity ShowWork with a fake chat service and a fake agent.
+// bench is ShowWork's looks with a fake chat service and a fake agent. A test makes the looks one by one, as Temporal
+// does, with the state that the looks hand on.
 type bench struct {
 	*chattest.Fake
-	t     *testing.T
-	a     *Activities
-	agent *agent
-	place chat.Place
-	beats atomic.Int32
+	t       *testing.T
+	a       *Activities
+	agent   *agent
+	place   chat.Place
+	cause   string
+	shown   map[string]int
+	st      workState
+	attempt int
 }
 
 func newBench(t *testing.T) *bench {
 	t.Helper()
 	b := &bench{Fake: chattest.New(time.Now), t: t, agent: &agent{state: taskWorking}}
-	b.a = &Activities{Bridges: map[string]*chat.Client{"fake": b.Serve(t)}, ReadTask: b.agent.read, Pace: Pace{Read: 20 * time.Millisecond, Change: 20 * time.Millisecond, Post: 150 * time.Millisecond}}
+	b.a = &Activities{Bridges: map[string]*chat.Client{"fake": b.Serve(t)}, Tasks: b.agent.tasks, ReadTask: b.agent.read, Pace: Pace{Read: 20 * time.Millisecond, Change: 20 * time.Millisecond, Post: 150 * time.Millisecond}}
 	out := b.Post(t.Context(), chat.PostCall{Place: channel, Post: chat.Post{Key: "first", Parts: []chat.Part{{Typed: "first"}}}}, nil)
 	b.place = channel
 	b.place.Thread = out.Messages[0]
 	return b
 }
 
-// show runs ShowWork until it ends by itself or the test cancels it, and returns what it shows next.
-func (b *bench) show(shown map[string]int, again bool) (stop func() map[string]int, done <-chan struct{}) {
-	ctx, cancel := context.WithCancel(b.t.Context())
-	end := make(chan struct{})
-	var out map[string]int
-	go func() {
-		defer close(end)
-		out, _ = b.a.showWork(ctx, Call[WorkCall]{Place: b.place, Call: WorkCall{Run: "run/a/b", Title: "Write the fix", Tasks: []engine.AgentTask{{ID: "t1"}}, Shown: shown}}, again, func() { b.beats.Add(1) }, func(m string, a ...any) { b.t.Log(m, a) })
-	}()
-	return func() map[string]int { cancel(); <-end; return out }, end
+// look makes the next look, and says how long to wait for the one after it and whether all shows.
+func (b *bench) look() (time.Duration, bool) {
+	b.t.Helper()
+	b.attempt++
+	return b.a.look(b.t.Context(), Call[WorkCall]{Place: b.place, Cause: b.cause, Call: WorkCall{Run: "run/a/b", Step: "implement", Title: "Write the fix", Shown: b.shown}}, &b.st, b.attempt, func(m string, a ...any) { b.t.Log(m, a) })
+}
+
+// drive makes looks, each after the wait that the one before asked for, until all shows or until is true.
+func (b *bench) drive(until func() bool) {
+	b.t.Helper()
+	for range 5000 {
+		wait, done := b.look()
+		if done || until != nil && until() {
+			return
+		}
+		time.Sleep(min(wait, 200*time.Millisecond))
+	}
+	b.t.Fatal("the work does not show")
+}
+
+// crash has the next look follow one that died before it handed on its state.
+func (b *bench) crash() { b.st = workState{} }
+
+// restart has the next ShowWork begin without any state, as one does that starts after another that ended, with what the
+// ended one said is shown.
+func (b *bench) restart() {
+	b.shown, b.st, b.attempt = b.st.shown(), workState{}, 0
 }
 
 // works are the posts about what the agent does, oldest first.
 func (b *bench) works() []chattest.Message {
 	return slices.DeleteFunc(b.Posts(), func(m chattest.Message) bool { return !strings.HasPrefix(m.Key, workKey) })
-}
-
-func (b *bench) eventually(is func() bool) {
-	b.t.Helper()
-	require.Eventually(b.t, is, 10*time.Second, 10*time.Millisecond)
 }
 
 func toolsOf(m chattest.Message) (out []chat.Tool) {
@@ -142,13 +183,20 @@ func wordsOf(m chattest.Message) (out string) {
 	return out
 }
 
+func lineOf(l []chat.Piece) (out string) {
+	for _, p := range l {
+		out += p.Text
+	}
+	return out
+}
+
 // TestWorkMessagesShowWhatAnAgentDoes has each stretch of an agent's work in a post of its own, shows only the words
 // and one input of each call, and keeps the agent's last words, its reasoning, results and other inputs out.
 func TestWorkMessagesShowWhatAnAgentDoes(t *testing.T) {
 	b := newBench(t)
 	b.agent.add(taskWorking, item{thought: "secret thoughts"}, says("I'll start with the mailbox."), call("c1", "Read", "internal/engine/mailbox.go"), result("c1", false), call("c2", "Bash", "go test ./..."))
-	stop, _ := b.show(nil, false)
-	b.eventually(func() bool { return len(b.works()) == 1 })
+	b.look()
+	require.Len(t, b.works(), 1)
 	first := b.works()[0]
 	require.Equal(t, "work/t1/0", first.Key)
 	require.Equal(t, []chat.Tool{{Name: "Read", Input: "internal/engine/mailbox.go", Mark: chat.Did}, {Name: "Bash", Input: "go test ./...", Mark: chat.Working}}, toolsOf(first))
@@ -157,30 +205,24 @@ func TestWorkMessagesShowWhatAnAgentDoes(t *testing.T) {
 	require.Contains(t, lineOf(first.Post.Parts[0].Line), "Write the fix · started at ", "the first message of a turn names the piece of work")
 
 	// A stretch that comes sooner than the pace joins the newest post (TestAFastStretchJoinsTheNewestPost).
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	b.agent.add(taskWorking, result("c2", true), says("The test fails. Now the fix."), call("c3", "Edit", "mailbox.go"))
-	b.eventually(func() bool { return len(b.works()) == 2 })
+	b.look()
+	require.Len(t, b.works(), 2)
 	b.agent.add(taskDone, result("c3", false), says(`{"the":"answer, not shown"}`))
-	b.eventually(func() bool { return toolsOf(b.works()[1])[0].Mark == chat.Did })
-	shown := stop()
-	require.Equal(t, map[string]int{"t1": 5}, shown)
+	b.drive(nil)
+	require.Equal(t, map[string]int{"t1": 5}, b.st.shown())
 	all := b.works()
 	require.Len(t, all, 2)
 	require.Equal(t, chat.Failed, toolsOf(all[0])[1].Mark)
 	require.Equal(t, "work/t1/3", all[1].Key)
 	require.Equal(t, "The test fails. Now the fix.", wordsOf(all[1]))
+	require.Equal(t, chat.Did, toolsOf(all[1])[0].Mark)
 	require.Empty(t, all[1].Post.Parts[0].Line, "the next message of one turn names nothing")
 	raw, _ := json.Marshal(all)
 	for _, hidden := range []string{"secret", "answer, not shown", "Agent", "coder"} {
 		require.NotContains(t, string(raw), hidden)
 	}
-}
-
-func lineOf(l []chat.Piece) (out string) {
-	for _, p := range l {
-		out += p.Text
-	}
-	return out
 }
 
 // TestManyCallsAreOnePost has 200 calls without words in the one post that the first call began.
@@ -189,48 +231,81 @@ func TestManyCallsAreOnePost(t *testing.T) {
 	for i := range 200 {
 		b.agent.add(taskWorking, call(fmt.Sprint("c", i), "Read", fmt.Sprint("f", i)), result(fmt.Sprint("c", i), false))
 	}
-	stop, _ := b.show(nil, false)
-	b.eventually(func() bool { return len(b.works()) == 1 && len(toolsOf(b.works()[0])) == maxTools })
-	stop()
+	b.look()
 	all := b.works()
 	require.Len(t, all, 1)
 	require.Equal(t, 180, all[0].Post.Parts[1].Before)
+	require.Len(t, toolsOf(all[0]), maxTools)
 	require.Equal(t, "f199", toolsOf(all[0])[maxTools-1].Input)
 }
 
-// TestASecretOverTheLimitStaysHidden has an AWS key across the 150-character cut of an input, and one in the words. A
-// cut of the input before the masking would leave the start of the key, which no pattern knows.
-func TestASecretOverTheLimitStaysHidden(t *testing.T) {
-	const token = "AKIAIOSFODNN7EXAMPLE"
-	w := &workShow{c: Call[WorkCall]{}}
-	command := "echo " + strings.Repeat("x", 130) + " " + token
-	talk := strings.Repeat("y ", 895) + token + strings.Repeat(" z", 200)
-	require.Greater(t, strings.Index(command, token), maxInput-15)
-	require.Less(t, strings.Index(command, token), maxInput)
-	require.Less(t, strings.Index(talk, token), wordsStart)
-	require.Greater(t, strings.Index(talk, token)+len(token), wordsStart)
-	parts := w.parts(&showing{}, []kagent.Work{{Text: talk}, {Call: &kagent.ToolUse{Name: "Bash", Input: command}}}, time.Now(), false)
-	raw, _ := json.Marshal(parts)
-	require.Contains(t, string(raw), "•••")
-	require.NotContains(t, string(raw), "AKIA")
-	require.NotContains(t, string(raw), "IOSF")
+// TestAFastStretchJoinsTheNewestPost has a text after a call come sooner than a post may, so it joins the post that is
+// there and doesn't make a second.
+func TestAFastStretchJoinsTheNewestPost(t *testing.T) {
+	b := newBench(t)
+	b.a.Pace.Post = time.Minute
+	b.agent.add(taskWorking, call("c1", "Read", "a"), result("c1", false))
+	b.look()
+	b.agent.add(taskWorking, says("Then this."), call("c2", "Read", "b"), result("c2", false))
+	time.Sleep(30 * time.Millisecond)
+	b.look()
+	require.Len(t, b.works(), 1)
+	require.Len(t, toolsOf(b.works()[0]), 2)
+	require.Equal(t, "Then this.", wordsOf(b.works()[0]))
 }
 
-// TestAWorkerThatDiesBetweenAPostAndItsAnswer has the answer to the first post get lost and the worker stop. The next
-// ShowWork finds the post in the thread, and goes on with it, so no second one comes (and none is lost).
+// TestASecretOverTheLimitStaysHidden has an AWS key across the 150-character cut of an input, and others in the words,
+// across the cut of the words at each place. A cut before the masking would leave the start of a key, which no pattern
+// knows. The name of a tool and its input are masked, and so are the words.
+func TestASecretOverTheLimitStaysHidden(t *testing.T) {
+	const token = "AKIAQ7X2M9PLK4VBZ3TR"
+	w := &workShow{c: Call[WorkCall]{}, st: &workState{}}
+	command := "echo " + strings.Repeat("x", 130) + " " + token
+	require.Greater(t, strings.Index(command, token), maxInput-15)
+	require.Less(t, strings.Index(command, token), maxInput)
+	for at := 1700; at < 1900; at++ {
+		talk := strings.Repeat("y", at) + " " + token + strings.Repeat(" z", 200)
+		raw, _ := json.Marshal(w.parts(&taskWork{}, []kagent.Work{{Text: talk}, {Call: &kagent.ToolUse{Name: "Bash", Input: command}}}, time.Now(), false))
+		require.Contains(t, string(raw), "•••")
+		require.NotContains(t, string(raw), "AKIA", "words at %d", at)
+		require.NotContains(t, string(raw), "Q7X2", "words at %d", at)
+	}
+	raw, _ := json.Marshal(w.parts(&taskWork{}, []kagent.Work{{Call: &kagent.ToolUse{Name: "deploy --password=hunter2", Input: "ls"}}}, time.Now(), false))
+	require.NotContains(t, string(raw), "hunter2")
+}
+
+// TestACallThatRunsThroughARestartEndsInItsPost has a look die while a call runs. The look after it finds the post in
+// the thread, and the call shows how it ended in it. No second post comes.
+func TestACallThatRunsThroughARestartEndsInItsPost(t *testing.T) {
+	for name, restart := range map[string]func(b *bench){"a look that died": (*bench).crash, "a ShowWork that ended": (*bench).restart} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.agent.add(taskWorking, says("Now the tests."), call("c1", "Bash", "go test ./..."))
+			b.look()
+			require.Equal(t, chat.Working, toolsOf(b.works()[0])[0].Mark)
+			first := b.works()[0].ID
+			restart(b)
+			b.agent.add(taskWorking, result("c1", true))
+			b.look()
+			b.look()
+			require.Len(t, b.works(), 1)
+			require.Equal(t, first, b.works()[0].ID)
+			require.Equal(t, chat.Failed, toolsOf(b.works()[0])[0].Mark)
+		})
+	}
+}
+
+// TestAWorkerThatDiesBetweenAPostAndItsAnswer has the answer to the first post get lost and the look die. The next
+// look finds the post in the thread, and goes on with it, so no second one comes (and none is lost).
 func TestAWorkerThatDiesBetweenAPostAndItsAnswer(t *testing.T) {
 	b := newBench(t)
 	b.agent.add(taskWorking, says("First."), call("c1", "Read", "a"), result("c1", false), call("c2", "Read", "b"))
 	b.Fail("Post", chattest.Fault{Lost: true})
-	stop, _ := b.show(nil, false)
-	b.eventually(func() bool { return len(b.works()) == 1 })
-	shown := stop()
-	require.Equal(t, map[string]int{"t1": 0}, shown, "nothing was seen done")
+	b.look()
+	require.Len(t, b.works(), 1)
+	b.crash()
 	b.agent.add(taskWorking, result("c2", false), says("Second."), call("c3", "Read", "c"))
-	stop, _ = b.show(shown, true)
-	// A restarted ShowWork joins what is new to the post that it found, which it can't tell how late it is.
-	b.eventually(func() bool { return len(toolsOf(b.works()[0])) == 3 && toolsOf(b.works()[0])[1].Mark == chat.Did })
-	stop()
+	b.drive(func() bool { return len(toolsOf(b.works()[0])) == 3 && toolsOf(b.works()[0])[1].Mark == chat.Did })
 	keys := map[string]int{}
 	for _, m := range b.works() {
 		keys[m.Key]++
@@ -238,107 +313,169 @@ func TestAWorkerThatDiesBetweenAPostAndItsAnswer(t *testing.T) {
 	require.Equal(t, 1, keys["work/t1/0"], "the post of the first try is the only one")
 }
 
-// TestALostAnswerPostsOnce has the answer to a post get lost while ShowWork goes on. Its second try waits until the first
-// can no longer show up, and then finds it.
+// TestALostAnswerPostsOnce has the answer to a post get lost while the looks go on, and then the state that they hand on
+// get lost, as it does when a ShowWork ends and another begins. The next try waits until the first can no longer show up,
+// and then finds it.
 func TestALostAnswerPostsOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits for the chat service to settle")
 	}
 	t.Parallel()
-	b := newBench(t)
-	b.agent.add(taskWorking, call("c1", "Read", "a"), result("c1", false))
-	b.Fail("Post", chattest.Fault{Lost: true})
-	stop, _ := b.show(nil, false)
-	b.eventually(func() bool { return len(b.works()) == 1 })
-	time.Sleep(chattest.Settles + 8*time.Second)
-	stop()
-	require.Len(t, b.works(), 1)
-	require.Equal(t, 2, b.Calls("Post"), "the thread's first message and the lost try: the second try found its post and sent nothing")
-	require.GreaterOrEqual(t, b.Calls("ReadThread"), 2, "the second try looked")
+	for name, lose := range map[string]func(b *bench){"the state goes on": func(*bench) {}, "a new ShowWork": (*bench).restart} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newBench(t)
+			b.agent.add(taskWorking, call("c1", "Read", "a"), result("c1", false))
+			b.Fail("Post", chattest.Fault{Lost: true})
+			b.look()
+			lose(b)
+			b.drive(func() bool { return len(b.st.Tasks) > 0 && b.st.Tasks[0].Message != "" })
+			time.Sleep(200 * time.Millisecond)
+			require.Len(t, b.works(), 1)
+			require.Equal(t, 2, b.Calls("Post"), "the thread's first message and the lost try: the second try found its post and sent nothing")
+		})
+	}
 }
 
-// TestARateLimitIsHonoured waits as long as the chat service says, for a post and then for a change.
+// TestALateLookFollowsOneThatDied reads the thread when a look comes long after it was due, and not when it comes in
+// time.
+func TestALateLookFollowsOneThatDied(t *testing.T) {
+	b := newBench(t)
+	b.agent.add(taskWorking, call("c1", "Read", "a"))
+	b.look()
+	reads := b.Calls("ReadThread")
+	b.look()
+	require.Equal(t, reads, b.Calls("ReadThread"), "a look in time needs no read")
+	b.st.Due = time.Now().Add(-lateBy - time.Second)
+	b.look()
+	require.Equal(t, reads+1, b.Calls("ReadThread"))
+}
+
+// TestThePaceHoldsOverRestarts has a look die and the next one find a new stretch within a minute of the last post. It
+// takes the time of that post from the thread, so no second post comes.
+func TestThePaceHoldsOverRestarts(t *testing.T) {
+	b := newBench(t)
+	b.a.Pace.Post = time.Minute
+	b.agent.add(taskWorking, says("One."), call("c1", "Read", "a"), result("c1", false))
+	b.look()
+	for range 3 {
+		b.crash()
+		b.agent.add(taskWorking, says("More."), call("c2", "Read", "b"), result("c2", false))
+		b.look()
+		b.restart()
+		b.look()
+	}
+	require.Len(t, b.works(), 1)
+	require.Equal(t, 2, b.Calls("Post"))
+}
+
+// TestAThreadShowsFewAgents has seven agents work and end together. It shows five, the first to tell their tasks, and
+// makes one new post in a minute for all of them.
+func TestAThreadShowsFewAgents(t *testing.T) {
+	b := newBench(t)
+	b.a.Pace.Post = time.Minute
+	b.agent.ids = []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7"}
+	b.agent.add(taskDone, says("Mine."), call("c1", "Read", "a"), result("c1", false))
+	for range 4 {
+		b.look()
+	}
+	require.Len(t, b.st.Tasks, maxAgents)
+	require.Len(t, b.works(), 1, "one new post a minute for the thread")
+}
+
+// TestAnAgentThatIsGoneIsGivenUpOn has kagent not know the task any more.
+func TestAnAgentThatIsGoneIsGivenUpOn(t *testing.T) {
+	b := newBench(t)
+	b.agent.gone = true
+	for i := range 11 {
+		_, done := b.look()
+		require.False(t, done, i)
+	}
+	_, done := b.look()
+	require.True(t, done)
+}
+
+// TestARateLimitIsHonoured has the chat service limit a post and then a change, which the look after the wait does.
 func TestARateLimitIsHonoured(t *testing.T) {
 	b := newBench(t)
 	b.agent.add(taskWorking, call("c1", "Read", "a"))
-	b.Fail("Post", chattest.Limited(600*time.Millisecond))
-	stop, _ := b.show(nil, false)
-	time.Sleep(450 * time.Millisecond)
+	b.Fail("Post", chattest.Limited(time.Second))
+	wait, done := b.look()
+	require.False(t, done)
+	require.GreaterOrEqual(t, wait, 900*time.Millisecond, "it waits as long as the chat service says")
+	b.look()
 	require.Equal(t, 2, b.Calls("Post"), "no try before the wait is over, and one for the thread's first message")
-	b.eventually(func() bool { return len(b.works()) == 1 })
-	b.Fail("Change", chattest.Limited(600*time.Millisecond))
+	time.Sleep(wait)
+	b.look()
+	require.Len(t, b.works(), 1)
+	b.Fail("Change", chattest.Limited(time.Second))
 	b.agent.add(taskWorking, result("c1", false))
-	b.eventually(func() bool { return b.Calls("Change") == 1 })
-	time.Sleep(450 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond)
+	wait, _ = b.look()
+	require.GreaterOrEqual(t, wait, 900*time.Millisecond)
+	b.look()
 	require.Equal(t, 1, b.Calls("Change"), "no try before the wait is over")
-	b.eventually(func() bool { return toolsOf(b.works()[0])[0].Mark == chat.Did })
-	stop()
 }
 
-// TestAHungCallDoesNotHoldUpTheWork has the chat service hang on a change and kagent on a read. ShowWork keeps
-// heartbeating, and ends soon after the workflow cancels it.
+// TestALimitedLastLookIsNotLost has the agent end while the chat service limits the change that shows how its last call ended. The
+// look says that more is to come, and the look after the wait shows it.
+func TestALimitedLastLookIsNotLost(t *testing.T) {
+	b := newBench(t)
+	b.agent.add(taskWorking, says("First."), call("c1", "Bash", "go test"))
+	b.look()
+	b.Fail("Change", chattest.Limited(400*time.Millisecond))
+	b.agent.add(taskDone, result("c1", true))
+	wait, done := b.look()
+	require.False(t, done)
+	require.Equal(t, chat.Working, toolsOf(b.works()[0])[0].Mark)
+	time.Sleep(wait)
+	_, done = b.look()
+	require.True(t, done)
+	require.Equal(t, chat.Failed, toolsOf(b.works()[0])[0].Mark)
+}
+
+// TestAHungCallDoesNotHoldUpTheWork has the chat service hang on a change and kagent on a read. A look ends within
+// lookFor, so Temporal never loses it, and no worker's slot is held after that.
 func TestAHungCallDoesNotHoldUpTheWork(t *testing.T) {
 	for name, hang := range map[string]func(b *bench, release chan struct{}){
 		"chat":   func(b *bench, release chan struct{}) { b.Always("Change", chattest.Fault{Hold: release}) },
 		"kagent": func(b *bench, release chan struct{}) { b.agent.hold = release },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			b := newBench(t)
 			b.agent.add(taskWorking, call("c1", "Read", "a"))
-			stop, _ := b.show(nil, false)
 			if name == "chat" {
-				b.eventually(func() bool { return len(b.works()) == 1 })
+				b.look()
 			}
 			release := make(chan struct{})
 			defer close(release)
 			hang(b, release)
 			b.agent.add(taskWorking, result("c1", false))
-			before := b.beats.Load()
-			time.Sleep(2500 * time.Millisecond)
-			require.GreaterOrEqual(t, b.beats.Load()-before, int32(2), "it heartbeats while a call hangs")
 			began := time.Now()
-			stop()
-			require.Less(t, time.Since(began), stopBy+2*time.Second)
+			_, done := b.look()
+			require.False(t, done)
+			require.Less(t, time.Since(began), lookFor+2*time.Second)
 		})
 	}
 }
 
-// TestAFastStretchJoinsTheNewestPost has a text after a call come sooner than a post may, so it joins the post that is there
-// and doesn't make a second.
-func TestAFastStretchJoinsTheNewestPost(t *testing.T) {
-	b := newBench(t)
-	b.agent.add(taskWorking, call("c1", "Read", "a"), result("c1", false))
-	stop, _ := b.show(nil, false)
-	b.eventually(func() bool { return len(b.works()) == 1 })
-	b.agent.add(taskWorking, says("Then this."), call("c2", "Read", "b"), result("c2", false))
-	b.eventually(func() bool { return len(toolsOf(b.works()[0])) == 2 })
-	stop()
-	require.Len(t, b.works(), 1)
-	require.Equal(t, "Then this.", wordsOf(b.works()[0]))
-}
-
-// TestAWorkLeavesOneTrace has spans of the first calls of a ShowWork in the trace of what caused it, and of none of the
-// calls that go on every few seconds.
+// TestAWorkLeavesOneTrace has spans of the first look of a ShowWork in the trace of what caused it, and of none of the
+// looks that go on every few seconds.
 func TestAWorkLeavesOneTrace(t *testing.T) {
 	rec, before := tracetest.NewSpanRecorder(), otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	t.Cleanup(func() { otel.SetTracerProvider(before) })
 	const cause = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 	b := newBench(t)
+	b.cause = cause
 	b.agent.add(taskWorking, call("c1", "Read", "a"))
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = b.a.showWork(ctx, Call[WorkCall]{Place: b.place, Cause: cause, Call: WorkCall{Run: "run/a/b", Tasks: []engine.AgentTask{{ID: "t1"}}}}, false, func() {}, func(string, ...any) {})
-	}()
-	b.eventually(func() bool { return len(b.works()) == 1 })
+	b.look()
 	for i := range 3 {
 		b.agent.add(taskWorking, result(fmt.Sprint("c", i), false), call(fmt.Sprint("d", i), "Read", "b"))
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(30 * time.Millisecond)
+		b.look()
 	}
-	cancel()
-	<-done
 	count := map[string]int{}
 	for _, span := range rec.Ended() {
 		if strings.HasPrefix(span.Name(), "chat thread ") {
@@ -346,5 +483,18 @@ func TestAWorkLeavesOneTrace(t *testing.T) {
 			count[span.Name()]++
 		}
 	}
-	require.Equal(t, map[string]int{"chat thread read thread": 1, "chat thread post": 1}, count)
+	require.Equal(t, map[string]int{"chat thread post": 1}, count)
+}
+
+// TestAWorkPostIsNotToldToTheRun leaves the keys of the posts about work out of what a read of the thread says it has
+// seen, because the workflow takes those for the posts that it made itself.
+func TestAWorkPostIsNotToldToTheRun(t *testing.T) {
+	b := newBench(t)
+	b.agent.add(taskWorking, call("c1", "Read", "a"))
+	b.look()
+	require.Len(t, b.works(), 1)
+	seen, err := b.a.ReadThread(t.Context(), Call[ThreadCall]{Place: b.place})
+	require.NoError(t, err)
+	require.Contains(t, seen.Keys, "first")
+	require.NotContains(t, seen.Keys, b.works()[0].Key)
 }

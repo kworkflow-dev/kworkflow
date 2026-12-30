@@ -603,7 +603,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	name := strings.ToLower(queue)
 	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	require.NoError(t, err)
-	reads := func(what string, want *engine.ToolCalls, tasks ...string) {
+	reads := func(what string, want *engine.ToolCalls) {
 		t.Helper()
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			r := call(mux, http.MethodGet, "/v1/runs/team-a/"+name+"/1", "alice-token", "")
@@ -611,36 +611,32 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 			assert.NoError(c, json.Unmarshal(r.Body.Bytes(), &v))
 			if now := v.Current(); assert.NotNil(c, now) {
 				assert.Equal(c, 2, now.Agents)
-				var got []string
-				if now.ToolCalls != nil {
-					for _, task := range now.ToolCalls.Tasks {
-						assert.Equal(c, "team-a", task.Namespace)
-						assert.False(c, task.Began.IsZero())
-						got = append(got, task.Agent)
-					}
-					now.ToolCalls.Tasks = nil
-				}
-				slices.Sort(got)
-				if len(tasks) > 0 {
-					assert.Equal(c, tasks, got, "the tasks that a thread reads")
-				}
 				assert.Equal(c, want, now.ToolCalls)
 			}
 			assert.NotContains(c, r.Body.String(), "secret")
+			assert.NotContains(c, r.Body.String(), `"tasks"`, "a task of an agent is no part of the run's answer")
 		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
 	}
 	require.Eventually(t, polling.Load, testutil.Scale(30*time.Second), 10*time.Millisecond)
 	reads("no calls yet, and a first poll under way", &engine.ToolCalls{})
 	begun.Store(true)
-	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)}, "one", "two")
+	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
 	moved.Store(true)
-	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)}, "one", "two")
+	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	step, tasks, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
+	require.NoError(t, err)
+	require.Equal(t, "both", step)
+	var agents []string
+	for _, task := range tasks {
+		agents = append(agents, task.Agent)
+	}
+	require.ElementsMatch(t, []string{"one", "two"}, agents, "the tasks that a thread reads, through the engine")
 	down.Store(true)
 	reads("one agent can't be reached", nil)
 	down.Store(false)
-	reads("both can", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)}, "one", "two")
+	reads("both can", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
 	ib.Temporal = together{tc, make(chan struct{})}
-	reads("both read at the same time", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)}, "one", "two")
+	reads("both read at the same time", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
 	ib.Temporal = turnless{tc}
 	reads("Temporal can't say", nil)
 }

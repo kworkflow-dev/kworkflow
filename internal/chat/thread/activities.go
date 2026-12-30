@@ -46,7 +46,9 @@ type Activities struct {
 	// Bridges are by chat.Place.Service.
 	Bridges map[string]*chat.Client
 	Threads Threads
-	// ReadTask reads the task of an agent whose work a thread shows. Without it a thread shows none.
+	// Tasks reads the name of a run's current step and the tasks of its agents at work, and ReadTask reads a task. Without
+	// them a thread shows no work.
+	Tasks    func(ctx context.Context, run string) (string, []engine.AgentTask, error)
 	ReadTask func(context.Context, engine.AgentTask) (*kagent.Task, error)
 	// Pace is how fast ShowWork goes. The zero Pace is the product's.
 	Pace Pace

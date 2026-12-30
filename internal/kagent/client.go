@@ -491,7 +491,9 @@ type Work struct {
 }
 
 // ToolUse is a tool call as people may read it. Input is the first of the call's inputs that shownInputs names, and
-// only that one. It can hold a secret. Done says that the result is there, and Failed that the tool says it failed.
+// only that one. It can hold a secret. Done says that the result is there, and Failed that the tool says it failed. A
+// result that is only an error without isError is no result: that is how a call that waits for a person's approval
+// answers (TestWorkLeavesOutInputsAndResults).
 type ToolUse struct {
 	ID, Name, Input string
 	Done, Failed    bool
@@ -507,7 +509,9 @@ func (t *Task) Work() []Work {
 	for _, a := range t.Artifacts {
 		var text strings.Builder
 		for _, p := range a.Parts {
-			if thought, _ := p.Metadata[thoughtKey].(bool); !thought {
+			kind := p.Metadata[partTypeKey]
+			// A part of a tool's call or result has no words of the agent, whatever text it holds.
+			if thought, _ := p.Metadata[thoughtKey].(bool); !thought && kind != "function_call" && kind != "function_response" {
 				text.WriteString(p.Text)
 			}
 			var data struct {
@@ -515,9 +519,10 @@ func (t *Task) Work() []Work {
 				Args     map[string]any
 				Response struct {
 					IsError bool `json:"isError"`
+					Error   any  `json:"error"`
 				}
 			}
-			switch kind := p.Metadata[partTypeKey]; {
+			switch {
 			case kind != "function_call" && kind != "function_response" || json.Unmarshal(p.Data, &data) != nil:
 			case kind == "function_call" && (data.ID == "" || calls[data.ID] == nil):
 				call := &ToolUse{ID: data.ID, Name: data.Name}
@@ -529,7 +534,7 @@ func (t *Task) Work() []Work {
 				}
 				calls[data.ID] = call
 				all = append(all, Work{Call: call})
-			case kind == "function_response" && calls[data.ID] != nil:
+			case kind == "function_response" && calls[data.ID] != nil && (data.Response.IsError || data.Response.Error == nil):
 				calls[data.ID].Done, calls[data.ID].Failed = true, data.Response.IsError
 			}
 		}

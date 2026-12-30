@@ -224,9 +224,10 @@ type thread struct {
 	// status says that the chat may show what an agent does, and sent counts the posts, each of which takes that away.
 	status bool
 	sent   int
-	// watching says that ShowWork runs, and settled is the runAt at which the last one saw its turn end.
-	watching bool
-	settled  time.Time
+	// holding says that the posts wait for the last look at an agent's work, and settled is the runAt at which a ShowWork
+	// found nothing more to show.
+	holding bool
+	settled time.Time
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
 	// dropped counts the clicks and deletions that the queue had no room for.

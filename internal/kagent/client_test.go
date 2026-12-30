@@ -725,7 +725,9 @@ func TestACancelThatDidNotEndTheTaskFails(t *testing.T) {
 }
 
 // TestWorkLeavesOutInputsAndResults has a task with reasoning, calls with several inputs and results. Work keeps the
-// words, the order, the first named input of each call and whether it failed.
+// words, the order, the first named input of each call and whether it failed. The text of a part of a call or of a result
+// is no word of the agent, and a result that is only an error, as a call that waits for a person's approval answers, is
+// not the end of its call.
 func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 	artifact := func(parts ...string) string { return `{"parts":[` + strings.Join(parts, ",") + `]}` }
 	call := func(id, name, args string) string {
@@ -740,6 +742,9 @@ func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 		artifact(call("a", "Read", `{"file_path":"x.go","offset":3,"content":"SECRET CONTENT"}`)),
 		artifact(call("b", "Bash", `{"description":"d","command":"go test","timeout":5}`)),
 		artifact(call("c", "Task", `{"prompt":"SECRET PROMPT"}`)),
+		artifact(call("d", "Bash", `{"command":"rm -rf build"}`)),
+		artifact(`{"text":"SECRET RESULT AS TEXT","metadata":{"kagent.dev/a2a/part-type":"function_response"},"data":{"id":"c","response":{"isError":false}}}`),
+		artifact(`{"data":{"id":"d","response":{"error":"This tool call requires confirmation."}},"metadata":{"kagent.dev/a2a/part-type":"function_response"}}`),
 		artifact(response("a", false), response("b", true)),
 		artifact(call("a", "Read", `{"file_path":"again.go"}`)),
 		artifact(`{"text":"Then."}`),
@@ -750,7 +755,8 @@ func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 		{Text: "I'll look."},
 		{Call: &ToolUse{ID: "a", Name: "Read", Input: "x.go", Done: true}},
 		{Call: &ToolUse{ID: "b", Name: "Bash", Input: "go test", Done: true, Failed: true}},
-		{Call: &ToolUse{ID: "c", Name: "Task"}},
+		{Call: &ToolUse{ID: "c", Name: "Task", Done: true}},
+		{Call: &ToolUse{ID: "d", Name: "Bash", Input: "rm -rf build"}},
 		{Text: "Then."},
 	}
 	if got := task.Work(); !reflect.DeepEqual(got, want) {

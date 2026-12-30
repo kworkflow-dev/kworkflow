@@ -32,6 +32,25 @@ func TestSecrets(t *testing.T) {
 		"private key":           {"cat > k <<EOF\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAKC\n-----END RSA PRIVATE KEY-----\nEOF", "cat > k <<EOF\n•••\nEOF"},
 		"cut private key":       {"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk", "•••"},
 		"a secret on two lines": {"echo ghp_abcdef\\\n  ghijklmnopqrstuvwxyz0123456789 done", "echo ••• done"},
+		"cookie header":         {`curl -H "Cookie: theme=dark; sid=Xk29fQz8LmN4" https://app.acme.io`, `curl -H "Cookie: •••" https://app.acme.io`},
+		"curl -b":               {`curl -b "sid=Xk29fQz8LmN4" https://app.acme.io`, `curl -b "•••" https://app.acme.io`},
+		"httpie -a":             {`http -a deploy:Tr0ub4dor https://x.io`, `http -a deploy:••• https://x.io`},
+		"redis-cli -a":          {`redis-cli -a Zq8Lm2pW9x ping`, `redis-cli -a ••• ping`},
+		"docker login -p":       {`docker login -u bob -p Zq8Lm2pW9x registry.acme.io`, `docker login -u bob -p ••• registry.acme.io`},
+		"sig in a url":          {`curl "https://x.io/i?page=2&sig=Qm7Lp2Xv9Wd"`, `curl "https://x.io/i?page=2&sig=•••"`},
+		"fish set -x":           {`set -x DB_PASSWORD p4ssw0rd`, `set -x DB_PASSWORD •••`},
+		"csh setenv":            {`setenv DB_PASSWORD p4ssw0rd`, `setenv DB_PASSWORD •••`},
+		"escaped json":          {`echo "{\"api_key\": \"Zq8Lm2pW9x\"}" > c.json`, `echo "{\"api_key\": \"•••\"}" > c.json`},
+		"unterminated quote":    {`export DB_PASSWORD="Zq8Lm2pW9x`, `export DB_PASSWORD="•••`},
+		"flow map":              {`secrets: {api: Zq8Lm2pW9x}`, `secrets: •••`},
+		"block scalar":          {"token: |\n  Zq8Lm2pW9xQ4", "token: •••\n•••"},
+		"comma in a value":      {`deploy --password=Zq8Lm2,pW9x`, `deploy --password=•••`},
+		"from-literal":          {`kubectl create secret generic api --from-literal=key=Zq8Lm2pW9x`, `kubectl create secret generic api --from-literal=key=•••`},
+		"unencoded @":           {`postgres://app:p@ss@db.acme.io/shop`, `postgres://app:•••@db.acme.io/shop`},
+		"pypi token":            {`twine upload -u __token__ -p pypi-AgEIcHlwaS5vcmcZq8Lm2pW9xQ4Vb7`, `twine upload -u __token__ -p •••`},
+		"telegram token":        {`curl https://api.telegram.org/bot123456789:AAFq8Lm2pW9xQ4Vb7Nc1Hd6Js3Ka0Fg5Te/getMe`, `curl https://api.telegram.org/bot123456789:•••/getMe`},
+		"token over 255":        {"echo ghp_" + strings.Repeat("aB3", 100), "echo •••"},
+		"invisible character":   {"echo ghp_Zq8Lm2pW9x\u200bQ4Vb7Nc1Hd6Js3Ka0Fg5Te8Ru", "echo •••"},
 		"plain command":         {`go test ./internal/engine -run Mailbox -count=1`, `go test ./internal/engine -run Mailbox -count=1`},
 		"mkdir":                 {`mkdir -p a/b && cp -pr a c`, `mkdir -p a/b && cp -pr a c`},
 	} {
@@ -39,10 +58,22 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
+// TestHarmlessTextStays has words that a name or a flag shares with a secret's name. They stay, and what follows them.
+func TestHarmlessTextStays(t *testing.T) {
+	for _, in := range []string{
+		`echo "tokens: 1200"`, `kwctl run --max-tokens 4096 --model fast`, `kwctl run --token-budget=8000`,
+		`kwctl run --token-file ~/.cache/kw/tokens.json`, `kwctl get --secret-name prod-db`, `echo "pwd: /Users/jay/Devel"`,
+		`signature: func(ctx context.Context) error`, `TOKENIZER_NAME=gpt2 python run.py`, `docker login -u bob --password-stdin registry.acme.io`,
+		`git show 612e78a4 ab17b451`, `cat secrets/README.md cookie.go`, `mkdir -p a/b && cp -p a c`,
+	} {
+		require.Equal(t, in, Secrets(in))
+	}
+}
+
 // TestWhatMaskCannotCatch names secrets that look like any other word. The docs say so, and this fails when one gets caught,
 // so that the docs change with it.
 func TestWhatMaskCannotCatch(t *testing.T) {
-	for _, in := range []string{`echo hunter2 | login`, `ssh-add <<< correcthorsebatterystaple`, `curl https://x.io/hunter2/data`} {
+	for _, in := range []string{`echo hunter2 | login`, `ssh-add <<< correcthorsebatterystaple`, `curl https://x.io/hunter2/data`, `Passwort=hunter2`, `my password is hunter2`} {
 		require.Equal(t, in, Secrets(in))
 	}
 }

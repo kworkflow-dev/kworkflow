@@ -5,58 +5,78 @@ package mask
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // Hidden stands where a secret was.
 const Hidden = "•••"
 
-// named is a name that says its value is a secret, such as AWS_SECRET_ACCESS_KEY, X-Api-Key or password.
-const named = `[\w.-]*(?:password|passwd|passphrase|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential|signature|cookie|authorization|[_-]pass)[\w.-]*`
+// named is a name that says its value is a secret, such as AWS_SECRET_ACCESS_KEY, X-Api-Key or password. Only the
+// suffixes of a secret's name follow the word, so that tokens, --token-budget and --secret-name stay.
+const named = `[\w.-]*(?:passwords?|passwd|passphrase|secrets?|token|api[-_]?key|access[-_]?key|private[-_]?key|credentials?|cookie|authorization|[_-]pass)(?:[_.-](?:id|key|value|data|text|string|hash|b64|base64|base|access|secret|password|token|auth)s?|ref)*`
 
-// value is a quoted text or a word, in a group.
-const value = `"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"'&;,]+)`
+// value is a quoted text, an unterminated one, a flow map or list, or a word, in a group. A word goes to a space, so
+// that a comma in a password hides what follows it.
+const value = `\\"([^"\\]*)\\"|"((?:[^"\\]|\\.)*)"|"([^"\r\n]*)|'([^']*)'|'([^'\r\n]*)|(\{[^}\r\n]*\}|\[[^\]\r\n]*\])|([^\s"'&;]+)`
 
-var shapes = []*regexp.Regexp{
-	// Each group of a shape is hidden, or the whole match when there is none.
+// A command takes a secret by its position: the alternatives are the commands and the flag that holds it.
+const secretFlag = `(?:redis-cli\s(?:[^\n|;&]*\s)?-a|docker\s+login\s(?:[^\n|;&]*\s)?-p|(?:http|https|xh)\s(?:[^\n|;&]*\s)?(?:-a|--auth)|curl\s(?:[^\n|;&]*\s)?(?:-b|-u|--user|--proxy-user)|sshpass\s+-p)`
+
+// tokens are secrets that have a shape of their own. Each group of a shape is hidden, or the whole match when there is
+// none.
+var tokens = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`),
-	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{1,255}`),
-	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{1,255}`),
-	regexp.MustCompile(`glpat-[A-Za-z0-9_-]{1,255}`),
-	regexp.MustCompile(`x(?:ox[a-z]|app)-[A-Za-z0-9-]{1,500}`),
-	regexp.MustCompile(`sk-(?:ant|proj|svcacct)-[A-Za-z0-9_-]{1,500}|sk-[A-Za-z0-9]{32,}`),
+	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]+`),
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]+`),
+	regexp.MustCompile(`glpat-[A-Za-z0-9_-]+`),
+	regexp.MustCompile(`x(?:ox[a-z]|app)-[A-Za-z0-9-]+`),
+	regexp.MustCompile(`sk-(?:ant|proj|svcacct)-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{32,}`),
 	regexp.MustCompile(`[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`),
 	regexp.MustCompile(`npm_[A-Za-z0-9]{36}`),
+	regexp.MustCompile(`pypi-[A-Za-z0-9_-]{16,}`),
 	regexp.MustCompile(`SG\.[\w-]{16,}\.[\w-]{16,}`),
 	regexp.MustCompile(`ya29\.[\w-]{20,}`),
 	regexp.MustCompile(`A(?:KIA|SIA)[A-Z0-9]{16}`),
 	regexp.MustCompile(`AIza[A-Za-z0-9_-]{35}`),
 	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?`),
 	regexp.MustCompile(`hooks\.slack\.com/services/([A-Za-z0-9/]+)`),
-	// A password in a URL.
-	regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]*:([^\s@]+)@`),
+	// A Telegram bot's token, after the bot's number.
+	regexp.MustCompile(`\d{8,10}:([A-Za-z0-9_-]{30,})\b`),
+	// A password in a URL goes to the last @ before the path. A long user is a token.
+	regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]*:([^\s/]+)@`),
 	regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://([^\s/:@]{16,})@`),
-	// Authorization: Bearer abc, whose value goes to the end of the header.
-	regexp.MustCompile(`(?i)authorization["']?\s*[:=]\s*["']?([^"'\r\n]+)`),
+}
+
+// contexts are secrets that a name or a command gives away. A flag or a name that doesn't say so hides nothing.
+var contexts = []*regexp.Regexp{
+	// A header's value goes to the end of the header, with every cookie and word in it.
+	regexp.MustCompile(`(?i)(?:authorization|cookie)["']?\s*[:=]\s*["']?([^"'\r\n]+)`),
 	regexp.MustCompile(`(?i)bearer\s+([A-Za-z0-9._~+/=-]*[0-9._~+/=-][A-Za-z0-9._~+/=-]*|[a-z]{16,})`),
-	// token=abc, "password": "abc", X-Api-Key: abc and --password abc.
-	regexp.MustCompile(`(?i)` + named + `["']?\s*[:=]\s*(?:` + value + `)`),
+	// token=abc, "password": "abc", \"password\": \"abc\", X-Api-Key: abc, --password abc, and a name that shows as a flag's value.
+	regexp.MustCompile(`(?i)` + named + `\\?["']?\s*[:=]\s*(?:` + value + `)`),
 	regexp.MustCompile(`(?i)--` + named + `[ =](?:` + value + `)`),
-	// curl -u user:password and sshpass -p password, mysql -ppassword.
-	regexp.MustCompile(`(?:^|\s)(?:-u|--user|--proxy-user)\s+["']?[^\s:"']*:([^\s"']+)`),
-	regexp.MustCompile(`\bsshpass\s+-p\s*["']?([^\s"']+)`),
+	// A YAML block scalar under a name is the secret.
+	regexp.MustCompile(`(?i)` + named + `\s*:\s*[|>][-+0-9]*[ \t]*\r?\n((?:[ \t]+[^\r\n]*(?:\r?\n|$))+)`),
+	// A name that is a secret only after =, because its other forms are labels: pwd: /path, signature: func.
+	regexp.MustCompile(`(?i)\b(?:pwd|signature|sig)=(?:` + value + `)`),
+	// Fish's set -x NAME value, csh's setenv NAME value, and kubectl's --from-literal name=value.
+	regexp.MustCompile(`(?i)\b(?:setenv|set(?:\s+-\w+)*)\s+` + named + `\s+(?:` + value + `)`),
+	regexp.MustCompile(`--from-literal[ =][\w.-]+=(?:` + value + `)`),
+	// curl -u user:password, redis-cli -a password and the like.
+	regexp.MustCompile(`\b` + secretFlag + `\s*["']?(?:[^\s:"']*:)?([^\s"']+)`),
 	regexp.MustCompile(`\bmysql\w*\s(?:[^\n|;&]*\s)?-p([^\s"']+)`),
 }
 
-// split is where a line goes on in the next one.
-var split = regexp.MustCompile(`["']?[ \t]*\\?\r?\n[ \t]*["']?`)
+// split is where a line goes on in the next one, or an invisible character that a token can hold.
+var split = regexp.MustCompile(`["']?[ \t]*\\?\r?\n[ \t]*["']?|[\x{200b}-\x{200d}\x{2060}\x{feff}]`)
 
 // Secrets is text with Hidden in place of each secret (TestSecrets). It looks a second time without the line breaks,
 // because a secret can go over lines. The start of the line after one can then be hidden too.
 func Secrets(text string) string {
 	hide := make([]bool, len(text))
-	find := func(in string, at func(int) int) {
-		for _, shape := range shapes {
+	find := func(in string, at func(int) int, shapes ...[]*regexp.Regexp) {
+		for _, shape := range slices.Concat(shapes...) {
 			for _, m := range shape.FindAllStringSubmatchIndex(in, -1) {
 				from := [][]int{{m[0], m[1]}}
 				if len(m) > 2 {
@@ -75,7 +95,7 @@ func Secrets(text string) string {
 			}
 		}
 	}
-	find(text, func(i int) int { return i })
+	find(text, func(i int) int { return i }, tokens, contexts)
 	if breaks := split.FindAllStringIndex(text, -1); breaks != nil {
 		var joined strings.Builder
 		var from []int
@@ -87,7 +107,7 @@ func Secrets(text string) string {
 			}
 			start = b[1]
 		}
-		find(joined.String(), func(i int) int { return from[i] })
+		find(joined.String(), func(i int) int { return from[i] }, tokens)
 	}
 	var out strings.Builder
 	for i := 0; i < len(text); {

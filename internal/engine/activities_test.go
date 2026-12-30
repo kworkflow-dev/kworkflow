@@ -212,7 +212,7 @@ func TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask(t *testing.T) {
 		failure := temporal.GetDefaultFailureConverter().ErrorToFailure(app)
 		details := failure.GetApplicationFailureInfo().GetDetails().GetPayloads()
 		require.Len(t, details, 1)
-		require.JSONEq(t, `{"count": 2, "latest": "2030-01-02T09:01:00Z", "tasks": [{"namespace": "n", "agent": "a", "id": "`+ref.TaskID+`"}]}`, string(details[0].GetData()))
+		require.JSONEq(t, `{"count": 2, "latest": "2030-01-02T09:01:00Z", "task": {"namespace": "n", "agent": "a", "id": "`+ref.TaskID+`"}}`, string(details[0].GetData()))
 		require.NotContains(t, failure.String(), "secret")
 	}
 }

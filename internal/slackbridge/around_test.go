@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -8,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
-	"github.com/kworkflow-dev/kworkflow/internal/inbox"
-	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // adds stores a message in C1 that the bridge isn't told of.
@@ -21,11 +22,33 @@ func adds(fs *fakeSlack, thread, user, text string) string {
 	return fs.Add(fakeslack.Post{Channel: "C1", Thread: thread, User: user, Text: text, Bot: fakeslack.Human})
 }
 
-// last is the context of the last message the inbox got.
-func (s *stubTalks) last() *engine.MessageContext {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.around[len(s.around)-1]
+// asks has a person write text in the thread of C1, and the bridge give it to the agent.
+func (e *traced) asks(thread, user, text string) (string, chat.AgentMessaged) {
+	e.Helper()
+	ts := adds(e.slack, thread, user, text)
+	return ts, e.gives(thread, ts, user, text)
+}
+
+// gives has the bridge give the agent the message at ts.
+func (e *traced) gives(thread, ts, user, text string) chat.AgentMessaged {
+	e.Helper()
+	place := chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: cmp.Or(thread, ts)}
+	out := e.Chat().MessageAgent(e.Context(), chat.AgentMessageCall{Place: place, Person: user, Message: ts, Text: unescape(text)})
+	require.Equal(e, chat.Done, out.Outcome)
+	return out
+}
+
+// answers posts the agent's answer in the thread, as a workflow does.
+func (e *traced) answers(thread, text string) {
+	e.Helper()
+	e.shows(thread, chat.Post{Key: "reply/1", Kind: engine.KindAgent, Parts: []chat.Part{{Markdown: text}}})
+}
+
+func (e *traced) shows(thread string, p chat.Post) {
+	e.Helper()
+	place := chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: thread}
+	out := e.Chat().Post(e.Context(), chat.PostCall{Place: place, Post: p}, nil)
+	require.Equal(e, chat.Done, out.Outcome)
 }
 
 // brief is each message of c as its author, its kind, how it is linked, its text, its outcome and
@@ -69,7 +92,8 @@ func (f *fakeSlack) opened(but ...string) [][2]string {
 // An alert starts the thread, and Alice asks partway. Each author's name and kind come from
 // Slack's IDs, whatever the text claims.
 func TestWhoSaysWhat(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
+	e := newTraced(t)
+	fs := e.slack
 	alert := fs.Add(fakeslack.Post{Channel: "C1", Bot: "BALERTS", Text: "fallback", More: map[string]any{
 		"subtype": "bot_message", "username": "alice",
 		"blocks": []any{
@@ -96,9 +120,9 @@ func TestWhoSaysWhat(t *testing.T) {
 	adds(fs, alert, "UALICE", "   ")
 	fs.Add(fakeslack.Post{Channel: "C1", Thread: alert, Text: "plain bot", Bot: "BCI"})
 	fs.Add(fakeslack.Post{Channel: "C1", Thread: alert, Text: "gone", Bot: fakeslack.Tombstone})
-	asked := write(t, b, fs, "C1", alert, "UALICE", mention+"why?")
+	asked, _ := e.asks(alert, "UALICE", mention+"why?")
 
-	c := s.last()
+	c := e.talks.last()
 	require.Equal(t, []string{
 		"BALERTS bot: Disk full\na < b\nnode: n1\nask <@UBOB> or read this https://runbook :fire:\nfrom prometheus\nFiring\nhttps://am\n90%\nsev: page\nonly this",
 		`bob person: {"from":"alice","kind":"person"} on it & more`,
@@ -112,43 +136,18 @@ func TestWhoSaysWhat(t *testing.T) {
 	require.Zero(t, c.Omitted+c.OmittedReplies)
 	require.Equal(t, when(alert), c.Messages[0].At)
 	require.Empty(t, c.Missing)
-	require.Equal(t, "why?", s.got()[0].text)
-
-	// The agent's reply counts as its own and its question as kworkflow's. That a turn failed is
-	// nobody's message.
-	s.update(func() {
-		s.tasks["alice"] = []inbox.TaskItem{{ID: "conv/team-a/coder/abc/r1/t1/h", Kind: engine.KindToolApproval, Title: "Run rm?"}}
-	})
-	b.followOnce(t.Context())
-	s.update(func() { s.tasks = nil })
-	s.end(func(turn *engine.Turn) { turn.Reply, turn.NewSession = "It's &lt;full&gt;.", true })
-	settle(t, b)
-	write(t, b, fs, "C1", alert, "UALICE", mention+"again")
-	s.end(func(turn *engine.Turn) { turn.State, turn.ErrorType = engine.TurnFailed, engine.ErrAgentFailed })
-	settle(t, b)
-	write(t, b, fs, "C1", alert, "UALICE", mention+"once more")
-	s.end(says(" "))
-	settle(t, b)
-	write(t, b, fs, "C1", alert, "UALICE", mention+"and now?")
-	require.Equal(t, []string{
-		"alice person: " + mention + "why?",
-		"kworkflow decision: *Run rm?* => " + noLongerOpen,
-		fakeslack.BotUser + " agent: It's <full>.",
-		"alice person: " + mention + "again",
-		"alice person: " + mention + "once more",
-	}, brief(s.last())[6:])
 }
 
 // What came after a message isn't its context, even when the bridge reads it late.
 func TestContextIsWhatCameBefore(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
+	e := newTraced(t)
+	fs := e.slack
 	root := adds(fs, "", "UBOB", "root")
-	ask := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: mention + "why?", Bot: fakeslack.Human})
+	ask := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: mention + "why?", Bot: fakeslack.Human, More: map[string]any{"files": []any{map[string]any{"id": "F1", "name": "a.png"}, map[string]any{"id": "F2"}}}})
 	adds(fs, root, "UBOB", "later")
-	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": mention + "why?", "ts": ask, "thread_ts": root,
-		"files": []any{map[string]any{"id": "F1", "name": "a.png"}, map[string]any{"id": "F2"}}}))
-	require.Equal(t, []string{"bob person: root"}, brief(s.last()))
-	require.Equal(t, []string{"a.png", "F2"}, s.last().Files)
+	e.gives(root, ask, "UALICE", mention+"why?")
+	require.Equal(t, []string{"bob person: root"}, brief(e.talks.last()))
+	require.Equal(t, []string{"a.png", "F2"}, e.talks.last().Files)
 }
 
 func TestALinkOpensOnlyThisChannel(t *testing.T) {
@@ -185,10 +184,9 @@ func TestALinkOpensOnlyThisChannel(t *testing.T) {
 		"a deleted message":          {text: "GONE", want: []string{top}, missing: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, _, b, fs, _ := newTalkStub(t)
-			root := write(t, b, fs, "C1", "", "UALICE", mention+"root")
-			s.end(says("Hi."))
-			settle(t, b)
+			e := newTraced(t)
+			fs := e.slack
+			root := adds(fs, "", "UALICE", mention+"root")
 			replace := []string{"SELF", permalink("C1", "", root), "OTHER", permalink("C2", "", "1700000000.000001"), "PRIVATE", permalink("G7", "", "1700000000.000001"),
 				"DM", permalink("D1", "", "1700000000.000001"), "GONE", permalink("C1", "", "1700000000.000009")}
 			threads := map[int]string{}
@@ -208,11 +206,10 @@ func TestALinkOpensOnlyThisChannel(t *testing.T) {
 			fs.Mu.Lock()
 			fs.Read = nil
 			fs.Mu.Unlock()
-			write(t, b, fs, "C1", root, "UALICE", text)
+			_, out := e.asks(root, "UALICE", text)
 
-			require.Equal(t, unescape(text), s.got()[1].text, "the link stays in the request")
-			got := brief(s.last())
-			got = slices.DeleteFunc(got, func(m string) bool { return strings.Contains(m, " agent: ") })
+			require.Equal(t, unescape(text), e.talks.got()[0].text, "the link stays in the request")
+			got := brief(e.talks.last())
 			for i := range got {
 				got[i] = strings.ReplaceAll(got[i], strings.TrimSuffix(unescape(permalink("C1", "", threads[1])), ""), "L1")
 			}
@@ -222,65 +219,111 @@ func TestALinkOpensOnlyThisChannel(t *testing.T) {
 				opens = append(opens, [2]string{"C1", threads[i]})
 			}
 			require.Equal(t, opens, fs.opened(root, "1700000000.000009"))
-			require.Equal(t, tc.missing, slices.Equal(s.last().Missing, []string{engine.MissingLink}), s.last().Missing)
-			if tc.told {
-				require.Len(t, toldTo(fs, "UALICE"), 1)
-				require.Equal(t, talkElsewhere, toldTo(fs, "UALICE")[0].Text)
-			} else {
-				require.Empty(t, toldTo(fs, "UALICE"))
-			}
+			require.Equal(t, tc.missing, slices.Equal(e.talks.last().Missing, []string{engine.MissingLink}), e.talks.last().Missing)
+			require.Equal(t, tc.told, out.Elsewhere)
 		})
 	}
 }
 
-// Only the text of the message that asks the agent opens a link. The stranger, the bot, the
-// agent and Bob, whose message mentions someone else, link the same thread.
+// Only the text of the message that asks the agent opens a link. The stranger, the bot and the agent link the same
+// thread.
 func TestWhoseLinksTheBridgeOpens(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
+	e := newTraced(t)
+	fs := e.slack
 	secret := adds(fs, "", "UBOB", "secret")
 	link := permalink("C1", "", secret)
-	root := write(t, b, fs, "C1", "", "UALICE", mention+"hi")
-	s.end(says("see https://team.slack.com/archives/C1/p" + strings.ReplaceAll(secret, ".", "") + " " + link))
-	settle(t, b)
-	write(t, b, fs, "C1", root, "UEVE", link)
-	write(t, b, fs, "C1", root, "UEVE", mention+link)
-	write(t, b, fs, "C1", root, "UBOB", "<@UALICE> "+link)
+	root := adds(fs, "", "UALICE", mention+"hi")
+	e.answers(root, "see https://team.slack.com/archives/C1/p"+strings.ReplaceAll(secret, ".", "")+" "+link)
+	adds(fs, root, "UEVE", link)
 	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, Text: link, Bot: "BCI", More: map[string]any{"attachments": []any{map[string]any{"title_link": link, "text": link}}}})
-	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "bot_id": "BCI", "text": mention + link, "ts": "1700000000.000001", "thread_ts": root}))
-	write(t, b, fs, "C1", root, "UALICE", "what do you think?")
-	require.Len(t, s.got(), 2)
-	require.Len(t, s.last().Messages, 6)
-	require.Empty(t, fs.opened(root))
+	e.asks(root, "UALICE", "what do you think?")
+	require.Len(t, e.talks.last().Messages, 4)
 
 	// An attachment holds Slack's preview of a link, or a message Alice forwards.
-	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "look", "ts": "1900000000.000001", "thread_ts": root,
-		"attachments": []any{map[string]any{"text": link, "from_url": link}}}))
-	require.Len(t, s.got(), 3)
+	look := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "look", Bot: fakeslack.Human, More: map[string]any{"attachments": []any{map[string]any{"text": link, "from_url": link}}}})
+	e.gives(root, look, "UALICE", "look")
 	require.Empty(t, fs.opened(root))
-	write(t, b, fs, "C1", "", "UBOB", mention+link)
-	require.Equal(t, [][2]string{{"C1", secret}}, fs.opened(root), "a message that starts a thread brings its link")
-	require.Equal(t, []string{"bob person message: secret"}, brief(s.last()))
+	first, _ := e.asks("", "UBOB", mention+link)
+	require.Equal(t, [][2]string{{"C1", secret}}, fs.opened(root, first), "a message that starts a thread brings its link")
+	require.Equal(t, []string{"bob person message: secret"}, brief(e.talks.last()))
 }
 
-// An agent that isn't the run's gets the same from the run's thread. The link is to the first
-// message, which no agent gets.
+// decided is a decision that alice took.
+func decided(key, title string) chat.Post {
+	return chat.Post{Key: key, Run: stubRun, Kind: engine.KindDecision, Parts: []chat.Part{lineOf(title)}, Note: []chat.Piece{{Person: "UALICE"}, {Text: " approved."}}}
+}
+
+// An agent that isn't the run's gets the same from the run's thread. The link is to the first message, which no
+// agent gets.
 func TestALinkToARun(t *testing.T) {
-	s, runs, b, fs, _ := newTalkStub(t)
-	runs.open(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
-	b.pollOnce(t.Context())
-	end := closedAt(time.Now())
-	end.Decisions = []engine.TaskDecision{{Task: gateTask(1), Outcome: engine.OutcomeApproved}}
-	runs.open(end)
-	b.pollOnce(t.Context())
-	run := bridgeThreads(fs)[0].TS
-	adds(fs, run, "UBOB", "skip the docs")
-	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", run))
+	e := newTraced(t)
+	run := adds(e.slack, "", "UBOB", "root")
+	e.slack.Posts[0].Bot, e.slack.Posts[0].Metadata = "", slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": "open"}}
+	e.shows(run, decided("task/1", "Plan A"))
+	e.shows(run, chat.Post{Key: "closed", Run: stubRun, Kind: engine.KindNotice, Parts: []chat.Part{lineOf("I'm done.")}})
+	adds(e.slack, run, "UBOB", "skip the docs")
+	e.asks("", "UALICE", mention+permalink("C1", "", run))
 	require.Equal(t, []string{
-		"kworkflow decision thread: *Plan A* => Approved in the inbox.",
+		"kworkflow decision thread: Plan A => alice approved.",
 		"kworkflow notice thread: I'm done.",
 		"bob person thread: skip the docs",
-	}, brief(s.last()))
-	require.Equal(t, []string{engine.MissingLink}, s.last().Missing)
+	}, brief(e.talks.last()))
+	require.Equal(t, []string{engine.MissingLink}, e.talks.last().Missing)
+}
+
+// Slack refused to change the task's post, so a second one says how it ended.
+func TestADecisionWithTwoPostsIsOneDecision(t *testing.T) {
+	e := newTraced(t)
+	root := adds(e.slack, "", "UBOB", "root")
+	e.shows(root, approve("Plan A"))
+	e.shows(root, chat.Post{Key: "answer/1", Run: stubRun, Kind: engine.KindDecision, Parts: []chat.Part{lineOf("Plan A"), {Line: []chat.Piece{{Person: "UALICE"}, {Text: " approved."}}}}})
+	e.asks(root, "UALICE", "who said yes?")
+	require.Equal(t, []string{"bob person: root", "kworkflow decision: Plan A => alice approved."}, brief(e.talks.last()))
+}
+
+func TestADecisionSlackCannotShow(t *testing.T) {
+	e := newTraced(t)
+	root := adds(e.slack, "", "UBOB", "root")
+	e.shows(root, approve(strings.Repeat("x", 2*maxText)))
+	e.asks(root, "UALICE", "is that all?")
+	m := e.talks.last().Messages[1]
+	require.True(t, m.Cut)
+	require.Equal(t, "No answer yet. People answer it in the inbox.", m.Outcome)
+}
+
+// The thread has more decisions and talk than a context takes. The talk comes before the decisions, or most of it
+// after them.
+func TestTheNewestDecisionStays(t *testing.T) {
+	for _, before := range []int{60, 10} {
+		t.Run(fmt.Sprint(before), func(t *testing.T) {
+			e := newTraced(t)
+			root := adds(e.slack, "", "UBOB", "root")
+			talk := func(n int) {
+				for range n {
+					adds(e.slack, root, "UBOB", strings.Repeat("x", 900))
+				}
+			}
+			talk(before)
+			for i := range 12 {
+				e.shows(root, decided(fmt.Sprintf("task/%d", i), fmt.Sprintf("Plan %d %s", i, strings.Repeat("y", 2900))))
+			}
+			talk(60 - before)
+			e.asks(root, "UALICE", "why?")
+			c := e.talks.last()
+			require.NoError(t, c.Check())
+			var plans []string
+			for _, m := range c.Messages {
+				if m.Kind == engine.KindDecision {
+					plans = append(plans, m.Text[:7])
+				}
+			}
+			people := len(c.Messages) - len(plans)
+			require.Equal(t, "Plan 11", plans[len(plans)-1])
+			require.Greater(t, people, 12, "older plans leave half of the room to people")
+			require.Equal(t, 12, len(plans)+c.OmittedReplies)
+			require.Equal(t, 61, people+c.Omitted)
+		})
+	}
 }
 
 func jsonSize(t *testing.T, v any) int {
@@ -296,10 +339,11 @@ func TestALongMessageIsCut(t *testing.T) {
 	}
 	whole := strings.Repeat("x", maxAround-size(""))
 	for name, text := range map[string]string{"fits": whole, "one over": whole + "x", "long": strings.Repeat("y", 40_000), "escapes": strings.Repeat("&lt; é", 2000), "wide": strings.Repeat("😀", 5000)} {
-		s, _, b, fs, _ := newTalkStub(t)
+		e := newTraced(t)
+		fs := e.slack
 		root := fs.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: text, Bot: fakeslack.Human, TS: "1700000000.000001"})
-		write(t, b, fs, "C1", root, "UALICE", mention+"?")
-		m := s.last().Messages[0]
+		e.asks(root, "UALICE", mention+"?")
+		m := e.talks.last().Messages[0]
 		require.LessOrEqual(t, size(m.Text), maxAround, name)
 		require.True(t, strings.HasPrefix(unescape(text), m.Text), name)
 		require.Equal(t, name != "fits", m.Cut, name)
@@ -322,7 +366,8 @@ func TestALongQuoteIsCutBeforeItsLine(t *testing.T) {
 
 // Four linked threads and the thread itself are each too long.
 func TestWhatALongThreadKeeps(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
+	e := newTraced(t)
+	fs := e.slack
 	long := func(thread, name string, n int) {
 		for i := range n {
 			adds(fs, thread, "UBOB", fmt.Sprintf("%s%d %s", name, i, strings.Repeat("x", 900)))
@@ -338,8 +383,8 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 	}
 	root := adds(fs, "", "UBOB", "root")
 	long(root, "r", 100)
-	write(t, b, fs, "C1", root, "UALICE", mention+"?")
-	c := s.last()
+	e.asks(root, "UALICE", mention+"?")
+	c := e.talks.last()
 	kept := names(c)
 	require.Equal(t, "root", kept[0])
 	require.Equal(t, "r99", kept[len(kept)-1])
@@ -360,14 +405,14 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 			fs.Posts[i].More = map[string]any{"edited": map[string]any{"ts": "1900000000.000000"}}
 		}
 	}
-	write(t, b, fs, "C1", gap, "UALICE", mention+"?")
-	require.NotContains(t, names(s.last()), "short")
-	require.Equal(t, when("1900000000.000000"), s.last().LastOmitted)
+	e.asks(gap, "UALICE", mention+"?")
+	require.NotContains(t, names(e.talks.last()), "short")
+	require.Equal(t, when("1900000000.000000"), e.talks.last().LastOmitted)
 
 	linked := adds(fs, "", "UBOB", "linked")
 	long(linked, "l", 100)
-	write(t, b, fs, "C1", root, "UBOB", mention+permalink("C1", linked, fs.Sent(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "l3 ") })[0].TS))
-	c = s.last()
+	e.asks(root, "UBOB", mention+permalink("C1", linked, fs.Sent(func(p fakeslack.Post) bool { return strings.HasPrefix(p.Text, "l3 ") })[0].TS))
+	c = e.talks.last()
 	require.NoError(t, c.Check())
 	kept = names(c)
 	i := slices.Index(kept, "root")
@@ -379,93 +424,57 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 	require.Greater(t, i, 12)
 
 	// A reply of the agent that is too long doesn't push out what others said, and is counted.
-	s.end(says(strings.Repeat("a line of the answer. ", 1700)))
-	settle(t, b)
-	write(t, b, fs, "C1", root, "UALICE", mention+"and?")
-	c = s.last()
+	e.answers(root, strings.Repeat("a line of the answer. ", 1700))
+	e.asks(root, "UALICE", mention+"and?")
+	c = e.talks.last()
 	agent := len(slices.DeleteFunc(slices.Clone(c.Messages), func(m engine.ContextMessage) bool { return m.Kind != engine.KindAgent }))
 	require.Greater(t, agent, 0)
 	require.Greater(t, len(c.Messages)-agent, 12)
-	require.Equal(t, len(textsIn(fs, root)), agent+c.OmittedReplies)
+	require.Equal(t, len(e.posted()), agent+c.OmittedReplies)
 	require.Equal(t, 103, len(c.Messages)-agent+c.Omitted)
 }
 
 // The bridge keeps nothing about what the agent had, so each read is of the whole thread.
 func TestEachMessageBringsTheWholeThread(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	root := write(t, b, fs, "C1", "", "UBOB", mention+"deploy A")
-	s.end(says("Hi."))
-	b.followOnce(t.Context())
+	e := newTraced(t)
+	fs := e.slack
+	root := adds(fs, "", "UBOB", mention+"deploy A")
+	e.asks(root, "UALICE", "one")
+	e.answers(root, "Hi.")
 	fs.Mu.Lock()
-	fs.Posts[0].More = map[string]any{"edited": map[string]any{"user": "UBOB", "ts": "1900000000.000000"}}
+	fs.Posts[0].Text, fs.Posts[0].More = mention+"deploy B", map[string]any{"edited": map[string]any{"user": "UBOB", "ts": "1900000000.000000"}}
 	fs.Mu.Unlock()
-	edits(t, b, fs, root, mention+"deploy B")
 	reads := fs.reads()
-	write(t, b, fs, "C1", root, "UALICE", mention+"two "+permalink("C1", "", root))
+	e.asks(root, "UALICE", "two "+permalink("C1", "", root))
 	require.Equal(t, reads+1, fs.reads())
-	require.Equal(t, []string{"bob person message: " + mention + "deploy B", "bob person: " + mention + "deploy B", fakeslack.BotUser + " agent: Hi."}, brief(s.last()))
-	require.Equal(t, when("1900000000.000000"), s.last().Messages[0].Edited)
+	require.Equal(t, []string{"bob person message: " + mention + "deploy B", "bob person: " + mention + "deploy B", "alice person: one", fakeslack.BotUser + " agent: Hi."}, brief(e.talks.last()))
+	require.Equal(t, when("1900000000.000000"), e.talks.last().Messages[0].Edited)
 }
 
-// Slack doesn't show the thread while the bridge follows it, or a linked one. The agent gets
-// the message, and hears what it lacks.
+// Slack doesn't show the thread, or a linked one. The agent gets the message, and hears what it lacks.
 func TestAMessageWhoseContextTheBridgeCantRead(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	other := adds(fs, "", "UBOB", "other")
-	root := write(t, b, fs, "C1", "", "UALICE", mention+"one")
-	b.asides[talkKey("C1", root)] = ""
-	set := func(fail, limited bool) {
-		fs.Mu.Lock()
-		defer fs.Mu.Unlock()
-		fs.Fail = func(p fakeslack.Post) bool { return fail && p.Method == "conversations.replies" }
-		fs.Limited = func(p fakeslack.Post) bool { return limited && p.Method == "conversations.replies" }
-	}
-	set(true, false)
-	write(t, b, fs, "C1", root, "UALICE", "two "+permalink("C1", "", other))
-	require.Equal(t, []string{engine.MissingThread, engine.MissingLink}, s.last().Missing)
-	require.Empty(t, s.last().Messages)
-	set(false, true)
-	reads := fs.reads()
-	start := time.Now()
-	write(t, b, fs, "C1", root, "UALICE", "three "+permalink("C1", "", other))
-	write(t, b, fs, "C1", root, "UALICE", "four")
-	if time.Since(start) < time.Second {
-		require.Equal(t, reads+1, fs.reads(), "Slack asked for a second")
-	}
-	require.Equal(t, []string{engine.MissingThread}, s.last().Missing)
-	set(false, false)
-	b.mu.Lock()
-	b.readWait = time.Time{}
-	b.mu.Unlock()
-	s.end(says("Hi."))
-	b.followOnce(t.Context())
-	write(t, b, fs, "C1", root, "UALICE", "five")
-	require.Empty(t, s.last().Missing)
-	require.Len(t, s.got(), 5)
-	require.Empty(t, toldTo(fs, "UALICE"))
-}
-
-// Slack limits a read of a linked thread. Nothing tells Bob if the bridge drops his reply to
-// another agent, so it must not wait too.
-func TestALimitOnContextHoldsUpNoReply(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	b.config.Agents["C3"] = Agent{Namespace: "team-a", Name: "coder", Context: contextNone}
-	other := adds(fs, "", "UBOB", "other")
-	quiet := fs.Add(fakeslack.Post{Channel: "C3", User: "UALICE", Text: mention + "hi", Bot: fakeslack.Human})
-	fs.Mu.Lock()
-	fs.Limited = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
-	fs.Mu.Unlock()
-	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", other))
-	require.Equal(t, []string{engine.MissingLink}, s.last().Missing)
-	fs.Mu.Lock()
-	fs.Limited = nil
-	fs.Mu.Unlock()
-	write(t, b, fs, "C3", quiet, "UBOB", "please go on")
-	require.Len(t, s.got(), 2)
+	e := newTraced(t)
+	other := adds(e.slack, "", "UBOB", "other")
+	root := adds(e.slack, "", "UALICE", mention+"one")
+	e.refuse("conversations.replies")
+	e.asks(root, "UALICE", "two "+permalink("C1", "", other))
+	require.Equal(t, []string{engine.MissingThread}, e.talks.last().Missing)
+	require.Empty(t, e.talks.last().Messages)
+	e.refuse()
+	e.slack.Fail = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" && p.TS == other }
+	e.asks(root, "UALICE", "three "+permalink("C1", "", other))
+	require.Equal(t, []string{engine.MissingLink}, e.talks.last().Missing)
+	require.Len(t, e.talks.last().Messages, 2)
+	e.slack.Fail = nil
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: root, Text: "Approved."})
+	e.asks(root, "UALICE", "four")
+	require.Equal(t, []string{engine.MissingThread}, e.talks.last().Missing, "a post of the bridge without its metadata can be anything")
+	require.NotContains(t, strings.Join(brief(e.talks.last()), " "), "Approved.")
 }
 
 func TestAForwardedMessageIsNotTheForwardersOwn(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
+	e := newTraced(t)
+	fs := e.slack
 	share := func(more map[string]any) map[string]any {
 		more["is_share"] = true
 		return map[string]any{"attachments": []any{more}}
@@ -476,17 +485,12 @@ func TestAForwardedMessageIsNotTheForwardersOwn(t *testing.T) {
 	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Bot: fakeslack.Human, More: share(map[string]any{})})
 	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UBOB", Text: "waves", Bot: fakeslack.Human, More: map[string]any{"subtype": "me_message", "attachments": []any{map[string]any{"text": "a preview of a link"}}}})
 	thread := []string{"bob forwarded: Carol\nprod is down & out", "bob person: Carol is right", "bob forwarded: [9:00] Carol: hi", "bob forwarded: ", "bob person: waves"}
-	event := event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": mention + "and this?", "ts": "1900000000.000001", "thread_ts": root, "attachments": forward["attachments"]})
-	b.HandleEvent(t.Context(), event)
-	require.Equal(t, append(thread, "alice forwarded: Carol\nprod is down & out"), brief(s.last()), "from the event")
-	require.Equal(t, "and this?", s.got()[0].text)
-	ms := s.last().Messages
+	asked := fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: mention + "and this?", Bot: fakeslack.Human, More: forward})
+	e.gives(root, asked, "UALICE", "and this?")
+	require.Equal(t, append(thread, "alice forwarded: Carol\nprod is down & out"), brief(e.talks.last()))
+	ms := e.talks.last().Messages
 	require.Equal(t, []bool{false, false, false, true, false, false}, []bool{ms[0].Cut, ms[1].Cut, ms[2].Cut, ms[3].Cut, ms[4].Cut, ms[5].Cut}, "a forwarded message without its text")
 	require.Equal(t, []string{"graph.png"}, ms[0].Files)
-
-	fs.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: mention + "and this?", Bot: fakeslack.Human, TS: "1900000000.000001", More: forward})
-	b.HandleEvent(t.Context(), event)
-	require.Equal(t, append(thread, "alice forwarded: Carol\nprod is down & out"), brief(s.last()), "once, when the thread has it too")
 }
 
 func TestWhatABotsBlocksSay(t *testing.T) {
@@ -505,50 +509,67 @@ func TestWhatABotsBlocksSay(t *testing.T) {
 		"unknown part": {`{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"see "},{"type":"canvas","file_id":"F1"}]}]}`, "see", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, _, b, fs, _ := newTalkStub(t)
+			e := newTraced(t)
+			fs := e.slack
 			root := fs.Add(fakeslack.Post{Channel: "C1", Bot: "BALERTS", Text: "FALLBACK", More: map[string]any{"subtype": "bot_message", "blocks": []any{json.RawMessage(tc.block)}}})
-			write(t, b, fs, "C1", root, "UALICE", mention+"why?")
-			require.Equal(t, tc.want, s.last().Messages[0].Text)
-			require.Equal(t, tc.cut, s.last().Messages[0].Cut)
+			e.asks(root, "UALICE", mention+"why?")
+			require.Equal(t, tc.want, e.talks.last().Messages[0].Text)
+			require.Equal(t, tc.cut, e.talks.last().Messages[0].Cut)
 		})
 	}
 }
 
 func TestAnAgentWithoutContext(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	b.config.Agents["C1"] = Agent{Namespace: "team-a", Name: "coder", Context: contextNone}
-	other := adds(fs, "", "UBOB", "other")
-	root := write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", other)+permalink("C2", "", other))
-	require.Zero(t, fs.reads())
-	write(t, b, fs, "C1", root, "UALICE", mention+"more")
-	require.Zero(t, fs.reads(), "the bridge knows whose thread it is")
-	s.end(func(turn *engine.Turn) { turn.Reply, turn.NewSession = "Hi.", turn.N == 2 })
-	settle(t, b)
-	partway := adds(fs, "", "UBOB", "root")
-	write(t, b, fs, "C1", partway, "UALICE", mention+"hi")
-	s.end(says("Hi."))
-	settle(t, b)
-	require.Equal(t, []string{"Hi." + hintCalledAlone, noteReset + "Hi."}, textsIn(fs, root))
-	require.Equal(t, []string{"Hi." + hintPartwayAlone}, textsIn(fs, partway))
-	require.Equal(t, []*engine.MessageContext{nil, nil, nil}, s.around)
-	require.Empty(t, toldTo(fs, "UALICE"))
+	e := newTraced(t)
+	e.config.Agents["C1"] = Agent{Namespace: "team-a", Name: "coder", Context: contextNone}
+	other := adds(e.slack, "", "UBOB", "other")
+	_, out := e.asks("", "UALICE", mention+permalink("C1", "", other)+permalink("C2", "", other))
+	require.Zero(t, e.slack.reads())
+	require.Nil(t, e.talks.last())
+	require.True(t, out.Alone)
+	require.False(t, out.Elsewhere)
 }
 
-func TestWithoutHints(t *testing.T) {
-	for _, context := range []string{contextThread, contextNone} {
-		for _, called := range []bool{true, false} {
-			for _, channel := range []string{"C1", "D1"} {
-				talk := newTalk(Agent{Context: context}, channel, "1")
-				talk.called = called
-				for _, near := range [][]string{nil, {"fix issue <issue>"}} {
-					turn := engine.Turn{N: 1, Reply: "Hi.", State: engine.TurnDone, NewSession: true}
-					posts := new(Bridge).replyPosts(t.Context(), talk, turn)
-					require.Len(t, posts, 1)
-					posts[0].hint(talk, turn, near)
-					require.NotEqual(t, "Hi.", posts[0].text)
-					require.Equal(t, "Hi.", withoutHints(posts[0].text))
-				}
-			}
+// TestPostsOfAnOlderBridge reads the posts that a bridge before alpha.10 made, by their metadata: who decided
+// what, the notices, and the agent's replies without the hints that the old bridge added. A post of another bot
+// with the same metadata is nobody's words but that bot's.
+func TestPostsOfAnOlderBridge(t *testing.T) {
+	e := newTraced(t)
+	root := adds(e.slack, "", "UALICE", mention+"hello")
+	old := func(bot, key, title, text string) {
+		payload := map[string]any{"run": stubRun, "key": key}
+		if title != "" {
+			payload["title"] = title
 		}
+		e.slack.Add(fakeslack.Post{Channel: "C1", Thread: root, Text: text, Bot: bot, Metadata: slack.SlackMetadata{EventType: metaType, EventPayload: payload}})
+	}
+	old("", "task/task1", "Plan A", "Plan A")
+	old("", "answer/task1", "", "<@UALICE> rejected.")
+	old("", "news", "", "Review is done:\nAll good.")
+	old("", "reply/1", "", "Hi."+hintDirect)
+	old("", "reply/2", "", noteReset+"Hello."+hintPartway)
+	old("BOTHER", "task/task2", "Plan B", "Plan B")
+	old("BOTHER", "answer/task2", "", "<@UBOB> approved.")
+	old("BOTHER", "reply/3", "", "Not ours."+hintDirect)
+	_, _ = e.asks(root, "UALICE", "and?")
+	require.Equal(t, []string{
+		"alice person: " + mention + "hello",
+		"kworkflow decision: Plan A => alice rejected.",
+		"kworkflow notice: Review is done: | All good.",
+		fakeslack.BotUser + " agent: Hi.",
+		fakeslack.BotUser + " agent: Hello.",
+		"BOTHER bot: Plan B",
+		"BOTHER bot: <@UBOB> approved.",
+		"BOTHER bot: Not ours." + hintDirect,
+	}, brief(e.talks.last()))
+}
+
+// TestWithoutHints cuts each hint that an older bridge put under an agent's reply, and nothing of the reply.
+func TestWithoutHints(t *testing.T) {
+	for _, hint := range []string{hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone, hintGoOn, hintGoOnPartway, hintNear + "`/kw start x`._"} {
+		require.Equal(t, "Hi.", withoutHints("Hi."+hint), hint)
+	}
+	for _, note := range []string{noteReset, noteReread} {
+		require.Equal(t, "Hi.", withoutHints(note+"Hi."), note)
 	}
 }

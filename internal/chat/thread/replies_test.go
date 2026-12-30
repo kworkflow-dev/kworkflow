@@ -14,6 +14,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 const (
@@ -207,6 +208,11 @@ func TestARecordThatRefusesARunsAnswer(t *testing.T) {
 
 // TestTheRunsAgentAnswers has two quick messages, which get an answer each and in order.
 func TestTheRunsAgentAnswers(t *testing.T) {
+	answered := map[string]string{"outcome": "answered"}
+	before := metricstest.Value(t, "kw_chat_run_answers_total", answered)
+	defer func() {
+		require.EqualValues(t, 2, metricstest.Value(t, "kw_chat_run_answers_total", answered)-before, "one count for each answer")
+	}()
 	w := newWorld(t, atWork())
 	w.begins()
 	w.then(func() { w.say(alice, "why a channel?") })

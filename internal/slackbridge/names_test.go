@@ -149,7 +149,7 @@ func TestAnAgentSeesAPersonByTheirRecord(t *testing.T) {
 	sent, admitted = nil, func(_ http.ResponseWriter, r *http.Request) bool { <-r.Context().Done(); return true }
 	mu.Unlock()
 	// p's own client gives up sooner.
-	patient := New(p.fs.web(), &Inbox{URL: p.bridge.inbox.URL, TokenFile: p.token, HTTP: HTTPClient(time.Minute)}, p.bridge.config, time.Second, p.logger())
+	patient := New(p.fs.web(), &Inbox{URL: p.bridge.inbox.URL, TokenFile: p.token, HTTP: HTTPClient(time.Minute)}, p.bridge.config, p.logger())
 	began := time.Now()
 	hung := patient.Chat().MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UERIN", Message: last, Text: text})
 	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, hung.Result, "a server that hangs")

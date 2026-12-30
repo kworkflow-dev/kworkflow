@@ -364,6 +364,7 @@ func aMentionWhileTheServerIsDown(t *testing.T, p *wholePath) {
 	p.unstored(stranger)
 	p.soon("the note for someone whom the config lacks", func() bool { return len(toldTo(p.fs, "UMALLORY")) == 1 })
 	require.Equal(t, notNow, toldTo(p.fs, "UMALLORY")[0].Text)
+	require.Empty(t, toldTo(p.fs, "UMALLORY")[0].Thread, "a note about a first message goes to the channel")
 	p.again(stranger, "a-strangers-last", lastRetry)
 	m := p.ask()
 	p.soon("the note", func() bool { return len(toldTo(p.fs, "UALICE")) == 1 })

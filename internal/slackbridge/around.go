@@ -33,8 +33,6 @@ const (
 	maxFileName = 50
 )
 
-const talkElsewhere = "The agent reads only links to messages in this channel. It got your message, but not what your link to another channel says."
-
 var (
 	slackURL   = regexp.MustCompile(`<(https://[^|>\s]+)(?:\|[^>]*)?>`)
 	messageURL = regexp.MustCompile(`^/archives/([A-Z0-9]+)/p(\d{10})(\d{6})$`)

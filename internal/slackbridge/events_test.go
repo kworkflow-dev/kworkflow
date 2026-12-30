@@ -26,6 +26,9 @@ func TestWhatAPersonWrites(t *testing.T) {
 		Message: chat.Message{ID: "1700000000.000200", At: time.Unix(1700000000, 200_000).UTC(), Person: &chat.Person{ID: "UALICE", User: "alice"},
 			Text: "see https://example.com/a?b=1&c=2 with alice & <@UEVE>", Mention: true, Others: true, Files: []string{"plan.md"}, Forwarded: true}},
 		only(t, r.event(raw)))
+	broadcast := only(t, r.event(map[string]any{"channel": "C1", "user": "UALICE", "ts": "1700000000.000250", "thread_ts": first.Message.ID, "subtype": "thread_broadcast", "text": "also here"}))
+	require.Equal(t, chat.Written, broadcast.Kind, "a reply that Slack also sends to the channel is a reply")
+	require.Equal(t, first.Message.ID, broadcast.Place.Thread)
 	require.True(t, only(t, r.event(map[string]any{"channel": "D1", "user": "UALICE", "ts": "1700000000.000300", "text": "hi"})).Direct)
 	require.Equal(t, "T2/UALICE", only(t, r.event(map[string]any{"channel": "C1", "user": "UALICE", "user_team": "T2", "ts": "1700000000.000300", "text": "hi"})).Message.Person.ID)
 	for _, everyone := range []string{"<!here>", "<!subteam^S1>"} {

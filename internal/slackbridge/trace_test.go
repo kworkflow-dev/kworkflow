@@ -1,7 +1,6 @@
 package slackbridge
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -11,75 +10,54 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/slack-go/slack"
-	"github.com/slack-go/slack/socketmode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
-	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
-// TestAClickIsOneTrace wires tracing as the binary does, with spans kept in memory, and
-// follows one click from the bridge's span through its inbox call into the inbox's server
+// TestAClickIsOneTrace follows one click from the bridge's span through its inbox call into the inbox's server
 // span.
 func TestAClickIsOneTrace(t *testing.T) {
-	rec := tracetest.NewSpanRecorder()
-	tp, prop := otel.GetTracerProvider(), otel.GetTextMapPropagator()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
-	otel.SetTextMapPropagator(propagation.TraceContext{})
-	t.Cleanup(func() { otel.SetTracerProvider(tp); otel.SetTextMapPropagator(prop) })
-
-	s, b, fs, _ := newStub(t)
-	target, err := url.Parse(b.inbox.URL)
+	e, c, place := chatting(t)
+	target, err := url.Parse(e.inbox.URL)
 	require.NoError(t, err)
 	srv := httptest.NewServer(otelhttp.NewHandler(httputil.NewSingleHostReverseProxy(target), "server"))
 	t.Cleanup(srv.Close)
-	b.inbox.URL, b.inbox.HTTP = srv.URL, &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	s.open(running("review", approval("task/1", "One?")))
-	b.pollOnce(t.Context())
-	clickApprove(t, b, fs, "One?")
+	e.inbox.URL = srv.URL
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: approve("One?")}, nil).Outcome)
+	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[0], "UALICE", "Approve"), c))
 
 	// The inbox's handler ends its span after the bridge has the answer.
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		spans := rec.Ended()
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		byID := map[trace.SpanID]sdktrace.ReadOnlySpan{}
-		for _, span := range spans {
+		for _, span := range e.rec.Ended() {
 			byID[span.SpanContext().SpanID()] = span
 		}
-		var chains [][]string
-		for _, span := range spans {
-			if span.SpanKind() != trace.SpanKindServer {
-				continue
+		chains := 0
+		for _, span := range byID {
+			call := byID[span.Parent().SpanID()]
+			if span.SpanKind() == trace.SpanKindServer && call != nil && byID[call.Parent().SpanID()] != nil && byID[call.Parent().SpanID()].Name() == "slack interaction" {
+				chains++
 			}
-			var chain []string
-			for at, ok := span, true; ok; at, ok = byID[at.Parent().SpanID()] {
-				chain = append([]string{at.Name() + "/" + at.SpanKind().String()}, chain...)
-			}
-			chains = append(chains, chain)
 		}
-		has := func(chain ...string) bool {
-			return slices.ContainsFunc(chains, func(c []string) bool { return slices.Equal(c, chain) })
-		}
-		assert.True(c, has("slack interaction/internal", "POST/client", "POST/server"), "the click's trace: %q", chains)
-		assert.True(c, has("slack poll/internal", "GET/client", "GET/server"), "the poll's trace: %q", chains)
+		assert.Equal(collect, 2, chains, "the answer to the task, and the event for the thread")
 	}, testutil.Scale(5*time.Second), 10*time.Millisecond)
 }
 
@@ -108,40 +86,6 @@ func TestCommandSpansHideTheResponseURL(t *testing.T) {
 	}
 }
 
-// TestARestartShowsInTheTrace restarts the bridge while a run waits on a task. The new
-// bridge's first poll has a scan span that found the thread, and a span that reused it.
-func TestARestartShowsInTheTrace(t *testing.T) {
-	rec := tracetest.NewSpanRecorder()
-	tp := otel.GetTracerProvider()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
-	t.Cleanup(func() { otel.SetTracerProvider(tp) })
-
-	s, old, fs, _ := newStub(t)
-	s.open(running("review", approval("task/1", "One?")))
-	old.pollOnce(t.Context())
-	thread := bridgeThreads(fs)[0].TS
-	restart(old).pollOnce(t.Context())
-
-	spans := map[string]sdktrace.ReadOnlySpan{}
-	var poll trace.SpanID
-	for _, span := range rec.Ended() {
-		spans[span.Name()] = span
-		if span.Name() == "slack poll" {
-			poll = span.SpanContext().SpanID()
-		}
-	}
-	for name, want := range map[string][]attribute.KeyValue{
-		"slack scan": {attribute.String("slack.channel", "C1"), attribute.Int("slack.threads_found", 1)},
-		"slack reuse thread": {attribute.String("kworkflow.run", stubRun), attribute.String("slack.channel", "C1"),
-			attribute.String("slack.thread", thread), attribute.Int("slack.posts", 2)},
-	} {
-		span, ok := spans[name]
-		require.True(t, ok, "no %s span", name)
-		require.Equal(t, poll, span.Parent().SpanID(), "%s is under the last poll", name)
-		require.Subset(t, span.Attributes(), want, name)
-	}
-}
-
 // traced is a bridge whose clients trace as the binary's do, with the spans kept in memory.
 type traced struct {
 	*testing.T
@@ -150,12 +94,10 @@ type traced struct {
 	runs  *stubInbox
 	talks *stubTalks
 	slack *fakeSlack
-	logs  *bytes.Buffer
+	logs  *lockedBuffer
 	// status answers an inbox call in place of the stubs, unless it returns 0.
 	status func(r *http.Request) int
 }
-
-const oldStartedRun = "run/team-a/w/9"
 
 func newTraced(t *testing.T) *traced {
 	rec := tracetest.NewSpanRecorder()
@@ -168,10 +110,7 @@ func newTraced(t *testing.T) *traced {
 	wrapInbox(t, b, func(r *http.Request) int { return e.status(r) })
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	b.slack = fs.web()
-	b.statuses.slack = b.slack
 	b.logger = slog.New(tracing.LogHandler(b.logger.Handler()))
-	b.statuses.logger = b.logger
-	b.relisted = nil
 	return e
 }
 
@@ -180,16 +119,6 @@ func (e *traced) refuse(methods ...string) {
 	e.slack.Mu.Lock()
 	defer e.slack.Mu.Unlock()
 	e.slack.Fail = func(p fakeslack.Post) bool { return slices.Contains(methods, p.Method) }
-}
-
-// waiting opens the thread of a run that waits on an approval, and returns the thread's
-// timestamp.
-func (e *traced) waiting() string {
-	task := approval("task/1", "hunter title")
-	task.Tools = []kagent.Tool{{Name: "shell", Args: map[string]any{"command": "hunter argument"}}}
-	e.runs.open(running("review", task))
-	e.pollOnce(e.Context())
-	return bridgeThreads(e.slack)[0].TS
 }
 
 func (e *traced) command(text, user string) {
@@ -220,38 +149,42 @@ func (e *traced) facts() [][]string {
 	return all
 }
 
-// TestEveryPathIsTracedWithoutItsText takes each path through the bridge that acts, refuses,
-// drops or gives up, and wants a span that says so. After each path, no span or log holds a message,
-// a title, an argument, a token or a response URL, no span holds a person, each Web API call is a span
-// under one of the bridge's own, and each event, click and command says how it ended.
+// TestEveryPathIsTracedWithoutItsText takes each path through the bridge that acts, refuses or drops, and wants a
+// span that says so. After each path, no span or log holds a message, a title, a token or a response URL, no span
+// holds a person, each Web API call is a span under one of the bridge's own, and each event, click and command says
+// how it ended. TestCallsShowNoText does the same for the worker's calls.
 func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
-	inboxSays := func(status int) func(*http.Request) int {
-		return func(r *http.Request) int {
-			if r.Method == http.MethodPost || r.URL.Path == "/v1/runs" {
-				return status
-			}
-			return 0
-		}
-	}
-	click := func(e *traced) { clickApprove(e.T, e.Bridge, e.slack, "hunter title") }
-	socket := func(e *traced, f func(sm *socketmode.Client)) error {
+	inboxSays := func(status int) func(*http.Request) int { return func(*http.Request) int { return status } }
+	socket := func(e *traced, f func()) error {
 		ctx, cancel := context.WithCancel(e.Context())
-		sm := e.slack.client()
+		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- e.Bridge.Run(ctx, sm) }()
-		if f == nil {
-			defer cancel()
-			return <-done
+		go func() { done <- e.Bridge.Run(ctx, e.slack.client()) }()
+		if f != nil {
+			require.Eventually(e, e.slack.Connected, testutil.Scale(10*time.Second), time.Millisecond)
+			f()
+			cancel()
 		}
-		require.Eventually(e, e.slack.Connected, testutil.Scale(10*time.Second), time.Millisecond)
-		f(sm)
-		cancel()
 		return <-done
 	}
 	ended := func(e *traced, name string, n int) {
-		require.Eventually(e, func() bool {
-			return len(slices.DeleteFunc(e.facts(), func(f []string) bool { return f[0] != name })) >= n
-		}, testutil.Scale(10*time.Second), time.Millisecond, name)
+		require.Eventually(e, func() bool { return len(e.spans(name)) >= n }, testutil.Scale(10*time.Second), time.Millisecond, name)
+	}
+	hears := func(e *traced, fields map[string]any) {
+		_ = e.Chat().TakeEvent(e.Context(), event(e.T, fields), e.Chat())
+	}
+	writes := func(e *traced) {
+		hears(e, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "hunter2", "ts": "1700000000.000001"})
+	}
+	click := func(e *traced, who, label string) {
+		ctx, span := start(e.Context(), "chat serve")
+		defer span.End()
+		if len(e.posted()) == 0 {
+			p := approve("hunter title")
+			p.Buttons = append(p.Buttons, chat.Button{Action: chat.Stop, Label: "Stop", Value: stubRun})
+			require.Equal(e, chat.Done, e.Chat().Post(ctx, chat.PostCall{Place: chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "1.1"}, Post: p}, nil).Outcome)
+		}
+		_ = e.Chat().TakeClick(e.Context(), pressed(e.T, e.posted()[0], who, label), e.Chat())
 	}
 
 	for name, tc := range map[string]struct {
@@ -259,207 +192,22 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		// want holds the facts of spans the path makes.
 		want [][]string
 	}{
-		"a run's thread and task": {
-			do: func(e *traced) { e.waiting() },
-			want: [][]string{
-				{"slack scan", "in slack poll", "slack.channel=C1"},
-				{"slack post", "in slack poll", "kworkflow.run=" + stubRun, "slack.channel=C1", "slack.post=open"},
-				{"slack post", "in slack poll", "kworkflow.run=" + stubRun, "kworkflow.task=task/1", "slack.post=task/task/1"},
-			},
-		},
-		"Slack refuses a thread": {
-			do: func(e *traced) {
-				e.refuse("chat.postMessage")
-				e.runs.open(running("review"))
-				e.pollOnce(e.Context())
-			},
-			want: [][]string{
-				{"slack post", "in slack poll", "error=internal_error", "kworkflow.run=" + stubRun, "slack.post=open"},
-				{"POST", "in slack post", "error=internal_error", "error.type=internal_error"},
-			},
-		},
-		"Slack refuses a run's end until the bridge gives up": {
-			do: func(e *traced) {
-				e.waiting()
-				e.refuse("chat.postMessage")
-				e.runs.update(func() { e.runs.details[stubRun] = closedAt(time.Now()) })
-				for range maxCloseTries {
-					e.pollOnce(e.Context())
-				}
-			},
-			want: append(slices.Repeat([][]string{{"slack post", "error", "slack.post=closed"}}, maxCloseTries),
-				[]string{"slack give up", "in slack poll", "error=internal_error", "kworkflow.run=" + stubRun, "slack.post=closed"}),
-		},
-		"the bridge drops a note on a task": {
-			do: func(e *traced) {
-				e.waiting()
-				e.refuse("chat.update", "chat.postMessage")
-				click(e)
-				e.runs.update(func() { e.runs.list, e.runs.details = nil, nil })
-				for range maxMisses {
-					e.pollOnce(e.Context())
-				}
-			},
-			want: [][]string{
-				{"slack update", "in slack interaction", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
-				{"slack post", "in slack poll", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
-				{"slack poll", "error=inbox_404"},
-				{"slack give up", "in slack poll", "error=inbox_404", "kworkflow.run=" + stubRun},
-				{"slack give up", "in slack poll", "error=note_not_posted", "slack.gave_up=note", "kworkflow.run=" + stubRun, "kworkflow.task=task/1"},
-			},
-		},
-		"the inbox lists no runs": {
-			do:   func(e *traced) { e.status = inboxSays(503); e.pollOnce(e.Context()) },
-			want: [][]string{{"slack poll", "error=inbox_503"}, {"GET", "in slack poll", "error"}},
-		},
-		"Slack refuses the history": {
-			do: func(e *traced) {
-				e.refuse("conversations.history")
-				e.runs.list = []inbox.RunItem{{ID: stubRun}}
-				e.pollOnce(e.Context())
-			},
-			want: [][]string{{"slack scan", "error=internal_error", "slack.channel=C1"}},
-		},
-		"a reply to a run": {
-			do: func(e *traced) {
-				root := e.waiting()
-				e.status = func(r *http.Request) int {
-					if r.Method == http.MethodPost {
-						return 200
-					}
-					return 0
-				}
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
-			},
-			want: [][]string{{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted", "slack.channel=C1"}},
-		},
-		"the run refuses a reply": {
-			do: func(e *traced) {
-				root := e.waiting()
-				e.status = inboxSays(403)
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
-			},
-			want: [][]string{{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=refused", "slack.reason=inbox_403"}},
-		},
-		"the inbox fails on a reply": {
-			do: func(e *traced) {
-				root := e.waiting()
-				e.status = inboxSays(503)
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
-			},
-			want: [][]string{{"slack event", "error=inbox_503", "slack.outcome=unconfirmed", "slack.reason=inbox_503"}},
-		},
-		"Slack refuses to tell a stranger": {
-			do: func(e *traced) {
-				root := e.waiting()
-				e.refuse("chat.postEphemeral")
-				write(e.T, e.Bridge, e.slack, "C1", root, "UEVE", "hunter2")
-			},
-			want: [][]string{
-				{"slack event", "error=internal_error", "slack.outcome=unmapped"},
-				{"POST", "in slack event", "error=internal_error"},
-			},
-		},
-		"the bridge's words": {
-			do: func(e *traced) {
-				root := e.waiting()
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "stop")
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "status")
-				e.runs.update(func() { e.runs.details = nil })
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "status")
-			},
-			want: [][]string{
-				{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted", "slack.reason=asked_to_confirm"},
-				{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted"},
-				{"slack event", "error=inbox_404", "slack.outcome=failed", "slack.reason=inbox_404"},
-			},
-		},
-		"a click on Stop": {
-			do: func(e *traced) { e.waiting(); clickStop(e.T, e.Bridge, bridgeThreads(e.slack)[0], "UALICE") },
-			want: [][]string{
-				{"slack interaction", "kworkflow.run=" + stubRun, "slack.outcome=accepted"},
-				{"POST", "in slack interaction"},
-			},
-		},
-		"a reply that no bridge got": {
-			do: func(e *traced) {
-				root := e.waiting()
-				e.slack.Add(fakeslack.Post{Channel: "C1", Thread: root, User: "UALICE", Text: "hunter2", Bot: fakeslack.Human})
-				again := restart(e.Bridge)
-				again.pollOnce(e.Context())
-				again.pollOnce(e.Context())
-			},
-			want: [][]string{{"slack missed reply", "in slack poll", "kworkflow.run=" + stubRun, "slack.outcome=accepted"}},
-		},
-		"Slack refuses an answer after the run's end": {
-			do: func(e *traced) {
-				root := e.waiting()
-				e.runs.update(func() { e.runs.details[stubRun] = closedAt(time.Now()) })
-				e.pollOnce(e.Context())
-				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
-				e.refuse("chat.postMessage")
-				for range maxCloseTries {
-					e.pollOnce(e.Context())
-				}
-			},
-			want: [][]string{
-				{"slack event", "slack.outcome=refused", "slack.reason=inbox_409"},
-				{"slack give up", "in slack poll", "error=internal_error", "slack.gave_up=reply", "kworkflow.run=" + stubRun},
-			},
-		},
-		"a reply from a stranger": {
-			do:   func(e *traced) { write(e.T, e.Bridge, e.slack, "C1", e.waiting(), "UEVE", "hunter2") },
-			want: [][]string{{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=unmapped"}},
-		},
-		"a file with no text": {
-			do:   func(e *traced) { write(e.T, e.Bridge, e.slack, "C1", e.waiting(), "UALICE", "") },
-			want: [][]string{{"slack event", "slack.outcome=refused", "slack.reason=no_text"}},
-		},
+		"a message": {writes, [][]string{
+			{"slack event", "slack.outcome=accepted", "slack.channel=C1", "slack.message=1700000000.000001"},
+			{"POST", "in slack event"},
+		}},
+		"a message that the server refuses": {func(e *traced) { e.status = inboxSays(403); writes(e) },
+			[][]string{{"slack event", "error=inbox_403", "slack.outcome=failed", "slack.reason=inbox_403"}}},
 		"events for nobody": {
 			do: func(e *traced) {
-				e.HandleEvent(e.Context(), event(e.T, map[string]any{"type": "message", "channel": "C1", "bot_id": "B1", "text": "hunter2", "ts": "1.1"}))
-				e.HandleEvent(e.Context(), event(e.T, map[string]any{"type": "app_mention", "channel": "C1", "user": "UALICE", "text": "hunter2", "ts": "1.1"}))
-				write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
-				write(e.T, e.Bridge, e.slack, "C9", "", "UALICE", "hunter2")
+				hears(e, map[string]any{"type": "message", "channel": "C1", "bot_id": "B1", "text": "hunter2", "ts": "1.1"})
+				hears(e, map[string]any{"type": "app_mention", "channel": "C1", "user": "UALICE", "text": "hunter2", "ts": "1.1"})
+				hears(e, map[string]any{"type": "message", "channel": "C9", "user": "UALICE", "text": "hunter2", "ts": "1.1"})
 			},
 			want: [][]string{
 				{"slack event", "slack.outcome=ignored", "slack.reason=not_a_persons_message", "slack.message=1.1"},
 				{"slack event", "slack.outcome=ignored", "slack.reason=not_a_message"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=no_agent"},
-			},
-		},
-		"replies that don't mention the bot": {
-			do: func(e *traced) {
-				root := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", mention+"hunter2")
-				write(e.T, e.Bridge, e.slack, "C1", root, "UBOB", "hunter3")
-				write(e.T, e.Bridge, e.slack, "C1", root, "UBOB", "<@UALICE> hunter3")
-				write(e.T, e.Bridge, e.slack, "C1", root, "UEVE", "hunter3")
-				lunch := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
-				gone := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
-				unread := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
-				write(e.T, e.Bridge, e.slack, "C1", lunch, "UBOB", "hunter3")
-				e.slack.Add(fakeslack.Post{Channel: "C1", Thread: gone, User: "UBOB", Text: "hunter3", Bot: fakeslack.Human})
-				e.slack.Remove(gone)
-				write(e.T, e.Bridge, e.slack, "C1", gone, "UBOB", "hunter3")
-				e.refuse("conversations.replies")
-				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
-				e.slack.Limited = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
-				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
-				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
-			},
-			want: [][]string{
-				{"slack event", "slack.outcome=accepted", "kworkflow.turn=2"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=mentions_others"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=unmapped_sender"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
-				{"slack event", "slack.outcome=ignored", "slack.reason=no_first_message"},
-				{"slack event", "error=internal_error", "slack.outcome=failed", "slack.reason=internal_error"},
-				{"slack event", "error=ratelimited", "slack.outcome=failed", "slack.reason=ratelimited"},
-				{"slack event", "error=ratelimited", "slack.outcome=failed", "slack.reason=ratelimited"},
+				{"slack event", "slack.reason=not_served"},
 			},
 		},
 		"Slack doesn't name the bot": {
@@ -467,134 +215,44 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				down := httptest.NewServer(http.NotFoundHandler())
 				e.Cleanup(down.Close)
 				e.Bridge.slack = slack.New("xoxb-hunter", slack.OptionAPIURL(down.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
-				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
+				writes(e)
 			},
 			want: [][]string{{"slack event", "error=slack_404", "slack.outcome=failed"}},
 		},
-		"a message to an agent and its reply": {
+		"clicks": {
 			do: func(e *traced) {
-				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-				e.talks.end(says("hunter3"))
-				settle(e.T, e.Bridge)
+				e.runs.open(running("review"))
+				click(e, "UALICE", "Approve")
+				click(e, "UALICE", "Stop")
+				click(e, "UEVE", "Approve")
 			},
 			want: [][]string{
-				{"slack event", "slack.outcome=accepted", "kworkflow.turn=1", "kworkflow.agent.name=helper"},
-				{"slack reply", "in slack event", "slack.outcome=replied"},
-				{"slack post", "in slack reply", "slack.channel=D1"},
+				{"slack interaction", "slack.outcome=accepted", "kworkflow.task=1", "slack.channel=C1"},
+				{"slack interaction", "slack.outcome=accepted", "kworkflow.run=" + stubRun},
+				{"slack interaction", "slack.outcome=unmapped"},
 			},
 		},
-		"a failed turn": {
-			do: func(e *traced) {
-				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-				e.talks.end(func(turn *engine.Turn) {
-					turn.State, turn.ErrorType, turn.Error = engine.TurnFailed, engine.ErrAgentFailed, "hunter3"
-				})
-				settle(e.T, e.Bridge)
-			},
-			want: [][]string{{"slack reply", "slack.outcome=failed_turn", "slack.reason=" + engine.ErrAgentFailed}},
-		},
-		"the inbox refuses a message to an agent": {
-			do: func(e *traced) {
-				e.status = inboxSays(403)
-				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-			},
-			want: [][]string{{"slack event", "slack.outcome=refused", "slack.reason=inbox_403", "kworkflow.agent.name=helper"}},
-		},
-		"a message to an agent in several tries": {
-			do: func(e *traced) {
-				e.status = inboxSays(503)
-				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-			},
-			want: append(slices.Repeat([][]string{{"POST", "in slack event", "error", "http.response.status_code=503"}}, sendTries),
-				[]string{"slack event", "error=inbox_503", "slack.outcome=unconfirmed"}),
-		},
-		"a message to an agent from a stranger or in a run's thread": {
-			do: func(e *traced) {
-				root := e.waiting()
-				write(e.T, e.Bridge, e.slack, "D1", "", "UEVE", "hunter2")
-				next := restart(e.Bridge)
-				write(e.T, next, e.slack, "C1", root, "UALICE", mention+"hunter2")
-			},
-			want: [][]string{
-				{"slack event", "slack.outcome=unmapped", "slack.channel=D1"},
-				{"slack event", "slack.outcome=refused", "slack.reason=thread_of_a_run"},
-			},
-		},
-		"Slack refuses a reply until the bridge gives up": {
-			do: func(e *traced) {
-				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-				e.talks.end(says("hunter3"))
-				e.refuse("chat.postMessage")
-				for _, talk := range e.Bridge.talks {
-					talk.fails = maxTalkFails - 2
-				}
-				settle(e.T, e.Bridge)
-			},
-			want: [][]string{
-				{"slack reply", "in slack event", "error=internal_error"},
-				{"slack retry", "in slack conversations", "error=internal_error", "slack.channel=D1", "slack.try=63"},
-				{"slack give up", "in slack conversations", "error=internal_error", "slack.gave_up=reply", "slack.try=64"},
-				{"slack give up", "in slack event", "error=internal_error", "slack.try=64"},
-			},
-		},
-		"a restart finds a conversation nobody may read": {
-			do: func(e *traced) {
-				write(e.T, e.Bridge, e.slack, "D1", "", "UBOB", "hunter2")
-				delete(e.config.People, "slack:T1/UBOB")
-				restart(e.Bridge).followOnce(e.Context())
-			},
-			want: [][]string{{"slack give up", "in slack conversations", "error=unmapped_sender", "slack.channel=D1", "kworkflow.agent.name=helper"}},
-		},
-		"nobody may list conversations": {
-			do: func(e *traced) {
-				e.status = func(*http.Request) int { return 403 }
-				restart(e.Bridge).followOnce(e.Context())
-			},
-			want: [][]string{{"slack conversations", "error=inbox_403"}},
-		},
-		"a message waits for the one before it": {
-			do: func(e *traced) {
-				in := func(ts string) func() {
-					return e.takeEvent(e.Context(), event(e.T, map[string]any{"type": "message", "channel": "C9", "user": "UALICE", "text": "hunter2", "thread_ts": "1.0", "ts": ts}))
-				}
-				first, second := in("1.1"), in("1.2")
-				var wg sync.WaitGroup
-				wg.Go(second)
-				first()
-				wg.Wait()
-			},
-			want: [][]string{{"slack wait", "in slack event"}, {"slack event", "slack.message=1.2", "slack.thread=1.0"}},
-		},
-		"a click, and a second one": {
-			do: func(e *traced) { e.waiting(); click(e); click(e) },
-			want: [][]string{
-				{"slack interaction", "slack.outcome=accepted", "kworkflow.run=" + stubRun, "kworkflow.task=task/1", "slack.channel=C1"},
-				{"slack update", "in slack interaction", "slack.post=answer/task/1", "kworkflow.task=task/1", "kworkflow.run=" + stubRun, "slack.channel=C1"},
-				{"slack interaction", "slack.outcome=ignored", "slack.reason=already_decided"},
-			},
-		},
-		"the inbox refuses a click": {
-			do:   func(e *traced) { e.waiting(); e.status = inboxSays(409); click(e) },
-			want: [][]string{{"slack interaction", "slack.outcome=refused", "slack.reason=inbox_409", "kworkflow.task=task/1"}},
-		},
-		"the inbox fails on a click": {
-			do:   func(e *traced) { e.waiting(); e.status = inboxSays(500); click(e) },
-			want: [][]string{{"slack interaction", "error=inbox_500", "slack.outcome=unconfirmed", "kworkflow.task=task/1"}},
-		},
+		"the inbox refuses a click": {func(e *traced) { e.status = inboxSays(409); click(e, "UALICE", "Approve") },
+			[][]string{{"slack interaction", "slack.outcome=refused", "slack.reason=inbox_409", "kworkflow.task=1"}}},
+		"the inbox fails on a click": {func(e *traced) { e.status = inboxSays(500); click(e, "UALICE", "Approve") },
+			[][]string{{"slack interaction", "error=inbox_500", "slack.outcome=unconfirmed", "kworkflow.task=1"}}},
+		"Slack refuses to tell a stranger": {func(e *traced) { e.refuse("chat.postEphemeral"); click(e, "UEVE", "Approve") },
+			[][]string{
+				{"slack interaction", "error=internal_error", "slack.outcome=unmapped"},
+				{"POST", "in slack interaction", "error=internal_error"},
+				{"slack give up", "in slack interaction", "slack.gave_up=private_note"},
+			}},
 		"clicks that answer nothing": {
 			do: func(e *traced) {
 				var cb slack.InteractionCallback
-				e.HandleInteraction(e.Context(), cb)
+				require.NoError(e, e.Chat().TakeClick(e.Context(), cb, e.Chat()))
 				cb.Type, cb.Container.ChannelID = slack.InteractionTypeBlockActions, "C1"
 				cb.ActionCallback.BlockActions = []*slack.BlockAction{{Value: "hunter"}}
-				e.HandleInteraction(e.Context(), cb)
-				cb.Team.ID, cb.User.ID = "T1", "UALICE"
-				e.HandleInteraction(e.Context(), cb)
+				require.NoError(e, e.Chat().TakeClick(e.Context(), cb, e.Chat()))
 			},
 			want: [][]string{
 				{"slack interaction", "slack.outcome=ignored", "slack.reason=not_a_button"},
-				{"slack interaction", "slack.outcome=unmapped"},
-				{"slack interaction", "slack.outcome=ignored", "slack.reason=no_answer_in_button"},
+				{"slack interaction", "slack.outcome=ignored", "slack.reason=no_action_in_button"},
 			},
 		},
 		"commands": {
@@ -620,14 +278,10 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		},
 		"a command starts a run": {
 			do: func(e *traced) {
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]string{"id": oldStartedRun})
-				}))
-				e.Cleanup(srv.Close)
-				e.inbox.URL = srv.URL
+				e.runs.requests = map[string][]inbox.RequestItem{"alice": {{Workflow: "w"}}}
 				e.command(`start team-a/w {"issue": "hunter"}`, "UALICE")
 			},
-			want: [][]string{{"slack command", "slack.outcome=accepted", "kworkflow.run=" + oldStartedRun, "slack.command=start"}},
+			want: [][]string{{"slack command", "slack.outcome=accepted", "slack.command=start"}},
 		},
 		"Slack takes no answer to a command": {
 			do: func(e *traced) {
@@ -652,7 +306,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		},
 		"Socket Mode connects, gets an unknown envelope, and connects again": {
 			do: func(e *traced) {
-				require.ErrorIs(e, socket(e, func(*socketmode.Client) {
+				require.ErrorIs(e, socket(e, func() {
 					ended(e, "slack connect", 1)
 					e.slack.Send("hologram", map[string]string{"text": "hunter2"})
 					ended(e, "slack envelope", 1)
@@ -695,7 +349,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			}
 
 			ends := []string{"slack event", "slack interaction", "slack command"}
-			secrets := []string{"hunter", "xoxb", "xapp", "bridge-token", "/response", "UALICE", "UBOB", "UEVE", "alice", "bob", "watcher", "raw words", "overridden"}
+			secrets := []string{"hunter", "xoxb", "xapp", "bridge-token", "/response", "UALICE", "UBOB", "UEVE", "alice", "bob", "watcher", "overridden"}
 			families, err := metrics.Registry.Gather()
 			require.NoError(t, err)
 			for _, secret := range secrets {
@@ -724,57 +378,4 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			assert.GreaterOrEqual(t, len(replies), len(e.slack.CommandReplies()), "each command's answer has a span")
 		})
 	}
-}
-
-// TestAnIdlePollIsOneSpanAndItsReads bounds what the bridge exports while nothing happens.
-func TestAnIdlePollIsOneSpanAndItsReads(t *testing.T) {
-	e := newTraced(t)
-	e.waiting()
-	before := len(e.rec.Ended())
-	e.pollOnce(t.Context())
-	e.followOnce(t.Context())
-	var names []string
-	for _, facts := range e.facts()[before:] {
-		names = append(names, facts[0])
-	}
-	require.Equal(t, []string{"GET", "GET", "slack poll"}, names, "one list for the channel and one read for its run")
-}
-
-// TestAClickReachesItsTask follows a click through the real inbox and engine. The task takes
-// the answer in the click's trace. The task's own span is in its run's trace, and carries the
-// click's kworkflow.task as its workflow ID.
-func TestAClickReachesItsTask(t *testing.T) {
-	rec := tracetest.NewSpanRecorder()
-	tp, prop := otel.GetTracerProvider(), otel.GetTextMapPropagator()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
-	otel.SetTextMapPropagator(propagation.TraceContext{})
-	t.Cleanup(func() { otel.SetTracerProvider(tp); otel.SetTextMapPropagator(prop) })
-
-	b, fs, _ := onInbox(t, &engine.Activities{}, nil)
-	b.inbox.HTTP = HTTPClient(time.Minute)
-	require.Eventually(t, func() bool {
-		b.pollOnce(t.Context())
-		return len(fs.Sent(func(p fakeslack.Post) bool { return p.Text == "One?" })) == 1
-	}, testutil.Scale(30*time.Second), 50*time.Millisecond)
-	clickApprove(t, b, fs, "One?")
-
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		spans := map[string]sdktrace.ReadOnlySpan{}
-		for _, span := range rec.Ended() {
-			spans[span.Name()] = span
-		}
-		click, took, task := spans["slack interaction"], spans["HandleUpdate:"+engine.RespondUpdate], spans["RunWorkflow:"+engine.HumanTaskWorkflowName]
-		if !assert.NotNil(c, click) || !assert.NotNil(c, took) || !assert.NotNil(c, task) {
-			return
-		}
-		assert.Equal(c, click.SpanContext().TraceID(), took.SpanContext().TraceID())
-		assert.NotEqual(c, click.SpanContext().TraceID(), task.SpanContext().TraceID())
-		var id string
-		for _, a := range click.Attributes() {
-			if a.Key == "kworkflow.task" {
-				id = a.Value.AsString()
-			}
-		}
-		assert.Contains(c, task.Attributes(), attribute.String("temporalWorkflowID", id))
-	}, testutil.Scale(30*time.Second), 50*time.Millisecond)
 }

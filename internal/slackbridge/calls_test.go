@@ -32,6 +32,8 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
@@ -92,27 +94,43 @@ func slackMethods(t *testing.T) []string {
 	return slices.Sorted(maps.Keys(methods))
 }
 
-// journey makes the bridge call each method of Slack. It leaves out a step that needs what Slack
-// didn't take.
+// journey makes the bridge call each method of Slack. Each call of the worker has a trace, as in the binary.
 func (e *traced) journey() {
-	ctx := e.Context()
-	e.runs.open(running("review", approval("task/1", "hunter title")))
-	e.pollOnce(ctx)
-	if len(e.slack.Sent(func(p fakeslack.Post) bool { return p.Text == "hunter title" })) > 0 {
-		clickApprove(e.T, e.Bridge, e.slack, "hunter title")
+	c := e.Chat()
+	place := chat.Place{Service: service, Workspace: "T1", Channel: "C1"}
+	place.Thread = e.slack.Add(fakeslack.Post{Channel: "C1", User: "UALICE", Text: "hunter2", Bot: fakeslack.Human})
+	serve := func(call func(ctx context.Context)) {
+		ctx, span := start(e.Context(), "chat serve")
+		defer span.End()
+		call(ctx)
 	}
-	write(e.T, e.Bridge, e.slack, "D1", "", "UEVE", "hunter2")
-	write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-	e.statuses.settle(ctx)
-	e.talks.end(says("hunter3"))
-	e.followOnce(ctx)
+	message := place.Thread
+	serve(func(ctx context.Context) {
+		c.MessageAgent(ctx, chat.AgentMessageCall{Place: place, Person: "UALICE", Message: place.Thread, Text: "hunter2"})
+	})
+	serve(func(ctx context.Context) {
+		answer := chat.Post{Key: "turn/1", Kind: engine.KindAgent, Answers: []string{place.Thread}, Parts: []chat.Part{lineOf("hunter3")}}
+		if out := c.Post(ctx, chat.PostCall{Place: place, Post: answer}, nil); len(out.Messages) > 0 {
+			message = out.Messages[0]
+		}
+	})
+	serve(func(ctx context.Context) {
+		c.Change(ctx, chat.ChangeCall{Place: place, Message: message, Post: card()})
+	})
+	serve(func(ctx context.Context) { c.Tell(ctx, chat.TellCall{Place: place, Person: "UALICE", Post: card()}) })
+	serve(func(ctx context.Context) { c.Status(ctx, chat.StatusCall{Place: place, Text: "hunter"}) })
+	serve(func(ctx context.Context) { c.Mark(ctx, chat.MarkCall{Place: place, Message: place.Thread, On: true}) })
+	serve(func(ctx context.Context) { c.Mark(ctx, chat.MarkCall{Place: place, Message: place.Thread}) })
+	serve(func(ctx context.Context) {
+		c.ReadThread(ctx, chat.ReadCall{Place: chat.Place{Service: service, Workspace: "T1", Channel: "C1"}})
+	})
 	e.command("runs", "UALICE")
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(e.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- e.Bridge.Run(ctx, e.slack.client()) }()
-	require.Eventually(e, func() bool { return e.has(connectSpan) }, testutil.Scale(10*time.Second), time.Millisecond)
+	require.Eventually(e, func() bool { return e.has(connectSpan, "error") || e.has("slack missed messages") }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
 	<-done
 }
@@ -202,7 +220,6 @@ func TestEverySlackCallShowsItsFailure(t *testing.T) {
 					e.slack.patience, webhook.Timeout = testutil.Scale(200*time.Millisecond), testutil.Scale(200*time.Millisecond)
 					t.Cleanup(func() { e.slack.patience, webhook.Timeout = client, whole })
 					e.Bridge.slack = e.slack.web()
-					e.statuses.slack = e.Bridge.slack
 				}
 				e.slack.Broken = func(called string, w http.ResponseWriter, r *http.Request) bool {
 					if called == method {
@@ -305,12 +322,14 @@ func TestTheInboxsCallsAreNotSlacks(t *testing.T) {
 			e := newTraced(t)
 			tc.breaks(e)
 			want := []string{"acting_for", "reader", "outcome", tc.outcome, "error", tc.error}
+			_, err := e.Chat().self(t.Context())
+			require.NoError(t, err)
 			slacks := series(t, "kw_slack_calls_total")
 			before := series(t, "kw_slack_inbox_calls_total", want...)
-			e.pollOnce(t.Context())
+			e.runs.open(running("review"))
+			e.Chat().ReadRun(t.Context(), chat.RunCall{Run: stubRun})
 			require.InDelta(t, before+1, series(t, "kw_slack_inbox_calls_total", want...), 0)
 			require.InDelta(t, slacks, series(t, "kw_slack_calls_total"), 0)
-			require.Equal(t, tc.outcome != "ok", e.has("slack poll", "error"), "%q", e.facts())
 		})
 	}
 }
@@ -318,47 +337,18 @@ func TestTheInboxsCallsAreNotSlacks(t *testing.T) {
 // TestARefusalOfAPersonIsNotTheReaders lets the inbox refuse what one person does, which says nothing about
 // the bridge's own access.
 func TestARefusalOfAPersonIsNotTheReaders(t *testing.T) {
-	e := newTraced(t)
-	e.status = func(r *http.Request) int {
-		if r.Method == http.MethodPost {
-			return http.StatusForbidden
-		}
-		return 0
-	}
+	e, c, place := chatting(t)
+	e.status = func(*http.Request) int { return http.StatusForbidden }
 	refusals := func(actingFor string) float64 {
 		return series(t, "kw_slack_inbox_calls_total", "acting_for", actingFor, "error", "inbox_403")
 	}
 	person, reader := refusals("person"), refusals("reader")
-	e.waiting()
-	clickApprove(t, e.Bridge, e.slack, "hunter title")
-	write(t, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-	require.InDelta(t, person+2, refusals("person"), 0)
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: approve("One?")}, nil).Outcome)
+	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[0], "UALICE", "Approve"), c))
+	require.InDelta(t, person+1, refusals("person"), 0, "the click")
+	c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: place.Thread, Text: "hi"})
+	require.InDelta(t, person+3, refusals("person"), 0, "the click, and the two calls of the message")
 	require.InDelta(t, reader, refusals("reader"), 0)
-}
-
-// TestASlowRoundIsNoHang reads runs and a conversation from an inbox that fails. The time of a loop moves on
-// with each one, and not only at the end of the round.
-func TestASlowRoundIsNoHang(t *testing.T) {
-	e := newTraced(t)
-	at := func(loop string) float64 {
-		return series(t, "kw_slack_loop_progress_timestamp_seconds", "loop", loop)
-	}
-	for _, id := range []string{stubRun + "1", stubRun + "2"} {
-		e.threads[id] = newThread(id, "C1", id)
-	}
-	var before []float64
-	e.status = func(*http.Request) int {
-		before = append(before, at(runsLoop))
-		loopProgress.Record(t.Context(), 0, loopIs(runsLoop))
-		return http.StatusGatewayTimeout
-	}
-	e.pollOnce(t.Context())
-	require.Len(t, before, 3, "the list and each run")
-	require.Positive(t, before[2], "the first run was a step on")
-
-	loopProgress.Record(t.Context(), 0, loopIs(conversationsLoop))
-	e.follow(t.Context(), newTalk(Agent{Namespace: "team-a", Name: "a"}, "C1", "1.1"))
-	require.Positive(t, at(conversationsLoop))
 }
 
 // TestTheSocketShowsItsFailures breaks the Socket Mode connection in each way, and wants a span with a
@@ -496,63 +486,34 @@ func (e *traced) spans(name string) [][]string {
 	return slices.DeleteFunc(e.facts(), func(f []string) bool { return f[0] != name })
 }
 
-// TestWhatNobodySawIsCounted loses something in each way that no other try makes up for. The other kinds
-// are in TestEveryPathIsTracedWithoutItsText.
+// TestWhatNobodySawIsCounted loses something in each way that no other try makes up for.
 func TestWhatNobodySawIsCounted(t *testing.T) {
-	gone := func(e *traced) {
-		e.runs.update(func() { e.runs.list, e.runs.details = nil, nil })
-		for range maxMisses {
-			e.pollOnce(e.Context())
-		}
-	}
 	for name, tc := range map[string]struct {
 		do   func(e *traced)
 		kind string
 	}{
-		"a message, when Slack doesn't name the bot": {func(e *traced) {
-			e.slack.Broken = func(_ string, w http.ResponseWriter, _ *http.Request) bool { fakeslack.TooMany(w); return true }
-			write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
-		}, lostEvent},
-		"a reply, when Slack doesn't show its thread": {func(e *traced) {
-			root := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
-			e.refuse("conversations.replies")
-			write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
+		"a message that the server refuses": {func(e *traced) {
+			e.status = func(*http.Request) int { return http.StatusForbidden }
+			ctx, cancel := context.WithCancel(e.Context())
+			done := make(chan error, 1)
+			go func() { done <- e.Bridge.Run(ctx, e.slack.client()) }()
+			require.Eventually(e, e.slack.Connected, testutil.Scale(10*time.Second), time.Millisecond)
+			e.slack.Send("events_api", map[string]any{"type": "event_callback", "team_id": "T1", "event": map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "hunter2", "ts": "1700000000.000001"}})
+			require.Eventually(e, func() bool { return strings.Contains(e.logs.String(), "gave up") }, testutil.Scale(10*time.Second), time.Millisecond)
+			cancel()
+			<-done
 		}, lostEvent},
 		"a private note": {func(e *traced) {
 			e.refuse("chat.postEphemeral")
-			write(e.T, e.Bridge, e.slack, "D1", "", "UEVE", "hunter2")
+			e.Chat().tell(e.Context(), "C1", "", "UALICE", "hunter2")
 		}, lostPrivate},
 		"an answer to a command": {func(e *traced) {
-			e.slack.Broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
+			e.slack.Broken = func(_ string, w http.ResponseWriter, _ *http.Request) bool {
 				w.WriteHeader(http.StatusNotFound)
 				return true
 			}
 			e.command("runs", "UALICE")
 		}, lostPrivate},
-		"a run that is gone": {func(e *traced) {
-			e.waiting()
-			gone(e)
-		}, lostRun},
-		"an answer that a run owes when it is gone": {func(e *traced) {
-			e.waiting()
-			e.owed[stubRun] = []reply{{ts: "1.1", user: "UALICE", number: 1}}
-			gone(e)
-		}, lostReply},
-		"a first message that is out of date when its run is gone": {func(e *traced) {
-			e.waiting()
-			e.runs.open(running("ship"))
-			e.pollOnce(e.Context())
-			gone(e)
-		}, staleChecklist},
-		"buttons, when another message has the end of the task": {func(e *traced) {
-			e.waiting()
-			e.threads[stubRun].tasks["task/1"].noted = true
-			e.refuse("chat.update")
-			e.runs.open(running("ship"))
-			for range maxUpdates + 1 {
-				e.pollOnce(e.Context())
-			}
-		}, staleButtons},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTraced(t)
@@ -563,33 +524,6 @@ func TestWhatNobodySawIsCounted(t *testing.T) {
 			require.Contains(t, e.logs.String(), `"slack.gave_up":"`+tc.kind+`"`)
 			e.requireLogged(spanNamed(giveUpSpan))
 			require.NotContains(t, e.logs.String(), "hunter")
-		})
-	}
-}
-
-// TestATaskSlackNeverTook ends a task that no post showed. One that Slack took counts nothing.
-func TestATaskSlackNeverTook(t *testing.T) {
-	for _, taken := range []bool{true, false} {
-		t.Run(fmt.Sprintf("taken=%t", taken), func(t *testing.T) {
-			e := newTraced(t)
-			e.slack.Refusal = func(p fakeslack.Post) string {
-				if key, _ := p.Metadata.EventPayload["key"].(string); !taken && strings.HasPrefix(key, "task/") {
-					return "not_in_channel"
-				}
-				return ""
-			}
-			e.waiting()
-			before := series(t, "kw_slack_gave_up_total", "kind", lostQuestion)
-			e.runs.open(running("review"))
-			for range 3 {
-				e.pollOnce(t.Context())
-			}
-			want := 1.0
-			if taken {
-				want = 0
-			}
-			require.InDelta(t, before+want, series(t, "kw_slack_gave_up_total", "kind", lostQuestion), 0)
-			require.Equal(t, !taken, e.has(giveUpSpan, "slack.gave_up=question", "kworkflow.task=task/1"))
 		})
 	}
 }
@@ -624,7 +558,7 @@ func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
 	case "loop":
 		_, b, fs, _ := newStub(t)
 		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
-		b.updates.now = func() time.Time { panic("a bug") }
+		b.inbox = nil
 		_ = b.Run(t.Context(), fs.client())
 	}
 	for _, place := range []string{"handler", "loop"} {
@@ -638,40 +572,14 @@ func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
 	}
 }
 
-// TestABridgeSaysThatItWorks finds the series that the alerts watch from the start, and the time of each
-// loop as it goes on. A loop that hangs keeps the time of its last round.
+// TestABridgeSaysThatItWorks finds the series that the alerts watch, from the start.
 func TestABridgeSaysThatItWorks(t *testing.T) {
 	e := newTraced(t)
-	at := func(loop string) float64 { return series(t, "kw_slack_loop_progress_timestamp_seconds", "loop", loop) }
-	for _, loop := range []string{runsLoop, conversationsLoop} {
-		loopProgress.Record(t.Context(), 0, loopIs(loop))
-	}
-	began := float64(time.Now().Unix())
-	// The inbox answers nothing while hang is full.
-	hang := make(chan struct{}, 1)
-	e.status = func(*http.Request) int {
-		select {
-		case hang <- struct{}{}:
-			<-hang
-		case <-t.Context().Done():
-		}
-		return 0
-	}
-	hang <- struct{}{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- e.Bridge.Run(ctx, e.slack.client()) }()
-	require.Eventually(t, func() bool { return at(runsLoop) >= began && at(conversationsLoop) >= began }, testutil.Scale(10*time.Second), time.Millisecond, "a hang in the first round shows too")
-	<-hang
 	require.Eventually(t, func() bool { return series(t, "kw_slack_connected") == 1 }, testutil.Scale(10*time.Second), time.Millisecond)
-
-	hang <- struct{}{}
-	stopped := at(runsLoop)
-	require.Eventually(t, func() bool { return at(conversationsLoop) >= began+2 }, testutil.Scale(10*time.Second), 10*time.Millisecond)
-	require.LessOrEqual(t, at(runsLoop), stopped+1)
-	<-hang
-	require.Eventually(t, func() bool { return at(runsLoop) >= began+2 }, testutil.Scale(10*time.Second), 10*time.Millisecond)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 
@@ -685,5 +593,27 @@ func TestABridgeSaysThatItWorks(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, gaveUpKinds, kinds)
+	require.ElementsMatch(t, []string{lostEvent, lostPrivate}, kinds)
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestARefusalIsLoggedWithoutItsText(t *testing.T) {
+	e, c, place := chatting(t)
+	refuse := true
+	e.Bridge.slack = slack.New("xoxb-test", slack.OptionAPIURL(e.slack.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/chat.postMessage" && refuse {
+			refuse = false
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error":"invalid_blocks","errors":["unsupported type: hunter2 [json-pointer:/0/type]"],
+				"response_metadata":{"messages":["[ERROR] unsupported type: hunter2 [json-pointer:/0/type]","[ERROR] must be more than 0 characters [json-pointer:/1/elements/0/text/text]"]}}`))}, nil
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}))
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: chat.Post{Key: "news/1", Run: stubRun, Parts: []chat.Part{lineOf("hunter2")}}}, nil).Outcome)
+	require.Len(t, e.posted(), 1)
+	require.Contains(t, e.logs.String(), `"run":"`+stubRun)
+	require.Contains(t, e.logs.String(), "invalid_blocks at /0/type, /1/elements/0/text/text")
+	require.NotContains(t, e.logs.String(), "hunter2")
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -110,4 +111,37 @@ func TestTheStartersAccountMayNotApprove(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAClickReachesItsTask follows a click on a task's card. The click and the inbox's answer are one trace. The
+// task's own span is in the run's trace and has the click's kworkflow.task as its workflow ID.
+func TestAClickReachesItsTask(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	asked := p.ask()
+	p.untilAcked(asked)
+	p.press(p.shown(asked), "Approve")
+	p.soon("the task's span in the trace of the click's task", func() bool {
+		var click, took, task sdktrace.ReadOnlySpan
+		for _, s := range p.spans.Ended() {
+			switch {
+			case s.Name() == "slack interaction" && attrsOf(s)["kworkflow.task"] != "":
+				click = s
+			case s.Name() == "HandleUpdate:"+engine.RespondUpdate:
+				took = s
+			case s.Name() == "RunWorkflow:"+engine.HumanTaskWorkflowName:
+				task = s
+			}
+		}
+		if click == nil || took == nil || task == nil {
+			return false
+		}
+		require.Equal(t, click.SpanContext().TraceID(), took.SpanContext().TraceID())
+		require.NotEqual(t, click.SpanContext().TraceID(), task.SpanContext().TraceID())
+		require.Equal(t, attrsOf(click)["kworkflow.task"], attrsOf(task)["temporalWorkflowID"])
+		return true
+	})
 }

@@ -31,8 +31,7 @@ func start(ctx context.Context, name string, attrs ...attribute.KeyValue) (conte
 	return otel.Tracer(scope).Start(ctx, name, trace.WithAttributes(attrs...))
 }
 
-// The outcomes of an event, a click or a command. The first four are also outcomes of
-// kw_slack_conversation_messages_total.
+// The outcomes of an event, a click or a command.
 const (
 	accepted = "accepted"
 	refused  = "refused"
@@ -103,28 +102,16 @@ func mark(ctx context.Context, name, cause string, attrs ...attribute.KeyValue) 
 var gaveUp, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_gave_up_total",
 	metric.WithDescription("What the bridge stopped trying to do in Slack, by kind."))
 
-// The kinds of kw_slack_gave_up_total. Each but the last two is something that a person needed and
-// never got.
+// The kinds of kw_slack_gave_up_total.
 const (
 	// lostEvent is a message, a click or a command that the bridge couldn't act on, and whose sender
-	// it couldn't tell.
+	// it couldn't tell. A person needed it and never got it.
 	lostEvent = "event"
-	// lostQuestion is a task that was over before Slack took it.
-	lostQuestion = "question"
-	lostReply    = "reply"
-	lostNote     = "note"
 	// lostPrivate is a note for one person, or an answer to a command. The bridge tries each once.
 	lostPrivate = "private_note"
-	lostEnd     = "end"
-	// lostRun is a run that the bridge may no longer read, so its thread stands still.
-	lostRun = "run"
-	// staleChecklist is a first message, or an answer, that no longer changes.
-	staleChecklist = "checklist"
-	// staleButtons are those of a task that is over.
-	staleButtons = "buttons"
 )
 
-var gaveUpKinds = []string{lostEvent, lostQuestion, lostReply, lostNote, lostPrivate, lostEnd, lostRun, staleChecklist, staleButtons}
+var gaveUpKinds = []string{lostEvent, lostPrivate}
 
 // giveUpSpan is the name of the span for something the bridge stops trying to do.
 const giveUpSpan = "slack give up"
@@ -221,12 +208,4 @@ func (s spot) attributes() []attribute.KeyValue {
 		attrs = append(attrs, attribute.String("kworkflow.run", s.run))
 	}
 	return attrs
-}
-
-func (t *talk) attributes() []attribute.KeyValue {
-	return append(t.thread.attributes(), t.agent.attributes()...)
-}
-
-func (a Agent) attributes() []attribute.KeyValue {
-	return []attribute.KeyValue{attribute.String("kworkflow.agent.namespace", a.Namespace), attribute.String("kworkflow.agent.name", a.Name)}
 }

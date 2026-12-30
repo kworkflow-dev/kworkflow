@@ -541,16 +541,6 @@ groups:
             span.chat.gave_up = "{{ $labels.kind }}" } for the thread and the cause. "Slack alerts"
             in docs/operations.md says what each kind is.
 
-      - alert: KworkflowSlackLoopStalled
-        expr: time() - kw_slack_loop_progress_timestamp_seconds > 600
-        labels:
-          severity: critical
-        annotations:
-          summary: "The Slack bridge's loop for {{ $labels.loop }} has made no progress for 10 minutes"
-          description: >-
-            Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod.
-            See "Slack alerts" in docs/operations.md.
-
       - alert: KworkflowSlackBridgeUnreachable
         # caller is the bridge's answer to a ServiceAccount that it doesn't take calls from.
         # The second part ends the alert soon after the last failure, so that a rollout doesn't page.

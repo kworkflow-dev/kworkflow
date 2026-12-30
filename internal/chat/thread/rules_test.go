@@ -166,14 +166,18 @@ func TestASignalDuringARead(t *testing.T) {
 	w.lives()
 }
 
-// TestTheEndWaitsForARefusedPost gets through once an operator let the bot in again. Model: no-paid.
+// TestTheEndWaitsForARefusedPost gets through once an operator let the bot in again, or the service stops limiting it. Model: no-paid.
 func TestTheEndWaitsForARefusedPost(t *testing.T) {
-	w := newWorld(t, fixing())
-	w.begins()
-	w.then(func() { w.Always("Post", chattest.Refused); w.close() })
-	w.after(10*time.Hour, func() { require.Empty(t, w.posts()); w.Always("Post", chattest.Fault{}) })
-	w.lives()
-	require.Equal(t, []string{"✓ I'm done."}, w.shown())
+	for name, fault := range map[string]chattest.Fault{"refused": chattest.Refused, "limited": chattest.Limited(time.Minute)} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, fixing())
+			w.begins()
+			w.then(func() { w.Always("Post", fault); w.close() })
+			w.after(10*time.Hour, func() { require.Empty(t, w.posts()); w.Always("Post", chattest.Fault{}) })
+			w.lives()
+			require.Equal(t, []string{"✓ I'm done."}, w.shown())
+		})
+	}
 }
 
 // TestAThreadGivesUp a day after the run's end, and at once on a post that no retry helps.

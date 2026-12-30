@@ -167,7 +167,7 @@ func (v RunView) Fate(number int) Fate {
 
 // Waits says that the message with number waits for an agent, or did when the run closed. So does
 // one that s doesn't count, because s is older than the message or its run couldn't be replayed
-// (TestAnAnswerThatLosesTheRaceWithTheEnd).
+// (TestAnAnswerWaitsForAReadThatHasTheMessage in internal/chat/thread).
 func (s RunStatus) Waits(number int) bool {
 	return number > s.Messages || slices.Contains(s.Waiting, number)
 }

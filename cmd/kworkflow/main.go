@@ -1086,8 +1086,7 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(slackbridge.SlackClient(30*time.Second)), slack.OptionRetry(1))
 	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: slackbridge.HTTPClient(30 * time.Second)}
-	bridge := slackbridge.New(api, ib, config, 5*time.Second, logger)
-	bridge.ServerThreads = true
+	bridge := slackbridge.New(api, ib, config, logger)
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		return fmt.Errorf("the bridge checks the worker's tokens with the Kubernetes API, and has no Kubernetes config: %w", err)

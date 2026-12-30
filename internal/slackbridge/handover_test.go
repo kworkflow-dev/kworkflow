@@ -349,8 +349,7 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
 		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
-	}, 100*time.Millisecond, p.logger())
-	b.ServerThreads = true
+	}, p.logger())
 	if p.lookEvery > 0 {
 		b.lookEvery = p.lookEvery
 	}
@@ -919,7 +918,7 @@ func TestTheBridgeSendsAnEventAgain(t *testing.T) {
 			}))
 			defer srv.Close()
 			agents := map[string]Agent{"C1": {Namespace: "team-a", Name: "coder"}, DirectMessages: {Namespace: "team-a", Name: "coder"}}
-			b := New(nil, &Inbox{URL: srv.URL, TokenFile: token, HTTP: srv.Client()}, Config{Agents: agents}, time.Second, slog.New(slog.DiscardHandler))
+			b := New(nil, &Inbox{URL: srv.URL, TokenFile: token, HTTP: srv.Client()}, Config{Agents: agents}, slog.New(slog.DiscardHandler))
 			err := b.Chat().Deliver(t.Context(), chat.Event{Kind: chat.Written, Place: chat.Place{Channel: c.channel}})
 			require.Equal(t, c.status, statusOf(err))
 			require.Equal(t, c.status != 0, err != nil)
@@ -952,6 +951,7 @@ func TestAMessageThatNoThreadTakes(t *testing.T) {
 	p.untilAcked(p.say("", "UALICE", bot+strings.Repeat("\x01", 50_000)))
 	require.Len(t, told(tooLong), 1)
 	require.Equal(t, "UALICE", told(tooLong)[0].User)
+	require.Empty(t, told(tooLong)[0].Thread, "a note about a first message goes to the channel, which a thread without replies would hide")
 	require.InDelta(t, gaveUp, series(t, "kw_slack_gave_up_total", "kind", lostEvent), 0)
 }
 

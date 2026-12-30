@@ -14,12 +14,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -116,7 +111,7 @@ func harm(blocks []slack.Block) string {
 			}
 		case *slack.ContextBlock:
 			for _, e := range block.ContextElements.Elements {
-				if text, ok := e.(*slack.TextBlockObject); !ok || withoutHints("\n\n"+text.Text) != "" && withoutHints(text.Text+"\n\n") != "" && withoutHints("\n\n_"+text.Text+"_") != "" && text.Text != strings.TrimSpace(cutShort) {
+				if text, ok := e.(*slack.TextBlockObject); !ok || withoutHints("\n\n"+text.Text) != "" && withoutHints(text.Text+"\n\n") != "" && withoutHints("\n\n_"+text.Text+"_") != "" && text.Text != strings.TrimSpace(cutShort) && text.Text != strings.Trim(cutShort, "\n_") {
 					return "a hint that isn't the bridge's own"
 				}
 			}
@@ -536,53 +531,6 @@ func TestSplit(t *testing.T) {
 		require.Greater(t, len(drawnParts(strings.Repeat("- a\n\n  ---\n", 100))), 4)
 		require.Len(t, drawnParts(strings.Repeat("a\n\n", maxBlocks)+strings.Repeat("x", maxPart+1)), 3)
 	})
-	t.Run("the last post says that the reply is cut short", func(t *testing.T) {
-		talk := newTalk(Agent{}, "D1", "1")
-		for name, tc := range map[string]struct {
-			text  string
-			posts int
-			cut   bool
-		}{
-			"blank middle":       {"```\na" + strings.Repeat("\n", 9000) + "b\n```", 2, false},
-			"blank end":          {"a" + strings.Repeat("&nbsp;", 5000), 1, false},
-			"too long":           {strings.Repeat("```\na line of code\n```\n", 5000), maxParts, true},
-			"too much to read":   {"a" + strings.Repeat("\n", maxSource) + "b", 1, true},
-			"as long as can be":  {strings.Repeat("x", maxParts*(maxPart-2)), maxParts, false},
-			"one character more": {strings.Repeat("x", maxParts*(maxPart-2)+1), maxParts, true},
-		} {
-			posts := new(Bridge).replyPosts(t.Context(), talk, engine.Turn{N: 1, State: engine.TurnDone, NewSession: true, Reply: tc.text})
-			require.Len(t, posts, tc.posts, name)
-			posts[len(posts)-1].hint(talk, engine.Turn{N: 1}, nil)
-			want := directHint
-			if tc.cut {
-				want = cutShort + directHint
-			}
-			last := posts[len(posts)-1]
-			require.True(t, strings.HasSuffix(last.text, want), name)
-			require.Equal(t, tc.cut, strings.HasSuffix(drawn(last.blocks), "/\nhint\n/\nhint"), name)
-			require.True(t, strings.HasPrefix(posts[0].text, noteReread), name)
-			require.True(t, strings.HasPrefix(drawn(posts[0].blocks), "hint\n/\n"), name)
-			for _, p := range posts {
-				require.Empty(t, harm(p.blocks), name)
-				require.LessOrEqual(t, utf8.RuneCountInString(p.text), 4000, name)
-			}
-		}
-	})
-}
-
-// A hint that the bridge learns only after a restart moves no cut, so each post keeps its key.
-func TestHintsMoveNoCut(t *testing.T) {
-	turn := engine.Turn{N: 1, State: engine.TurnDone, Reply: strings.Repeat("a line of the reply\n", 500)}
-	talk := newTalk(Agent{}, "C1", "1")
-	before := new(Bridge).replyPosts(t.Context(), talk, turn)
-	talk.called, turn.NewSession = true, true
-	after := new(Bridge).replyPosts(t.Context(), talk, turn)
-	before[len(before)-1].hint(newTalk(Agent{}, "C1", "1"), turn, nil)
-	after[len(after)-1].hint(talk, turn, nil)
-	require.Len(t, after, len(before))
-	for i := range before {
-		require.Equal(t, withoutHints(before[i].text), withoutHints(after[i].text))
-	}
 }
 
 func TestAParserPanicShowsTheText(t *testing.T) {
@@ -607,143 +555,9 @@ func TestHostileMarkdownIsCheap(t *testing.T) {
 	}
 	for name, text := range texts {
 		start := testutil.CPUTime()
-		new(Bridge).replyPosts(t.Context(), newTalk(Agent{}, "D1", "1"), engine.Turn{N: 1, State: engine.TurnDone, Reply: text})
+		new(apis).render(t.Context(), text, false)
 		took := testutil.CPUTime() - start
 		t.Logf("%-20q %v", name, took)
 		require.Less(t, took, testutil.Scale(5*time.Second), name)
-	}
-}
-
-// replies are the posts of the agent's replies in the thread at root.
-func replies(fs *fakeSlack, root string) []fakeslack.Post {
-	return fs.Sent(func(p fakeslack.Post) bool { return p.Thread == root && p.Bot == "" && p.Method == "chat.postMessage" })
-}
-
-func TestAReplyRendersMarkdown(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	root := write(t, b, fs, "C1", "", "UALICE", mention+"hello")
-	s.end(says("## Plan\n\n**Do** [it](https://x.example) & <go>\n\n```sh\nmake"))
-	settle(t, b)
-	posts := replies(fs, root)
-	require.Len(t, posts, 1)
-	require.Equal(t, "text {b:Plan}\n/\ntext {b:Do} it (<x.example: https://x.example>) & <go>\n/\ncode make\n/\nhint", drawn(posts[0].Blocks.BlockSet), "the hint isn't in the code that the agent left open")
-	require.Equal(t, "Plan\n\nDo it (https://x.example) &amp; &lt;go&gt;\n\n```\nmake\n```"+channelHint, posts[0].Text)
-}
-
-// Slack may return other blocks than the bridge sent. The bridge finds its posts by their
-// metadata, and the agent's context takes their text.
-func TestReadingBackAReply(t *testing.T) {
-	for name, shows := range map[string]func(map[string]any){
-		"as sent":   nil,
-		"no blocks": func(m map[string]any) { delete(m, "blocks") },
-		"other blocks": func(m map[string]any) {
-			m["blocks"] = []any{map[string]any{"type": "rich_text", "elements": []any{}}, map[string]any{"type": "new"}}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, _, old, fs, _ := newTalkStub(t)
-			fs.Shows = shows
-			root := write(t, old, fs, "C1", "", "UALICE", mention+"hello")
-			s.end(func(turn *engine.Turn) { turn.Reply, turn.NewSession = "**Hi** @bob\n\n- Two", true })
-			settle(t, old)
-			b := restart(old)
-			settle(t, b)
-			write(t, b, fs, "C1", root, "UALICE", "more")
-			var agents []string
-			for _, m := range s.last().Messages {
-				if m.Kind == engine.KindAgent {
-					agents = append(agents, m.Text)
-				}
-			}
-			require.Equal(t, []string{"Hi @bob\n\n• Two"}, agents)
-
-			s.end(says(strings.Repeat("a line of the reply\n", 500)))
-			settle(t, b)
-			had := textsIn(fs, root)
-			require.Len(t, had, 4)
-			b = restart(b)
-			settle(t, b)
-			require.Equal(t, had, textsIn(fs, root), "a restart posts nothing again")
-		})
-	}
-}
-
-func TestAReplySlackWontRender(t *testing.T) {
-	for _, refusal := range []string{"invalid_blocks", "msg_blocks_too_long", "invalid_arguments"} {
-		t.Run(refusal, func(t *testing.T) {
-			rec := tracetest.NewSpanRecorder()
-			before := otel.GetTracerProvider()
-			otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
-			t.Cleanup(func() { otel.SetTracerProvider(before) })
-
-			s, _, b, fs, _ := newTalkStub(t)
-			root := write(t, b, fs, "D1", "", "UALICE", "hello")
-			s.end(says("**Hi** <!here>"))
-			refused := 0
-			fs.Mu.Lock()
-			fs.Refusal = func(p fakeslack.Post) string {
-				if len(p.Blocks.BlockSet) == 0 {
-					return ""
-				}
-				refused++
-				return refusal
-			}
-			fs.Mu.Unlock()
-			settle(t, b)
-			require.Equal(t, []string{"Hi &lt;!here&gt;" + directHint}, textsIn(fs, root))
-			require.Empty(t, replies(fs, root)[0].Blocks.BlockSet)
-			require.Equal(t, 1, refused)
-
-			var why []string
-			for _, span := range rec.Ended() {
-				for _, a := range span.Attributes() {
-					if a.Key == "slack.plain_text" {
-						require.Equal(t, "slack reply", span.Name())
-						why = append(why, a.Value.AsString())
-					}
-				}
-			}
-			require.Equal(t, []string{refusal}, why)
-		})
-	}
-}
-
-// A post that Slack may take later, or may have stored already, keeps its blocks.
-func TestAReplyKeepsItsBlocks(t *testing.T) {
-	for _, trouble := range []string{"429", "ratelimited", "rate_limited", "internal_error", "fatal_error", "is_archived"} {
-		t.Run(trouble, func(t *testing.T) {
-			s, _, b, fs, _ := newTalkStub(t)
-			root := write(t, b, fs, "D1", "", "UALICE", "hello")
-			s.end(says("Hi."))
-			tries := 0
-			refuse := func(p fakeslack.Post) bool {
-				if p.Method != "chat.postMessage" {
-					return false
-				}
-				tries++
-				return tries <= 5
-			}
-			fs.Mu.Lock()
-			if trouble == "429" {
-				fs.Limited = refuse
-			} else {
-				fs.Refusal = func(p fakeslack.Post) string {
-					if refuse(p) {
-						return trouble
-					}
-					return ""
-				}
-			}
-			fs.Mu.Unlock()
-			for range 6 {
-				b.followOnce(t.Context())
-				for _, talk := range b.talks {
-					talk.retryAt = time.Time{}
-				}
-			}
-			require.Equal(t, 6, tries, "one try at a time, with no text alone")
-			require.Len(t, replies(fs, root), 1)
-			require.NotEmpty(t, replies(fs, root)[0].Blocks.BlockSet)
-		})
 	}
 }

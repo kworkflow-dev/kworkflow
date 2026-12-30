@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/slack-go/slack"
-	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -20,9 +19,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
-// Run polls the inbox and takes Slack's events over Socket Mode until ctx ends. It polls
-// once before it connects, so after a restart a reply in a run's thread finds the thread,
-// as TestBridgeRestart shows. Without sm, it takes what Requests gets from Slack in webhook mode.
+// Run takes Slack's events over Socket Mode until ctx ends, and has the server's threads look for what
+// came while it had no connection. Without sm, it takes what Requests gets from Slack in webhook mode.
 func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	defer b.crashed(ctx)
 	// A count that starts at 0 lets an alert see the first one.
@@ -32,11 +30,6 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	if sm != nil {
 		connected.Record(ctx, 0)
 	}
-	if !b.ServerThreads {
-		progress(ctx, runsLoop)
-		progress(ctx, conversationsLoop)
-		b.pollOnce(ctx)
-	}
 	g, ctx := errgroup.WithContext(ctx)
 	run := func(f func() error) {
 		g.Go(func() error {
@@ -44,14 +37,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 			return f()
 		})
 	}
-	if !b.ServerThreads {
-		run(func() error { return b.every(ctx, b.polls, runsLoop, b.pollOnce) })
-		run(func() error { return b.every(ctx, nil, conversationsLoop, b.followOnce) })
-		run(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
-		run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
-	} else {
-		run(func() error { return b.findMissed(ctx) })
-	}
+	run(func() error { return b.findMissed(ctx) })
 	if sm == nil {
 		run(func() error { return b.takeRequests(ctx) })
 		return g.Wait()
@@ -69,7 +55,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		return err
 	})
 	run(func() error {
-		conn := connection{logger: b.logger, why: why, down: b.started}
+		conn := connection{logger: b.logger, why: why}
 		for {
 			select {
 			case <-ctx.Done():
@@ -77,11 +63,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 			case evt := <-sm.Events:
 				conn.trace(ctx, evt)
 				if evt.Type == socketmode.EventTypeConnected {
-					if b.ServerThreads {
-						b.gaps.now()
-					} else {
-						b.reconnected(conn.down)
-					}
+					b.gaps.now()
 				}
 				d := delivery{data: evt.Data, reply: func(taken bool) {
 					if taken {
@@ -112,8 +94,6 @@ type connection struct {
 	// since is when the client began the try to connect.
 	since time.Time
 	why   losses
-	// down is when the bridge last noticed that it had no connection.
-	down time.Time
 }
 
 // losses is a log for the Socket Mode client that keeps why it lost each connection. The client writes
@@ -164,7 +144,6 @@ func (c *connection) trace(ctx context.Context, evt socketmode.Event) {
 	case *slack.ConnectingEvent:
 		if data.ConnectionCount > 0 && data.Attempt == 1 {
 			c.lost(ctx)
-			c.down = time.Now()
 		}
 		c.since = time.Now()
 		connected.Record(ctx, 0)
@@ -212,27 +191,20 @@ func (c *connection) tried(ctx context.Context, err error) {
 	}
 }
 
-// dispatch takes a command at once, as Slack wants within three seconds, then handles it. It hands over
-// the events of threads that the server keeps.
+// dispatch hands over the events and clicks of threads that the server keeps. It takes a command at once, as Slack
+// wants within three seconds, then handles it.
 func (b *Bridge) dispatch(ctx context.Context, d delivery) {
-	if b.ServerThreads && b.handOver(ctx, d) {
+	if b.handOver(ctx, d) {
 		return
 	}
-	var handle func()
-	switch data := d.data.(type) {
-	case slackevents.EventsAPIEvent:
-		handle = b.takeEvent(ctx, data)
-	case slack.InteractionCallback:
-		handle = func() { b.HandleInteraction(ctx, data) }
-	case slack.SlashCommand:
-		handle = func() { b.HandleCommand(ctx, data) }
-	default:
+	cmd, ok := d.data.(slack.SlashCommand)
+	if !ok {
 		return
 	}
 	d.reply(true)
 	go func() {
 		defer b.crashed(ctx)
-		handle()
+		b.HandleCommand(ctx, cmd)
 	}()
 }
 

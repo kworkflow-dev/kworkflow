@@ -584,14 +584,13 @@ func TestAStopWhileAgentsWaitForAColleague(t *testing.T) {
 	}
 }
 
-// Agent a keeps the colleague busy, and kagent holds the question of b past its timeout before it
-// refuses. The person of b doesn't wait for that, and b leaves no turn in the session.
+// Agent a keeps the colleague busy, and kagent refuses the question of b only once a person has it.
+// A b that waited for kagent would never ask the person. b leaves no turn in the session.
 func TestAnAgentOutOfTimeForAColleagueGoesToAPerson(t *testing.T) {
 	t.Parallel()
-	timeout, held := testutil.Scale(3*time.Second), testutil.Scale(12*time.Second)
 	l := newCallLab(t, nil)
 	var said, taken atomic.Bool
-	var waits atomic.Int32
+	asked := make(chan struct{})
 	work := []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}
 	talks(l.fake, work, []fakea2a.Stage{{State: working, Until: said.Load}, reply(`{"answer": "B"}`)})
 	plan := l.fake.PlanText
@@ -605,37 +604,39 @@ func TestAnAgentOutOfTimeForAColleagueGoesToAPerson(t *testing.T) {
 		return plan(text)
 	}
 	onSend(l.fake, func(_ int32, w http.ResponseWriter, r *http.Request) bool {
-		if !taken.Load() || said.Load() {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte(sideTurn)) || !taken.Load() || said.Load() {
 			return false
 		}
-		waits.Add(1)
 		select {
 		case <-r.Context().Done():
 			return true
-		case <-time.After(held):
+		case <-asked:
 			return false
 		}
 	})
 	l.worker()
 	a, b := askingStep("a", "plan"), askingStep("b", "plan")
-	b.Agent.Message, b.Agent.AskFirst.Timeout = "Wait.", timeout
+	b.Agent.Message, b.Agent.AskFirst.Timeout = "Wait.", testutil.Scale(3*time.Second)
 	run := l.start(definition(planStep(), parallelStep(false, []ir.Step{a}, []ir.Step{b})), nil)
-	eventually(t, "the question of b", func() bool { return waits.Load() > 0 })
-	asked, step := time.Now(), run.GetID()+"/s/b/a1"
+	eventually(t, "plan, a, b and the question of a to start", func() bool { return len(l.fake.Opens()) == 4 })
+	step := run.GetID() + "/s/b/a1"
 	var tasks []string
 	eventually(t, "the person's task", func() bool { tasks = l.children(step, engine.HumanTaskWorkflowName); return len(tasks) == 1 })
-	if took := time.Since(asked); took > held {
-		t.Errorf("a person got the question after %s, with a timeout of %s", took, timeout)
-	}
-	side := l.children(step, engine.AgentStepWorkflowName)[0]
-	eventually(t, "the question of b to end", func() bool { return !l.running(side) })
+	close(asked)
+	var side []string
+	eventually(t, "the question of b to end", func() bool {
+		side = l.children(step, engine.AgentStepWorkflowName)
+		return len(side) == 1 && !l.running(side[0])
+	})
 	said.Store(true)
 	if err := <-l.answer(tasks[0], engine.Response{Responder: "alice", Answers: [][]string{{"A"}}, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	l.result(run)
 	l.replay(step)
-	l.replay(side)
+	l.replay(side[0])
 	if got := len(sideTurns(l.fake)); got != 1 {
 		t.Errorf("the colleague had %d turns, want only the question of a", got)
 	}

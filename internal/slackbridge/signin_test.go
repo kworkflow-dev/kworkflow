@@ -71,6 +71,7 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 		return w
 	}
 	type tasks struct {
+		User  inbox.Admitted   `json:"user"`
 		Tasks []inbox.TaskItem `json:"tasks"`
 	}
 
@@ -102,6 +103,10 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 	web("c1", http.MethodGet, "/v1/admitted", "", &stranger)
 	require.Equal(t, inbox.Admitted{Source: inbox.SourceSignIn, SignIn: issuer + "#c1",
 		User: issuer + "#c1", Groups: []string{"oidc:staff"}}, stranger)
+
+	var hers tasks
+	web("c1", http.MethodGet, "/v1/tasks", "", &hers)
+	require.Equal(t, stranger, hers.User, "the task list names the person as /v1/admitted does")
 
 	w = web("b1", http.MethodPost, "/v1/tasks/respond", answer, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())

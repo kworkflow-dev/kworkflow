@@ -291,7 +291,11 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 		_, _ = w.Write(page)
 	})
 	for pattern, handler := range b.routes() {
-		mux.HandleFunc(pattern, handler)
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			// A cache between the inbox and the browser would hand one person's answer to another.
+			w.Header().Set("Cache-Control", "no-store")
+			handler(w, r)
+		})
 	}
 }
 
@@ -694,7 +698,7 @@ func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity, _
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": id, "tasks": items})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": Admitted{Identity: id, Source: id.source, SignIn: id.signIn}, "tasks": items})
 	return nil
 }
 

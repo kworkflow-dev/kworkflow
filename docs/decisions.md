@@ -102,3 +102,25 @@ servers are down, but it is one more service that must not fail. GitHub's own sc
 [gets lost webhooks back](operations.md#get-lost-webhooks-back) instead.
 
 We would look again if installs that can't have a public address need two bridges.
+
+## 6. A login proxy signs the browser in
+
+2026-12-29. In use.
+
+A person signs in to the inbox page with an identity provider. A login proxy in front of the
+inbox, such as oauth2-proxy, does the browser's part: the redirect to the provider, the
+cookie, the refresh and the sign-out. It passes the provider's ID token on, and the inbox
+verifies that token itself. The inbox trusts no header that names a user, because anything
+in the cluster could set one. Any provider with OpenID Connect works, and
+[sign-in](sign-in.md) sets up Pocket ID.
+
+It costs one more process to run, and two settings that must agree with the server: the
+client's ID, and a proxy that passes `Host` and the token on.
+
+We turned down a sign-in inside the inbox. It is about 400 lines for the redirect, the
+callback, the cookie, the refresh and the sign-out, and two servers would share a cookie
+key. We also turned down shipping Dex with kworkflow. An install that has a provider needs
+no second one, and an install without one keeps static tokens.
+
+We would look again if the inbox has to accept more than one issuer, or if machines need a
+token exchange that a proxy can't do.

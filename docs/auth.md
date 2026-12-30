@@ -385,6 +385,21 @@ the person is suspended.
 
 A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
 token. The inbox trusts no forwarded user header. It accepts one issuer.
+[Sign in to the web inbox](sign-in.md) sets one up with Pocket ID.
+
+The page first asks the inbox with no token of its own. Behind such a proxy the request
+carries the person's token, and the page shows who is signed in. With no proxy the inbox
+answers 401, and the page shows its token box for a static token. When the proxy's session
+ends while the page is open, the proxy answers a request with a redirect, a 401 or its
+sign-in page. The page then says that the sign-in ended and shows a link to sign in again in another tab.
+It never loads itself again, so it can't loop, and a half-written answer stays. `GET
+/v1/tasks` answers with the person's name, source and `signIn` in `user`, so the page shows
+a name and a sign-in that belong to one person.
+To a person whose sign-in no record lists, the page says so and shows that sign-in once,
+as the line for the record's `oidc` account. Every answer of the inbox's API has
+`Cache-Control: no-store`, so that no proxy keeps one person's answer for another. Test:
+`TestNoCacheKeepsAnInboxAnswer`.
+Test: `TestThePageSignsInWithAProxyAndWithAToken`, which needs `node`.
 
 Behind such a proxy the browser holds the proxy's cookie and sends it with every request,
 even with one that a page of another site or subdomain makes. So the inbox refuses a

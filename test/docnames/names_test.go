@@ -64,7 +64,7 @@ var external = map[string][]string{
 	"git":                                  {"GIT_CONFIG_", "GIT_SSL_CAINFO"},
 	"curl":                                 {"CURL_CA_BUNDLE"},
 	"cert-manager":                         {"ClusterIssuer", "CertificateRequest"},
-	"oauth2-proxy":                         {"--extra-jwt-issuers"},
+	"oauth2-proxy":                         {"--extra-jwt-issuers", "--set-authorization-header", "--cookie-refresh", "--cookie-samesite", "--oidc-email-claim", "--cookie-name", "--cookie-domain", "--http-address", "--code-challenge-method", "--redirect-url", "--whitelist-domain", "--skip-auth-route", "--skip-auth-strip-headers", "--skip-provider-button", "--cookie-csrf-per-request", "--cookie-csrf-per-request-limit", "--upstream", "--pass-authorization-header", "--trusted-proxy-ip", "--reverse-proxy", "OAUTH2_PROXY_CLIENT_SECRET", "OAUTH2_PROXY_COOKIE_SECRET"},
 	"External Secrets Operator":            {"GithubAccessToken"},
 	"River":                                {"JobSnooze"},
 }

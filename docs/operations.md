@@ -3101,9 +3101,13 @@ setting. See [Tenancy](tenancy.md#what-kagent-does-and-does-not-do).
 ### The page answers 403 behind a proxy
 
 A click on the inbox page gets 403 with `Kworkflow-Reason: cross_site`, and the server logs
-`request from another site refused` with the `Origin` and the `Host` that it saw. The two
-differ. Make the proxy pass `Host` on as the browser sent it, without a port, and serve the
-inbox over `https`. [The inbox](auth.md#the-inbox) has the rule.
+`request from another site refused` with the `Sec-Fetch-Site`, the `Origin` and the `Host`
+that it saw. The inbox reads `Sec-Fetch-Site` first. A value other than `same-origin` or
+`none` means that another site or a subdomain sent the request, and no proxy setting changes
+that. When the browser sent no `Sec-Fetch-Site`, as over plain `http`, the inbox compares
+`Origin` with `Host`, and the two differ. Make the proxy pass `Host` on as the browser sent
+it, without a port, and serve the inbox over `https`. [The inbox](auth.md#the-inbox) has the
+rule.
 
 ## Large payloads
 

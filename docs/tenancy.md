@@ -84,7 +84,7 @@ Approval policies, `server.codecAccess` and RBAC bindings name people and groups
 inbox names them, prefix included. A policy for the issuer's `sre` group lists `oidc:sre`.
 A browser reaches the inbox through a login proxy such as oauth2-proxy, which forwards the
 ID token as a bearer token. The inbox never trusts a forwarded user header, because
-anything in the cluster could set one.
+anything in the cluster could set one. [Sign in to the web inbox](sign-in.md) sets one up.
 
 The inbox accepts one issuer today, and `oidc` is its name. When the inbox accepts more
 than one issuer ([roadmap](../ROADMAP.md)), each will

@@ -1309,9 +1309,22 @@ a run's thread doesn't get them, because the bridge answers such a request there
 doesn't see when an answer depends on it, and not to guess.
 
 - **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
-  in `slack.people`, by their name there. `unmapped` is anyone else, a person with only a
-  Person record included, and `bot` is an app, both by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
-  these (`TestWhoSaysWhat`).
+  whose [Person record](auth.md#a-slack-account-and-its-record) lists the Slack account, by the
+  record's `user`, or someone in `slack.people`, by their name there. `unmapped` is anyone else, also a
+  person whom their record refuses, such as a suspended one. `bot` is an app. Both go by Slack ID.
+  `agent` is an agent's reply that the bridge posted. Typed text can't change these (`TestWhoSaysWhat`).
+- **Names in place of mentions.** In the person's own message and in kworkflow's posts, a mention becomes a
+  name when it is of someone in `slack.people`, or of someone who wrote in the thread or behind a link and
+  whom kworkflow knows. Anyone else stays a Slack ID there, also with a Person record, so nobody can learn
+  whose account an ID is by asking the agent. In what others wrote, every mention stays a Slack ID.
+- **How the bridge knows the names.** For each message to an agent, it asks the server once about each
+  account that wrote in the thread or in a thread behind one of the message's links, and about nobody else. So the
+  number of questions is the number of different writers in at most 4 threads, and has no other limit. It asks ten
+  at a time, for at most 10 seconds in all. If an answer about one writer is missing then, the message waits. The next
+  try asks about all of them again, so no known person becomes `unmapped`. With 1,000 writers, an answer
+  may take 100 ms on average. When the server refuses the question, because
+  [the bridge lacks its grant](auth.md#a-slack-account-and-its-record), a person with only a record is
+  `unmapped`, and the bridge logs an error once (`TestAnAgentSeesAPersonByTheirRecord`).
 - **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and
   `outcome` says how it ended, such as "alice@example.com approved.", or that nobody has answered
   yet. The text can come from an agent or an issue, so only `outcome` says what was decided. A
@@ -1331,7 +1344,7 @@ doesn't see when an answer depends on it, and not to guess.
 - **Links.** When the person who sends the message links to a message in the same channel, the
   agent gets that message and its thread. `linked` marks them. The bridge follows at most 3
   links in a message, and none in a linked message, in the thread, in an agent's reply or from
-  a bot or a person who isn't in `slack.people`. It takes a link only on the workspace's own
+  a bot or a person whom kworkflow doesn't know. It takes a link only on the workspace's own
   host, reads the message through Slack's API, and never fetches a URL
   (`TestALinkOpensOnlyThisChannel`, `TestWhoseLinksTheBridgeOpens`).
 - **Edits.** The agent gets a message it already had again when someone edits it, with

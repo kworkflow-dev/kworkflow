@@ -183,9 +183,8 @@ func TestARecordAloneIsEnough(t *testing.T) {
 func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
-	bridge, stopBridge := p.connect()
+	_, stopBridge := p.connect()
 	defer stopBridge()
-	defer p.work(bridge)()
 	bot := "<@" + fakeslack.BotUser + "> "
 	root := p.sayIn("CTALK", "", "UALICE", bot+"why is it red?")
 	p.untilAcked(root)
@@ -240,9 +239,8 @@ func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 func TestAReadAsksForItsWritersTogether(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()
-	bridge, stopBridge := p.connect()
+	_, stopBridge := p.connect()
 	defer stopBridge()
-	defer p.work(bridge)()
 	bot := "<@" + fakeslack.BotUser + "> "
 	root := p.sayIn("CTALK", "", "UALICE", bot+"why is it red?")
 	p.untilAcked(root)

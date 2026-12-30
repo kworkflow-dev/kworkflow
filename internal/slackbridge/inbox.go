@@ -110,6 +110,9 @@ const (
 	whoFor = 5 * time.Second
 	// whoWait is how long the bridge waits for that answer, out of the 3 seconds that Slack gives it.
 	whoWait = time.Second
+	// writersWait is how long all questions about the writers of what a call reads may take together, out of the
+	// 45 seconds that a thread's workflow waits for the call.
+	writersWait = 10 * time.Second
 )
 
 // who is whom the bridge acts for when the Slack user of team does something, and whether it tries at all.

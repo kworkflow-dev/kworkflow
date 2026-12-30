@@ -788,6 +788,9 @@ func TestAStuckMessageHoldsUpOnlyItsThread(t *testing.T) {
 	root := write(t, b, fs, "D1", "", "UALICE", "hello")
 	next, stuck := http.DefaultTransport, make(chan struct{}, sendTries)
 	b.inbox.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Body == nil {
+			return next.RoundTrip(r)
+		}
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if !strings.HasSuffix(string(body), `"text":"stuck"}`) {

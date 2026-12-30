@@ -624,7 +624,8 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   `the inbox doesn't say who a Slack account is` when the grant is missing, or when the server is
   older than the bridge and doesn't know the route. A thread's read asks once for each writer. Without an answer
   the thread reads again later, so a slow server loses no message
-  (`TestAReadWaitsForTheServersAnswer`).
+  (`TestAReadWaitsForTheServersAnswer`). A message to an agent asks in the same way
+  [who is in the thread](slack.md#what-the-agent-knows-of-a-thread).
 - **A channel's reader** is a name with no account, which the bridge uses to read a channel's
   runs and tasks. Only its GET requests carry that name (`TestTheBridgeOnlyReadsAsAReader`). The
   server doesn't enforce that.

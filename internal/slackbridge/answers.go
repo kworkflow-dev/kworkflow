@@ -68,7 +68,10 @@ func (b *Bridge) ask(ctx context.Context, run, channel string, msg slack.Msg, pe
 	if answers {
 		if me, err := b.self(ctx); err == nil {
 			msgs, unread := thread()
-			around, _ := b.around(ctx, me.TeamID, channel, msg, msgs, unread, nil)
+			around, _, _, err := b.around(ctx, me.TeamID, channel, msg, msgs, unread, nil)
+			if err != nil {
+				return sent, err
+			}
 			around.HowToStop = howToStop
 			body["context"] = around
 		}
@@ -245,7 +248,7 @@ const (
 // quote is the first line of a message, with names in place of mentions, or "" for one without text.
 func (b *apis) quote(text string) string {
 	if me := b.me.Load(); me != nil {
-		text = b.withNames(me.TeamID, strings.ReplaceAll(text, "<@"+me.UserID+">", ""))
+		text = withNames(strings.ReplaceAll(text, "<@"+me.UserID+">", ""), b.config.names(me.TeamID))
 	}
 	if text = strings.TrimSpace(unescape(slackURL.ReplaceAllString(text, "$1"))); text == "" {
 		return ""

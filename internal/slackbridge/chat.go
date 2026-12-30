@@ -289,7 +289,7 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 		out.Edited = when(m.Edited.Timestamp)
 	}
 	text := c.unmentioned(m.Text)
-	out.Text = strings.TrimSpace(asTyped(c.withNames(team, text)))
+	out.Text = strings.TrimSpace(asTyped(withNames(text, c.config.names(team))))
 	if !byPerson(m.BotID, m.User, m.SubType) {
 		msg := slack.Message{Msg: m}
 		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
@@ -373,7 +373,7 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
 		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
 		messages = append(messages, message)
-		if p := message.Person; gated && at.ts != "" && p != nil && !slices.Contains(ids, p.ID) {
+		if p := message.Person; gated && at.ts != "" && p != nil {
 			ids = append(ids, p.ID)
 		}
 	}
@@ -401,40 +401,42 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 	return out
 }
 
-// writer is what the inbox says of someone who wrote in a thread: the user of their Person record, when
-// slack.people doesn't name them, and whether it refuses them as a person.
+// writer is what the inbox says of someone in a thread: the user of their Person record, or else their name in
+// slack.people, and whether it refuses them as a person. Someone whom it refuses has no name here.
 type writer struct {
 	user    string
 	refused bool
 }
 
-// writers asks the inbox about each of ids, ten at a time, so that a read with many writers and a slow inbox
+// writers asks the inbox about each of ids once, ten at a time, so that a read with many writers and a slow inbox
 // ends within its time (TestAReadAsksForItsWritersTogether). Without an answer about one of them it fails,
-// and the thread reads again (TestAReadWaitsForTheServersAnswer).
-func (c *Chat) writers(ctx context.Context, place chat.Place, at spot, ids []string) (map[string]writer, error) {
+// and the thread asks about all of them again (TestAReadWaitsForTheServersAnswer).
+func (b *apis) writers(ctx context.Context, place chat.Place, at spot, ids []string) (map[string]writer, error) {
 	var mu sync.Mutex
 	var odd sync.Once
 	out := map[string]writer{}
+	ctx, cancel := context.WithTimeout(ctx, writersWait)
+	defer cancel()
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(10)
-	for _, id := range ids {
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
 		g.Go(func() error {
 			team, user := accountIn(place, id)
-			person, _ := c.config.person(team, user)
-			who, err := c.inbox.ask(ctx, person)
-			var w writer
+			person, _ := b.config.person(team, user)
+			who, err := b.inbox.ask(ctx, person)
+			w := writer{user: person.User}
 			switch reason := reasonOf(err); {
 			case err == nil && who.Source == inbox.SourceRecord:
 				w.user = who.User
 			case err == nil, reason == inbox.NoRecord:
 			case reason == inbox.PersonRefused || reason == inbox.NamesDiffer:
-				w.refused = true
+				w = writer{refused: true}
 			case noAnswer(err):
 				return err
 			default:
 				odd.Do(func() {
-					c.unasked(ctx, person, err)
-					c.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
+					b.unasked(ctx, person, err)
+					b.logger.WarnContext(ctx, "the inbox doesn't say whether it takes a writer, so a read marks nothing of theirs", "channel", at.channel, "thread", at.ts, "error", causeOf(err))
 				})
 			}
 			mu.Lock()
@@ -518,15 +520,16 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	return out
 }
 
-// contextOf is what the thread says around the message with the ID message. When Slack doesn't show that
-// one yet, or shows nothing, it is text alone.
-func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (*engine.MessageContext, bool) {
+// contextOf is what the thread says around the message with the ID message, whose text gets names in place of
+// mentions of those who wrote there. When Slack doesn't show that message yet, or shows nothing, it is text alone.
+func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (named string, around *engine.MessageContext, elsewhere bool, err error) {
 	thread, unread := c.readAround(ctx, at.Channel, at.Thread)
 	msg := slack.Msg{Timestamp: message, ThreadTimestamp: at.Thread, Text: escape(text)}
 	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
 		msg = thread[i].Msg
 	}
-	return c.around(ctx, at.Workspace, at.Channel, msg, thread, unread, requests)
+	around, known, elsewhere, err := c.around(ctx, at.Workspace, at.Channel, msg, thread, unread, requests)
+	return withNames(text, func(user string) string { return known[user].user }), around, elsewhere, err
 }
 
 func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out chat.RunMessaged) {
@@ -540,9 +543,12 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	}
 	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "place": call.Place}
 	if call.Context {
-		around, _ := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
+		text, around, _, err := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
+		if err != nil {
+			return chat.RunMessaged{Result: c.ended(ctx, "message_run", at, err, false)}
+		}
 		around.HowToStop = howToStop
-		body["context"] = around
+		body["text"], body["context"] = text, around
 	}
 	err := c.inbox.call(ctx, http.MethodPost, runPath(call.Run)+"/messages", person, body, &out.Sent)
 	out.Result = c.ended(ctx, "message_run", at, err, true)
@@ -577,7 +583,11 @@ func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (ou
 	}
 	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "place": call.Place}
 	if out.Alone = agent.Context == contextNone; !out.Alone {
-		body["context"], out.Elsewhere = c.contextOf(ctx, call.Place, call.Message, call.Text, call.Requests)
+		var err error
+		body["text"], body["context"], out.Elsewhere, err = c.contextOf(ctx, call.Place, call.Message, call.Text, call.Requests)
+		if err != nil {
+			return chat.AgentMessaged{Result: c.ended(ctx, "message_agent", at, err, false)}
+		}
 	}
 	var sent struct{ Turn int }
 	err := c.inbox.call(ctx, http.MethodPost, agent.talk(at)+"/messages", person, body, &sent)

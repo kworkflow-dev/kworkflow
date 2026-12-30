@@ -1620,7 +1620,8 @@ arrive either.
     down, the bridge tells the writer of such a message that it can't take the message now, and to send it again if no
     answer comes in ten minutes. Slack sends the event three more times, over about six minutes. When the server takes
     none of them, the message counts in `kw_slack_gave_up_total` as an `event`. Someone who isn't in `slack.people` gets
-    no note, and their message doesn't count (`TestAMentionWhileTheServerIsDown`). When the bridge itself has no
+    the note too, because the bridge can't ask whether a record lists them, and their message doesn't count
+    (`TestAMentionWhileTheServerIsDown`). The same holds while the server can't tell who is suspended and answers 503. When the bridge itself has no
     connection, nobody hears of it.
 - **Conversations and restarts.** The bridge stores nothing. Each part of a reply carries
   metadata that names its turn, so the bridge reads the thread to see what it already posted.

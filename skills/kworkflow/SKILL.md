@@ -17,7 +17,8 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 A fourth kind, `Person`, is the record of a person. An administrator writes it in the
 release namespace, and no Workflow refers to one. The names in `humanPolicies`,
 `allowedStarters` and `allowedSenders` work with no record. The inbox refuses a person
-whose record has `suspended: true`. A person who acts in Slack from an account that their
+whose record has `suspended: true`. When it can't reach the records for 5 minutes, it refuses
+everyone until it can. A person who acts in Slack from an account that their
 record lists has the record's `user`, `groups` and GitHub ID. The Slack bridge's own name
 for that account must be the record's `user`, and a record lists one GitHub ID. A person
 with such a record needs no entry in the bridge's `slack.people`, and `/kw whoami` in Slack

@@ -287,10 +287,24 @@ groups:
           summary: "The {{ $labels.container }} can't watch the {{ $labels.watch }}"
           description: >-
             The process acts on the copy it has and misses each change since. With the people at the
-            server, a person who is suspended still acts. At the controller, only the condition
+            server, KworkflowPeopleOutOfDate fires once the copy lacks a change. At the controller, only the condition
             SeparationOfDutiesUnenforced is out of date. With triggers, a new or changed trigger does
             nothing. The process's line "Failed to watch" has the cause, such as a missing Role. See
             "Alerts" in docs/operations.md.
+
+      - alert: KworkflowPeopleOutOfDate
+        # The server compares every 30 seconds and may confirm the comparison before, so a minute
+        # and a scrape is normal. At 300 the inbox answers 503 to everyone.
+        expr: time() - min(kw_people_confirmed_timestamp_seconds{job="kworkflow"}) > 150
+        labels:
+          severity: critical
+        annotations:
+          summary: "Soon nobody can use the inbox, because a server can't confirm its copy of the people"
+          description: >-
+            5 minutes after the last confirmation, that server answers 503 to everyone in the inbox
+            and Slack, because it can't tell who is suspended. Runs and events go on. The server's line
+            "the copy of the people isn't confirmed" has the cause, such as an API server that is
+            away. See "Alerts" in docs/operations.md.
 
       - alert: KworkflowTriggerSkipped
         expr: sum by (namespace, source, reason) (kworkflow:failures:new15m{alert="KworkflowTriggerSkipped"}) > 0

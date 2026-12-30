@@ -1541,7 +1541,22 @@ tests:
         alertname: KworkflowWatchFailing
         exp_alerts:
           - exp_labels: {severity: warning, watch: people, container: server}
-            exp_annotations: {summary: "The server can't watch the people", description: "The process acts on the copy it has and misses each change since. With the people at the server, a person who is suspended still acts. At the controller, only the condition SeparationOfDutiesUnenforced is out of date. With triggers, a new or changed trigger does nothing. The process's line \"Failed to watch\" has the cause, such as a missing Role. See \"Alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "The server can't watch the people", description: "The process acts on the copy it has and misses each change since. With the people at the server, KworkflowPeopleOutOfDate fires once the copy lacks a change. At the controller, only the condition SeparationOfDutiesUnenforced is out of date. With triggers, a new or changed trigger does nothing. The process's line \"Failed to watch\" has the cause, such as a missing Role. See \"Alerts\" in docs/operations.md."}
+  # One of two servers can't reach the API server from minute 10 on. The other goes on.
+  - interval: 1m
+    input_series:
+      - series: 'kw_people_confirmed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0+60x10 600x10 1260+60x10'
+      - series: 'kw_people_confirmed_timestamp_seconds{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0+60x32'
+    alert_rule_test:
+      - {eval_time: 12m, alertname: KworkflowPeopleOutOfDate, exp_alerts: []}
+      - eval_time: 13m
+        alertname: KworkflowPeopleOutOfDate
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Soon nobody can use the inbox, because a server can't confirm its copy of the people", description: "5 minutes after the last confirmation, that server answers 503 to everyone in the inbox and Slack, because it can't tell who is suspended. Runs and events go on. The server's line \"the copy of the people isn't confirmed\" has the cause, such as an API server that is away. See \"Alerts\" in docs/operations.md."}
+      - {eval_time: 22m, alertname: KworkflowPeopleOutOfDate, exp_alerts: []}
   # Temporal is gone. The server can't count, and the worker can't poll.
   - interval: 1m
     input_series:

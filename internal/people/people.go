@@ -12,10 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -61,6 +64,9 @@ type Answer struct {
 
 // ErrNotListed says that the records aren't listed yet, so a lookup has no answer.
 var ErrNotListed = errors.New("the Person records are not listed yet")
+
+// ErrOld says that the copy of the records may be too old to say who may act.
+var ErrOld = errors.New("the copy of the Person records may be out of date")
 
 // broken says why p may not act, or "".
 func broken(p *v1alpha1.Person) string {
@@ -168,6 +174,13 @@ type Index struct {
 	logger    *slog.Logger
 	informer  atomic.Pointer[ctrlcache.Informer]
 	changed   chan struct{}
+
+	// confirmed is when the copy last matched the API server's records, or nil before Confirm runs.
+	confirmed atomic.Pointer[time.Time]
+	// maxAge is how long after that a lookup still answers.
+	maxAge time.Duration
+	// confirmEvery is the time between two reads of the API server's records.
+	confirmEvery time.Duration
 }
 
 // discoveryTimeout bounds each discovery request, as in gateway.WatchTriggers.
@@ -208,7 +221,8 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 	if err != nil {
 		return nil, err
 	}
-	x := &Index{cache: c, namespace: namespace, logger: logger, changed: make(chan struct{}, 1)}
+	x := &Index{cache: c, namespace: namespace, logger: logger, changed: make(chan struct{}, 1),
+		maxAge: 5 * time.Minute, confirmEvery: 30 * time.Second}
 	g.Go(func() error { return c.Start(ctx) })
 	// Not in g, because discovery ignores ctx and ends only at discoveryTimeout.
 	followed := make(chan error, 1)
@@ -308,20 +322,28 @@ func (x *Index) Listed(context.Context) error {
 	return nil
 }
 
-// Lookup answers for the person named user. It fails when the records aren't listed.
+// tooOld fails when nothing confirmed the copy for longer than maxAge.
+func (x *Index) tooOld() error {
+	if at := x.confirmed.Load(); at != nil && time.Since(*at) > x.maxAge {
+		return fmt.Errorf("%w: it last matched the API server %s ago", ErrOld, time.Since(*at).Round(time.Second))
+	}
+	return nil
+}
+
+// Lookup answers for the person named user. It fails when the records aren't listed, and when
+// the copy may be too old (TestASuspensionThatTheWatchMissesHoldsWithinTheLimit).
 func (x *Index) Lookup(ctx context.Context, user string) (Answer, error) {
 	records, err := x.records(ctx, ctrlclient.MatchingFields{userField: user})
-	if err != nil {
+	if err = cmp.Or(err, x.tooOld()); err != nil {
 		return Answer{}, err
 	}
 	return byUser(user, records), nil
 }
 
-// Account answers for the person whose record lists account. It fails when the records aren't
-// listed.
+// Account answers for the person whose record lists account. It fails when Lookup does.
 func (x *Index) Account(ctx context.Context, account v1alpha1.Account) (Answer, error) {
 	records, err := x.records(ctx, ctrlclient.MatchingFields{accountField: accountKey(account)})
-	if err != nil {
+	if err = cmp.Or(err, x.tooOld()); err != nil {
 		return Answer{}, err
 	}
 	return byAccount(account, records), nil
@@ -330,9 +352,11 @@ func (x *Index) Account(ctx context.Context, account v1alpha1.Account) (Answer, 
 // Holds says whether a record lists an account in system of somebody who may act by it. The inbox
 // acts for nobody whose account or user a second record has, or whose record lists two GitHub IDs,
 // so such a record counts for nothing (TestOnlyAGitHubIDThatStandsForSomebodyCounts). It fails
-// when the records aren't listed.
+// when the records aren't listed. It answers from a copy of any age, because it lets nobody act,
+// and a wrong "no" would fail the runs that start meanwhile.
 func (x *Index) Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool, error) {
 	records, err := x.records(ctx, ctrlclient.MatchingFields{systemField: string(system)})
+	claimed := claims(records)
 	for i := range records {
 		accounts := slices.DeleteFunc(slices.Clone(records[i].Spec.Accounts), func(a v1alpha1.Account) bool { return a.System != system })
 		if broken(&records[i]) != "" || system == v1alpha1.AccountGitHub && len(accounts) > 1 {
@@ -343,7 +367,7 @@ func (x *Index) Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool,
 		if err != nil {
 			return false, err
 		}
-		if byUser(user, named).Person != nil && slices.ContainsFunc(accounts, func(a v1alpha1.Account) bool { return byAccount(a, records).Person != nil }) {
+		if byUser(user, named).Person != nil && slices.ContainsFunc(accounts, func(a v1alpha1.Account) bool { return claimed[a] == 1 }) {
 			return true, nil
 		}
 	}
@@ -401,4 +425,93 @@ func (x *Index) WriteConditions(ctx context.Context, status ctrlclient.SubResour
 		}
 		return err
 	})
+}
+
+var confirmedAt, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_people_confirmed_timestamp_seconds",
+	metric.WithDescription("When the server's copy of the Person records was last known to be complete."))
+
+func (x *Index) confirm(at time.Time) {
+	x.confirmed.Store(&at)
+	confirmedAt.Record(context.Background(), at.Unix())
+}
+
+// Confirm compares the copy with the API server's records every confirmEvery, until ctx ends. The
+// first list counts as a match. The watch itself can't tell how old the copy is, because it
+// reports only failures, and not all of them. The copy may lack a change made during a comparison,
+// so when it does, the list of the comparison before counts
+// (TestRecordsThatKeepChangingDoNotStopTheAnswers).
+func (x *Index) Confirm(ctx context.Context, live ctrlclient.Reader) {
+	if !toolscache.WaitForCacheSync(ctx.Done(), func() bool { return x.Listed(ctx) == nil }) {
+		return
+	}
+	x.confirm(time.Now())
+	var before *metav1.PartialObjectMetadataList
+	var beforeAt time.Time
+	for {
+		at := time.Now()
+		now, copied, err := x.both(ctx, live)
+		if err == nil {
+			if err = missed(copied, now, now); err == nil {
+				x.confirm(at)
+			} else if before != nil && missed(copied, before, now) == nil {
+				x.confirm(beforeAt)
+				err = nil
+			}
+			before, beforeAt = now, at
+		}
+		if err != nil && ctx.Err() == nil {
+			x.logger.WarnContext(ctx, "the copy of the people isn't confirmed", "for", time.Since(*x.confirmed.Load()).Round(time.Second).String(), "refuses_after", x.maxAge.String(), "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(x.confirmEvery):
+		}
+	}
+}
+
+// both reads the metadata of the API server's records, and then the copy.
+func (x *Index) both(ctx context.Context, live ctrlclient.Reader) (*metav1.PartialObjectMetadataList, []v1alpha1.Person, error) {
+	inTime, cancel := context.WithTimeout(ctx, x.confirmEvery)
+	defer cancel()
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("PersonList"))
+	if err := live.List(inTime, list, ctrlclient.InNamespace(x.namespace)); err != nil {
+		return nil, nil, err
+	}
+	copied, err := x.records(ctx)
+	return list, copied, err
+}
+
+// missed fails when copied lacks a change that the API server had made when it gave list. A record
+// that now lacks too went later, so copied may be right not to have it
+// (TestAWatchThatIsStuckOnOneRecordStopsTheAnswers).
+func missed(copied []v1alpha1.Person, list, now *metav1.PartialObjectMetadataList) error {
+	versions, there := map[types.UID]string{}, map[types.UID]bool{}
+	for i := range copied {
+		versions[copied[i].UID] = copied[i].ResourceVersion
+	}
+	for i := range now.Items {
+		there[now.Items[i].UID] = true
+	}
+	for i := range list.Items {
+		p := &list.Items[i]
+		version, ok := versions[p.UID]
+		if (ok || there[p.UID]) && !atLeast(version, p.ResourceVersion) {
+			return fmt.Errorf("it lacks the last change of %s", p.Name)
+		}
+		delete(versions, p.UID)
+	}
+	for _, version := range versions {
+		if !atLeast(version, list.ResourceVersion) {
+			return errors.New("it has a record that was deleted")
+		}
+	}
+	return nil
+}
+
+// atLeast says whether the resource version a is b or newer.
+func atLeast(a, b string) bool {
+	order, err := resourceversion.CompareResourceVersion(a, b)
+	return err == nil && order >= 0
 }

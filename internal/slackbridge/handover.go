@@ -170,20 +170,22 @@ type deliver func(context.Context, chat.Event) error
 
 func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx, e) }
 
-// notStored tells a person from the config who wrote e to the bot that nobody has it yet, when Slack sends it for the
-// first time, and counts it as lost after the last (TestAMentionWhileTheServerIsDown). It does neither for a reply that
-// findMissed finds (TestAReplyWhileTheServerIsDown).
+// notStored tells whoever wrote e to the bot that nobody has it yet, when Slack sends it for the first time. Nobody can
+// say then whether a record lists their account. After the last time it counts the message of a person from the config
+// as lost (TestAMentionWhileTheServerIsDown). It does neither for a reply that findMissed finds
+// (TestAReplyWhileTheServerIsDown).
 func (c *Chat) notStored(ctx context.Context, e chat.Event, retry int, err error) {
 	who, forBot := e.Message.Person, e.Direct || e.Message.Mention
-	if e.Kind != chat.Written || !forBot || who == nil || who.User == "" {
+	if e.Kind != chat.Written || !forBot || who == nil {
 		return
 	}
 	if between := retry > 0 && retry < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {
 		return
 	}
-	if retry == 0 {
+	switch {
+	case retry == 0:
 		c.tellWriter(ctx, e, who.ID, notNow)
-	} else {
+	case who.User != "":
 		c.giveUp(ctx, lostEvent, causeOf(err), inThread(e.Place.Channel, e.Place.Thread)...)
 	}
 }

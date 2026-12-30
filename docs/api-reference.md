@@ -35,7 +35,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `system` _[AccountSystem](#accountsystem)_ | System is slack, github or oidc. |  | Enum: [slack github oidc] <br />Required: \{\} <br /> |
-| `id` _string_ | ID is the account in that system. For slack it is the team and user as "T0123/U0456".<br />The team is the ID of the person's own workspace, which starts with T or E. The user is<br />their member ID, which starts with U or W.<br />For github it is the numeric user ID, which stays when the person renames their login.<br />For oidc it is the sign-in at an identity provider, as the issuer, # and the ID token's<br />sub claim, such as "https://id.example.com#a1b2c3". No sign-in reads it yet. |  | MaxLength: 512 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `id` _string_ | ID is the account in that system. For slack it is the team and user as "T0123/U0456".<br />The team is the ID of the person's own workspace, which starts with T or E. The user is<br />their member ID, which starts with U or W.<br />For github it is the numeric user ID, which stays when the person renames their login.<br />For oidc it is the sign-in at an identity provider, as the issuer, # and the ID token's<br />sub claim, such as "https://id.example.com#a1b2c3". Whoever signs in with it is this person. |  | MaxLength: 512 <br />MinLength: 1 <br />Required: \{\} <br /> |
 
 
 #### AccountSystem

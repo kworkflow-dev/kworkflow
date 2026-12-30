@@ -1187,7 +1187,7 @@ type Account struct {
 	// their member ID, which starts with U or W.
 	// For github it is the numeric user ID, which stays when the person renames their login.
 	// For oidc it is the sign-in at an identity provider, as the issuer, # and the ID token's
-	// sub claim, such as "https://id.example.com#a1b2c3". No sign-in reads it yet.
+	// sub claim, such as "https://id.example.com#a1b2c3". Whoever signs in with it is this person.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
 	// +required

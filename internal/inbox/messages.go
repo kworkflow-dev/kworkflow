@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -182,7 +183,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		if isServiceAccount(caller.User) {
 			return Identity{}, "", errServiceAccount
 		}
-		caller.source = SourceSignIn
+		caller.source = cmp.Or(caller.source, SourceSignIn)
 		return caller, "", nil
 	}
 	user := users[0]

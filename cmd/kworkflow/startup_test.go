@@ -167,6 +167,8 @@ func TestStartupRefusesAnIncompleteConfiguration(t *testing.T) {
 		{"tenancy without namespaces", "server", []string{"--inbox-tokens", agentTokens, "--tenancy"}, "--tenancy needs --event-namespaces"},
 		{"tenancy with blank namespaces", "server", []string{"--inbox-tokens", agentTokens, "--tenancy", "--event-namespaces", " , "}, "--tenancy needs --event-namespaces"},
 		{"namespace that isn't a label", "server", []string{"--inbox-tokens", agentTokens, "--event-namespaces", "team-a,x' OR '1'='1"}, `--event-namespaces: "x' OR '1'='1"`},
+		{"issuer with a fragment", "server", []string{"--oidc-issuer", "https://idp.example#a", "--oidc-client-id", "inbox"}, "--oidc-issuer can't contain # or ?"},
+		{"issuer with a query", "server", []string{"--oidc-issuer", "https://idp.example?tenant=a", "--oidc-client-id", "inbox"}, "--oidc-issuer can't contain # or ?"},
 		{"account claims without an issuer", "server", []string{"--inbox-tokens", agentTokens, "--oidc-account-claims", "github=login"}, "--oidc-account-claims needs --oidc-issuer"},
 		{"account claim without a claim", "server", []string{"--inbox-tokens", agentTokens, "--oidc-account-claims", "github=login,gitlab"}, `--oidc-account-claims: "gitlab" is not key=value`},
 		{"inbox tokens for the events audience", "server", []string{"--inbox-tokens", agentTokens, "--inbox-token-audience", "kworkflow"}, "--inbox-token-audience must differ"},

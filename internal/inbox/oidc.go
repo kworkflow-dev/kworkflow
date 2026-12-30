@@ -24,7 +24,11 @@ import (
 // and forwards the ID token as a bearer token; the inbox verifies it itself, because a
 // forwarded user header could be set by anything in the cluster.
 type OIDC struct {
-	Verifier     *oidc.IDTokenVerifier
+	Verifier *oidc.IDTokenVerifier
+	// Issuer is the issuer as the server is configured with it. A sign-in is Issuer, # and the token's
+	// subject, and not the token's own iss, which go-oidc also accepts without https:// for Google
+	// (TestASignInIsNamedByTheConfiguredIssuer).
+	Issuer       string
 	UserClaim    string
 	UserPrefix   string
 	GroupsClaim  string
@@ -35,9 +39,9 @@ type OIDC struct {
 	AccountClaims map[string]string
 }
 
-// NewVerifier reads the issuer's discovery document. caFile, if set, is the only CA the
-// issuer is trusted under.
-func NewVerifier(ctx context.Context, issuer, clientID, caFile string) (*oidc.IDTokenVerifier, error) {
+// NewOIDC reads the issuer's discovery document. caFile, if set, is the only CA the
+// issuer is trusted under. The caller sets the claims and prefixes.
+func NewOIDC(ctx context.Context, issuer, clientID, caFile string) (*OIDC, error) {
 	client, err := httpx.IssuerClient(caFile)
 	if err != nil {
 		return nil, err
@@ -46,7 +50,7 @@ func NewVerifier(ctx context.Context, issuer, clientID, caFile string) (*oidc.ID
 	if err != nil {
 		return nil, fmt.Errorf("oidc issuer %s: %w", issuer, err)
 	}
-	return provider.Verifier(&oidc.Config{ClientID: clientID}), nil
+	return &OIDC{Verifier: provider.Verifier(&oidc.Config{ClientID: clientID}), Issuer: issuer}, nil
 }
 
 // UsernamePrefix resolves a prefix flag as the Kubernetes API server resolves
@@ -118,6 +122,9 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 		return Identity{}, errors.New("the token's email_verified isn't true")
 	}
 	id := Identity{User: o.UserPrefix + user}
+	if token.Subject != "" {
+		id.signIn = o.Issuer + "#" + token.Subject
+	}
 	if people.Reserved(id.User) {
 		return Identity{}, errReservedName
 	}

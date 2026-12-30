@@ -1557,10 +1557,16 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
-The same release signs a person's chat accounts with their answer. An older worker doesn't know them and refuses an
-answer that has any, so a click in Slack gets an error and decides nothing. Upgrade the workers before the server, and
-roll the server back before the workers. If you upgrade both at once, as the chart does, answer again once every worker
-runs the new release.
+The same release signs a person's chat accounts with their answer, and the sign-in of a person who answers with an
+ID token, even in an install with no Person records. An older worker doesn't know them and refuses an
+answer that has any, so a click in Slack or on the inbox page gets an error and decides nothing. Upgrade the workers
+before the server, and roll the server back before the workers. If you upgrade both at once, as the chart does, answer
+again once every worker runs the new release. A run that was open before the upgrade doesn't know its starter's
+sign-in, so a record that later gives them another name makes them a stranger to it. A run from
+before the upgrade that stored no GitHub ID for its starter still compares logins. Another person who has taken over
+the starter's old login then counts as the starter of that run.
+
+The same release refuses to start the server with a `server.oidc.issuer` that holds `#` or `?`.
 
 The same release shows an agent's prose for a report that fails or comes out empty on
 [a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose

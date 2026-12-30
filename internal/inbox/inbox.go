@@ -63,6 +63,9 @@ type Identity struct {
 	Accounts map[string]string `json:"accounts,omitempty"`
 	// source is SourceRecord, SourceBridge or SourceSignIn, once actAs has set it.
 	source string
+	// signIn is the issuer, # and the subject of the ID token that the person signed in with, as an
+	// oidc account of a Person has it.
+	signIn string
 	// chats are the chat account that the caller may act for and those of the person's record,
 	// each as system:id.
 	chats []string
@@ -413,19 +416,71 @@ const PersonRefused = "person_refused"
 // Admit refuses user when their Person record is suspended or broken, and answers 503 while
 // the records aren't listed. The log has the reason, and the caller doesn't.
 func (b *Inbox) Admit(ctx context.Context, user string) error {
+	_, err := b.record(ctx, user)
+	return err
+}
+
+func (b *Inbox) record(ctx context.Context, user string) (*v1alpha1.Person, error) {
 	if b.People == nil {
-		return nil
+		return nil, nil
 	}
 	answer, err := b.People.Lookup(ctx, user)
 	if err != nil {
 		b.strangers.Do("people", func() { b.Logger.ErrorContext(ctx, "look up person", "error", err) })
-		return errUnavailable
+		return nil, errUnavailable
 	}
 	if answer.Refused != "" {
 		b.Logger.InfoContext(ctx, "person refused", "audit", true, "person", user, "reason", answer.Refused)
-		return errRefused
+		return nil, errRefused
 	}
-	return nil
+	return answer.Person, nil
+}
+
+// signedIn is the person of a static token or of an ID token. A record that lists the ID token's
+// issuer and subject is the person, under the record's name, with its groups and accounts beside
+// the token's (TestASignInIsThePersonOfItsRecord). With no such record the token's name decides,
+// and a record of that name that lists another sign-in refuses this one
+// (TestASignInUnderTheNameOfAnotherSignInIsRefused).
+func (b *Inbox) signedIn(ctx context.Context, id Identity) (Identity, error) {
+	if id.signIn == "" {
+		return id, b.Admit(ctx, id.User)
+	}
+	oidc := string(v1alpha1.AccountOIDC)
+	person, found, err := b.personOf(ctx, oidc, id.signIn, "")
+	if err != nil {
+		return Identity{}, err
+	}
+	if found {
+		person.signIn = id.signIn
+		person.Groups = slices.Compact(slices.Sorted(slices.Values(append(person.Groups, id.Groups...))))
+		theirs, tokens := person.Accounts[engine.GitHubIDAccount], id.Accounts[engine.GitHubIDAccount]
+		another := theirs != "" && tokens != "" && tokens != theirs
+		for system, account := range id.Accounts {
+			if !another || system != engine.SystemGitHub && system != engine.GitHubIDAccount {
+				person.Accounts[system] = cmp.Or(person.Accounts[system], account)
+			}
+		}
+		if another {
+			// The record says who the person acts as. A run that either ID started still knows them
+			// (TestARecordAndATokenThatDisagreeOnGitHub).
+			person.chats = append(person.chats, engine.GitHubIDAccount+":"+tokens)
+			b.strangers.Do("github-id", func() {
+				b.Logger.WarnContext(ctx, "the Person and the ID token name two GitHub IDs", "audit", true, "person", person.User)
+			})
+		}
+		return person, nil
+	}
+	record, err := b.record(ctx, id.User)
+	if err != nil {
+		return Identity{}, err
+	}
+	if record != nil && slices.ContainsFunc(record.Spec.Accounts, func(a v1alpha1.Account) bool { return a.System == v1alpha1.AccountOIDC }) {
+		b.Logger.InfoContext(ctx, "person refused", "audit", true, "person", id.User, "sign_in", id.signIn,
+			"reason", "the Person of this name lists another sign-in")
+		return Identity{}, errRefused
+	}
+	id.chats = []string{oidc + ":" + id.signIn}
+	return id, nil
 }
 
 // Admitted is whom the inbox takes a caller of GET /v1/admitted for, and where the name and
@@ -527,10 +582,7 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 		signedIn = oidcErr == nil
 	}
 	if signedIn {
-		if err := b.Admit(r.Context(), id.User); err != nil {
-			return Identity{}, err
-		}
-		return id, nil
+		return b.signedIn(r.Context(), id)
 	}
 	id, err := b.serviceAccount(r)
 	if err == nil {

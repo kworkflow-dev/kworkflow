@@ -725,8 +725,8 @@ func TestACancelThatDidNotEndTheTaskFails(t *testing.T) {
 }
 
 // TestWorkLeavesOutInputsAndResults has a task with reasoning, calls with several inputs and results. Work keeps the
-// words, the order, the first named input of each call and whether it failed. The text of a part of a call or of a result
-// is no word of the agent, and a result that is only an error, as a call that waits for a person's approval answers, is
+// words, the order, the first named input of each call and whether it failed. Only a part with no kind and no mark of reasoning,
+// whatever its value, has words of the agent. The text of any other part is not shown, and a result that is only an error, as a call that waits for a person's approval answers, is
 // not the end of its call.
 func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 	artifact := func(parts ...string) string { return `{"parts":[` + strings.Join(parts, ",") + `]}` }
@@ -742,6 +742,8 @@ func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 		artifact(call("a", "Read", `{"file_path":"x.go","offset":3,"content":"SECRET CONTENT"}`)),
 		artifact(call("b", "Bash", `{"description":"d","command":"go test","timeout":5}`)),
 		artifact(call("c", "Task", `{"prompt":"SECRET PROMPT"}`)),
+		artifact(`{"text":"UNKNOWN KIND","metadata":{"kagent.dev/a2a/part-type":"function_result"}}`, `{"text":"TOOL OUTPUT","metadata":{"kagent.dev/a2a/part-type":"tool_output"}}`),
+		artifact(`{"text":"STRING THOUGHT","metadata":{"kagent.dev/a2a/thought":"true"}}`, `{"text":"NUMBER THOUGHT","metadata":{"kagent.dev/a2a/thought":1}}`, `{"text":"  Not a thought.  ","metadata":{"kagent.dev/a2a/thought":false}}`),
 		artifact(call("d", "Bash", `{"command":"rm -rf build"}`)),
 		artifact(`{"text":"SECRET RESULT AS TEXT","metadata":{"kagent.dev/a2a/part-type":"function_response"},"data":{"id":"c","response":{"isError":false}}}`),
 		artifact(`{"data":{"id":"d","response":{"error":"This tool call requires confirmation."}},"metadata":{"kagent.dev/a2a/part-type":"function_response"}}`),
@@ -756,6 +758,7 @@ func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 		{Call: &ToolUse{ID: "a", Name: "Read", Input: "x.go", Done: true}},
 		{Call: &ToolUse{ID: "b", Name: "Bash", Input: "go test", Done: true, Failed: true}},
 		{Call: &ToolUse{ID: "c", Name: "Task", Done: true}},
+		{Text: "Not a thought."},
 		{Call: &ToolUse{ID: "d", Name: "Bash", Input: "rm -rf build"}},
 		{Text: "Then."},
 	}

@@ -840,7 +840,7 @@ as the agent goes on. The last words of a turn are the step's answer, often JSON
 
 | Shown | Never shown |
 |---|---|
-| The words the agent wrote between tool calls | Its reasoning |
+| The words the agent wrote between tool calls, from a part of its answer that has no kind | Its reasoning, however kagent marks it, and any part of a kind that kworkflow doesn't know, which may hold a result |
 | The name of each tool, and whether the call failed | A result, also of a call that failed, and any text in a part that holds a call or a result |
 | One input of a call: its `command`, `file_path`, `path`, `pattern`, `query` or `url`, the first that it has, cut to 150 characters | Any other input, such as the content of a file |
 
@@ -849,18 +849,23 @@ as running until the agent ends (`TestWorkLeavesOutInputsAndResults`).
 
 **Secrets.** Everyone in the thread reads this. kworkflow hides, in the agent's words, in the names of tools and in the
 inputs, text of the shapes of secrets that it knows and writes `•••` in its place. It does that before it cuts anything to
-length, and `TestASecretOverTheLimitStaysHidden` tries each place of the cut. It hides:
+length, and `TestASecretOverTheLimitStaysHidden` tries each place of the cut. It hides only what a message shows, with
+4 KB after it, so a turn of any length costs a look no more than a message does (`TestAPostMasksOnlyWhatItShows`). It hides:
 
 - tokens and keys with a known prefix, whatever their length: GitHub, GitLab, Slack, Stripe, npm, PyPI, SendGrid, OpenAI and
   Anthropic, AWS and Google keys, Telegram bots, JWTs, and private key blocks, also one that is cut off
-- a password in a URL, up to the last `@` before the path, such as `https://bot:hunter2@host`, and `sig=` in a query
+- a password in a URL, up to the last `@` before the path, such as `https://bot:hunter2@host`, and `sig=` in a query. The
+  user and the host of the URL stay, also when the user is called `x-access-token`
+- a Slack or Discord webhook's token
 - the whole value of an `Authorization` or `Cookie` header, `Bearer` tokens, and the value of a header like `X-Api-Key`
-- the value of a name that ends in `password`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `credential` or
-  `cookie`, written `name=value`, `name: value`, `"name": "value"`, `\"name\": \"value\"` or `--name value`, with
-  quotes that never close, a flow map, a block scalar, or a comma in it. So are `set -x NAME value`, `setenv NAME value` and
-  a `from-literal` flag with `name=value`
-- the secret of `curl -u user:password` and `curl -b`, `http -a`, `redis-cli -a`, `docker login -p`, `sshpass -p` and
-  `mysql -ppassword`
+- the value of a name that ends in `password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`,
+  `private_key`, `credential` or `cookie`, written `name=value`, `name: value`, `"name": "value"`, `\"name\": \"value\"`,
+  `os.environ['NAME'] = 'value'` or `--name value`. A quoted value goes to its closing quote or to the end of the text,
+  with its spaces and line breaks. A flow map, a block scalar and a comma in a value hide too. So do `set -x NAME value`,
+  `setenv NAME value`, `npm config set //registry/:_authToken value`, a `from-literal` flag with `name=value`, and the
+  `value:` line under `name: DB_PASSWORD` in a Kubernetes manifest
+- the secret of `curl -u user:password` and `curl -b`, `http -a`, `redis-cli -a`, `docker login -p`, `sshpass -p`,
+  `openssl -passin pass:secret` and `mysql -ppassword`, also in quotes
 - a secret that has an invisible character or a line break inside, when a known prefix starts it
 
 `TestSecrets` has each of these in a command as an agent writes it. A name that only starts with one of those words,
@@ -871,8 +876,9 @@ secret, `pwd: /path` and `signature: func`, shows (`TestHarmlessTextStays`). Whe
 **What this can't catch.** A secret that looks like any other word shows: a password after a flag that kworkflow doesn't
 know, `echo hunter2 | login`, a password in the path of a URL, a long random string with no name, a secret in a
 file name, a name in another language, such as `Passwort=`, or in full-width letters, and one that an agent writes in its
-words in its own way, such as "my password is ..." (`TestWhatMaskCannotCatch` lists some). It also can't hide a secret
-that the agent spreads over two separate texts. A command can show things that aren't secrets of the run but still
+words in its own way, such as "my password is ..." (`TestWhatMaskCannotCatch` lists some). It hides a secret that goes over
+the lines of one text. A secret that the agent spreads over two separate texts, such as two tool inputs, or its words and
+an input, may show, and a reader can't rely on either. A command can show things that aren't secrets of the run but still
 private: paths, repository names, hostnames. Set `full` only where everyone in the thread may read what the agents run,
 and where an agent's commands can't hold a secret, or the agent's tools don't read one.
 
@@ -881,34 +887,44 @@ has Temporal call it again 5 seconds later, until all that the agents did shows.
 slot, and a stopping worker waits for no more than one look, which ends within 10 seconds. It keeps what it knows in its
 heartbeat: IDs, numbers and times, never the agent's words. The history has no event for a look.
 
-- A thread gets at most one new message a minute for the work, however many agents work. A stretch that comes sooner joins
-  the message that its agent has, and an agent without a message waits until the minute is over. So agents that end
+- The first message of an agent comes at the first look, a few seconds after the agent has a task, with all that it did so
+  far (`TestTheFirstPostComesAtOnce`). It stays open for a minute: each stretch of work after it joins it.
+- A thread gets at most one new message a minute for the work, however many agents work. When the minute is over, the
+  next stretch that has words after a tool call ends the open message and starts a new one, which takes all that came
+  since, so the thread never falls behind the agent, and when a turn ends all of it shows
+  (`TestTheWorkKeepsUpWithTheAgent`). An agent without a message waits until the minute is over, so agents that end
   together make one message in a minute and the others follow, one for each minute (`TestThePaceHoldsOverRestarts`,
   `TestAThreadShowsFewAgents`). The minute counts from the newest message in the thread, also after a restart.
-- A thread shows the first five agents of a step. A message that more of them share is not built.
+- A thread shows the first five agents of a step, and looks for an agent that began later once a minute
+  (`TestAnAgentThatBeginsLaterShows`). A message that more than five of them share is not built.
 - The newest message of an agent changes at most every 10 seconds, so five agents change up to 30 messages a minute. A change
   that Slack limits waits for as long as Slack says, and the next one has all of it (`TestARateLimitIsHonoured`).
 - A message has at most 2,000 characters of the agent's words and the latest 20 tool calls. Of 200 calls with no words between, the
   message says "Ran 200 tools" and lists the latest 20 (`TestManyCallsAreOnePost`, `TestTheWorstPostIsOneMessage`).
 - A call that runs when a person writes, when the thread posts something else, or when a worker restarts stays in its
-  message, and shows there how it ended. Work that comes after goes below, in a message of its own
-  (`TestAThreadShowsTheWorkOfAFullRun`, `TestACallThatRunsThroughARestartEndsInItsPost`).
-- While a step's agents work, the thread shows no [status line](#the-status-line), because each message takes it away.
+  message, and shows there how it ended (`TestACallThatRunsThroughARestartEndsInItsPost`). Work that has words after that
+  goes in a message of its own once the minute is over, which is below what a person wrote meanwhile. Calls without words
+  stay in the message above, whoever wrote since (`TestAThreadShowsTheWorkOfAFullRun`).
+- The thread keeps its [status line](#the-status-line) while an agent works, between messages and while the agent only
+  thinks. A message takes the line away, so the work says it again after each new message
+  (`TestAStatusComesBackAfterAPost`).
 
 **What can go wrong.**
 
-- A look that begins more than 20 seconds after it was due follows a worker that died. It reads the thread for the newest
-  message of each agent and goes on with that, and a message that it posts first asks the bridge to look for one that a lost
-  answer hid, so none comes twice (`TestAWorkerThatDiesBetweenAPostAndItsAnswer`, `TestALostAnswerPostsOnce`,
+- A ShowWork that begins, and a look that comes more than 20 seconds after it was due and so follows a worker that died,
+  read the thread once for the newest message of each agent and go on with that, so a thread that continues as new posts
+  no work again (`TestANewShowWorkReadsTheThreadOnce`, `TestAFinishedTaskIsNotShownAgain`). A look reads the thread at no
+  other time (`TestShowWorkKeepsItsStateBetweenLooks`). After a dead look or a restart, the first message that it posts asks the bridge to look
+  for one that a lost answer hid, so none comes twice (`TestAWorkerThatDiesBetweenAPostAndItsAnswer`, `TestALostAnswerPostsOnce`,
   `TestALateLookFollowsOneThatDied`, `TestAWorkerThatStopsDuringTheWork`). A ShowWork that is cancelled before it can say what
   it showed, while the answer to a post is also lost, can post that message again.
 - When Slack refuses a message, the work in it is not shown, and the next stretch gets a message. The run is not held up.
 - When the agents of a step end, the thread's questions and approvals wait for the last look for 8 seconds at most
   (`TestThePostsWaitForTheLastLook`). A look that Slack limits, or kagent doesn't answer, goes on for two minutes more
   without holding anything up (`TestALimitedLastLookIsNotLost`, `TestAnApprovalIsNotHeldUp`,
-  `TestAHungCallDoesNotHoldUpTheWork`). A worker with one slot for activities still posts the approval, and a worker that
+  `TestAHungCallDoesNotHoldUpTheWork`). The look ends as soon as a later step works, or the run is closed
+  (`TestTheNextStepsWorkDoesNotWaitForTheLastLook`). A worker with one slot for activities still posts the approval, and a worker that
   stops ends as fast as with `short` (`TestAStoppingWorkerEndsAtOnce`).
-- An agent that kagent no longer knows is given up after a minute (`TestAnAgentThatIsGoneIsGivenUpOn`).
 - A run that started before this setting, or whose agent's runtime saves no tool calls, shows what it can.
 
 The first look of a ShowWork has its calls in the trace of what started it, and the looks after that leave none

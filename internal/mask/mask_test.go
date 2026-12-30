@@ -51,6 +51,15 @@ func TestSecrets(t *testing.T) {
 		"telegram token":        {`curl https://api.telegram.org/bot123456789:AAFq8Lm2pW9xQ4Vb7Nc1Hd6Js3Ka0Fg5Te/getMe`, `curl https://api.telegram.org/bot123456789:•••/getMe`},
 		"token over 255":        {"echo ghp_" + strings.Repeat("aB3", 100), "echo •••"},
 		"invisible character":   {"echo ghp_Zq8Lm2pW9x\u200bQ4Vb7Nc1Hd6Js3Ka0Fg5Te8Ru", "echo •••"},
+		"token as a user":       {`git remote add origin https://x-access-token:Zq8Lm2pW9xQ4Vb7Nc1Hd@github.com/acme/shop.git`, `git remote add origin https://x-access-token:•••@github.com/acme/shop.git`},
+		"quoted curl user":      {`curl -u "deploy:hunter2 seekrit" https://x.io`, `curl -u "•••" https://x.io`},
+		"quoted over lines":     {"export TOKEN=\"Zq8Lm2\npW9x seekrit\" make", `export TOKEN="•••" make`},
+		"discord webhook":       {`curl -d '{"content":"hi"}' https://discord.com/api/webhooks/123456789012345678/Zq8Lm2pW9xQ4-Vb7`, `curl -d '{"content":"hi"}' https://discord.com/api/webhooks/123456789012345678/•••`},
+		"python environ":        {"os.environ['API_KEY'] = 'Zq8Lm2pW9x'", "os.environ['API_KEY'] = '•••'"},
+		"openssl passin":        {`openssl req -passin pass:Zq8Lm2pW9x -new`, `openssl req -passin pass:••• -new`},
+		"npm config set":        {`npm config set //registry.npmjs.org/:_authToken Zq8Lm2pW9x`, `npm config set //registry.npmjs.org/:_authToken •••`},
+		"name and value lines":  {"env:\n- name: DB_PASSWORD\n  value: Zq8Lm2pW9x\n", "env:\n- name: DB_PASSWORD\n  value: •••\n"},
+		"sed on a password":     {`sed -i 's/password=.*/password=Zq8Lm2pW9x/' config.ini`, `sed -i 's/password=•••' config.ini`},
 		"plain command":         {`go test ./internal/engine -run Mailbox -count=1`, `go test ./internal/engine -run Mailbox -count=1`},
 		"mkdir":                 {`mkdir -p a/b && cp -pr a c`, `mkdir -p a/b && cp -pr a c`},
 	} {
@@ -75,6 +84,32 @@ func TestHarmlessTextStays(t *testing.T) {
 func TestWhatMaskCannotCatch(t *testing.T) {
 	for _, in := range []string{`echo hunter2 | login`, `ssh-add <<< correcthorsebatterystaple`, `curl https://x.io/hunter2/data`, `Passwort=hunter2`, `my password is hunter2`} {
 		require.Equal(t, in, Secrets(in))
+	}
+}
+
+// TestACutLeavesNoSecret cuts each text after each character, as a post's excerpt does, and finds no part of the secret.
+func TestACutLeavesNoSecret(t *testing.T) {
+	for _, tt := range []struct {
+		text    string
+		secrets []string
+	}{
+		{`export DB_PASSWORD="hunter2 seekrit" && make`, []string{"hunter2", "seekrit"}},
+		{`deploy --password='hunter2 seekrit' prod`, []string{"hunter2", "seekrit"}},
+		{`curl -H "Authorization: Bearer abc123 seekrit" https://x.io`, []string{"abc123", "seekrit"}},
+		{`curl -H "Cookie: theme=dark; sid=Xk29fQz8 seekrit" https://x.io`, []string{"Xk29fQz8", "seekrit"}},
+		{"-----BEGIN PRIVATE KEY-----\nMIIEvseekrit\nAgIBhunter\n-----END PRIVATE KEY-----", []string{"MIIEvseekrit", "AgIBhunter"}},
+		{`{"password": "hunter2 seekrit", "user": "bob"}`, []string{"hunter2", "seekrit"}},
+		{`echo "{\"api_key\": \"hunter2 seekrit\"}"`, []string{"hunter2", "seekrit"}},
+		{`curl -u "deploy:hunter2 seekrit" https://x.io`, []string{"hunter2", "seekrit"}},
+		{"echo ghp_Zq8Lm2pW9x\\\n  Q4Vb7Nc1Hd6Js3Ka0Fg5Te8Ru done", []string{"Zq8Lm2pW9x", "Q4Vb7Nc1Hd6"}},
+		{"export TOKEN=\"Zq8Lm2\npW9x seekrit\" make", []string{"Zq8Lm2", "seekrit"}},
+	} {
+		runes := []rune(tt.text)
+		for k := range len(runes) + 1 {
+			for _, secret := range tt.secrets {
+				require.NotContains(t, Secrets(string(runes[:k])), secret, "%q cut at %d", tt.text, k)
+			}
+		}
 	}
 }
 

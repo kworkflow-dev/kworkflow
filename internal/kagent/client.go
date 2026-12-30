@@ -510,8 +510,9 @@ func (t *Task) Work() []Work {
 		var text strings.Builder
 		for _, p := range a.Parts {
 			kind := p.Metadata[partTypeKey]
-			// A part of a tool's call or result has no words of the agent, whatever text it holds.
-			if thought, _ := p.Metadata[thoughtKey].(bool); !thought && kind != "function_call" && kind != "function_response" {
+			// Words come from a part with no kind and no mark of reasoning, whatever value the mark has. A part of
+			// a kind that we don't know can hold a tool's result (TestWorkLeavesOutInputsAndResults).
+			if thought, marked := p.Metadata[thoughtKey]; kind == nil && (!marked || thought == false) {
 				text.WriteString(p.Text)
 			}
 			var data struct {

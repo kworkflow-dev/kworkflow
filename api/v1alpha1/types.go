@@ -545,8 +545,9 @@ type Conversation struct {
 	// cut to 150 characters. Never a result, reasoning or another input. The same people read the
 	// run's thread, so with full they read the commands that an agent runs. kworkflow hides secrets
 	// of known shapes, such as tokens, keys, passwords in a URL and Authorization headers, in the
-	// words and the inputs. It can't hide a secret that looks like any other word, so don't use full
-	// with agents whose commands or words can hold one.
+	// words, the tool names and the inputs. It can't hide a secret that looks like any other word,
+	// and may not hide one that the agent spreads over two texts, so don't use full with agents
+	// whose commands or words can hold one.
 	// +optional
 	Detail ConversationDetail `json:"detail,omitempty"`
 	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack

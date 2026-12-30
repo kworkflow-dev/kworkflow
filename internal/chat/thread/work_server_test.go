@@ -2,6 +2,7 @@ package thread
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -45,8 +46,7 @@ func (s *service) works() (out []chattest.Message) {
 	return out
 }
 
-// TestAThreadShowsTheWorkOfAFullRun shows each stretch of work in a post, takes the status text away that each post
-// would take, and puts the work that comes after a person's message below it, but for a call that runs through the
+// TestAThreadShowsTheWorkOfAFullRun shows each stretch of work in a post, and puts the work that comes after a person's message below it, but for a call that runs through the
 // message, which ends in its own post. Its history has no words of the agent. It records the history that
 // TestReplayRecordedThreads replays when KW_E2E_RECORD_DIR is set.
 func TestAThreadShowsTheWorkOfAFullRun(t *testing.T) {
@@ -58,7 +58,6 @@ func TestAThreadShowsTheWorkOfAFullRun(t *testing.T) {
 	ag.add(taskWorking, says("I'll start with the SECRETWORDS."), call("c1", "Read", "a.go"), result("c1", false), call("c2", "Bash", "go test"))
 	s.show(place, run)
 	s.eventually(func() bool { return len(s.works()) == 1 })
-	require.Zero(t, s.Calls("Status"), "the work shows what the agent does, so no status line comes")
 	e := s.say(place, "use a channel")
 	time.Sleep(300 * time.Millisecond)
 	ag.add(taskWorking, result("c2", false), says("Now the fix."), call("c3", "Edit", "m.go"))
@@ -199,4 +198,123 @@ func TestAStoppingWorkerEndsAtOnce(t *testing.T) {
 	began := time.Now()
 	w.Stop()
 	require.Less(t, time.Since(began), 5*time.Second)
+}
+
+// TestAStatusComesBackAfterAPost has the thread say what an agent does from the start, and again after each post of its
+// work, which takes the text away. The status of a thread says it again only every minute, so the work does it.
+func TestAStatusComesBackAfterAPost(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking}
+	s := workService(t, ag)
+	run := fullRun(atWork())
+	place := s.begin(run)
+	s.show(place, run)
+	s.eventually(func() bool { return s.StatusOf(place) != "" })
+	for i := range 2 {
+		ag.add(taskWorking, says(fmt.Sprint("Stretch ", i, ".")), call(fmt.Sprint("c", i), "Read", "a.go"), result(fmt.Sprint("c", i), false))
+		time.Sleep(workPace.Post + 50*time.Millisecond)
+		s.eventually(func() bool { return len(s.works()) == i+1 })
+		s.eventually(func() bool { return s.StatusOf(place) != "" })
+	}
+	require.Equal(t, "is working: Write the fix", s.StatusOf(place))
+}
+
+// TestAFinishedTaskIsNotShownAgain has the run read again after its agent ended and all its work shows. The next
+// ShowWork knows how much of the task shows, so it changes no post.
+func TestAFinishedTaskIsNotShownAgain(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking}
+	s := workService(t, ag)
+	run := fullRun(atWork())
+	place := s.begin(run)
+	ag.add(taskDone, says("One."), call("c1", "Read", "a.go"), result("c1", false))
+	s.show(place, run)
+	s.eventually(func() bool { return len(s.works()) == 1 && toolsOf(s.works()[0])[0].Mark == chat.Did })
+	time.Sleep(2 * time.Second)
+	changes := s.Calls("Change")
+	s.show(place, run)
+	time.Sleep(3 * time.Second)
+	require.Equal(t, changes, s.Calls("Change"))
+	require.Len(t, s.works(), 1)
+}
+
+// TestShowWorkKeepsItsStateBetweenLooks has an agent work for a few seconds, with a look every 50 ms. Each look reads
+// the thread only when it follows one that died, and none does.
+func TestShowWorkKeepsItsStateBetweenLooks(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking}
+	s := workService(t, ag)
+	run := fullRun(atWork())
+	place := s.begin(run)
+	ag.add(taskWorking, says("One."), call("c1", "Read", "a.go"))
+	s.show(place, run)
+	s.eventually(func() bool { return len(s.works()) == 1 })
+	reads := s.Calls("ReadThread")
+	time.Sleep(3 * time.Second)
+	require.Equal(t, reads, s.Calls("ReadThread"))
+}
+
+// TestTheNextStepsWorkDoesNotWaitForTheLastLook has the chat service limit every change while a step ends. The last look
+// of that step goes on, and the work of the next step shows at once, not after the look gives up.
+func TestTheNextStepsWorkDoesNotWaitForTheLastLook(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking, step: "plan"}
+	s := workService(t, ag)
+	planning := fullRun(runs(pushing(), "plan", clock(9, 0)))
+	place := s.begin(planning)
+	ag.add(taskWorking, says("Plan."), call("c1", "Read", "a"))
+	s.show(place, planning)
+	s.eventually(func() bool { return len(s.works()) == 1 })
+	s.Always("Change", chattest.Limited(time.Minute))
+	ag.add(taskDone, result("c1", false))
+	asked := moves(planning, "plan", planned, "approve_plan")
+	asked.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	s.show(place, asked)
+	s.eventually(func() bool {
+		return slices.ContainsFunc(s.Posts(), func(m chattest.Message) bool { return m.Key == taskKey+gateTask(1) })
+	})
+	ag.mu.Lock()
+	ag.step, ag.ids, ag.state, ag.items = "implement", []string{"t2"}, taskWorking, []item{says("Coding."), call("d1", "Edit", "b")}
+	ag.mu.Unlock()
+	s.show(place, fullRun(atWork()))
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return m.Key == "work/t2/0" })
+	}, testutil.Scale(20*time.Second), 100*time.Millisecond)
+}
+
+// TestAThreadThatContinuesAsNewPostsNoWorkAgain has a thread continue as new after three posts about an agent's work,
+// which leaves its next ShowWork knowing nothing of them. It goes on with the newest post, and the next stretch gets the
+// post after it.
+func TestAThreadThatContinuesAsNewPostsNoWorkAgain(t *testing.T) {
+	t.Parallel()
+	ag := &agent{state: taskWorking}
+	s := newIdleService(t, 80)
+	s.tasks, s.readTask, s.pace = ag.tasks, ag.read, Pace{Read: time.Second, Change: 50 * time.Millisecond, Post: 100 * time.Millisecond}
+	t.Cleanup(s.work())
+	run := fullRun(atWork())
+	place := s.begin(run)
+	first := s.runID(place)
+	stretch := func(i int) {
+		ag.add(taskWorking, says(fmt.Sprint("Stretch ", i, ".")), call(fmt.Sprint("c", i), "Read", "a.go"), result(fmt.Sprint("c", i), false))
+	}
+	for i := range 3 {
+		stretch(i)
+		if i == 0 {
+			s.show(place, run)
+		}
+		s.eventually(func() bool { return len(s.works()) == i+1 })
+	}
+	for i := 0; i < 100 && s.runID(place) == first; i++ {
+		s.show(place, run)
+		time.Sleep(130 * time.Millisecond)
+	}
+	require.NotEqual(t, first, s.runID(place), "the thread continued as new")
+	stretch(3)
+	s.eventually(func() bool { return len(s.works()) == 4 })
+	time.Sleep(5 * time.Second)
+	var keys []string
+	for _, m := range s.works() {
+		keys = append(keys, m.Key)
+	}
+	require.Equal(t, []string{"work/t1/0", "work/t1/2", "work/t1/4", "work/t1/6"}, keys)
 }

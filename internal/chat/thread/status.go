@@ -67,8 +67,7 @@ func (t *thread) keepStatus(ctx workflow.Context) {
 	var a *Activities
 	for {
 		var text, cause string
-		// A post of the agent's work takes the text away, and shows what the agent does better.
-		if workflow.Await(ctx, func() bool { _, working := t.working(); text, cause = t.atWork(); return text != "" && !working }) != nil {
+		if workflow.Await(ctx, func() bool { text, cause = t.atWork(); return text != "" }) != nil {
 			return
 		}
 		sent := t.sent

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -60,8 +59,6 @@ type agent struct {
 	// step is the step of the tasks, and ids are their IDs, or just t1.
 	step string
 	ids  []string
-	// gone makes a read fail.
-	gone bool
 }
 
 func (a *agent) add(state string, items ...item) {
@@ -88,15 +85,12 @@ func (a *agent) tasks(context.Context, string) (string, []engine.AgentTask, erro
 func (a *agent) read(ctx context.Context, _ engine.AgentTask) (*kagent.Task, error) {
 	a.reads.Add(1)
 	a.mu.Lock()
-	hold, state, gone := a.hold, a.state, a.gone
+	hold, state := a.hold, a.state
 	var artifacts []map[string]any
 	for _, i := range a.items {
 		artifacts = append(artifacts, i.artifact())
 	}
 	a.mu.Unlock()
-	if gone {
-		return nil, errors.New("task not found")
-	}
 	if hold != nil {
 		select {
 		case <-hold:
@@ -269,6 +263,10 @@ func TestASecretOverTheLimitStaysHidden(t *testing.T) {
 		require.Contains(t, string(raw), "•••")
 		require.NotContains(t, string(raw), "AKIA", "words at %d", at)
 		require.NotContains(t, string(raw), "Q7X2", "words at %d", at)
+		talk = strings.Repeat("y", at) + ` export DB_PASSWORD="hunter2 seekrit" make` + strings.Repeat(" z", 200)
+		raw, _ = json.Marshal(w.parts(&taskWork{}, []kagent.Work{{Text: talk}}, time.Now(), false))
+		require.NotContains(t, string(raw), "hunter2", "a quoted secret at %d", at)
+		require.NotContains(t, string(raw), "seekrit", "a quoted secret at %d", at)
 	}
 	raw, _ := json.Marshal(w.parts(&taskWork{}, []kagent.Work{{Call: &kagent.ToolUse{Name: "deploy --password=hunter2", Input: "ls"}}}, time.Now(), false))
 	require.NotContains(t, string(raw), "hunter2")
@@ -315,20 +313,29 @@ func TestAWorkerThatDiesBetweenAPostAndItsAnswer(t *testing.T) {
 
 // TestALostAnswerPostsOnce has the answer to a post get lost while the looks go on, and then the state that they hand on
 // get lost, as it does when a ShowWork ends and another begins. The next try waits until the first can no longer show up,
-// and then finds it.
+// and then finds it. It does so also when the post shows in the thread only after a while, so the read of the thread
+// after the crash doesn't have it.
 func TestALostAnswerPostsOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits for the chat service to settle")
 	}
 	t.Parallel()
-	for name, lose := range map[string]func(b *bench){"the state goes on": func(*bench) {}, "a new ShowWork": (*bench).restart} {
+	for name, test := range map[string]struct {
+		fault chattest.Fault
+		lose  func(b *bench)
+	}{
+		"the state goes on":         {chattest.Fault{Lost: true}, func(*bench) {}},
+		"a new ShowWork":            {chattest.Fault{Lost: true}, (*bench).restart},
+		"a post that shows late":    {chattest.Fault{Late: 10 * time.Second}, (*bench).crash},
+		"a late post and a new one": {chattest.Fault{Late: 10 * time.Second}, (*bench).restart},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			b := newBench(t)
 			b.agent.add(taskWorking, call("c1", "Read", "a"), result("c1", false))
-			b.Fail("Post", chattest.Fault{Lost: true})
+			b.Fail("Post", test.fault)
 			b.look()
-			lose(b)
+			test.lose(b)
 			b.drive(func() bool { return len(b.st.Tasks) > 0 && b.st.Tasks[0].Message != "" })
 			time.Sleep(200 * time.Millisecond)
 			require.Len(t, b.works(), 1)
@@ -381,18 +388,6 @@ func TestAThreadShowsFewAgents(t *testing.T) {
 	}
 	require.Len(t, b.st.Tasks, maxAgents)
 	require.Len(t, b.works(), 1, "one new post a minute for the thread")
-}
-
-// TestAnAgentThatIsGoneIsGivenUpOn has kagent not know the task any more.
-func TestAnAgentThatIsGoneIsGivenUpOn(t *testing.T) {
-	b := newBench(t)
-	b.agent.gone = true
-	for i := range 11 {
-		_, done := b.look()
-		require.False(t, done, i)
-	}
-	_, done := b.look()
-	require.True(t, done)
 }
 
 // TestARateLimitIsHonoured has the chat service limit a post and then a change, which the look after the wait does.
@@ -483,7 +478,7 @@ func TestAWorkLeavesOneTrace(t *testing.T) {
 			count[span.Name()]++
 		}
 	}
-	require.Equal(t, map[string]int{"chat thread post": 1}, count)
+	require.Equal(t, map[string]int{"chat thread read thread": 1, "chat thread post": 1, "chat thread status": 1}, count)
 }
 
 // TestAWorkPostIsNotToldToTheRun leaves the keys of the posts about work out of what a read of the thread says it has
@@ -497,4 +492,99 @@ func TestAWorkPostIsNotToldToTheRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, seen.Keys, "first")
 	require.NotContains(t, seen.Keys, b.works()[0].Key)
+}
+
+// TestTheWorkKeepsUpWithTheAgent has an agent write three stretches between two looks, as a minute holds many. Each
+// post takes all that came since the one before, so the posts don't fall behind, and when the agent ends one look
+// shows the rest.
+func TestTheWorkKeepsUpWithTheAgent(t *testing.T) {
+	b := newBench(t)
+	for round := range 4 {
+		for i := range 3 {
+			id := fmt.Sprintf("c%d%d", round, i)
+			b.agent.add(taskWorking, says(fmt.Sprintf("Stretch %d%d.", round, i)), call(id, "Read", id), result(id, false))
+		}
+		time.Sleep(b.a.Pace.Post + 10*time.Millisecond)
+		b.look()
+	}
+	b.agent.add(taskDone)
+	_, done := b.look()
+	require.True(t, done)
+	all := b.works()
+	require.Len(t, all, 4)
+	for round, m := range all {
+		require.Equal(t, fmt.Sprintf("Stretch %d0.\n\nStretch %d1.\n\nStretch %d2.", round, round, round), wordsOf(m))
+	}
+}
+
+// TestTheFirstPostComesAtOnce has the first look find no task, as every step does until its agent has one. The second
+// look is no look after a dead one, so it posts without waiting for a post that a lost answer may hide.
+func TestTheFirstPostComesAtOnce(t *testing.T) {
+	b := newBench(t)
+	tasks, n := b.a.Tasks, 0
+	b.a.Tasks = func(ctx context.Context, run string) (string, []engine.AgentTask, error) {
+		if n++; n == 1 {
+			return "implement", nil, nil
+		}
+		return tasks(ctx, run)
+	}
+	b.agent.add(taskWorking, says("Looking."), call("c1", "Read", "a"))
+	b.look()
+	require.Empty(t, b.works())
+	b.look()
+	require.Len(t, b.works(), 1)
+}
+
+// TestANewShowWorkReadsTheThreadOnce has a ShowWork begin with no knowledge of the posts that an earlier one made, as
+// after a thread continues as new. It goes on with the newest post of the task, makes no post again, and reads the
+// thread once.
+func TestANewShowWorkReadsTheThreadOnce(t *testing.T) {
+	b := newBench(t)
+	for i := range 3 {
+		id := fmt.Sprint("c", i)
+		b.agent.add(taskWorking, says(fmt.Sprint("Stretch ", i, ".")), call(id, "Read", id), result(id, false))
+		time.Sleep(b.a.Pace.Post)
+		b.look()
+		b.look()
+	}
+	posts := len(b.works())
+	b.shown, b.st, b.attempt = nil, workState{}, 0
+	b.look()
+	reads := b.Calls("ReadThread")
+	for range 5 {
+		b.look()
+	}
+	require.Len(t, b.works(), posts)
+	require.Equal(t, reads, b.Calls("ReadThread"), "the first look read the thread, and no look after it")
+}
+
+// TestAnAgentThatBeginsLaterShows has a second agent begin while the first works.
+func TestAnAgentThatBeginsLaterShows(t *testing.T) {
+	b := newBench(t)
+	b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
+	for range newAgentsEvery - 1 {
+		b.look()
+	}
+	b.agent.ids = []string{"t1", "t2"}
+	time.Sleep(b.a.Pace.Post)
+	for range newAgentsEvery {
+		b.look()
+	}
+	keys := []string{}
+	for _, m := range b.works() {
+		keys = append(keys, m.Key)
+	}
+	require.Equal(t, []string{"work/t1/0", "work/t2/0"}, keys)
+}
+
+// TestAPostMasksOnlyWhatItShows has an agent write 20 MB in a turn. Masking all of it would take seconds, and no post
+// shows most of it. What shows is hidden all the same.
+func TestAPostMasksOnlyWhatItShows(t *testing.T) {
+	w := &workShow{c: Call[WorkCall]{}, st: &workState{}}
+	talk := "key ghp_Zq8Lm2pW9xQ4Vb7Nc1Hd6Js3Ka0Fg5Te8Ru2Yi " + strings.Repeat("The agent reads the file and runs go test again. ", 400_000)
+	began := time.Now()
+	raw, _ := json.Marshal(w.parts(&taskWork{}, []kagent.Work{{Text: talk}, {Call: &kagent.ToolUse{Name: "Bash", Input: "echo ghp_Zq8Lm2pW9xQ4Vb7Nc1Hd6Js3Ka0Fg5Te8Ru2Yi" + strings.Repeat(" go test", 1_000_000)}}}, time.Now(), false))
+	require.Less(t, time.Since(began), 2*time.Second)
+	require.NotContains(t, string(raw), "Zq8Lm2")
+	require.Contains(t, string(raw), "•••")
 }

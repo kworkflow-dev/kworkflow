@@ -246,7 +246,7 @@ changes, and fails when it can't find the merge base. Every run does these:
 - `go test -race` on the packages the change touches, every package that imports one of
   them, and `test/docnames`, `internal/compiler`, `internal/metrics` and `internal/expr`,
   whose tests read files across the repository. A change under `api/`, `deploy/`,
-  `examples/`, `internal/engine/testdata/`, `charts/`, `skills/`, `docs/` or `test/crds/`,
+  `examples/`, `internal/engine/testdata/`, `charts/`, `skills/` or `test/crds/`,
   or to `go.mod` or `go.sum`, tests every package. Like CI, it passes `-short` unless the
   change touches `internal/engine/`, `go.mod`, `go.sum`, a Go file under `test/`,
   `.github/workflows/ci.yaml` or `.github/actions/`. Then `internal/expr` without `-race`.

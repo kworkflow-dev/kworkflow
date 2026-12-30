@@ -1371,9 +1371,11 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`
   hides a task from the run's initiator. `truncated` is true when more than 20 match.
   `elsewhere` is true when the current step waits for a person on a task that the caller may not
-  answer (test `TestGetRunCountsTheAgentsAtWork`). `stopping` is true after someone asked the run
-  to cancel (test `TestCancelRun`). One visibility query reads all the tasks, whatever the
-  caller, so polling a run costs one (test `TestGetRun`).
+  answer (test `TestGetRunCountsTheAgentsAtWork`). `closing` has the approval tasks that the run
+  still waits for though they aren't listed as open. Such a task ended a moment ago, so `decisions`
+  may lack it, or it opened a moment ago (test `TestGetRun`). `stopping` is true after someone
+  asked the run to cancel (test `TestCancelRun`). One visibility query reads all the tasks,
+  whatever the caller, so polling a run costs one (test `TestGetRun`).
 - **A failed run.** It adds `failedStep` and `failureType`.
 
 The call returns 503 when reading the run and its tasks takes over 10 seconds, for example when

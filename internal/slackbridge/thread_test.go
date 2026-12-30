@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -348,7 +349,7 @@ func TestADeletedCopyOfATask(t *testing.T) {
 }
 
 // TestADecisionAPollLate has a poll read the run before a decision and its tasks after it. The
-// thread waits for the next poll, which says how the task ended.
+// thread waits for the next poll, and longer while the run waits for the task or can't be read.
 func TestADecisionAPollLate(t *testing.T) {
 	for name, tt := range map[string]struct {
 		kind ir.StepKind
@@ -359,6 +360,13 @@ func TestADecisionAPollLate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, _ := newStub(t)
+			var down atomic.Bool
+			wrapInbox(t, b, func(*http.Request) int {
+				if down.Load() {
+					return http.StatusServiceUnavailable
+				}
+				return 0
+			})
 			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
 			see := func(d inbox.RunDetail) {
 				s.update(func() { s.details[stubRun] = d })
@@ -370,6 +378,17 @@ func TestADecisionAPollLate(t *testing.T) {
 				see(atStage("ok", tt.kind, 1, approval(task, "Plan A")))
 				see(atStage("ok", tt.kind, 1))
 			}
+			require.Contains(t, visible(fs), "*Plan A* [Approve] [Reject]")
+			closing := atStage("ok", tt.kind, 1)
+			closing.Closing = []string{task}
+			for range 3 {
+				see(closing)
+			}
+			down.Store(true)
+			for range 3 {
+				see(atStage("ok", tt.kind, 1))
+			}
+			down.Store(false)
 			require.Contains(t, visible(fs), "*Plan A* [Approve] [Reject]")
 			decided := atStage("ok", tt.kind, 1)
 			decided.Decisions = []engine.TaskDecision{{Task: task, Step: "ok", Outcome: engine.OutcomeApproved}}

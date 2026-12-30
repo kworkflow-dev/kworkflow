@@ -214,8 +214,10 @@ type RunView struct {
 	// AskedIn is where a bridge's person asked for the run, as RunMemo.Thread has it. Only the inbox
 	// passes it on.
 	AskedIn string `json:"-"`
-	// turns are the open child workflows that each run an agent's turn.
-	turns []*workflowpb.PendingChildExecutionInfo
+	// turns are the open child workflows that each run an agent's turn, and approvals the IDs of those
+	// that are an approval's task.
+	turns     []*workflowpb.PendingChildExecutionInfo
+	approvals []string
 }
 
 // OpenTask is a human task waiting in a run, from an approval step or an agent's question.
@@ -233,6 +235,10 @@ type OpenTask struct {
 // has that ID, when the ID names one of a run's child workflows (TestGetRun), and when the
 // run started before since, which it decides before it asks the run anything
 // (TestDirectMode).
+//
+// It reads which approvals the run waits for before it asks the run how they ended. So one that ends in
+// between is among the first, and one that isn't has its end in the run's history, which the run handles
+// before it answers (TestGetRun).
 func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunView, error) {
 	d, err := c.DescribeWorkflow(ctx, id, "")
 	if err != nil {
@@ -251,8 +257,11 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	_ = d.GetMemoValue(RunMemoField, &by)
 	v.AskedIn = by.Thread
 	for _, child := range d.RawResponse.GetPendingChildren() {
-		if child.GetWorkflowTypeName() == AgentStepWorkflowName {
+		switch child.GetWorkflowTypeName() {
+		case AgentStepWorkflowName:
 			v.turns = append(v.turns, child)
+		case HumanTaskWorkflowName:
+			v.approvals = append(v.approvals, child.GetWorkflowId())
 		}
 	}
 	closed := d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
@@ -352,6 +361,14 @@ func Executions(ctx context.Context, c RunClient, query string) ([]*workflowpb.W
 
 func openTasksUnder(run string) string {
 	return fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s", HumanTaskWorkflowName, Quote(run+"/"))
+}
+
+// Unlisted are the approval tasks that v's run waited for when ReadRun began and open, its open tasks, lacks.
+// Such a task just ended or just opened.
+func (v *RunView) Unlisted(open []*workflowpb.WorkflowExecutionInfo) []string {
+	return slices.DeleteFunc(slices.Clone(v.approvals), func(id string) bool {
+		return slices.ContainsFunc(open, func(e *workflowpb.WorkflowExecutionInfo) bool { return e.GetExecution().GetWorkflowId() == id })
+	})
 }
 
 // ReadAsked lists the open human tasks under v, and the IDs of those that its current step opened. It takes

@@ -26,6 +26,7 @@ import (
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
@@ -148,6 +149,16 @@ func TestGetRun(t *testing.T) {
 		(&Inbox{Temporal: counted, Tokens: Tokens{"alice-token": {User: "alice"}}, Access: readableBy{"alice": {"team-a"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
 		require.Equal(t, http.StatusOK, call(mux, http.MethodGet, path, "alice-token", "").Code)
 		require.Equal(t, 1, counted.n)
+	})
+
+	t.Run("an approval that the run waits for and visibility doesn't list", func(t *testing.T) {
+		mux := http.NewServeMux()
+		(&Inbox{Temporal: noTasks{tc}, Tokens: Tokens{"alice-token": {User: "alice"}}, Access: readableBy{"alice": {"team-a"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+		w := call(mux, http.MethodGet, path, "alice-token", "")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var got RunDetail
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.Equal(t, []string{task.ID}, got.Closing)
 	})
 
 	t.Run("a bridge reads the run as the person it names", func(t *testing.T) {
@@ -294,6 +305,34 @@ func TestGetRun(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, call(slow, http.MethodGet, path, "alice-token", "").Code)
 		require.Less(t, time.Since(began), engine.ReadTimeout+testutil.Scale(5*time.Second))
 	})
+
+	t.Run("an approval that ends during a read or without a worker", func(t *testing.T) {
+		path, run := start("5")
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		first := await(path, "first")
+		require.Empty(t, first.Closing, "an open task")
+		task := first.Tasks[0].ID
+		ends := endsAfterQuery{tc, func() { respond(task, true); await(path, "ok") }}
+		during, err := engine.ReadRun(t.Context(), ends, run.GetID(), time.Time{})
+		require.NoError(t, err)
+		open, _, err := engine.ReadAsked(t.Context(), ends, &during)
+		require.NoError(t, err)
+		require.Empty(t, during.Decisions)
+		require.Equal(t, []string{task}, during.Unlisted(open))
+
+		after := await(path, "ok")
+		require.Empty(t, after.Closing)
+		require.Len(t, after.Decisions, 1)
+
+		w.Stop()
+		require.NoError(t, tc.TerminateWorkflow(t.Context(), after.Tasks[0].ID, "", "it ends without the worker"))
+		require.Eventually(t, func() bool {
+			d, err := tc.DescribeWorkflow(t.Context(), run.GetID(), "")
+			return err == nil && len(d.RawResponse.GetPendingChildren()) == 0
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the run's history has the end")
+		code, _, _ := get(path, "alice-token")
+		require.Equal(t, http.StatusServiceUnavailable, code, "the run can't say how it ended")
+	})
 }
 
 // countedLists counts the visibility queries.
@@ -305,6 +344,25 @@ type countedLists struct {
 func (c *countedLists) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
 	c.n++
 	return c.Client.ListWorkflow(ctx, r)
+}
+
+// noTasks is a Temporal client that lists no open task.
+type noTasks struct{ client.Client }
+
+func (noTasks) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	return &workflowservice.ListWorkflowExecutionsResponse{}, nil
+}
+
+// endsAfterQuery is a Temporal client that calls end after it asked a run for its status.
+type endsAfterQuery struct {
+	client.Client
+	end func()
+}
+
+func (c endsAfterQuery) QueryWorkflow(ctx context.Context, id, run, query string, args ...any) (converter.EncodedValue, error) {
+	v, err := c.Client.QueryWorkflow(ctx, id, run, query, args...)
+	c.end()
+	return v, err
 }
 
 // slowTasks is a Temporal client whose human task listing answers only after the caller's

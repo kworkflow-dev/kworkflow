@@ -212,9 +212,9 @@ func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 		switch {
 		case d != nil && d.Bridged && d.Outcome != engine.OutcomeTimedOut && d.Outcome != engine.OutcomeReplied && t.comes(ctx, task.ID):
 			continue
-		case how == noLongerOpen && (task.Missed.IsZero() || !t.runAt.After(task.Missed)):
-			// The inbox reads a run before its tasks, so one read can miss how the task ended
-			// (TestHowATaskEnds).
+		case how == noLongerOpen && (task.Missed.IsZero() || !t.runAt.After(task.Missed) || slices.Contains(run.Closing, task.ID)):
+			// The inbox reads a run before its tasks, so one read can miss how the task ended. It is
+			// also too early to say while the run waits for the task (TestHowATaskEnds).
 			if task.Missed.IsZero() {
 				task.Missed = t.runAt
 				readSoon(ctx, &t.readRun)

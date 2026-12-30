@@ -627,14 +627,16 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   (`TestAReadWaitsForTheServersAnswer`).
 - **A channel's reader** is a name with no account, which the bridge uses to read a channel's
   runs and tasks. Only its GET requests carry that name (`TestTheBridgeOnlyReadsAsAReader`). The
-  bridge has [a grant of its own](#a-grant-for-reading) for readers. The server takes that grant only for reading.
+  bridge has [a grant of its own](#a-grant-for-reading) for readers. The server takes that grant only for a GET or a HEAD.
   The chart also keeps each reader in the bridge's `people` rule for now, because a server from before the
   reading grant needs it there. That rule still lets the bridge's token write as a reader.
 
 **Whom the server took someone for.** `GET /v1/admitted` answers a person whom the inbox takes with
 200 and their `user`, `groups`, `accounts` and `source`, and does nothing else. `source` is
-`record`, `bridge` for a name that a bridge sent, `reader` for one that it may only read as, or
-`sign-in` when the name comes from a token.
+`record`, `bridge` or `reader` for a name that a bridge sent, or `sign-in` when the name comes from a token.
+It is `reader` on a GET or a HEAD without an account, when the bridge's [grant for reading](#a-grant-for-reading)
+covers the name and its groups. That holds when the bridge has the `people` grant for them too, as the chart gives
+it. For any other name from a bridge it is `bridge`.
 For a caller with an ID token the answer also has `signIn`, the string to write into a record as
 an `oidc` account. A request's span has the source as `kworkflow.person_source`. A chat
 event's span has it as `chat.person_source`, and its `chat event` log line as `source`. At debug

@@ -11,8 +11,9 @@ nothing. With the record she needs no entry in `slack.people` at all, and `/kw w
 Slack shows her the record's name, groups and accounts. So Alice can't approve a run that her GitHub
 account started, and can approve one that someone else's did. Her GitHub ID also clears the
 condition `SeparationOfDutiesUnenforced` from triggers on GitHub sources. A person needs no record to
-use kworkflow, and the `groups` and `accounts` give a person who signs in nothing yet. Alice's
-`oidc` account names her sign-in by issuer and subject, and no sign-in reads it yet. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
+use kworkflow. Alice's `oidc` account names her sign-in by issuer and subject. When she signs in
+to the web inbox with it, she is the same alice as in Slack, with the record's groups and accounts.
+Carol's record lists no sign-in, so her sign-in keeps its own name and groups. [`docs/auth.md`](../../docs/auth.md#people-and-their-records) has the rules.
 
 ## Files
 

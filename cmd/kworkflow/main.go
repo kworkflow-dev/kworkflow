@@ -734,6 +734,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("--oidc-account-claims: %w", err)
 	}
+	if strings.ContainsAny(f.oidcIssuer, "#?") {
+		return errors.New("--oidc-issuer can't contain # or ?, because a Person lists a sign-in as <issuer>#<subject>")
+	}
 	if len(claims) > 0 && f.oidcIssuer == "" {
 		return errors.New("--oidc-account-claims needs --oidc-issuer, whose ID tokens carry the claims")
 	}
@@ -784,12 +787,12 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 	}
 	if f.oidcIssuer != "" {
-		verifier, err := inbox.NewVerifier(ctx, f.oidcIssuer, f.oidcClientID, f.oidcCA)
-		if err != nil {
+		if ib.OIDC, err = inbox.NewOIDC(ctx, f.oidcIssuer, f.oidcClientID, f.oidcCA); err != nil {
 			return err
 		}
-		ib.OIDC = &inbox.OIDC{Verifier: verifier, UserClaim: f.userClaim,
-			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer), GroupsClaim: f.groupsClaim, GroupsPrefix: inbox.GroupsPrefix(f.groupsPrefix), AccountClaims: claims}
+		ib.OIDC.UserClaim, ib.OIDC.UserPrefix = f.userClaim, inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)
+		ib.OIDC.GroupsClaim, ib.OIDC.GroupsPrefix = f.groupsClaim, inbox.GroupsPrefix(f.groupsPrefix)
+		ib.OIDC.AccountClaims = claims
 	}
 	if f.inboxAudience != "" {
 		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}

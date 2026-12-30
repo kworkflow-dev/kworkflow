@@ -44,7 +44,8 @@ func (i *Impersonators) MayActForAccounts(ctx context.Context, bridge Identity, 
 // slack:T0123/U0456.
 const AccountHeader = "Kworkflow-Account"
 
-// maxAccount is the longest AccountHeader: a system of the CRD's and an ID of its 256 bytes.
+// maxAccount bounds an AccountHeader. A chat account is far shorter. A sign-in can be longer, and it never
+// comes in the header.
 const maxAccount = 300
 
 // Where an Identity's name and groups come from.
@@ -62,9 +63,15 @@ const (
 // (TestAPersonActsUnderOneName). It answers 503 while the records aren't listed
 // (TestAnAccountBeforeThePeopleAreListed).
 func (b *Inbox) Account(ctx context.Context, system, id, name string) (Identity, bool, error) {
-	if slices.Contains([]string{engine.SystemGitHub, engine.GitHubIDAccount, engine.SystemKubernetes}, system) {
+	if slices.Contains([]string{engine.SystemGitHub, engine.GitHubIDAccount, engine.SystemKubernetes, string(v1alpha1.AccountOIDC)}, system) {
 		return Identity{}, false, httpx.Error(http.StatusBadRequest, AccountHeader+" must name an account in a chat")
 	}
+	return b.personOf(ctx, system, id, name)
+}
+
+// personOf is the person whose record lists the account id in system, as Account describes. The
+// account is a chat account that the caller may act for, or the sign-in of a verified ID token.
+func (b *Inbox) personOf(ctx context.Context, system, id, name string) (Identity, bool, error) {
 	if b.People == nil {
 		return Identity{}, false, nil
 	}
@@ -91,7 +98,9 @@ func (b *Inbox) Account(ctx context.Context, system, id, name string) (Identity,
 	}
 	for _, a := range p.Spec.Accounts {
 		switch a.System {
-		case v1alpha1.AccountSlack:
+		// Each of these names one person, so a run that any of them started knows the person from every
+		// other (TestAStarterIsKnownByEveryAccountOfTheirRecord, TestAStarterOnTheWebIsKnownUnderALaterRecord).
+		case v1alpha1.AccountSlack, v1alpha1.AccountOIDC:
 			person.chats = append(person.chats, string(a.System)+":"+a.ID)
 		case v1alpha1.AccountGitHub:
 			// An identity holds one GitHub ID. With two, the one left out could have started a run

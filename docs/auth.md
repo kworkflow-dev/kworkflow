@@ -345,7 +345,7 @@ Each takes it from `Inbox.actingFor`. Test:
    server with no static tokens until you fix the file. Test:
    `TestLoadTokensRefusesReservedNames`.
 2. **An OIDC ID token.** The inbox verifies the signature, the issuer, the expiry and the
-   audience (`internal/inbox/oidc.go:NewVerifier`). It refuses a token over 16 KiB before
+   audience (`internal/inbox/oidc.go:NewOIDC`). It refuses a token over 16 KiB before
    it parses it. An Entra ID token at its 200-group limit fits. With the `email` claim it refuses a token
    whose `email_verified` is present and not `true`. A token without `email_verified` passes,
    as it does at the API server. For any other claim it prefixes the username with `issuer#` by
@@ -429,17 +429,20 @@ spec:
   suspended: false
 ```
 
-**What a record does today.** It suspends a person, and it says whose a Slack account is.
+**What a record does today.** It suspends a person, and it says whose a Slack account and
+whose a sign-in is.
 
 - A person needs no record. With no record of their name, a sign-in, a static token and a
   bridge work as before. An install with no records behaves as it did before the kind
   existed.
-- A sign-in or a static token keeps the name and the groups that it has without a record.
-  The record's `groups` and `accounts` give a person who signs in nothing yet.
+- A static token keeps the name and the groups that it has without a record. So does a
+  sign-in that no record lists.
 - An `oidc` account names the person's sign-in at an identity provider, as the issuer, `#`
   and the ID token's `sub` claim. An email address or a username can pass to another
   person, and a subject can't within one issuer. Write the issuer as `server.oidc.issuer`
-  has it, byte for byte, with or without its last slash. No sign-in reads the account yet.
+  has it, byte for byte, a trailing slash included. A person who signs in with it is
+  the record's person, with its groups and accounts.
+  [A sign-in and its record](#a-sign-in-and-its-record) has the rules.
 - A person who acts in Slack from an account that a record lists is the record's person,
   with its groups and accounts. [A Slack account and its record](#a-slack-account-and-its-record)
   has the rules.
@@ -458,8 +461,8 @@ The chart's `people.records` value computes the name for you.
 **Names match exactly.** The server compares `spec.user` with the name of the sign-in byte
 for byte. It folds no case and no Unicode form, so a suspension of `mail@example.com`
 doesn't stop a sign-in as `Mail@example.com`. Write the name as the identity provider
-sends it, and switch the person off at the identity provider too. A later step matches a
-record by the provider's subject and not by the name. Test: `TestLookupByUser`.
+sends it, and switch the person off at the identity provider too. A record that lists the
+person's sign-in is matched by the provider's subject and not by the name. Test: `TestLookupByUser`.
 
 **What the CRD refuses.** Test: `TestTheCRDRefusesWhatItCan` (envtest).
 
@@ -567,7 +570,67 @@ is no error, and the server writes again if the newer record still needs it (tes
 server logs `write the conditions of people` and tries again after 10 seconds (test
 `TestAConditionThatFailedToWriteIsWrittenLater`).
 
-#### A Slack account and its record
+#### A sign-in and its record
+
+A record that lists a person's sign-in makes whoever signs in with it the record's person.
+The sign-in is an `oidc` account, the ID token's issuer, `#` and its `sub` claim. The inbox
+builds that string from `server.oidc.issuer` and the subject of the token that it verified,
+and compares it whole with the record's.
+So a subject that only starts like another, or that holds a `#`, is nobody else. The server
+refuses to start with a `server.oidc.issuer` that holds `#` or `?`.
+
+| The token's issuer and subject | Who the person is | Otherwise |
+|---|---|---|
+| One record lists them | The record's `user`, whatever name the token's claims give. The groups are the record's and the token's, and the accounts are the record's, with the token's `accountClaims` for a system that the record lacks. When the record and the token name two GitHub IDs, the record's wins and the token's GitHub login counts for nothing | |
+| No record lists them | The name from the token's claims, with the token's groups. A record of that name still refuses a suspended person, and gives nothing else | 403 with `Kworkflow-Reason: person_refused` when the record of that name lists a sign-in, because this one isn't it |
+| The record is suspended or broken, or two records list them | Nobody. The token's name lets nobody in | 403 with `Kworkflow-Reason: person_refused` |
+
+- **A static token** has no issuer and no subject. It keeps the name and the groups of the
+  token file, and a record of that name only suspends it.
+- **The web page and Slack are one person.** A person whose record lists their sign-in and
+  their Slack account has the same name, groups and GitHub ID in both. A run that they
+  start in one [remembers the accounts](#who-counts-as-the-initiator) of the record, so
+  they can't answer its task in the other when the task excludes its starter. A run also
+  remembers the sign-in itself, even for a person with no record. So a record that is
+  written later, under any name, still makes them the starter. Every Slack account and
+  every sign-in of a record counts for that, whichever the person used.
+- **A record and a token that name two GitHub IDs.** The person acts with the record's
+  ID and without the token's login. A run that either ID started still counts as theirs,
+  so they can't answer its task when it excludes the starter. The server logs `the Person
+  and the ID token name two GitHub IDs` with the person's name. So a wrong `githubID`
+  claim makes the person count as that GitHub user too. Let only the issuer set that
+  claim, never the person. When the two IDs are the same, the person keeps the token's
+  login.
+- **`Kworkflow-Account` never names a sign-in.** A bridge that sends `oidc:...` gets 400,
+  whatever it may act for.
+- **Write the issuer as `server.oidc.issuer` has it**, byte for byte, a trailing slash
+  included. A record with a mistake in it lists a sign-in that nobody has. The person
+  then signs in under the token's name and gets nothing of the record. When that name is
+  the record's `user`, they get 403, because the record lists a sign-in and theirs isn't
+  it.
+- **Listing a sign-in changes the person's name** to the record's `user`. A policy or a
+  binding that names what the token's claims gave, such as the email address, stops
+  matching. Change those to the record's `user`, or make that the record's `user`.
+- **Suspend the record that lists the sign-in.** Once a record lists a sign-in, a
+  suspended record under the token's own name no longer stops that person.
+- **Until a record lists a sign-in, the token's name decides.** With
+  `usernameClaim: preferred_username` and `usernamePrefix: "-"`, whoever gets a person's
+  username at the provider acts as that person. `usernameClaim: sub` has no such name to
+  take.
+- **Temporal stores the sign-in.** A run's input, a task's memo and an answer hold the
+  issuer and the subject of the person who started or answered, as they hold a Slack
+  account.
+- **Who may write a record is an administrator.** Whoever can write any one record can add
+  a person's sign-in to it and then is that person to kworkflow. They can also list it in
+  a second record, which refuses the person, because an account in two records stands for
+  nobody. Give the right to write `people` only to those who administer kworkflow.
+
+Tests: `TestASignInIsThePersonOfItsRecord`, `TestARefusedSignInDoesNotFallBackToItsName`,
+`TestASignInUnderTheNameOfAnotherSignInIsRefused`,
+`TestAStarterOnTheWebIsKnownUnderALaterRecord`, `TestASignInIsNamedByTheConfiguredIssuer`,
+`TestARecordAndATokenThatDisagreeOnGitHub`.
+
+### A Slack account and its record
 
 The Slack bridge sends the account of whoever wrote, clicked or typed a command. On a call
 to the inbox it is the header `Kworkflow-Account: slack:<team>/<user>`. A chat event carries
@@ -609,11 +672,12 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
     they still can't answer a task of that run that excludes its starter. They read "You
     started this run, so you can't answer it, whatever name you have now."
     (`TestTheStartersAccountMayNotApprove`).
-  - Some runs share no account with the person who answers. A run that they started on the
-    web page has the accounts of their sign-in and no Slack account, so it knows them in
-    Slack only by a GitHub ID that both the sign-in and their record have. The same holds
-    for a run that an event of theirs on GitHub started, and for an answer on the web page
-    to a run that they started in Slack. A run and an answer from two Slack accounts share
+  - Some runs share no account with the person who answers. A person whose record lists
+    no sign-in starts a run on the web page with the accounts of their token and no Slack
+    account, so the run knows them in Slack only by a GitHub ID that both the token and
+    their record have. The same holds for a run that an event of theirs on GitHub started,
+    and for their answer on the web page to a run that they started in Slack.
+    [A record that lists the sign-in](#a-sign-in-and-its-record) closes this. A run and an answer from two Slack accounts share
     one only when a record listed both, at the start or at the answer.
     A run that was open before the upgrade to this version has no accounts. Neither has a
     task that a worker of the older version opened during the rollout, also after a new

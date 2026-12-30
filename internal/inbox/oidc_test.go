@@ -57,7 +57,7 @@ func testIssuer(t *testing.T) (*OIDC, func(claims map[string]any) string) {
 		require.NoError(t, err)
 		return token
 	}
-	return &OIDC{Verifier: verifier, UserClaim: "email", GroupsClaim: "groups", GroupsPrefix: "oidc:"}, sign
+	return &OIDC{Verifier: verifier, Issuer: issuer, UserClaim: "email", GroupsClaim: "groups", GroupsPrefix: "oidc:"}, sign
 }
 
 func standard(overrides map[string]any) map[string]any {
@@ -188,6 +188,7 @@ func TestOIDCRefusesSystemIdentities(t *testing.T) {
 			continue
 		}
 		require.NoError(t, err, c.name)
+		id.signIn = ""
 		require.Equal(t, *c.want, id, c.name)
 	}
 }
@@ -410,7 +411,7 @@ func TestARefusedRequestLeavesAnAuditLine(t *testing.T) {
 }
 
 // An issuer behind a private CA is reached only when that CA is given.
-func TestNewVerifierTrustsTheGivenCA(t *testing.T) {
+func TestNewOIDCTrustsTheGivenCA(t *testing.T) {
 	var idp *httptest.Server
 	idp = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": idp.URL, "jwks_uri": idp.URL + "/keys"})
@@ -419,9 +420,10 @@ func TestNewVerifierTrustsTheGivenCA(t *testing.T) {
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idp.Certificate().Raw}), 0o600))
 
-	_, err := NewVerifier(t.Context(), idp.URL, "inbox", ca)
+	o, err := NewOIDC(t.Context(), idp.URL, "inbox", ca)
 	require.NoError(t, err)
-	_, err = NewVerifier(t.Context(), idp.URL, "inbox", "")
+	require.Equal(t, idp.URL, o.Issuer)
+	_, err = NewOIDC(t.Context(), idp.URL, "inbox", "")
 	require.Error(t, err, "the system roots trusted a private CA")
 }
 

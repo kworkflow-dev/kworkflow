@@ -181,7 +181,7 @@
       "taskId":  "1048674",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -263,7 +263,7 @@
       "taskId":  "1048731",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -402,7 +402,7 @@
       "taskId":  "1048825",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -522,7 +522,7 @@
       "taskId":  "1048917",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -720,7 +720,7 @@
       "taskId":  "1049070",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -876,7 +876,7 @@
       "taskId":  "1049177",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -996,7 +996,7 @@
       "taskId":  "1049249",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -1192,7 +1192,7 @@
       "taskId":  "1049343",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -1375,7 +1375,7 @@
       "taskId":  "1049400",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -1496,7 +1496,7 @@
       "taskId":  "1049437",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -1568,7 +1568,7 @@
       "taskId":  "1049453",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -1636,7 +1636,7 @@
       "taskId":  "1049469",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -1848,7 +1848,7 @@
       "taskId":  "1049557",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -2105,7 +2105,7 @@
       "taskId":  "1049640",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -2308,7 +2308,7 @@
       "taskId":  "1049701",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -2429,7 +2429,7 @@
       "taskId":  "1049743",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },
@@ -2612,7 +2612,7 @@
       "taskId":  "1049840",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
+          "name":  "sticky:1d19c1c2-0bd3-4686-89ea-94a7ad14cfcd",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestATalkOnTheDevServer-QOVIFTBQ"
         },

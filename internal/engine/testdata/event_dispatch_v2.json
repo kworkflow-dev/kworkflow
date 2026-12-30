@@ -27,7 +27,7 @@
         "workflowRunTimeout":  "0s",
         "workflowTaskTimeout":  "10s",
         "originalExecutionRunId":  "01a256e7-c0af-7c7f-ab8f-d9617f615eee",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "firstExecutionRunId":  "01a256e7-c0af-7c7f-ab8f-d9617f615eee",
         "attempt":  1,
         "firstWorkflowTaskBackoff":  "0s",
@@ -56,7 +56,7 @@
       "taskId":  "1051345",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "2",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "5f770552-fa94-4190-a732-a99c22e3a9f6",
         "historySizeBytes":  "325738",
         "workerVersion":  {
@@ -72,7 +72,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "2",
         "startedEventId":  "3",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -435,7 +435,7 @@
       "taskId":  "1051380",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "6",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "d809b403-9f39-4b69-96b4-38d393a38b33",
         "attempt":  1,
         "workerVersion":  {
@@ -451,7 +451,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "6",
         "startedEventId":  "14",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -461,7 +461,7 @@
       "taskId":  "1051382",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -476,7 +476,7 @@
       "taskId":  "1051386",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "7",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "e7360be5-06d9-4ea4-adf7-07315f01614d",
         "attempt":  1,
         "workerVersion":  {
@@ -492,7 +492,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "7",
         "startedEventId":  "17",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -502,7 +502,7 @@
       "taskId":  "1051392",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "5",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "ab49b1ad-d41f-4711-8363-3410e5abaafc",
         "attempt":  1,
         "workerVersion":  {
@@ -518,7 +518,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "5",
         "startedEventId":  "19",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -528,7 +528,7 @@
       "taskId":  "1051397",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "16",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "2b811df3-c78b-47fc-b131-91d8958e8aab",
         "historySizeBytes":  "2236314",
         "workerVersion":  {
@@ -544,7 +544,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "16",
         "startedEventId":  "21",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -673,7 +673,7 @@
       "taskId":  "1051424",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "8",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "df71c4fe-d32e-498c-b48b-d9ab0e255ac5",
         "attempt":  1,
         "workerVersion":  {
@@ -688,7 +688,7 @@
       "taskId":  "1051425",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "9",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "19f665aa-ee98-4e41-8b4f-486184381a76",
         "attempt":  1,
         "workerVersion":  {
@@ -703,7 +703,7 @@
       "taskId":  "1051426",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "12",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "111c051c-b0c5-4543-b338-75f5a89d5c6f",
         "attempt":  1,
         "workerVersion":  {
@@ -718,7 +718,7 @@
       "taskId":  "1051427",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "13",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "022b422a-cc77-4a2d-afe6-f452751264f4",
         "attempt":  1,
         "workerVersion":  {
@@ -733,7 +733,7 @@
       "taskId":  "1051428",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "11",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "a7b84eb3-7c77-4132-86f6-72bd8b269a93",
         "attempt":  1,
         "workerVersion":  {
@@ -749,7 +749,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "8",
         "startedEventId":  "26",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -760,7 +760,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "9",
         "startedEventId":  "27",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -771,7 +771,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "12",
         "startedEventId":  "28",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -782,7 +782,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "13",
         "startedEventId":  "29",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -793,7 +793,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "11",
         "startedEventId":  "30",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -803,7 +803,7 @@
       "taskId":  "1051434",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -818,7 +818,7 @@
       "taskId":  "1051435",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "36",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "request-from-RespondWorkflowTaskCompleted",
         "historySizeBytes":  "2236442",
         "workerVersion":  {
@@ -834,7 +834,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "36",
         "startedEventId":  "37",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -1039,7 +1039,7 @@
       "taskId":  "1051452",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "10",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "a9aebaa1-3f1e-45d9-9737-1e46f50b8285",
         "attempt":  1,
         "workerVersion":  {
@@ -1055,7 +1055,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "10",
         "startedEventId":  "44",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1065,7 +1065,7 @@
       "taskId":  "1051454",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -1080,7 +1080,7 @@
       "taskId":  "1051455",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "46",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "request-from-RespondWorkflowTaskCompleted",
         "historySizeBytes":  "2876835",
         "workerVersion":  {
@@ -1096,7 +1096,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "46",
         "startedEventId":  "47",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -1111,7 +1111,7 @@
       "taskId":  "1051472",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "24",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "6ea04eb9-bd4a-4a48-9a95-2f80b555bb52",
         "attempt":  1,
         "workerVersion":  {
@@ -1126,7 +1126,7 @@
       "taskId":  "1051473",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "23",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "9cf46608-fda7-411e-9537-26b6ac6578fa",
         "attempt":  1,
         "workerVersion":  {
@@ -1141,7 +1141,7 @@
       "taskId":  "1051474",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "25",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "31d0fa74-2d6c-4b82-aeec-99d53e83f0d3",
         "attempt":  1,
         "workerVersion":  {
@@ -1157,7 +1157,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "24",
         "startedEventId":  "49",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1168,7 +1168,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "23",
         "startedEventId":  "50",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1179,7 +1179,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "25",
         "startedEventId":  "51",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1189,7 +1189,7 @@
       "taskId":  "1051478",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -1204,7 +1204,7 @@
       "taskId":  "1051479",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "55",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "request-from-RespondWorkflowTaskCompleted",
         "historySizeBytes":  "3940871",
         "workerVersion":  {
@@ -1220,7 +1220,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "55",
         "startedEventId":  "56",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -1235,7 +1235,7 @@
       "taskId":  "1051488",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "42",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "3d6c48a2-f5ac-403e-a93d-539eb2d94467",
         "attempt":  1,
         "workerVersion":  {
@@ -1250,7 +1250,7 @@
       "taskId":  "1051489",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "43",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "29bef009-432e-458b-b479-9010a70aa3bd",
         "attempt":  1,
         "workerVersion":  {
@@ -1266,7 +1266,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "42",
         "startedEventId":  "58",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1277,7 +1277,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "43",
         "startedEventId":  "59",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1287,7 +1287,7 @@
       "taskId":  "1051492",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -1302,7 +1302,7 @@
       "taskId":  "1051493",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "62",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "request-from-RespondWorkflowTaskCompleted",
         "historySizeBytes":  "3941743",
         "workerVersion":  {
@@ -1318,7 +1318,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "62",
         "startedEventId":  "63",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -1333,7 +1333,7 @@
       "taskId":  "1051498",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "41",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "3122a68f-8e32-4934-9b7a-4795e3ab277c",
         "attempt":  1,
         "workerVersion":  {
@@ -1349,7 +1349,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "41",
         "startedEventId":  "65",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1359,7 +1359,7 @@
       "taskId":  "1051500",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -1374,7 +1374,7 @@
       "taskId":  "1051504",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "67",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "07aaadf6-0156-4052-bbc5-91a3d69ff9dc",
         "historySizeBytes":  "3942819",
         "workerVersion":  {
@@ -1390,7 +1390,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "67",
         "startedEventId":  "68",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },
@@ -1405,7 +1405,7 @@
       "taskId":  "1051511",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "40",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "ab1256d4-1f5a-430f-b053-0570e010a946",
         "attempt":  1,
         "workerVersion":  {
@@ -1420,7 +1420,7 @@
       "taskId":  "1051512",
       "activityTaskStartedEventAttributes":  {
         "scheduledEventId":  "39",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "c4390afd-0cdb-4a2d-a065-1a059f30b7a5",
         "attempt":  1,
         "workerVersion":  {
@@ -1436,7 +1436,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "40",
         "startedEventId":  "70",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1447,7 +1447,7 @@
       "activityTaskCompletedEventAttributes":  {
         "scheduledEventId":  "39",
         "startedEventId":  "71",
-        "identity":  "1@recorder@"
+        "identity":  "test"
       }
     },
     {
@@ -1457,7 +1457,7 @@
       "taskId":  "1051515",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "recorder:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
+          "name":  "sticky:584d877e-9ed6-4912-9d6c-ce3a472cc06e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "dev-1796754358085322000"
         },
@@ -1472,7 +1472,7 @@
       "taskId":  "1051516",
       "workflowTaskStartedEventAttributes":  {
         "scheduledEventId":  "74",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "requestId":  "request-from-RespondWorkflowTaskCompleted",
         "historySizeBytes":  "3942947",
         "workerVersion":  {
@@ -1488,7 +1488,7 @@
       "workflowTaskCompletedEventAttributes":  {
         "scheduledEventId":  "74",
         "startedEventId":  "75",
-        "identity":  "1@recorder@",
+        "identity":  "test",
         "workerVersion":  {
           "buildId":  "de4b589309b52f56bd767571257bfb31"
         },

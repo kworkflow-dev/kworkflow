@@ -239,7 +239,7 @@
       "taskId":  "1049044",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -378,7 +378,7 @@
       "taskId":  "1049162",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -499,7 +499,7 @@
       "taskId":  "1049259",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -620,7 +620,7 @@
       "taskId":  "1049322",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -741,7 +741,7 @@
       "taskId":  "1049408",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -927,7 +927,7 @@
       "taskId":  "1049543",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -1047,7 +1047,7 @@
       "taskId":  "1049634",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -1255,7 +1255,7 @@
       "taskId":  "1049719",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -1586,7 +1586,7 @@
       "taskId":  "1049828",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -1845,7 +1845,7 @@
       "taskId":  "1049935",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -1966,7 +1966,7 @@
       "taskId":  "1049948",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -2169,7 +2169,7 @@
       "taskId":  "1049994",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -2290,7 +2290,7 @@
       "taskId":  "1050033",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },
@@ -2561,7 +2561,7 @@
       "taskId":  "1050244",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:b3246d97-bf91-436f-ac84-a3247a00d2d0",
+          "name":  "sticky:b3246d97-bf91-436f-ac84-a3247a00d2d0",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestACardStartsWhatItShows-TLJITPXV"
         },

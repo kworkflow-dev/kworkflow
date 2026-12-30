@@ -195,7 +195,7 @@
       "taskId":  "1048699",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -334,7 +334,7 @@
       "taskId":  "1048798",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -440,7 +440,7 @@
       "taskId":  "1050680",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -571,7 +571,7 @@
       "taskId":  "1050731",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -762,7 +762,7 @@
       "taskId":  "1050789",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -991,7 +991,7 @@
       "taskId":  "1050829",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1112,7 +1112,7 @@
       "taskId":  "1050856",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1270,7 +1270,7 @@
       "taskId":  "1050909",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1390,7 +1390,7 @@
       "taskId":  "1050940",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1560,7 +1560,7 @@
       "taskId":  "1050975",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1729,7 +1729,7 @@
       "taskId":  "1051015",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1806,7 +1806,7 @@
       "taskId":  "1051043",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -1917,7 +1917,7 @@
       "taskId":  "1051073",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -2053,7 +2053,7 @@
       "taskId":  "1051154",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -2220,7 +2220,7 @@
       "taskId":  "1051182",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -2341,7 +2341,7 @@
       "taskId":  "1051199",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -2423,7 +2423,7 @@
       "taskId":  "1051208",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -2534,7 +2534,7 @@
       "taskId":  "1051218",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },
@@ -2616,7 +2616,7 @@
       "taskId":  "1051227",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
+          "name":  "sticky:9be60950-aa05-46db-b2a5-19f9b7dfeaf6",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnAskedRunHasOneThread-XXETLSZK"
         },

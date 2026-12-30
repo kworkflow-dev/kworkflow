@@ -66,7 +66,7 @@
       "taskId": "1221557",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "2",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "65cd7ac1-eee3-4d7a-bc50-9816c69128a1",
         "historySizeBytes": "654",
         "workerVersion": {
@@ -82,7 +82,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "2",
         "startedEventId": "3",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "22bc3a71ad6238b25d73e20b1c3ec606"
         },
@@ -141,7 +141,7 @@
       "taskId": "1221567",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "5",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "8e3316f1-69e5-47db-8fa1-5b8e84a6c581",
         "attempt": 1,
         "workerVersion": {
@@ -167,7 +167,7 @@
         },
         "scheduledEventId": "5",
         "startedEventId": "6",
-        "identity": "48884@MacBookPro.domain@"
+        "identity": "test"
       }
     },
     {
@@ -177,7 +177,7 @@
       "taskId": "1221569",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "MacBookPro.domain:17e9a020-5e9d-4455-a1b6-9e851187331b",
+          "name": "sticky:17e9a020-5e9d-4455-a1b6-9e851187331b",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "kagent-workflows"
         },
@@ -192,7 +192,7 @@
       "taskId": "1221573",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "8",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "f1f1f37c-8e9b-4417-b287-3a394b29e116",
         "historySizeBytes": "1450",
         "workerVersion": {
@@ -208,7 +208,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "8",
         "startedEventId": "9",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "22bc3a71ad6238b25d73e20b1c3ec606"
         },
@@ -261,7 +261,7 @@
       "taskId": "1221582",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "11",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "61cee71b-7c06-42f7-9c18-d2c5a1bc54ec",
         "attempt": 1,
         "workerVersion": {
@@ -287,7 +287,7 @@
         },
         "scheduledEventId": "11",
         "startedEventId": "12",
-        "identity": "48884@MacBookPro.domain@"
+        "identity": "test"
       }
     },
     {
@@ -297,7 +297,7 @@
       "taskId": "1221584",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "MacBookPro.domain:17e9a020-5e9d-4455-a1b6-9e851187331b",
+          "name": "sticky:17e9a020-5e9d-4455-a1b6-9e851187331b",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "kagent-workflows"
         },
@@ -312,7 +312,7 @@
       "taskId": "1221588",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "14",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "31011895-9640-47fb-a888-dcc1210757d0",
         "historySizeBytes": "2327",
         "workerVersion": {
@@ -328,7 +328,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "14",
         "startedEventId": "15",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "22bc3a71ad6238b25d73e20b1c3ec606"
         },
@@ -381,7 +381,7 @@
       "taskId": "1221615",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "17",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "a2ca60c3-55c9-4d49-b582-f237fdd61f3a",
         "attempt": 4,
         "lastFailure": {
@@ -415,7 +415,7 @@
         },
         "scheduledEventId": "17",
         "startedEventId": "18",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "retryState": "RETRY_STATE_TIMEOUT"
       }
     },
@@ -426,7 +426,7 @@
       "taskId": "1221617",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "MacBookPro.domain:17e9a020-5e9d-4455-a1b6-9e851187331b",
+          "name": "sticky:17e9a020-5e9d-4455-a1b6-9e851187331b",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "kagent-workflows"
         },
@@ -441,7 +441,7 @@
       "taskId": "1221621",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "20",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "c1db8b58-31ad-466f-b527-a774ff331921",
         "historySizeBytes": "3174",
         "workerVersion": {
@@ -457,7 +457,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "20",
         "startedEventId": "21",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "22bc3a71ad6238b25d73e20b1c3ec606"
         },
@@ -528,7 +528,7 @@
       "taskId": "1221630",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "23",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "aff5e5f9-036b-4818-984a-4da44fe809a4",
         "attempt": 1,
         "workerVersion": {
@@ -544,7 +544,7 @@
       "activityTaskCompletedEventAttributes": {
         "scheduledEventId": "23",
         "startedEventId": "24",
-        "identity": "48884@MacBookPro.domain@"
+        "identity": "test"
       }
     },
     {
@@ -554,7 +554,7 @@
       "taskId": "1221632",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "MacBookPro.domain:17e9a020-5e9d-4455-a1b6-9e851187331b",
+          "name": "sticky:17e9a020-5e9d-4455-a1b6-9e851187331b",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "kagent-workflows"
         },
@@ -569,7 +569,7 @@
       "taskId": "1221636",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "26",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "requestId": "4c7c05dd-be1e-4fd0-a171-dc149ad291cb",
         "historySizeBytes": "3947",
         "workerVersion": {
@@ -585,7 +585,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "26",
         "startedEventId": "27",
-        "identity": "48884@MacBookPro.domain@",
+        "identity": "test",
         "workerVersion": {
           "buildId": "22bc3a71ad6238b25d73e20b1c3ec606"
         },

@@ -278,7 +278,7 @@ func deadLetterDue(err error, attempts, maxDeliver int, expiring func() bool) bo
 // in a node drain, counts too. The Temporal client reports one as *serviceerror.Canceled
 // (TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted, TestJetStreamShutdownDuringAStartRedeliversTheMessage).
 // A certificate that Temporal or the client refuses counts too. The client reports it as
-// Unavailable, and only the text tells it from a connection cut in the handshake
+// Unavailable, as it does a refused connection, and the text doesn't always name the certificate
 // (TestARefusedCertificateIsAnOutage).
 // A start over gRPC's message size limit isn't an outage, and the Temporal client reports
 // it as a GrpcMessageTooLargeError, not a ResourceExhausted (TestTemporalThrottlingIsAnOutage,

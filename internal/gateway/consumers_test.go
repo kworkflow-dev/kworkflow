@@ -565,6 +565,30 @@ func (startingFrontend) StartWorkflowExecution(context.Context, *workflowservice
 	return &workflowservice.StartWorkflowExecutionResponse{RunId: "r"}, nil
 }
 
+// refusals is TLS that notes when the side it runs on refuses the other's certificate.
+type refusals struct {
+	credentials.TransportCredentials
+	refused *atomic.Bool
+}
+
+func (r refusals) note(err error) {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		r.refused.Store(true)
+	}
+}
+
+func (r refusals) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := r.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	r.note(err)
+	return conn, info, err
+}
+
+func (r refusals) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := r.TransportCredentials.ServerHandshake(raw)
+	r.note(err)
+	return conn, info, err
+}
+
 // A certificate that Temporal or its client refuses is an outage, because it can be renewed or
 // put right within the hour, and then the same client starts the run.
 func TestARefusedCertificateIsAnOutage(t *testing.T) {
@@ -609,16 +633,19 @@ func TestARefusedCertificateIsAnOutage(t *testing.T) {
 			clientCert.Store(tc.client)
 			lis, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
-			srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+			var refused atomic.Bool
+			srv := grpc.NewServer(grpc.Creds(refusals{credentials.NewTLS(&tls.Config{
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return serverCert.Load(), nil },
 				ClientCAs:      trusted, ClientAuth: tls.RequireAndVerifyClientCert,
-			})))
+			}), &refused}))
 			workflowservice.RegisterWorkflowServiceServer(srv, startingFrontend{})
 			go func() { _ = srv.Serve(lis) }()
 			t.Cleanup(srv.Stop)
-			c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default", ConnectionOptions: client.ConnectionOptions{TLS: &tls.Config{
-				RootCAs: trusted, ServerName: "temporal",
-				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return clientCert.Load(), nil },
+			c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default", ConnectionOptions: client.ConnectionOptions{DialOptions: []grpc.DialOption{
+				grpc.WithTransportCredentials(refusals{credentials.NewTLS(&tls.Config{
+					RootCAs: trusted, ServerName: "temporal",
+					GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return clientCert.Load(), nil },
+				}), &refused}),
 			}}})
 			require.NoError(t, err)
 			t.Cleanup(c.Close)
@@ -629,7 +656,10 @@ func TestARefusedCertificateIsAnOutage(t *testing.T) {
 				return err
 			}
 			err = start()
-			require.ErrorContains(t, err, "tls: ")
+			require.Error(t, err)
+			// The error can't prove it. When Temporal refuses the client, the connection can break
+			// before the client reads why, and the error says only "broken pipe".
+			require.Eventually(t, refused.Load, wait, tick, "one side to refuse the certificate")
 			require.False(t, deadLetterDue(err, defaultMaxDeliver, 0, nil), "dead-lettered on delivery maxDeliver: %v", err)
 			serverCert.Store(good)
 			clientCert.Store(good)

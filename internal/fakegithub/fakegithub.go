@@ -48,6 +48,12 @@ func New(owner, name, base, token string) *Repo {
 	return r
 }
 
+// NewEmpty returns a repository with no branches or commits, as GitHub
+// answers 409 for a tree lookup on one, which accepts only token.
+func NewEmpty(owner, name, base, token string) *Repo {
+	return &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, subtrees: map[string][]treeEntry{}, refs: map[string]string{}}
+}
+
 // SetToken rotates the token the repository accepts.
 func (r *Repo) SetToken(token string) {
 	r.mu.Lock()
@@ -187,14 +193,11 @@ func (r *Repo) subtreeEntries(tree map[string]string, prefix string) []treeEntry
 		if prefix != "" {
 			child = prefix + "/" + name
 		}
-		entries = append(entries, treeEntry{SHA: r.subtreeSHA(tree, child), Path: child, Mode: "040000", Type: "tree"})
+		// A non-recursive tree call names each entry by its name only.
+		entries = append(entries, treeEntry{SHA: r.subtreeSHA(tree, child), Path: name, Mode: "040000", Type: "tree"})
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		file := name
-		if prefix != "" {
-			file = prefix + "/" + name
-		}
-		entries = append(entries, treeEntry{SHA: blobSHA(files[name]), Path: file, Mode: "100644", Type: "blob"})
+		entries = append(entries, treeEntry{SHA: blobSHA(files[name]), Path: name, Mode: "100644", Type: "blob"})
 	}
 	slices.SortFunc(entries, func(a, b treeEntry) int { return strings.Compare(a.Path, b.Path) })
 	return entries
@@ -237,7 +240,7 @@ func (r *Repo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("PATCH "+prefix+"git/refs/heads/{branch...}", r.updateRef)
 	mux.HandleFunc("DELETE "+prefix+"git/refs/heads/{branch...}", r.deleteRef)
 	mux.HandleFunc("GET "+prefix+"git/commits/{sha}", r.getCommit)
-	mux.HandleFunc("GET "+prefix+"git/trees/{sha}", r.getTree)
+	mux.HandleFunc("GET "+prefix+"git/trees/{sha...}", r.getTree)
 	mux.HandleFunc("POST "+prefix+"git/commits", r.createCommit)
 	mux.HandleFunc("POST "+prefix+"git/trees", r.createTree)
 	mux.HandleFunc("GET "+prefix+"contents/{path...}", r.getContents)
@@ -372,6 +375,24 @@ func (r *Repo) getCommit(w http.ResponseWriter, req *http.Request) {
 
 func (r *Repo) getTree(w http.ResponseWriter, req *http.Request) {
 	sha := req.PathValue("sha")
+	if ref, dir, ok := strings.Cut(sha, ":"); ok {
+		if len(r.refs) == 0 {
+			reply(w, http.StatusConflict, map[string]any{"message": "Git Repository is empty."})
+			return
+		}
+		head, ok := r.refs[ref]
+		if !ok || r.trees[head] == nil {
+			notFound(w)
+			return
+		}
+		entries := r.subtreeEntries(r.trees[head], dir)
+		if len(entries) == 0 {
+			notFound(w)
+			return
+		}
+		reply(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries})
+		return
+	}
 	entries, ok := r.subtrees[sha]
 	if !ok {
 		notFound(w)

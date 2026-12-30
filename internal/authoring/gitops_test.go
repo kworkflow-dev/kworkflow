@@ -1,6 +1,8 @@
 package authoring_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,8 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -279,11 +283,17 @@ func TestGitOpsModeTools(t *testing.T) {
 // each GitHub request, with its number since the last reset of the counter, to intercept.
 func gitOpsServer(t *testing.T, repo *fakegithub.Repo, calls *atomic.Int64, intercept func(n int64, w http.ResponseWriter, r *http.Request)) (assistant, intruder *mcp.ClientSession) {
 	t.Helper()
+	return gitOpsServerWith(t, repo, calls, intercept, "clusters/production/workflows", "main", slog.Default())
+}
+
+// gitOpsServerWith is gitOpsServer with the GitHub directory, branch and logger chosen.
+func gitOpsServerWith(t *testing.T, repo *fakegithub.Repo, calls *atomic.Int64, intercept func(n int64, w http.ResponseWriter, r *http.Request), dir, branch string, logger *slog.Logger) (assistant, intruder *mcp.ClientSession) {
+	t.Helper()
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { intercept(calls.Add(1), w, r) }))
 	t.Cleanup(gh.Close)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
-	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "clusters/production/workflows"}, nil, testNS, toolHosts, 0, slog.Default())
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: branch, Dir: dir}, nil, testNS, toolHosts, 0, logger)
 	require.NoError(t, err)
 	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant", "intruder-token": "intruder"}.Verify))
 	t.Cleanup(web.Close)
@@ -456,13 +466,32 @@ func mergeWatch(t *testing.T, repo *fakegithub.Repo, cs *mcp.ClientSession, yaml
 	require.NoError(t, repo.Merge(len(repo.Pulls())))
 }
 
+// lockedBuffer is a bytes.Buffer safe for the server's logger goroutine.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // A file whose contents cannot be decoded is skipped and logged, so the
 // agent's merged watch still lists.
 func TestGitOpsListSkipsAnUndecodableFile(t *testing.T) {
 	repo := fakegithub.New("example", "gitops", "main", "token")
 	var calls atomic.Int64
 	var armed atomic.Bool
-	assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+	var logs lockedBuffer
+	assistant, intruder := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
 		if armed.Load() && strings.HasSuffix(r.URL.Path, "/contents/clusters/production/workflows/bad.yaml") {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -470,7 +499,7 @@ func TestGitOpsListSkipsAnUndecodableFile(t *testing.T) {
 			return
 		}
 		repo.ServeHTTP(w, r)
-	})
+	}, "clusters/production/workflows", "main", slog.New(slog.NewTextHandler(&logs, nil)))
 	mergeWatch(t, repo, assistant, watch)
 	mergeWatch(t, repo, intruder, strings.ReplaceAll(watch, "jira-dashboard-watch", "bad"))
 
@@ -479,6 +508,8 @@ func TestGitOpsListSkipsAnUndecodableFile(t *testing.T) {
 	require.Len(t, mine.Items, 1)
 	require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
 	require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+	require.Contains(t, logs.String(), "skipping undecodable file")
+	require.Contains(t, logs.String(), "clusters/production/workflows/bad.yaml")
 }
 
 // A contents failure other than an undecodable body, here a 503, fails the list.
@@ -538,4 +569,58 @@ func TestGitOpsListCachesUnchangedFiles(t *testing.T) {
 	require.Len(t, third.Items, 1)
 	require.NotEqual(t, first.Items[0].Digest, third.Items[0].Digest)
 	require.Equal(t, int64(1), contents.Load(), "only the changed file is re-read")
+}
+
+// The directory is cleaned before the tree call, so a trailing slash and the
+// root spellings all find the same merged watch.
+func TestGitOpsListFindsAWatchInEachDirectorySpelling(t *testing.T) {
+	for _, dir := range []string{"watches", "watches/", ".", ""} {
+		t.Run(fmt.Sprintf("directory %q", dir), func(t *testing.T) {
+			repo := fakegithub.New("example", "gitops", "main", "token")
+			var calls atomic.Int64
+			assistant, _ := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+				repo.ServeHTTP(w, r)
+			}, dir, "main", slog.Default())
+			mergeWatch(t, repo, assistant, watch)
+			mine := list(t, assistant)
+			require.Len(t, mine.Items, 1)
+			require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
+			require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+		})
+	}
+}
+
+// A leading slash is cleaned the same way, so the call returns instead of hanging.
+func TestGitOpsListReturnsForASlashedDirectory(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	assistant, _ := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		repo.ServeHTTP(w, r)
+	}, "/watches", "main", slog.Default())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	res, err := assistant.CallTool(ctx, &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.False(t, res.IsError, res.Content)
+}
+
+// An empty repository answers 409 for a tree lookup and a missing branch 404;
+// both list as empty.
+func TestGitOpsListIsEmptyForAnEmptyRepositoryAndAMissingBranch(t *testing.T) {
+	t.Run("an empty repository", func(t *testing.T) {
+		repo := fakegithub.NewEmpty("example", "gitops", "main", "token")
+		var calls atomic.Int64
+		assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+			repo.ServeHTTP(w, r)
+		})
+		require.Empty(t, list(t, assistant).Items)
+	})
+	t.Run("a missing branch", func(t *testing.T) {
+		repo := fakegithub.New("example", "gitops", "main", "token")
+		var calls atomic.Int64
+		assistant, _ := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+			repo.ServeHTTP(w, r)
+		}, "clusters/production/workflows", "missing", slog.Default())
+		require.Empty(t, list(t, assistant).Items)
+	})
 }

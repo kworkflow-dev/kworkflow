@@ -139,7 +139,7 @@ func TestGitOpsLookupsOfMissingFilesAreNotErrorSpans(t *testing.T) {
 			}
 			lookups++
 			require.Equal(t, gh.Listener.Addr().(*net.TCPAddr).IP.String(), attrs["server.address"].AsString(), "client span %q", s.Name())
-			require.Contains(t, attrs["url.path"].AsString(), "/repos/example/gitops/contents/")
+			require.True(t, strings.Contains(attrs["url.path"].AsString(), "/repos/example/gitops/contents/") || strings.Contains(attrs["url.path"].AsString(), "/repos/example/gitops/git/trees/"), "client span %q", s.Name())
 			require.NotContains(t, attrs, attribute.Key("url.full"))
 		}
 	}

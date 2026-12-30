@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -318,115 +317,15 @@ func (g *gitOps) List(ctx context.Context, agent string) (Mine, error) {
 		}
 		opts.Page = resp.NextPage
 	}
-	ref, _, err := g.gh.Git.GetRef(ctx, g.repo.Owner, g.repo.Repo, "heads/"+g.repo.Branch)
+	watches, err := g.list(ctx, g.watches, agent, pulls)
 	if err != nil {
 		return Mine{}, err
 	}
-	head := ref.GetObject().GetSHA()
-	commit, _, err := g.gh.Git.GetCommit(ctx, g.repo.Owner, g.repo.Repo, head)
+	tools, err := g.list(ctx, g.tools, agent, pulls)
 	if err != nil {
 		return Mine{}, err
 	}
-	shelves := []shelf{g.watches, g.tools}
-	entriesByShelf, err := g.shelfEntries(ctx, commit.GetTree().GetSHA(), shelves)
-	if err != nil {
-		return Mine{}, err
-	}
-	var mine Mine
-	for i, s := range shelves {
-		items, err := g.list(ctx, s, agent, pulls, entriesByShelf[i], head)
-		if err != nil {
-			return Mine{}, err
-		}
-		if i == 0 {
-			mine.Items = items
-		} else {
-			mine.Tools = items
-		}
-	}
-	return mine, nil
-}
-
-// shelfEntries walks from the root tree down each shelf's directory, fetching
-// each tree once and sharing prefixes between shelves. A missing level means
-// that shelf is empty.
-func (g *gitOps) shelfEntries(ctx context.Context, rootSHA string, shelves []shelf) ([][]*github.TreeEntry, error) {
-	prefixes := map[string]bool{"": true}
-	for _, s := range shelves {
-		for dir := s.dir; dir != "" && dir != "."; {
-			prefixes[dir] = true
-			dir = path.Dir(dir)
-			if dir == "." {
-				dir = ""
-			}
-		}
-	}
-	ordered := make([]string, 0, len(prefixes))
-	for p := range prefixes {
-		ordered = append(ordered, p)
-	}
-	slices.SortFunc(ordered, func(a, b string) int {
-		if di, dj := strings.Count(a, "/"), strings.Count(b, "/"); di != dj {
-			return di - dj
-		}
-		return strings.Compare(a, b)
-	})
-	fetched := map[string][]*github.TreeEntry{}
-	fetch := func(sha string) ([]*github.TreeEntry, error) {
-		if entries, ok := fetched[sha]; ok {
-			return entries, nil
-		}
-		tree, _, err := g.gh.Git.GetTree(ctx, g.repo.Owner, g.repo.Repo, sha, false)
-		if err != nil {
-			return nil, err
-		}
-		fetched[sha] = tree.Entries
-		return tree.Entries, nil
-	}
-	resolved := map[string]string{"": rootSHA}
-	missing := map[string]bool{}
-	for _, prefix := range ordered {
-		if prefix == "" {
-			continue
-		}
-		parent := path.Dir(prefix)
-		if parent == "." {
-			parent = ""
-		}
-		if missing[parent] {
-			missing[prefix] = true
-			continue
-		}
-		entries, err := fetch(resolved[parent])
-		if err != nil {
-			return nil, err
-		}
-		base := path.Base(prefix)
-		found := false
-		for _, e := range entries {
-			if path.Base(e.GetPath()) == base && e.GetType() == "tree" {
-				resolved[prefix] = e.GetSHA()
-				found = true
-				break
-			}
-		}
-		if !found {
-			missing[prefix] = true
-		}
-	}
-	out := make([][]*github.TreeEntry, len(shelves))
-	for i, s := range shelves {
-		sha, ok := resolved[s.dir]
-		if !ok {
-			continue
-		}
-		entries, err := fetch(sha)
-		if err != nil {
-			return nil, err
-		}
-		out[i] = entries
-	}
-	return out, nil
+	return Mine{Items: watches, Tools: tools}, nil
 }
 
 // Authored refuses a name whose file on the target branch is missing or not the agent's, with
@@ -442,15 +341,27 @@ func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, e
 	return time.Time{}, nil
 }
 
-// list reads the agent's files on the shelf at ref, from the shelf's tree
-// entries, then marks each name the agent has an open pull request for. A
-// file whose blob SHA the cache already holds reuses its author and digest
-// without a fetch. An undecodable file is logged and skipped, uncached;
-// other errors fail the list.
-func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest, entries []*github.TreeEntry, ref string) ([]Receipt, error) {
+// list reads the agent's files on the shelf, then marks each name the agent
+// has an open pull request for. A file whose blob SHA the cache already
+// holds reuses its author and digest without a fetch. A file is cached only
+// when the contents reply carries the tree entry's SHA. An undecodable file
+// is logged and skipped, uncached; other errors fail the list.
+func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
+	dir := strings.Trim(path.Clean("/"+s.dir), "/")
+	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, g.repo.Branch+":"+dir, false)
+	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict) {
+			tree = &github.Tree{}
+		} else {
+			return nil, err
+		}
+	}
+	if tree.GetTruncated() {
+		return nil, fmt.Errorf("the tree for %s:%s is truncated", g.repo.Branch, dir)
+	}
 	items := map[string]*Receipt{}
-	for _, e := range entries {
-		name, ok := strings.CutSuffix(path.Base(e.GetPath()), ".yaml")
+	for _, e := range tree.Entries {
+		name, ok := strings.CutSuffix(e.GetPath(), ".yaml")
 		if e.GetType() != "blob" || !ok {
 			continue
 		}
@@ -465,20 +376,20 @@ func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*githu
 			}
 			continue
 		}
-		f, err := g.read(ctx, s, name, ref)
+		f, err := g.read(ctx, s, name, g.repo.Branch)
 		if err != nil {
 			if errors.Is(err, errUndecodable) {
-				if g.logger != nil {
-					g.logger.WarnContext(ctx, "skipping undecodable file", "path", p, "error", err)
-				}
+				g.logger.WarnContext(ctx, "skipping undecodable file", "path", p, "error", err)
 				continue
 			}
 			return nil, err
 		}
 		if f != nil {
-			g.mu.Lock()
-			g.cache[p] = cachedFile{sha: e.GetSHA(), author: f.author, digest: f.digest}
-			g.mu.Unlock()
+			if f.sha == e.GetSHA() {
+				g.mu.Lock()
+				g.cache[p] = cachedFile{sha: e.GetSHA(), author: f.author, digest: f.digest}
+				g.mu.Unlock()
+			}
 			if f.author == agent {
 				r := item(items, name)
 				r.Digest, r.State = f.digest, StateMerged
@@ -572,7 +483,7 @@ func (g *gitOps) openPull(ctx context.Context, branch string) (*github.PullReque
 
 // file is a declaration's file in the repository. author is the agent its objects name.
 type file struct {
-	content, author, digest string
+	content, author, digest, sha string
 }
 
 // read returns the file for name on the shelf at ref, a branch or a commit, or nil when
@@ -592,7 +503,7 @@ func (g *gitOps) read(ctx context.Context, s shelf, name, ref string) (*file, er
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUndecodable, err)
 	}
-	f := &file{content: content}
+	f := &file{content: content, sha: rc.GetSHA()}
 	f.author, f.digest = s.read(content)
 	return f, nil
 }

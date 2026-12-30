@@ -2,6 +2,7 @@ package slackbridge
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -28,28 +29,45 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
-var erinsAccount = v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UERIN"}
+var (
+	alicesAccount = v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UALICE"}
+	erinsAccount  = v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UERIN"}
+)
 
-// erin has the server's records say answer of erin's Slack account, which slack.people doesn't name, and has
-// the bridge forget what it heard before.
-func (p *wholePath) erin(answer people.Answer) {
-	p.accounts.Store(&map[v1alpha1.Account]people.Answer{erinsAccount: answer})
+func githubID(id string) v1alpha1.Account {
+	return v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: id}
+}
+
+// record is the answer of a record that lists accounts for user.
+func record(user string, accounts ...v1alpha1.Account) people.Answer {
+	return people.Answer{Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user), Accounts: accounts}}}
+}
+
+// answers has the server's records say answer of account and nothing of any other, and has the bridge forget
+// what it heard before.
+func (p *wholePath) answers(account v1alpha1.Account, answer people.Answer) {
+	p.accounts.Store(&map[v1alpha1.Account]people.Answer{account: answer})
 	p.bridge.known.Clear()
 }
 
 func erinsRecord() people.Answer {
-	return people.Answer{Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "erin", Groups: []v1alpha1.PrincipalName{"ops"},
-		Accounts: []v1alpha1.Account{erinsAccount, {System: v1alpha1.AccountGitHub, ID: "42"}}}}}
+	erin := record("erin", erinsAccount, githubID("42"))
+	erin.Person.Spec.Groups = []v1alpha1.PrincipalName{"ops"}
+	return erin
 }
 
-// shipIt starts a run from GitHub whose approval excludes the starter and takes erin, and returns it with its task.
-func (p *wholePath) shipIt(name string) (client.WorkflowRun, fakeslack.Post) {
+// fromGitHub is a run that the GitHub user 583231 started.
+var fromGitHub = engine.RunInput{Initiator: "octocat", InitiatorAccounts: []string{"githubID:583231"}, InitiatorSystem: engine.SystemGitHub}
+
+// shipIt starts a run for in's initiator, whose approval takes reviewers and excludes the starter, and returns it
+// with its task.
+func (p *wholePath) shipIt(name string, in engine.RunInput, reviewers string) (client.WorkflowRun, fakeslack.Post) {
 	p.t.Helper()
 	wf := &v1alpha1.Workflow{}
 	require.NoError(p.t, yaml.Unmarshal([]byte(`
 spec:
   humanPolicies:
-    reviewers: {users: [erin, watcher], separationOfDuties: excludeInitiator}
+    reviewers: {users: [`+reviewers+`, watcher], separationOfDuties: excludeInitiator}
   steps:
     - name: ship
       approval: {policy: reviewers, title: "Ship it?"}
@@ -57,11 +75,11 @@ spec:
 	wf.Namespace, wf.Name = "team-a", p.working.Name
 	def, err := compiler.Compile(wf, 0)
 	require.NoError(p.t, err)
+	in.Definition, in.Input = *def, map[string]any{}
 	id := "run/team-a/" + p.working.Name + "/" + name
-	run, err := p.client.ExecuteWorkflow(p.t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName,
-		engine.RunInput{Definition: *def, Input: map[string]any{}, Initiator: "octocat", InitiatorAccounts: []string{"githubID:583231"}, InitiatorSystem: engine.SystemGitHub})
+	run, err := p.client.ExecuteWorkflow(p.t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName, in)
 	require.NoError(p.t, err)
-	p.t.Cleanup(func() { _ = p.client.TerminateWorkflow(p.t.Context(), id, "", "the test is over") })
+	p.t.Cleanup(func() { _ = p.client.TerminateWorkflow(context.Background(), id, "", "the test is over") })
 	var task []fakeslack.Post
 	p.soon("the task", func() bool {
 		task = p.fs.Sent(func(q fakeslack.Post) bool {
@@ -72,12 +90,22 @@ spec:
 	return run, task[0]
 }
 
-func (p *wholePath) toldErin(text string) func() bool {
-	return func() bool {
-		return len(p.fs.Sent(func(q fakeslack.Post) bool {
-			return q.Method == "chat.postEphemeral" && q.User == "UERIN" && strings.Contains(q.Text, text)
-		})) > 0
+// told is how many notes with text user got.
+func (p *wholePath) told(user, text string) (n int) {
+	for _, q := range toldTo(p.fs, user) {
+		if strings.Contains(q.Text, text) {
+			n++
+		}
 	}
+	return n
+}
+
+// stillOpen checks that nobody answered run's task.
+func (p *wholePath) stillOpen(run string) {
+	p.t.Helper()
+	d, err := p.client.DescribeWorkflow(p.t.Context(), run, "")
+	require.NoError(p.t, err)
+	require.Equal(p.t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status, "nobody answered")
 }
 
 func (p *wholePath) whoami(user string) string { return p.command(user, "whoami") }
@@ -94,18 +122,19 @@ func (p *wholePath) command(user, text string) string {
 }
 
 // TestARecordAloneIsEnough has erin, whom slack.people doesn't name, click on a task. With no record she reads
-// that kworkflow can't match her account. With a record that lists her Slack account, the click approves, the server stores her message to the bot under the record's name, and
-// whoami tells her the record's name, groups and accounts and that they come from the record.
+// that kworkflow can't match her account. With a record that lists her Slack account, the click approves, the server
+// stores her message to the bot under the record's name, and whoami tells her the record's name, groups and accounts
+// and that they come from the record.
 func TestARecordAloneIsEnough(t *testing.T) {
 	onBothTransports(t, func(t *testing.T, p *wholePath) {
 		defer p.serve()()
 		bridge, stopBridge := p.connect()
 		defer stopBridge()
 		defer p.work(bridge)()
-		run, task := p.shipIt("for-erin")
+		run, task := p.shipIt("for-erin", fromGitHub, "erin")
 
 		p.pressAs("UERIN", task, "Approve")
-		p.soon("words about no match", p.toldErin(runUnmapped))
+		p.soon("words about no match", func() bool { return p.told("UERIN", runUnmapped) > 0 })
 		require.Equal(t, "I don't know you yet. Ask an operator for a Person record with your Slack account, `T1/UERIN`.", p.whoami("UERIN"))
 
 		says := func(status int) {
@@ -130,10 +159,10 @@ func TestARecordAloneIsEnough(t *testing.T) {
 		}))
 		require.Equal(t, "I can't tell what kworkflow knows about you. Ask an operator whether the server is as new as I am.", p.whoami("UALICE"))
 		p.broken.Store(nil)
-		p.erin(people.Answer{Refused: "the Person erin is suspended"})
+		p.answers(erinsAccount, people.Answer{Refused: "the Person erin is suspended"})
 		require.Equal(t, "I can't act for you right now. Ask an operator to check your kworkflow account.", p.whoami("UERIN"))
 
-		p.erin(erinsRecord())
+		p.answers(erinsAccount, erinsRecord())
 		require.Equal(t, "You are *erin* in kworkflow. You are in these groups: ops. Your accounts: GitHub user ID 42, Slack T1/UERIN. I know this from your Person record.", p.whoami("UERIN"))
 		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from my settings, because no Person record lists your Slack account.", p.whoami("UALICE"))
 		p.pressAs("UERIN", task, "Approve")
@@ -172,7 +201,7 @@ func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 		return names
 	}
 	require.Equal(t, []string{"alice", ""}, names())
-	p.erin(erinsRecord())
+	p.answers(erinsAccount, erinsRecord())
 	require.Equal(t, []string{"alice", "erin"}, names())
 
 	p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: root.ts, User: "UERIN", Text: bot + "and then?", Bot: fakeslack.Human})
@@ -198,6 +227,12 @@ func TestAReadNamesAWriterFromTheirRecord(t *testing.T) {
 	}))
 	require.Equal(t, []string{"alice", "", ""}, names(), "a bridge that may not ask can't name her")
 	require.Equal(t, 1, strings.Count(p.logs.String(), "the inbox doesn't say who a Slack account is"), "and says so once")
+
+	p.broken.Store(nil)
+	guest := v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T2/UERIN"}
+	p.answers(guest, record("guest", guest))
+	p.fs.Add(fakeslack.Post{Channel: "CTALK", Thread: root.ts, User: "UERIN", Text: bot + "hi", Bot: fakeslack.Human, More: map[string]any{"team": "T2"}})
+	require.Equal(t, "guest", names()[3], "the same ID in another workspace is another person")
 }
 
 // TestAReadAsksForItsWritersTogether has 25 people write in one thread. The server answers nobody before ten
@@ -253,7 +288,7 @@ func TestAReadWaitsForTheServersAnswer(t *testing.T) {
 	defer stopBridge()
 	defer p.work(bridge)()
 	p.ready.Store(true)
-	p.erin(erinsRecord())
+	p.answers(erinsAccount, erinsRecord())
 	bot := "<@" + fakeslack.BotUser + "> "
 	root := p.sayIn("CTALK", "", "UALICE", bot+"why is it red?")
 	p.untilAcked(root)
@@ -286,7 +321,7 @@ func TestAReadWaitsForTheServersAnswer(t *testing.T) {
 	p.broken.Store(&slow)
 	p.soon("an answer to each of the three", func() bool { return len(p.in(root.ts, "The budget test fails.")) == 3 })
 	require.EqualValues(t, 1, hers.Load(), "the server got erin's message once, under her account")
-	require.False(t, p.toldErin(runUnmapped)() || p.toldErin(talkUnmapped)(), "she never hears that kworkflow can't match her")
+	require.Zero(t, p.told("UERIN", runUnmapped)+p.told("UERIN", talkUnmapped), "she never hears that kworkflow can't match her")
 }
 
 // TestAStaleAnswerLetsNobodyAct has the bridge hear that erin's record takes her, and then the record is
@@ -298,8 +333,8 @@ func TestAStaleAnswerLetsNobodyAct(t *testing.T) {
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
 	defer p.work(bridge)()
-	run, task := p.shipIt("stale")
-	p.erin(erinsRecord())
+	run, task := p.shipIt("stale", fromGitHub, "erin")
+	p.answers(erinsAccount, erinsRecord())
 	_, known := p.bridge.who(t.Context(), "T1", "UERIN")
 	require.True(t, known)
 
@@ -307,11 +342,9 @@ func TestAStaleAnswerLetsNobodyAct(t *testing.T) {
 	_, known = p.bridge.who(t.Context(), "T1", "UERIN")
 	require.True(t, known, "the bridge holds the old answer")
 	p.pressAs("UERIN", task, "Approve")
-	p.soon("a refusal", p.toldErin(personRefusedNote))
+	p.soon("a refusal", func() bool { return p.told("UERIN", personRefusedNote) > 0 })
 	require.Contains(t, p.logs.String(), `"reason":"the Person erin is suspended"`, "the server looked her up again")
-	d, err := p.client.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
-	require.NoError(t, err)
-	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status, "nobody answered")
+	p.stillOpen(run.GetID())
 }
 
 // TestNoAnswerIsNotUnmapped has the bridge ask the server about an account that slack.people doesn't name. Only
@@ -400,8 +433,8 @@ func TestASlowAnswerKeepsAClickInTime(t *testing.T) {
 		bridge, stopBridge := p.connect()
 		defer stopBridge()
 		defer p.work(bridge)()
-		run, task := p.shipIt("slow")
-		p.erin(erinsRecord())
+		run, task := p.shipIt("slow", fromGitHub, "erin")
+		p.answers(erinsAccount, erinsRecord())
 		began := time.Now()
 		_, known := p.bridge.who(t.Context(), "T1", "UERIN")
 		require.True(t, known)

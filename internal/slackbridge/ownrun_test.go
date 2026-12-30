@@ -17,15 +17,24 @@ import (
 
 var runIDIn = regexp.MustCompile(`Run ID: \W*(run/[^\s\x60*]+)`)
 
+// runOf is the ID of the run that asked started, from its thread.
+func (p *wholePath) runOf(asked humanSaid) (id string) {
+	p.t.Helper()
+	for _, q := range p.in(asked.ts, "Run ID: ") {
+		id = runIDIn.FindStringSubmatch(q.Text)[1]
+	}
+	require.NotEmpty(p.t, id)
+	return id
+}
+
 // TestTheStartersAccountMayNotApprove has alice ask for a run in Slack whose reviewers exclude the starter. An
 // operator then gives her Slack account another name, in each of the ways that docs/auth.md lists: a new name in
-// slack.people with no record, a record replaced by one with another user, and a record deleted with an entry added. The run
-// remembers the account that started it, so her click is refused under the new name too. A Workflow whose
-// reviewers don't exclude the starter still takes her click.
+// slack.people with no record, a record replaced by one with another user, and a record deleted with an entry
+// added. The run remembers the account that started it, so her click is refused under the new name too. A Workflow
+// whose reviewers don't exclude the starter still takes her click.
 func TestTheStartersAccountMayNotApprove(t *testing.T) {
-	alices := v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UALICE"}
-	record := func(user string) *map[v1alpha1.Account]people.Answer {
-		return &map[v1alpha1.Account]people.Answer{alices: {Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user), Accounts: []v1alpha1.Account{alices}}}}}
+	listed := func(user string) *map[v1alpha1.Account]people.Answer {
+		return &map[v1alpha1.Account]people.Answer{alicesAccount: record(user, alicesAccount)}
 	}
 	entry := func(user string) map[string]Person { return map[string]Person{"slack:T1/UALICE": {User: user}} }
 	type state struct {
@@ -37,8 +46,8 @@ func TestTheStartersAccountMayNotApprove(t *testing.T) {
 		excludes      v1alpha1.SeparationOfDuties
 	}{
 		"entry-renamed":              {state{entry("alice"), nil}, state{entry("alice2"), nil}, v1alpha1.SeparationExcludeInitiator},
-		"record-replaced":            {state{map[string]Person{}, record("alice")}, state{map[string]Person{}, record("alice2")}, v1alpha1.SeparationExcludeInitiator},
-		"record-deleted-entry-added": {state{map[string]Person{}, record("alice")}, state{entry("alice2"), nil}, v1alpha1.SeparationExcludeInitiator},
+		"record-replaced":            {state{map[string]Person{}, listed("alice")}, state{map[string]Person{}, listed("alice2")}, v1alpha1.SeparationExcludeInitiator},
+		"record-deleted-entry-added": {state{map[string]Person{}, listed("alice")}, state{entry("alice2"), nil}, v1alpha1.SeparationExcludeInitiator},
 		"starter-may-approve":        {state{entry("alice"), nil}, state{entry("alice"), nil}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -59,11 +68,8 @@ func TestTheStartersAccountMayNotApprove(t *testing.T) {
 			asked := p.ask()
 			p.untilAcked(asked)
 			card := p.shown(asked)
-			var id string
-			for _, q := range p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == asked.ts && strings.Contains(q.Text, "Run ID: ") }) {
-				id = runIDIn.FindStringSubmatch(q.Text)[1]
-			}
-			require.Empty(t, p.fs.Sent(func(q fakeslack.Post) bool { return strings.Contains(q.Text, alices.ID) }), "no post shows the starter's account")
+			id := p.runOf(asked)
+			require.Empty(t, p.fs.Sent(func(q fakeslack.Post) bool { return strings.Contains(q.Text, alicesAccount.ID) }), "no post shows the starter's account")
 			stopWork()
 			stopBridge()
 
@@ -72,23 +78,12 @@ func TestTheStartersAccountMayNotApprove(t *testing.T) {
 			bridge, stopBridge = p.connect()
 			defer stopBridge()
 			defer p.work(bridge)()
-			told := func(text string) int {
-				return len(p.fs.Sent(func(q fakeslack.Post) bool {
-					return q.Method == "chat.postEphemeral" && q.User == "UALICE" && strings.Contains(q.Text, text)
-				}))
-			}
-			status := func() enumspb.WorkflowExecutionStatus {
-				d, err := p.client.DescribeWorkflow(t.Context(), id, "")
-				if err != nil {
-					return enumspb.WORKFLOW_EXECUTION_STATUS_UNSPECIFIED
-				}
-				return d.Status
-			}
 			decided := func() bool {
-				if c.excludes == "" {
-					return status() == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+				if c.excludes != "" {
+					return p.told("UALICE", engine.StartedThis) > 0
 				}
-				return told(engine.StartedThis) > 0
+				d, err := p.client.DescribeWorkflow(t.Context(), id, "")
+				return err == nil && d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
 			}
 			defer func() {
 				if !t.Failed() {
@@ -107,13 +102,12 @@ func TestTheStartersAccountMayNotApprove(t *testing.T) {
 			// says that it doesn't know, and she answers again, as docs/slack.md tells her to.
 			for presses := 1; !decided(); presses++ {
 				require.LessOrEqual(t, presses, 5, "the inbox answers one of five clicks")
-				p.pressAs("UALICE", card, "Approve")
-				p.soon("an answer to the click", func() bool { return decided() || told(answerUnconfirmed) >= presses })
+				p.press(card, "Approve")
+				p.soon("an answer to the click", func() bool { return decided() || p.told("UALICE", answerUnconfirmed) >= presses })
 			}
-			if c.excludes == "" {
-				return
+			if c.excludes != "" {
+				p.stillOpen(id)
 			}
-			require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, status())
 		})
 	}
 }

@@ -62,8 +62,8 @@ type HumanPolicy struct {
 	Groups []string `json:"groups,omitempty"`
 	// SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The
 	// inbox matches the initiator by each responder's account in the initiator's system. For
-	// GitHub it compares the numeric user IDs, or the logins when one side has no ID. A step whose run has an initiator the
-	// inbox can't map fails when its task would open.
+	// GitHub it compares the numeric user IDs, or the logins when one side has no ID. A step
+	// whose run has an initiator the inbox can't map fails when its task would open.
 	// +optional
 	SeparationOfDuties SeparationOfDuties `json:"separationOfDuties,omitempty"`
 	// Deadline for a response, as a Go duration. On an agent step it may not exceed the engine's session idle budget.
@@ -1204,21 +1204,24 @@ type PersonSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == self.trim()",message="user can't start or end with white space"
 	// +required
 	User PrincipalName `json:"user"`
-	// Groups are the person's groups, at most 32.
+	// Groups are the person's groups, at most 32. They count for a person who signs in or acts
+	// in Slack from an account in accounts. A sign-in keeps the token's groups too.
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=set
 	// +optional
 	Groups []PrincipalName `json:"groups,omitempty"`
 	// Accounts are the person's accounts in other systems. An account belongs to one person.
 	// When two Persons list the same account, it stands for neither and both get the
-	// Conflict condition.
+	// Conflict condition. List one github account. The server refuses a person whose Slack
+	// account or sign-in is in a record with two.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=system
 	// +listMapKey=id
 	// +optional
 	Accounts []Account `json:"accounts,omitempty"`
-	// Suspended refuses the person at every sign-in and for every bridge that acts for them.
+	// Suspended refuses the person at every sign-in, with a static token, and for every bridge
+	// that acts for them.
 	// +optional
 	Suspended bool `json:"suspended,omitempty"`
 }

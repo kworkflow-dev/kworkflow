@@ -1,8 +1,8 @@
 # Carrying a Slack user's identity to kagent and the inbox
 
 Status: design, decided 2026-11-13. The [Slack bridge](slack.md) that kworkflow ships uses a
-simpler design for the inbox: it signs in with its ServiceAccount token and impersonates the
-mapped person, as [auth.md](auth.md#who-may-send-a-run-a-message) describes, rather than
+simpler design for the inbox: it signs in with its ServiceAccount token and acts for the person of the
+Slack account, as [auth.md](auth.md#a-slack-account-and-its-record) describes, rather than
 issuing its own tokens. It doesn't call kagent, so the kagent half of this design isn't
 built. Work items are at the end.
 

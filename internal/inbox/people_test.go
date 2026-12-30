@@ -63,16 +63,7 @@ func TestASuspendedPersonIsRefusedAtEveryEntrance(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
-	tasks := func(token, as string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
-		r.Header.Set("Authorization", "Bearer "+token)
-		if as != "" {
-			r.Header.Set("Impersonate-User", as)
-		}
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		return w
-	}
+	tasks := func(token, as string) *httptest.ResponseRecorder { return callFor(mux, "/v1/tasks", token, "", as) }
 	codec := func(token string) error {
 		r := httptest.NewRequest(http.MethodPost, "/codec/decode", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -90,7 +81,7 @@ func TestASuspendedPersonIsRefusedAtEveryEntrance(t *testing.T) {
 		require.JSONEq(t, `{"error": "this person may not use kworkflow. Ask an administrator"}`, w.Body.String(), name)
 	}
 	require.ErrorIs(t, codec("bob-token"), errRefused)
-	require.Contains(t, log.String(), refusalReason)
+	require.Contains(t, log.String(), `"msg":"person refused","audit":true,"person":"bob","reason":"`+refusalReason)
 
 	for name, w := range map[string]*httptest.ResponseRecorder{
 		"static token with a record":    tasks("alice-token", ""),
@@ -111,13 +102,9 @@ func TestNobodySignsInBeforeThePeopleAreListed(t *testing.T) {
 		Tokens: Tokens{"alice-token": {User: "alice"}}, People: records{err: people.ErrNotListed}}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
-	require.Equal(t, http.StatusServiceUnavailable, call(mux, http.MethodGet, "/v1/tasks", "alice-token", "").Code)
-	r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
-	r.Header.Set("Authorization", "Bearer alice-token")
-	r.Header.Set("Impersonate-User", "bob")
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
-	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	for _, as := range []string{"", "bob"} {
+		require.Equal(t, http.StatusServiceUnavailable, callFor(mux, "/v1/tasks", "alice-token", "", as).Code, as)
+	}
 }
 
 func TestLoadTokensRefusesReservedNames(t *testing.T) {

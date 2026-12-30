@@ -141,7 +141,8 @@ Coder and the Slack bridge through it.
 The inbox already maps one way, from a signed-in person to their accounts in other systems.
 `server.oidc.accountClaims` names the ID token claim that holds the person's GitHub login, their GitHub user ID or their
 Kubernetes username, and a static token can list `accounts` (`internal/inbox/oidc.go`,
-`internal/inbox/inbox.go:LoadTokens`). `excludeInitiator` compares the run's initiator with
+`internal/inbox/inbox.go:LoadTokens`). A [Person record](auth.md#people-and-their-records) ties a
+sign-in, Slack accounts and a GitHub user ID to one person. `excludeInitiator` compares the run's initiator with
 the responder's account in the initiator's system, and fails closed when the inbox can't
 tell them apart
 (`internal/engine/humantask.go:InitiatorRefusal`).

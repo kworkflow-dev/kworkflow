@@ -195,12 +195,13 @@ spec:
 ```
 
 - `addAuthCookiesToResponse` passes oauth2-proxy's refreshed cookie on to the browser.
-  Without it Traefik drops the cookie from an answer that lets the request through, and
-  the browser keeps the old refresh token, and the session breaks a minute after the first
-  refresh, after about an hour. `_inbox_oauth2_proxy` is the cookie's name, and oauth2-proxy
-  splits a large one into `_inbox_oauth2_proxy_0`, `_inbox_oauth2_proxy_1` and so on.
-- The list ends at `_inbox_oauth2_proxy_3`. A person in very many groups can have a cookie in more
-  parts. Add names to the list then.
+  Without it Traefik drops the cookie from an answer that lets the request through, so the
+  browser keeps the old refresh token. The session then breaks a minute after the first
+  refresh, which is after about an hour. `_inbox_oauth2_proxy` is the cookie's name, and
+  oauth2-proxy splits a large one into `_inbox_oauth2_proxy_0`, `_inbox_oauth2_proxy_1` and
+  so on.
+- The list ends at `_inbox_oauth2_proxy_3`. A person in many groups can have a cookie in
+  more parts. Add names to the list then.
 
 With the address `/`, the proxy redirects a signed-out person to the provider.
 
@@ -275,20 +276,18 @@ oauth2-proxy \
 
 Give webhooks and direct events a second host name that goes to the server and not through
 oauth2-proxy, and route only `/hooks/` and `/v1/events/` on it. Add `/codec/` if Temporal's
-UI uses the server's codec. oauth2-proxy's
-`--skip-auth-route` can let those paths through on the one host, but by default it removes
-the caller's own `Authorization` header when it passes one of its own on
-(`--skip-auth-strip-headers`), and a direct event carries its token in that header. A
-second host name has no such setting to get wrong.
+UI uses the server's codec. oauth2-proxy's `--skip-auth-route` can let those paths through
+on the one host. By default it then removes the caller's own `Authorization` header when it
+passes one of its own on (`--skip-auth-strip-headers`), and a direct event carries its token
+in that header. A second host name has no such setting to get wrong.
 
 ## Be the person of your record
 
 Check that the sign-in works, with steps 1 and 2 of [Check it](#check-it), before you write
 a record. A person who signs in is at first whoever the token's claims name. With
 `usernameClaim: sub` that is `https://id.example.com#<subject>`, and in a new install no
-policy lists that name. An operator makes
-them the person of their [Person record](auth.md#people-and-their-records), the same person
-as in Slack:
+policy lists that name. An operator makes them the person of their
+[Person record](auth.md#people-and-their-records), the same person as in Slack:
 
 1. The person opens `https://inbox.example.com` and signs in. The page says that no
    record lists them yet, and shows one line to send to the person who runs kworkflow. That
@@ -337,8 +336,8 @@ The page asks the inbox every few seconds. When the proxy's session has ended, t
 answers with a redirect, a 401 or its sign-in page. The page then says "Your sign-in ended"
 and shows a "Sign in again" link, which opens in another tab. The page doesn't load itself
 again, so a half-written answer stays where it is. It stops asking the inbox until the tab
-comes back to the front. Then it notices the new sign-in and hides the line. An answer
-that was sent at that moment was not accepted, and the page says so.
+comes back to the front. Then it notices the new sign-in and hides the line. The inbox
+doesn't get an answer that the person sent after the session ended, and the page says so.
 
 Pocket ID ends the proxy's refresh token with the person's own Pocket ID session, which
 lasts a day by default. So a person signs in again about once a day. `offline_access` in
@@ -349,9 +348,8 @@ ID.
 
 1. Open `https://inbox.example.com` in a private window. The provider asks you to sign in.
 2. The page shows no token box. It says that no record lists you yet, or "Signed in as"
-   and a name. After
-   [your record lists the sign-in](#be-the-person-of-your-record), the name is the record's
-   `user`.
+   and a name. After [your record lists the sign-in](#be-the-person-of-your-record), the
+   name is the record's `user`.
 3. With your record in place, answer a task. It is accepted.
 4. Wait past an hour with the page open. It still lists tasks.
 

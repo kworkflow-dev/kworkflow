@@ -123,8 +123,7 @@ type apis struct {
 	inbox  *Inbox
 	config Config
 	logger *slog.Logger
-	// known has, for each Slack account that slack.people doesn't name, whether the inbox knows it and when it
-	// said so.
+	// known has a lookup for each Slack account that slack.people doesn't name.
 	// shortcut: an entry stays for the life of the process, one for each account that did something. Evict
 	// old ones if a bridge ever serves more accounts than fit in memory.
 	known sync.Map
@@ -136,7 +135,7 @@ type apis struct {
 	readMu sync.Mutex
 	// readWait is when the bridge may read a thread for a workflow or as context again, after Slack asked it to wait.
 	readWait time.Time
-	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote.
+	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote or namesDifferNote.
 	suspended sync.Map
 }
 

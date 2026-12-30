@@ -85,6 +85,15 @@ func slack(id string) v1alpha1.Account {
 	return v1alpha1.Account{System: v1alpha1.AccountSlack, ID: id}
 }
 
+func github(id string) v1alpha1.Account {
+	return v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: id}
+}
+
+// listing has a person list accounts.
+func listing(accounts ...v1alpha1.Account) func(*v1alpha1.Person) {
+	return func(p *v1alpha1.Person) { p.Spec.Accounts = accounts }
+}
+
 // A lookup by name has three answers. Only a name that no record has gets the zero Answer,
 // which lets the person in as before there were records.
 func TestLookupByUser(t *testing.T) {
@@ -95,7 +104,7 @@ func TestLookupByUser(t *testing.T) {
 		person("misnamed-and-suspended@example.com", func(p *v1alpha1.Person) { p.Name, p.Spec.Suspended = "u-1", true }),
 		person("crowded", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }),
 		person("grouped", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"dev", "system:masters"} }),
-		person("elsewhere", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "discord", ID: "a1"}} }),
+		person("elsewhere", listing(v1alpha1.Account{System: "discord", ID: "a1"})),
 		person("twice"),
 		person("twice", func(p *v1alpha1.Person) { p.Name = "twice-again" }),
 	}
@@ -134,8 +143,8 @@ func TestLookupByUser(t *testing.T) {
 func TestAnAccountTwoRecordsListStandsForNobody(t *testing.T) {
 	shared, own := slack("T1/U1"), slack("T1/U2")
 	records := []v1alpha1.Person{
-		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared, own} }),
-		person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{shared} }),
+		person("alice", listing(shared, own)),
+		person("bob", listing(shared)),
 		person("carol", func(p *v1alpha1.Person) { p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{slack("T1/U3")} }),
 	}
 	answer := byAccount(shared, records)
@@ -144,7 +153,7 @@ func TestAnAccountTwoRecordsListStandsForNobody(t *testing.T) {
 
 	require.Equal(t, "alice", byAccount(own, records).Person.Name)
 	require.Equal(t, Answer{}, byAccount(slack("T1/U9"), records))
-	require.Equal(t, Answer{}, byAccount(v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: "T1/U2"}, records))
+	require.Equal(t, Answer{}, byAccount(github("T1/U2"), records))
 	suspended := byAccount(slack("T1/U3"), records)
 	require.Nil(t, suspended.Person)
 	require.Contains(t, suspended.Refused, "suspended")
@@ -196,7 +205,7 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 	create := func(p v1alpha1.Person) error { return kube.Create(t.Context(), &p) }
 
 	require.NoError(t, create(person("alice", func(p *v1alpha1.Person) {
-		p.Spec.Groups, p.Spec.Accounts = groups(MaxGroups), []v1alpha1.Account{slack("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "583231"},
+		p.Spec.Groups, p.Spec.Accounts = groups(MaxGroups), []v1alpha1.Account{slack("T1/U1"), github("583231"),
 			{System: v1alpha1.AccountOIDC, ID: "https://id.example.com#0a1b2c3d-subject"}}
 	})))
 	require.NoError(t, create(person("alice@example.com")))
@@ -222,21 +231,17 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		"a system: group":                 {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"system:masters"} }), "can't start with"},
 		"a kworkflow: group":              {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"kworkflow:admins"} }), "can't start with"},
 		"more than 32 groups":             {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }), "must have at most 32 items"},
-		"an account in an unknown system": {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "discord", ID: "a1"}} }), "Unsupported value"},
-		"an account without an ID":        {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountSlack}} }), "spec.accounts[0].id"},
-		"a GitHub login as the ID": {person("bob", func(p *v1alpha1.Person) {
-			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "octocat"}}
-		}), "not the login"},
-		"a GitHub ID of 20 digits": {person("bob", func(p *v1alpha1.Person) {
-			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: strings.Repeat("9", 20)}}
-		}), "not the login"},
-		"no user": {person("", func(p *v1alpha1.Person) { p.Name = "nobody" }), "spec.user"},
+		"an account in an unknown system": {person("bob", listing(v1alpha1.Account{System: "discord", ID: "a1"})), "Unsupported value"},
+		"an account without an ID":        {person("bob", listing(v1alpha1.Account{System: v1alpha1.AccountSlack})), "spec.accounts[0].id"},
+		"a GitHub login as the ID":        {person("bob", listing(github("octocat"))), "not the login"},
+		"a GitHub ID of 20 digits":        {person("bob", listing(github(strings.Repeat("9", 20)))), "not the login"},
+		"no user":                         {person("", func(p *v1alpha1.Person) { p.Name = "nobody" }), "spec.user"},
 	} {
 		require.ErrorContains(t, create(c.person), c.want, name)
 	}
 	for name, id := range map[string]string{"lower case": "t1/u1", "a user alone": "U1", "the user first": "U1/T1", "the header's prefix": "slack:T1/U1",
 		"a blank at the end": "T1/U1 ", "an email": "bob@example.com", "a third part": "T1/U1/U2"} {
-		err := create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack(id)} }))
+		err := create(person("bob", listing(slack(id))))
 		require.ErrorContains(t, err, "a slack id is <team ID>/<user ID>", name)
 	}
 	const idp = "https://id.example.com#"
@@ -245,17 +250,17 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		idp + "1234567890", idp + "auth0|a1", idp + "alice@example.com", idp + "a#1", idp + strings.Repeat("a", 512-len(idp))} {
 		signIns = append(signIns, v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: id})
 	}
-	require.NoError(t, create(person("dana", func(p *v1alpha1.Person) { p.Spec.Accounts = signIns })))
+	require.NoError(t, create(person("dana", listing(signIns...))))
 	tooLong := v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: idp + strings.Repeat("a", 513-len(idp))}
-	require.ErrorContains(t, create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{tooLong} })), "Too long")
+	require.ErrorContains(t, create(person("bob", listing(tooLong))), "Too long")
 	for name, id := range map[string]string{"a subject alone": "a1b2c3", "no subject": idp, "no issuer": "#a1b2c3",
 		"an email": "bob@example.com", "a blank at the end": idp + "a1b2c3 ", "a blank in the issuer": "https://id.example.com /#a1",
 		"a tab in the issuer": "https://id.example.com\t#a1", "a tab in the subject": idp + "a\t1", "a subject after a line break": idp + "\na1",
 		"an issuer with a query": "https://id.example.com?tenant=a#a1"} {
-		err := create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: id}} }))
+		err := create(person("bob", listing(v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: id})))
 		require.ErrorContains(t, err, "an oidc id is <issuer>#<subject>", name)
 	}
-	require.NoError(t, create(person("grid", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack("E0123/W0456")} })))
+	require.NoError(t, create(person("grid", listing(slack("E0123/W0456")))))
 
 	var alice v1alpha1.Person
 	require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: "alice"}, &alice))
@@ -301,6 +306,12 @@ func TestTheExampleRecordsAreAccepted(t *testing.T) {
 	require.Equal(t, 3, users)
 }
 
+// acts says whether a lookup lets user act.
+func acts(t *testing.T, x *Index, user string) bool {
+	answer, err := x.Lookup(t.Context(), user)
+	return err == nil && answer.Person != nil
+}
+
 func statusOf(t *testing.T, kube ctrlclient.Client, name, kind string) metav1.ConditionStatus {
 	var p v1alpha1.Person
 	if err := kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: name}, &p); err != nil {
@@ -320,12 +331,12 @@ func TestTheServerMarksWhatTheCRDCanNotRefuse(t *testing.T) {
 	shared := []v1alpha1.Account{slack("T1/U1")}
 	for _, p := range []v1alpha1.Person{
 		person("alice", func(p *v1alpha1.Person) { p.Spec.Accounts = append([]v1alpha1.Account{slack("T1/U2")}, shared...) }),
-		person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = shared }),
+		person("bob", listing(shared...)),
 		person("carol@example.com", func(p *v1alpha1.Person) {
-			p.Name, p.Spec.Accounts = "u-00000000000000000000000000000000", []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "42"}}
+			p.Name, p.Spec.Accounts = "u-00000000000000000000000000000000", []v1alpha1.Account{github("42")}
 		}),
 		person("dave", func(p *v1alpha1.Person) {
-			p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "43"}}
+			p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{github("43")}
 		}),
 	} {
 		require.NoError(t, kube.Create(t.Context(), &p))
@@ -476,7 +487,7 @@ func TestAConditionThatFailedToWriteIsWrittenLater(t *testing.T) {
 	}
 	status := &failing{SubResourceWriter: kube.Status()}
 	for range 2 * len(names) {
-		status.errs = append(status.errs, fmt.Errorf("the API server is busy"))
+		status.errs = append(status.errs, errors.New("the API server is busy"))
 	}
 	lines := make(logged, 1)
 	watchWith(t, cfg, status, slog.New(slog.NewTextHandler(lines, nil)))
@@ -495,13 +506,6 @@ func TestAConditionThatFailedToWriteIsWrittenLater(t *testing.T) {
 func TestOnlyAGitHubIDThatStandsForSomebodyCounts(t *testing.T) {
 	cfg, kube := cluster(t)
 	x := watch(t, cfg, kube)
-	with := func(ids ...string) func(*v1alpha1.Person) {
-		return func(p *v1alpha1.Person) {
-			for _, id := range ids {
-				p.Spec.Accounts = append(p.Spec.Accounts, v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: id})
-			}
-		}
-	}
 	misnamed := func(p *v1alpha1.Person) { p.Name = "u-00000000000000000000000000000000" }
 	create := func(people ...v1alpha1.Person) {
 		t.Helper()
@@ -519,13 +523,13 @@ func TestOnlyAGitHubIDThatStandsForSomebodyCounts(t *testing.T) {
 		require.NoError(t, err)
 		return holds
 	}
-	create(person("alice", with("1")), person("bob", with("1")))
+	create(person("alice", listing(github("1"))), person("bob", listing(github("1"))))
 	require.False(t, holds(2), "one ID in two records")
-	create(person("carol", with("2", "3")))
+	create(person("carol", listing(github("2"), github("3"))))
 	require.False(t, holds(3), "two IDs in one record")
-	create(person("dave@example.com", with("4")), person("dave@example.com", misnamed))
+	create(person("dave@example.com", listing(github("4"))), person("dave@example.com", misnamed))
 	require.False(t, holds(5), "two records for one user")
-	create(person("erin", with("5")))
+	create(person("erin", listing(github("5"))))
 	require.True(t, holds(6))
 }
 
@@ -561,9 +565,7 @@ func TestFollowCallsOnceAndAfterEachChange(t *testing.T) {
 		}
 	}
 	require.False(t, next())
-	bob := person("bob", func(p *v1alpha1.Person) {
-		p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "42"}}
-	})
+	bob := person("bob", listing(github("42")))
 	require.NoError(t, kube.Create(t.Context(), &bob))
 	require.True(t, next(), "the record is in the copy before the call")
 	require.NoError(t, kube.Delete(t.Context(), &bob))
@@ -625,11 +627,7 @@ func TestAWatchThatStaysBrokenIsCounted(t *testing.T) {
 	}
 	proxy, through := cut(t, server.Config())
 	x := watchWith(t, through, kube.Status(), slog.New(slog.DiscardHandler))
-	found := func() bool {
-		answer, err := x.Lookup(t.Context(), "alice")
-		return err == nil && answer.Person != nil
-	}
-	require.Eventually(t, found, testutil.Scale(30*time.Second), 50*time.Millisecond)
+	require.Eventually(t, func() bool { return acts(t, x, "alice") }, testutil.Scale(30*time.Second), 50*time.Millisecond)
 	errs := func() float64 {
 		return metricstest.Value(t, "kw_kube_watch_errors_total", map[string]string{"watch": "people"})
 	}
@@ -639,7 +637,7 @@ func TestAWatchThatStaysBrokenIsCounted(t *testing.T) {
 	proxy.set(true)
 	proxy.set(false)
 	require.Eventually(t, func() bool { return errs() > listed }, testutil.Scale(60*time.Second), 50*time.Millisecond)
-	require.True(t, found(), "the server keeps its copy")
+	require.True(t, acts(t, x, "alice"), "the server keeps its copy")
 	require.NoError(t, x.Listed(t.Context()))
 }
 
@@ -730,19 +728,14 @@ func TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns(t *testing.T) {
 	alice := person("alice")
 	require.NoError(t, kube.Create(t.Context(), &alice))
 	x := watch(t, through, kube)
-	require.Eventually(t, func() bool {
-		answer, err := x.Lookup(t.Context(), "alice")
-		return err == nil && answer.Person != nil
-	}, testutil.Scale(20*time.Second), 50*time.Millisecond)
+	require.Eventually(t, func() bool { return acts(t, x, "alice") }, testutil.Scale(20*time.Second), 50*time.Millisecond)
 
 	proxy.set(true)
 	acting := alice.DeepCopy()
 	alice.Spec.Suspended = true
 	require.NoError(t, kube.Patch(t.Context(), &alice, ctrlclient.MergeFrom(acting)))
 	time.Sleep(watchOutage)
-	answer, err := x.Lookup(t.Context(), "alice")
-	require.NoError(t, err)
-	require.NotNil(t, answer.Person, "the server keeps its copy while the API server is away")
+	require.True(t, acts(t, x, "alice"), "the server keeps its copy while the API server is away")
 
 	proxy.set(false)
 	require.Eventually(t, func() bool {
@@ -767,9 +760,7 @@ func confirm(t *testing.T, x *Index, live ctrlclient.Reader) {
 func TestASuspensionThatTheWatchMissesHoldsWithinTheLimit(t *testing.T) {
 	cfg, kube := cluster(t)
 	proxy, through := cut(t, cfg)
-	alice := person("alice", func(p *v1alpha1.Person) {
-		p.Spec.Accounts = []v1alpha1.Account{slack("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "42"}}
-	})
+	alice := person("alice", listing(slack("T1/U1"), github("42")))
 	require.NoError(t, kube.Create(t.Context(), &alice))
 	x := watch(t, through, kube)
 	wait := testutil.Scale(30 * time.Second)
@@ -782,10 +773,7 @@ func TestASuspensionThatTheWatchMissesHoldsWithinTheLimit(t *testing.T) {
 
 	proxy.set(true)
 	require.Eventually(t, matched(time.Now().Add(x.maxAge)), wait, 5*time.Millisecond, "a broken watch that misses nothing")
-	require.Eventually(t, func() bool {
-		answer, err := x.Lookup(t.Context(), "alice")
-		return err == nil && answer.Person != nil
-	}, wait, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return acts(t, x, "alice") }, wait, 5*time.Millisecond)
 
 	acting := alice.DeepCopy()
 	alice.Spec.Suspended = true

@@ -143,13 +143,7 @@ function renderTask(task) {
   return card;
 }
 
-let lastTasks = '', user = '', unlisted = '';
-function showWho() {
-  $('who').textContent = user !== unlisted ? 'Signed in as ' + user + (unlisted ? '. No record lists you yet.' : '')
-    : "You're signed in, but no record lists you yet.";
-  $('unlisted').hidden = !unlisted;
-  $('sign-in').textContent = unlisted;
-}
+let lastTasks = '', unlisted = '';
 async function refresh() {
   try {
     const data = await api('/v1/tasks');
@@ -157,9 +151,12 @@ async function refresh() {
     $('ended').hidden = true;
     // The name and the sign-in come from one answer, so the page never shows one person's sign-in under another's
     // name (TestThePageSignsInWithAProxyAndWithAToken).
-    user = data.user.user;
+    const user = data.user.user;
     unlisted = data.user.source === 'sign-in' && data.user.signIn || '';
-    showWho();
+    $('who').textContent = user !== unlisted ? 'Signed in as ' + user + (unlisted ? '. No record lists you yet.' : '')
+      : "You're signed in, but no record lists you yet.";
+    $('unlisted').hidden = !unlisted;
+    $('sign-in').textContent = unlisted;
     // Leave the forms alone unless the list changed, so polling can't clear a half-typed answer.
     const snapshot = JSON.stringify(data.tasks);
     if (snapshot !== lastTasks) {

@@ -44,8 +44,13 @@ import (
 
 const issuer = "https://idp.example"
 
-// testIssuer signs ID tokens and verifies them as the inbox would, with no discovery.
 func testIssuer(t *testing.T) (*OIDC, func(claims map[string]any) string) {
+	t.Helper()
+	return testIssuerAt(t, issuer)
+}
+
+// testIssuerAt signs ID tokens and verifies them as the inbox would for issuer, with no discovery.
+func testIssuerAt(t *testing.T, issuer string) (*OIDC, func(claims map[string]any) string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)

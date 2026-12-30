@@ -380,26 +380,25 @@ start runs, or use `/codec/` as itself (`inbox.go:Inbox.person`, `messages.go:In
 (`messages.go:Inbox.actAs`, test `TestImpersonationRefusesSystemAndEmptyNames`).
 Tests: `TestServiceAccountTokensActOnlyForAPerson`, `TestRespondForAPerson`.
 
-After the sign-in, the inbox asks the [Person records](#people-and-their-records) whether
-the person is suspended.
+The [Person records](#people-and-their-records) then say who the person is and whether they may act.
 
-A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
-token. The inbox trusts no forwarded user header. It accepts one issuer.
+A browser reaches the inbox through a login proxy such as oauth2-proxy, which adds the ID
+token to each request. The inbox trusts no forwarded user header, and it accepts one issuer.
 [Sign in to the web inbox](sign-in.md) sets one up with Pocket ID.
 
-The page first asks the inbox with no token of its own. Behind such a proxy the request
-carries the person's token, and the page shows who is signed in. With no proxy the inbox
-answers 401, and the page shows its token box for a static token. When the proxy's session
-ends while the page is open, the proxy answers a request with a redirect, a 401 or its
-sign-in page. The page then says that the sign-in ended and shows a link to sign in again in another tab.
-It never loads itself again, so it can't loop, and a half-written answer stays. `GET
-/v1/tasks` answers with the person's name, source and `signIn` in `user`, so the page shows
-a name and a sign-in that belong to one person.
-To a person whose sign-in no record lists, the page says so and shows that sign-in once,
-as the line for the record's `oidc` account. Every answer of the inbox's API has
-`Cache-Control: no-store`, so that no proxy keeps one person's answer for another. Test:
+The page first asks the inbox with no token of its own:
+
+- Behind such a proxy, the request carries the person's token, and the page shows who is signed in. `GET
+  /v1/tasks` answers with the person's name, source and `signIn` in `user`. To a person whose sign-in no
+  record lists, the page says so and shows the sign-in once, as the line for the record's `oidc` account.
+- With no proxy, the inbox answers 401, and the page shows its token box for a static token.
+- When the proxy's session ends while the page is open, the proxy answers with a redirect, a 401 or its
+  sign-in page. The page then says that the sign-in ended, and shows a link to sign in again in another tab.
+  It never loads itself again, so it can't loop, and a half-written answer stays.
+
+Test: `TestThePageSignsInWithAProxyAndWithAToken`, which needs `node`. Every answer of the inbox's
+API has `Cache-Control: no-store`, so that no proxy keeps one person's answer for another. Test:
 `TestNoCacheKeepsAnInboxAnswer`.
-Test: `TestThePageSignsInWithAProxyAndWithAToken`, which needs `node`.
 
 Behind such a proxy the browser holds the proxy's cookie and sends it with every request,
 even with one that a page of another site or subdomain makes. So the inbox refuses a
@@ -416,7 +415,7 @@ because Temporal's UI calls it from the origin in `server.codecCORSOrigin`
 - So the proxy must pass `Host` on as the browser sent it, and the inbox needs `https`.
   With a rewritten `Host` and no `Sec-Fetch-Site`, a person's own answer on the page gets
   403. So does `Host: inbox.example.com:443` beside `Origin: https://inbox.example.com`.
-- A request with neither header passes, so a bridge and `curl` work as before.
+- A request with neither header passes, so a bridge and `curl` get through.
 - The page answers with `Content-Security-Policy: frame-ancestors 'none'`, so no other
   site can show it in a frame and have the person click in it.
 
@@ -425,9 +424,9 @@ route table, and `TestNoOtherSiteFramesThePage`.
 
 ### People and their records
 
-A person is a name. Workflows, policies and the audit log use that name. Today it comes from
-three places that know nothing of each other: a sign-in, the Slack bridge's `slack.people`,
-and a GitHub login. A `Person` object in the release namespace is the record of one person.
+A person is a name, which Workflows, policies and the audit log use. A `Person` object in the
+release namespace is the record of one person. It ties their sign-in, their Slack accounts and
+their GitHub ID to that name, and it can suspend them.
 
 ```yaml
 apiVersion: kworkflow.dev/v1alpha1
@@ -444,426 +443,332 @@ spec:
   suspended: false
 ```
 
-**What a record does today.** It suspends a person, and it says whose a Slack account and
-whose a sign-in is.
+Nobody needs a record. Without one, the ID token, the static token or the bridge's
+`slack.people` gives the person's name and groups. What a record adds depends on how the person
+comes in:
 
-- A person needs no record. With no record of their name, a sign-in, a static token and a
-  bridge work as before. An install with no records behaves as it did before the kind
-  existed.
-- A static token keeps the name and the groups that it has without a record. So does a
-  sign-in that no record lists.
-- An `oidc` account names the person's sign-in at an identity provider, as the issuer, `#`
-  and the ID token's `sub` claim. An email address or a username can pass to another
-  person, and a subject can't within one issuer. Write the issuer as `server.oidc.issuer`
-  has it, byte for byte, a trailing slash included. A person who signs in with it is
-  the record's person, with its groups and accounts.
-  [A sign-in and its record](#a-sign-in-and-its-record) has the rules.
-- A person who acts in Slack from an account that a record lists is the record's person,
-  with its groups and accounts. [A Slack account and its record](#a-slack-account-and-its-record)
-  has the rules.
+| The person comes with | What the record gives them |
+|---|---|
+| [A sign-in that it lists](#a-sign-in-and-its-record) | Its `user` as their name, its groups beside the token's, and its accounts |
+| [A Slack account that it lists](#a-slack-account-and-its-record) | Its `user` as their name, its groups and its accounts |
+| A static token, or any other sign-in or bridge's name that equals its `user` | Nothing. It can only refuse them |
+
+**Who may write a record.** Only those who administer kworkflow. Whoever can write one record
+can add another person's sign-in or Slack account to it, and then is that person to kworkflow.
+They can also list the account in a second record, which locks the person out. Kubernetes RBAC on
+`people` in `kworkflow.dev` decides, for `kubectl`, GitOps and the chart's `people.records` alike. The
+server may read the records and update their status, and the chart gives no other
+ServiceAccount a right to change them. The `people` that the Slack bridge may `impersonate` are names in
+`inbox.kworkflow.dev`, an API group that no CRD serves. They have nothing to do with these objects.
 
 **The record's name.** The object's name follows from `spec.user`, so the API server keeps
 one record per person. When the user is a valid object name, the object has that name. For
 any other user, such as an email address, the name is `u-` and the first 32 hex digits of
-the user's SHA-256. This prints it:
+the user's SHA-256. This prints the digits:
 
 ```shell
 printf '%s' 'alice@example.com' | shasum -a 256 | cut -c1-32
 ```
 
-The chart's `people.records` value computes the name for you.
+The chart's `people.records` computes the name for you. Don't put a long list there. Helm stores
+the whole release in one Secret, which Kubernetes limits to 1 MiB. Apply the `Person` objects
+directly then.
 
-**Names match exactly.** The server compares `spec.user` with the name of the sign-in byte
-for byte. It folds no case and no Unicode form, so a suspension of `mail@example.com`
-doesn't stop a sign-in as `Mail@example.com`. Write the name as the identity provider
-sends it, and switch the person off at the identity provider too. A record that lists the
-person's sign-in is matched by the provider's subject and not by the name. Test: `TestLookupByUser`.
+**Names match exactly.** The server compares names byte for byte. It folds no case and no
+Unicode form, so a suspension of `mail@example.com` doesn't stop a sign-in as
+`Mail@example.com`. Write the name as the identity provider sends it, and switch the person
+off at the identity provider too. A record that lists the person's sign-in doesn't have this
+problem, because the server then matches the provider's subject. Test: `TestLookupByUser`.
+
+**Reserved names.** No person or group may have a name that starts with `system:`,
+`kworkflow:` or `machine:`. One check, `people.Reserved`, refuses such a name in an ID
+token, in the token file, in `Impersonate-User` and `Impersonate-Group`, and on a record.
+Tests: `TestReserved`, `TestOIDCRefusesSystemIdentities`,
+`TestLoadTokensRefusesReservedNames`, `TestImpersonationRefusesSystemAndEmptyNames`.
 
 **What the CRD refuses.** Test: `TestTheCRDRefusesWhatItCan` (envtest).
 
 - A name that isn't `spec.user` when the user is a valid object name, and a name that
   isn't `u-` and 32 hex digits when it isn't.
-- A change to `spec.user`. Delete the record and create another.
+- A change to `spec.user`. Delete the record and create another, as
+  [One name for each person](#one-name-for-each-person) says.
 - A `spec.user` that starts or ends with white space.
-- A user or a group that starts with `system:`, `kworkflow:` or `machine:`.
+- A user or a group with a reserved name.
 - More than 32 groups.
 - An account in a system other than `slack`, `github` and `oidc`.
+- A `slack` account whose `id` isn't a team ID, which starts with `T` or `E`, a slash, and a member
+  ID, which starts with `U` or `W`, all in capitals and digits.
 - A `github` account whose `id` isn't a number of 1 to 19 digits, such as a login.
 - An `oidc` account whose `id` isn't the issuer, `#` and the subject, such as an email
   address or a subject alone. The issuer has no `?`, blank or control character, and the
   subject no control character.
 
-**What the server marks.** The CRD can't compute a hash. So the server checks the hashed
-name, and sets the condition `NameMismatch` on a record whose name is wrong. When two
-records list the same account, both get the condition `Conflict`, and the account stands
-for neither person. Each of the two still signs in by name. Test:
-`TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest).
+**What the server refuses.** The CRD can't compute a hash or compare two records, so the server
+checks those. It refuses everyone whose record is suspended or broken. This page calls a record
+broken in these cases:
 
-**The lookup.** The server keeps a copy of the records through a watch
-(`internal/people/people.go:Index`). A lookup by name has three answers:
+- Its name isn't the one that its user gives. It gets the condition `NameMismatch`.
+- It lists more than 32 groups, or a reserved group. A record from before the CRD refused these
+  can still have them.
+- A second record has the same user.
 
-| Answer | When | What the inbox does |
-|---|---|---|
-| None | No record has this `spec.user` | Lets the person in, as before |
-| Found | One record has it, and nothing below applies | Lets the person in |
-| Refused | The record is suspended. Its name is wrong. It lists more than 32 groups, or a reserved group, which a record from before the CRD refused it can still have. Two records have the user. The name itself is reserved | 403 |
+When two records list the same account, both get the condition `Conflict`, and the account
+stands for neither person. Each of the two still comes in by name, or by an account that
+only their record lists. Tests:
+`TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest), `TestLookupByUser`.
 
-The server ignores an account in a system that it doesn't know. So a server of this version
-doesn't lock a person out while an upgrade adds a system.
-
-The server finds the record through an index of the cache by `spec.user`. With 10,000
-records one lookup took 7 µs and 10 KB on a laptop, the same as with 10. Don't put a long
-list in the chart's `people.records`. Helm stores the whole release in one Secret, which
-Kubernetes limits to 1 MiB. Apply the `Person` objects directly then.
-
-Until the server has listed the records it has no answer, and the inbox answers 503. It
-never treats that as "none". `/readyz` fails for as long. A server that starts without its
-Role on `people` stays there. Tests: `TestLookupByUser`,
-`TestNobodySignsInBeforeThePeopleAreListed`, `TestALookupFailsWhileTheServerMayNotListPeople`
-(envtest), `TestTheServerIsReadyOnceThePeopleAreListed` (envtest).
-
-Once the records are listed, the server answers from its copy, and `/readyz` stays ready.
-Every 30 seconds it reads the metadata of all records from the API server and compares it
-with the copy. The copy is confirmed when it has every change that the API server had. After
-5 minutes without that, the inbox answers 503 to everyone until the copy is confirmed again:
-
-- **The API server is away or refuses the read.** After 5 minutes nobody can use the inbox
-  or act in Slack, with a static token either. Nobody can say then who was suspended
-  meanwhile. Test: `TestACopyThatNothingConfirmsStopsAnswering` (envtest).
-- **The watch is broken.** It stops nobody while no record changes. From the first change
-  that the watch misses, the 5 minutes count, even if it delivers all others. Tests:
-  `TestASuspensionThatTheWatchMissesHoldsWithinTheLimit` and
-  `TestAWatchThatIsStuckOnOneRecordStopsTheAnswers` (envtest).
-- **Many records change, as in an import.** It stops nobody. The copy may lack a change that
-  was made during a comparison. Then the server checks that the copy has every change from
-  the comparison before. Test:
-  `TestRecordsThatKeepChangingDoNotStopTheAnswers` (envtest).
-- **Someone restored etcd from a backup.** Restart the server and the controller after it. The
-  restored records can have [smaller resource versions](https://etcd.io/docs/v3.6/op-guide/recovery/)
-  than the copy, and then the comparison takes the old copy for a newer one. So a person whom
-  the restored record suspends can go on acting. The 5 minutes don't count, and no alert
-  fires. The watch may not notice either. client-go resumes it at the last version it saw
-  and doesn't list the records again, and the API server
-  [may wait](https://kubernetes.io/docs/reference/using-api/api-concepts/#unavailable-resource-versions)
-  for that version to come. No test here covers a restore.
-
-The comparison needs resource versions that are growing numbers. Kubernetes
-[promises that](https://kubernetes.io/docs/reference/using-api/api-concepts/#resource-versions)
-for custom resources from 1.35 on. The chart also installs on 1.30 to 1.34, which don't
-promise it. If a version isn't a number, the server never confirms its copy, and after
-5 minutes the inbox refuses everyone.
-
-While the inbox refuses everyone:
-
-- **What people hear.** The inbox page and the API say "temporarily unavailable". In Slack,
-  the bot tells whoever writes to it that it can't take the message right now, also someone who isn't in
-  `slack.people`. Slack sends the message three more times within about six minutes. `/kw whoami` says that
-  kworkflow doesn't answer. Nobody reads that they are suspended or unknown.
-- **What goes on.** `/readyz` stays ready and events start runs, because events don't need to know a person.
-  For each event the gateway asks the inbox whether any record holds a GitHub ID (`Inbox.Maps`).
-  The inbox and the controller answer that from their copy at any age. The answer lets nobody
-  act, and a wrong "no" would fail the runs that start meanwhile.
-
-Each server makes its own comparison. With 1,000 records one read was about 1 MB and took
-14 ms against a local API server.
-
-The gauge `kw_people_confirmed_timestamp_seconds` says when the copy was last confirmed. The
-alert [`KworkflowPeopleOutOfDate`](operations.md#alerts) fires after 2.5 minutes without that,
-so before anyone is refused. The log line `the copy of the people isn't confirmed` gives the
-reason each time. `kw_kube_watch_errors_total{watch="people"}`
-counts each list or watch that the API server refuses or that fails with an error, and
-the alert [`KworkflowWatchFailing`](operations.md#alerts) fires when they keep coming for
-10 minutes.
-It doesn't count an API server that takes no connection. client-go tries that again
-and reports nothing, and the watch goes on where it stopped. Test:
-`TestAWatchThatStaysBrokenIsCounted` (envtest).
-
-Each server replica keeps its own copy from its own watch, so two replicas need nothing
-from each other. Both write the same conditions. A write that loses to the other replica's
-is no error, and the server writes again if the newer record still needs it (test
-`TestAWriteThatLosesToAnotherServerIsNoError`). When a write fails for another reason, the
-server logs `write the conditions of people` and tries again after 10 seconds (test
-`TestAConditionThatFailedToWriteIsWrittenLater`).
+An account in a system that the server doesn't know refuses nobody, so the server locks nobody out while an
+upgrade adds a system. A run that the person starts remembers that account like any other.
 
 #### A sign-in and its record
 
-A record that lists a person's sign-in makes whoever signs in with it the record's person.
-The sign-in is an `oidc` account, the ID token's issuer, `#` and its `sub` claim. The inbox
-builds that string from `server.oidc.issuer` and the subject of the token that it verified,
-and compares it whole with the record's.
-So a subject that only starts like another, or that holds a `#`, is nobody else. The server
-refuses to start with a `server.oidc.issuer` that holds `#` or `?`.
+An `oidc` account names a person's sign-in at the identity provider: the ID token's issuer,
+`#` and its `sub` claim. An email address or a username can pass to another person, and a
+subject can't within one issuer. The inbox builds this string from `server.oidc.issuer` and the
+subject of the token that it verified, and compares it whole with the record's. So write the
+issuer as `server.oidc.issuer` has it, byte for byte, a trailing slash included. The inbox
+page shows the string to a person whom no record lists, and
+[Sign in to the web inbox](sign-in.md) has the steps. The server refuses to start with a `server.oidc.issuer` that holds `#` or `?`.
 
-| The token's issuer and subject | Who the person is | Otherwise |
-|---|---|---|
-| One record lists them | The record's `user`, whatever name the token's claims give. The groups are the record's and the token's, and the accounts are the record's, with the token's `accountClaims` for a system that the record lacks. When the record and the token name two GitHub IDs, the record's wins and the token's GitHub login counts for nothing | |
-| No record lists them | The name from the token's claims, with the token's groups. A record of that name still refuses a suspended person, and gives nothing else | 403 with `Kworkflow-Reason: person_refused` when the record of that name lists a sign-in, because this one isn't it |
-| The record is suspended or broken, or two records list them | Nobody. The token's name lets nobody in | 403 with `Kworkflow-Reason: person_refused` |
+| The records say | The person is |
+|---|---|
+| One record lists the sign-in | The record's `user`, whatever name the token's claims give. They have the record's groups and the token's, and the record's accounts. For a system that the record lacks they have the token's `accountClaims` |
+| No record lists it | The name from the token's claims, with the token's groups. A record of that name refuses them when it is suspended or broken, or when it lists a sign-in, because this one isn't it |
+| The record that lists it is suspended or broken or has two GitHub IDs, or two records list it | Nobody. The token's name lets nobody in |
 
-- **A static token** has no issuer and no subject. It keeps the name and the groups of the
-  token file, and a record of that name only suspends it.
-- **The web page and Slack are one person.** A person whose record lists their sign-in and
-  their Slack account has the same name, groups and GitHub ID in both. A run that they
-  start in one [remembers the accounts](#who-counts-as-the-initiator) of the record, so
-  they can't answer its task in the other when the task excludes its starter. A run also
-  remembers the sign-in itself, even for a person with no record. So a record that is
-  written later, under any name, still makes them the starter. Every Slack account and
-  every sign-in of a record counts for that, whichever the person used.
-- **A record and a token that name two GitHub IDs.** The person acts with the record's
-  ID and without the token's login. A run that either ID started still counts as theirs,
-  so they can't answer its task when it excludes the starter. The server logs `the Person
-  and the ID token name two GitHub IDs` with the person's name. So a wrong `githubID`
-  claim makes the person count as that GitHub user too. Let only the issuer set that
-  claim, never the person. When the two IDs are the same, the person keeps the token's
-  login.
-- **`Kworkflow-Account` never names a sign-in.** A bridge that sends `oidc:...` gets 400,
-  whatever it may act for.
-- **Write the issuer as `server.oidc.issuer` has it**, byte for byte, a trailing slash
-  included. A record with a mistake in it lists a sign-in that nobody has. The person
-  then signs in under the token's name and gets nothing of the record. When that name is
-  the record's `user`, they get 403, because the record lists a sign-in and theirs isn't
-  it.
+A refused person gets 403 with `Kworkflow-Reason: person_refused`.
+
 - **Listing a sign-in changes the person's name** to the record's `user`. A policy or a
   binding that names what the token's claims gave, such as the email address, stops
-  matching. Change those to the record's `user`, or make that the record's `user`.
-- **Suspend the record that lists the sign-in.** Once a record lists a sign-in, a
-  suspended record under the token's own name no longer stops that person.
+  matching. Change those to the record's `user`, or make that name the record's `user`.
+- **The web page and Slack are one person** when the record lists the sign-in and the Slack
+  account. The name is the same in both, and whoever starts a run in one
+  [counts as its starter](#who-counts-as-the-initiator) in the other. The token's groups count
+  only on the web, so put a group that the person needs in Slack into the record.
+- **Suspend the record that lists the sign-in.** A suspended record under the token's own
+  name doesn't stop that person.
+- **A mistake in the listed sign-in** makes it one that nobody has. The person then comes in under
+  the token's name with nothing of the record. When that name is the record's `user`, they get
+  403, and the server's log line `person refused` has their real sign-in as `sign_in`.
 - **Until a record lists a sign-in, the token's name decides.** With
   `usernameClaim: preferred_username` and `usernamePrefix: "-"`, whoever gets a person's
   username at the provider acts as that person. `usernameClaim: sub` has no such name to
   take.
+- **A record and a token can name two GitHub IDs.** The person then acts with the record's
+  ID and without the token's login. A run that either ID started counts as theirs. So a wrong
+  `githubID` claim makes the person count as that GitHub user too, and only the issuer may set
+  that claim. The server logs `the Person and the ID token name two GitHub IDs` with the
+  person's name.
 - **Temporal stores the sign-in.** A run's input, a task's memo and an answer hold the
   issuer and the subject of the person who started or answered, as they hold a Slack
   account.
-- **Who may write a record is an administrator.** Whoever can write any one record can add
-  a person's sign-in to it and then is that person to kworkflow. They can also list it in
-  a second record, which refuses the person, because an account in two records stands for
-  nobody. Give the right to write `people` only to those who administer kworkflow.
 
 Tests: `TestASignInIsThePersonOfItsRecord`, `TestARefusedSignInDoesNotFallBackToItsName`,
-`TestASignInUnderTheNameOfAnotherSignInIsRefused`,
-`TestAStarterOnTheWebIsKnownUnderALaterRecord`, `TestASignInIsNamedByTheConfiguredIssuer`,
+`TestASignInUnderTheNameOfAnotherSignInIsRefused`, `TestASignInIsNamedByTheConfiguredIssuer`,
 `TestARecordAndATokenThatDisagreeOnGitHub`, and `TestTheStarterInSlackMayNotApproveOnTheWeb`
 (`internal/slackbridge`), which starts a run in Slack and answers it on the web.
 
-### A Slack account and its record
+#### A Slack account and its record
 
-The Slack bridge sends the account of whoever wrote, clicked or typed a command. On a call
-to the inbox it is the header `Kworkflow-Account: slack:<team>/<user>`. A chat event carries
-the person's ID and the workspace. The bridge still sends what `slack.people` says of the
-account beside it, and its name must be the record's `user`. The server looks the account up
-in the records:
+A `slack` account is `<team>/<user>`, such as `T0123/U0456`, with the IDs as Slack shows them.
+`/kw whoami` in Slack shows it to a person whom kworkflow doesn't know. The Slack bridge sends
+the account of whoever wrote, clicked or typed a command, as the header
+`Kworkflow-Account: slack:<team>/<user>` on a call to the inbox, and as the workspace and the
+person's ID in a chat event. When `slack.people` has an entry for the account, the bridge sends
+the entry's name and groups beside it. The server looks the account up in the records:
 
-| The records say | The person is | Answer |
+| The records say | The person is | Answer to a refused person |
 |---|---|---|
-| One record lists the account, and `slack.people` gives the record's `user` or no name | The record's `user`, with its `groups` and `accounts`. The groups in `slack.people` count for nothing | As for that person |
+| One record lists the account, and `slack.people` gives the record's `user` or no name | The record's `user`, with its groups and accounts. The groups in `slack.people` count for nothing | |
 | One record lists the account, and `slack.people` gives another name | Nobody | 403 with `Kworkflow-Reason: names_differ`, and the same reason for a chat event |
-| No record lists it | Whoever `slack.people` names, with those groups, as before records. A record of that name still refuses a suspended person. With no name, nobody | As before. With no name, 403 with `Kworkflow-Reason: no_record` |
-| The record is suspended or broken, two records list the account, two records have the record's `user`, or the record lists two GitHub IDs | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, or the reason `suspended` for a chat event |
-| The server hasn't listed the records, or its copy may be too old | Unknown | 503 |
+| No record lists it | Whoever `slack.people` names, with those groups. A suspended or broken record of that name still refuses them. With no name, nobody | With no name, 403 with `Kworkflow-Reason: no_record` |
+| The record is suspended or broken or has two GitHub IDs, or two records list the account | Nobody. The name from `slack.people` lets nobody in | 403 with `Kworkflow-Reason: person_refused`, or the reason `suspended` for a chat event |
+| The server hasn't listed the records, or [its copy may be too old](#how-old-the-servers-copy-may-be) | Unknown | 503 |
 
 Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 `TestAnAccountBeforeThePeopleAreListed` (`internal/inbox`), `TestTheServerNamesWhoDidIt`,
 `TestANameThatIsNotTheRecordsIsRefused` and
 `TestARefusedAccountNeverFallsBackToTheBridgesName` (`internal/chat/intake`).
 
-- **One name.** A run that someone started through the inbox knows its starter by name and by
-  [their accounts](#who-counts-as-the-initiator). If
-  a person could act as `alice` on one call and as `alice.smith` on the next, they could
-  approve their own run. So the server refuses an account whose record has another `user`
-  than `slack.people` gives. The person reads in Slack "I can't act for you until an
-  operator fixes your kworkflow account. My settings and your record don't give you the
-  same name. Try again after that, because I don't keep what you sent." The server logs `person refused` with `account`, `person`, which is the
-  record's `user`, and `bridge_name`. Write the record with the `user` that `slack.people` gives. The person's
-  open runs know them by that name, so don't change it in `slack.people` to fit a record.
-  Test: `TestNobodyApprovesTheirOwnRunUnderASecondName` (`internal/slackbridge`). Three
-  things stay with the operator:
-  - List every Slack account of a person in their record. `slack.people` alone names an
-    account that the record lacks, so a suspension reaches it only by that name, and a
-    different name there is a second person to kworkflow.
-  - Three changes give a person another name: a new name in `slack.people` for a person
-    with no record, a record replaced by one with another `user`, and a record deleted with
-    an entry added under another name. A record's `user` can't change. A run that the person
-    started [remembers their accounts](#who-counts-as-the-initiator), so under the new name
-    they still can't answer a task of that run that excludes its starter. They read "You
-    started this run, so you can't answer it, whatever name you have now."
-    (`TestTheStartersAccountMayNotApprove`).
-  - Some runs share no account with the person who answers. A person whose record lists
-    no sign-in starts a run on the web page with the accounts of their token and no Slack
-    account, so the run knows them in Slack only by a GitHub ID that both the token and
-    their record have. The same holds for a run that an event of theirs on GitHub started,
-    and for their answer on the web page to a run that they started in Slack.
-    [A record that lists the sign-in](#a-sign-in-and-its-record) closes this. A run and an answer from two Slack accounts share
-    one only when a record listed both, at the start or at the answer.
-    A run that was open before the upgrade to this version has no accounts. Neither has a
-    task that a worker of the older version opened during the rollout, also after a new
-    worker took it over. The same goes for an answer that an older server took. In these
-    cases a person under a new name is a stranger to the run, and can answer its tasks,
-    their own approval included. If the person has such a run, suspend their record, wait
-    until their runs have ended or cancel them, and then replace it. A run that waits for the suspended person's own answer can't end by itself.
-
-- **The ID.** Write the account as `<team>/<user>`, such as `T0123/U0456`, with the IDs as
-  Slack shows them. The team is the workspace of the event. For a Slack Connect guest it is
-  the guest's own workspace. A person who uses two workspaces has an account in each, and a
-  record may list both. The bridge takes the team from `user_team` in a reply,
-  `user.team_id` in a click and `team_id` in a command. No test covers an Enterprise Grid
-  organization. If Slack sent the organization's `E` ID in one of these and the
-  workspace's `T` ID in another, a person would have two accounts, so list both. The API server refuses a Slack ID that isn't a team ID, which starts
-  with `T` or `E`, a slash, and a member ID, which starts with `U` or `W`, all in capitals
-  and digits (`TestTheCRDRefusesWhatItCan`). It doesn't check a record from before that
-  rule until the record changes, so look over the Slack IDs of existing records once:
-  `kubectl get people -o yaml`. The server compares the text exactly. A record with a wrong
-  account of the right form matches nobody, so `slack.people` applies to that person, and
-  suspending the record stops them only when `slack.people` names them as the record does.
-  `GET /v1/admitted` shows which of the two the server used.
-- **GitHub.** A record's `github` account is the numeric user ID. The person gets it as
-  `githubID`, never as `github`, which is the key of a login. So `excludeInitiator` and
-  `starter` tell them from [whoever started a run](#who-counts-as-the-initiator) on GitHub,
-  and a login made of the same digits is nobody's ID. Give a record one GitHub ID. The
-  server refuses a person in Slack whose record lists two, because it could compare only
-  one of them with a run's starter. Tests:
-  `TestARecordsGitHubIDIsNeverALogin`,
-  `TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack` (`internal/slackbridge`).
-  The gateway counts a record with a GitHub ID as "the inbox knows people's GitHub accounts",
-  as it counts an account claim. A record counts for nothing when it is suspended or broken
-  (`TestTheServerMarksWhatTheCRDCanNotRefuse`), when it lists two GitHub IDs, and when a
-  second record has its GitHub ID or its user
-  (`TestOnlyAGitHubIDThatStandsForSomebodyCounts`). While the records aren't listed, none
-  counts (`TestMapsCountsRecordsWithAGitHubID`). The server's event consumers wait for the
-  first list (`TestConsumersWaitForThePeople`). From the first such record on, a run from
-  GitHub with an `excludeInitiator` task opens the task and no longer fails with
-  `InitiatorUnmapped`. Only people whose record lists a GitHub ID can answer it, in Slack.
-  A person who signs in can't, until their token or claim has `githubID`. The controller
-  counts the same records through a watch of its own, so such a trigger no longer has the
-  condition `SeparationOfDutiesUnenforced`. The condition comes back when no such record is
-  left. The record of someone who approves nothing counts too, because neither process
-  compares the records with the policy. The inbox still refuses an approver without a GitHub
-  account. Until a controller has listed the records, it leaves each trigger's condition as it is, and goes on with everything else. Tests:
-  `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRechecksTheTriggers`,
-  `TestRecordsWithoutAnAnswerLeaveTheConditionAlone`.
-- **The grant.** The bridge needs `impersonate` on `chataccounts` named `slack` in
-  `inbox.kworkflow.dev`, which the chart grants. The grant covers every workspace, so its
-  holder acts for every person whose record lists a Slack account in any workspace. So does
-  whoever holds a leaked token of the bridge, as the row "The bridge's token leaks" below
-  says. A caller that sends the header without the
-  grant gets 403, and never the person whom it names beside the account. For a bridge
-  without the grant, the server looks up no account of a chat event and takes the bridge's
-  names. A bridge of an older release sends no account and works as before. Tests:
-  `TestAnAccountNeedsTheGrant`, `TestABridgeWithoutTheGrantForAccountsKeepsItsNames`.
-- **A retry.** A chat thread keeps what a person asked for by their Slack ID and no name.
-  Each time it tries, the server looks the account up again. A person suspended since then
-  is refused, and a run doesn't start in a name from before
-  (`TestASuspensionBeforeARetryRefusesThePerson`).
-- **A record alone.** A person whose record lists their Slack account needs no entry in
-  `slack.people`. For an account that `slack.people` doesn't name, the bridge sends the
-  account with an empty `Impersonate-User` on every call, and the server takes the person
-  from the record. The empty name makes a server that doesn't know the account header
-  refuse the call, so it never takes the bridge's own token for the person. With no record
-  the server answers 403 with `Kworkflow-Reason: no_record`, also for a bridge whose token
-  is a person's, and the person reads that kworkflow can't match their account.
-  Before a click, a reply or a command, the bridge asks `GET /v1/admitted` whether a record
-  lists the account, and keeps the answer for 5 seconds in each copy of the bridge.
-  The answer decides only what the bridge tries. The server looks the account up again on
-  every call that does something, so a suspension holds at once, and an answer from before
-  it costs at most a wrong text (`TestAStaleAnswerLetsNobodyAct`). The bridge waits 1
-  second for the answer, out of the 3 seconds that Slack gives it for a click. When the
-  server doesn't answer, the person passes and the server decides on the call, so nobody
-  reads that kworkflow can't match their account because the server was away
-  (`TestNoAnswerIsNotUnmapped`, `TestASlowAnswerKeepsAClickInTime`). When the server
-  refuses the question itself, as it does without the grant on `chataccounts`, the person
-  passes too, and the bridge logs that once at ERROR. A thread's read asks once for each
-  writer and waits for the answer. Without one the thread reads again later, so a slow
-  server loses no message (`TestAReadWaitsForTheServersAnswer`).
-  For an account that `slack.people` does name, the bridge asks nothing and sends the
-  entry's name, which the server compares with the record's as "One name" says. So the server refuses a
-  new name in `slack.people` for a person with a record, and the new name can't make them a
-  stranger to their open runs. Tests: `TestARecordAloneIsEnough`,
+- **List every Slack account of a person.** The team is the person's own workspace, also for a
+  Slack Connect guest, so a person who uses two workspaces has an account in each. An account
+  that the record lacks is a stranger, or whoever `slack.people` says. Suspending the record then
+  stops it only when `slack.people` gives it the record's `user`. The same holds for an account with
+  a typing mistake. `source` in the answer of `GET /v1/admitted` shows whether the server used the record.
+- **An Enterprise Grid organization** is untested. The bridge takes the team from `user_team` in a
+  reply, `user.team_id` in a click and `team_id` in a command. If Slack sent the organization's
+  `E` ID in one of these and the workspace's `T` ID in another, a person would have two
+  accounts, so list both.
+- **The bridge needs a grant**, `impersonate` on `chataccounts` named `slack`, which the chart
+  gives it. [The grant](#who-may-send-a-run-a-message) covers every record with a Slack account,
+  in any workspace. Without it a call with the header gets 403, and never the person whom it
+  names beside the account. For a chat event from a bridge without the grant, the server looks no
+  account up and takes the bridge's names. Tests: `TestAnAccountNeedsTheGrant`,
+  `TestABridgeWithoutTheGrantForAccountsKeepsItsNames`.
+- **The server looks the account up again on each try.** A chat thread keeps what a person asked
+  for by their Slack ID and no name. So a run doesn't start for a person who was suspended before a
+  retry (`TestASuspensionBeforeARetryRefusesThePerson`).
+- **A person with a record needs no entry in `slack.people`.** For an account without an entry the
+  bridge sends an empty `Impersonate-User`, and the server takes the person from the record. The
+  empty name makes a server that doesn't know the account header refuse the call, so it never takes
+  the bridge's own token for the person. Tests: `TestARecordAloneIsEnough`,
   `TestAReadNamesAWriterFromTheirRecord` (`internal/slackbridge`).
-- **`/kw whoami`.** The command asks the server at that moment and shows the answer only to
-  the person who asked: `user`, `groups`, `accounts` and where they come from. A person
-  with neither a record nor an entry reads their Slack account as `<team>/<user>`. When
-  the server refuses the bridge's question, the person reads that the bridge isn't allowed
-  to look them up, and not that kworkflow doesn't know them.
-- **Whom the server took someone for.** `GET /v1/admitted` answers with `user`, `groups`,
-  `accounts` and `source`, which is `record`, `bridge` for a name that a bridge sent, or
-  `sign-in`. For a caller with an ID token it also has `signIn`, the issuer, `#` and the
-  subject. That is the string to write into the person's record as an `oidc` account when
-  `source` is `sign-in`, which says that no record lists it yet. A request's span has the same as `kworkflow.person_source`, and a chat event's
-  span and its `chat event` log line have it as `chat.person_source` and `source`. At debug
-  level the inbox logs `caller acts` with `person`, `via` and `source`.
-- **A channel's reader.** The bridge reads a channel's runs and tasks as the reader's name,
-  with no account. Only the bridge's GET requests carry that name
-  (`TestTheBridgeOnlyReadsAsAReader`). The server doesn't enforce that yet.
+- **The bridge asks before it acts for an account without an entry.** Before a click, a reply or a
+  command it asks `GET /v1/admitted` whether a record lists the account, waits at most 1 second,
+  and keeps the answer for 5 seconds. The answer decides only what the bridge tries. The server
+  checks again on every call that does something, so an old answer costs at most a wrong text
+  (`TestAStaleAnswerLetsNobodyAct`). When the server doesn't answer, or refuses the question
+  because the grant is missing, the bridge goes on and the server decides on the call. So nobody
+  reads that kworkflow can't match their account because the server was away
+  (`TestNoAnswerIsNotUnmapped`, `TestASlowAnswerKeepsAClickInTime`). The bridge logs once at ERROR
+  `the inbox doesn't say who a Slack account is` when the grant is missing, or when the server is
+  older than the bridge and doesn't know the route. A thread's read asks once for each writer. Without an answer
+  the thread reads again later, so a slow server loses no message
+  (`TestAReadWaitsForTheServersAnswer`).
+- **A channel's reader** is a name with no account, which the bridge uses to read a channel's
+  runs and tasks. Only its GET requests carry that name (`TestTheBridgeOnlyReadsAsAReader`). The
+  server doesn't enforce that.
 
-**Where the inbox asks.** Test: `TestASuspendedPersonIsRefusedAtEveryEntrance`.
+**Whom the server took someone for.** `GET /v1/admitted` answers a person whom the inbox takes with
+200 and their `user`, `groups`, `accounts` and `source`, and does nothing else. `source` is
+`record`, `bridge` for a name that a bridge sent, or `sign-in` when the name comes from a token.
+For a caller with an ID token the answer also has `signIn`, the string to write into a record as
+an `oidc` account. A request's span has the source as `kworkflow.person_source`. A chat
+event's span has it as `chat.person_source`, and its `chat event` log line as `source`. At debug
+level the inbox logs `caller acts` with `person`, `via` and `source`.
+
+#### One name for each person
+
+A person who could act as `alice` on one call and as `alice.smith` on the next could approve
+their own run. So the server refuses an account whose record has another `user` than
+`slack.people` gives. It logs `person refused` with `account`, `person`, which is the record's
+`user`, and `bridge_name`. Test: `TestNobodyApprovesTheirOwnRunUnderASecondName`
+(`internal/slackbridge`).
+
+To fix it, write the record with the `user` that `slack.people` gives. Don't change the name in
+`slack.people` to fit the record, because the person's open runs know them by the old name.
+
+Three changes give a person another name: a new name in `slack.people` for a person with no
+record, a record replaced by one with another `user`, and a record deleted with an entry added
+under another name. Under the new name a person can't answer a task that excludes the starter
+as long as they and the run
+[have an account in common](#who-counts-as-the-initiator). They read "You started this run, so
+you can't answer it, whatever name you have now." (`TestTheStartersAccountMayNotApprove`).
+
+Some runs have no account in common with the person who answers. To these runs a person under a
+new name is a stranger, and can answer their own approval:
+
+- A run that the person started on the web page and answers in Slack, or the other way round, when
+  their record lists no sign-in and they have no GitHub ID in common. List the sign-in to close this.
+- A run and an answer from two Slack accounts, when no record listed both at the start or at the
+  answer.
+- A run or an answer from [before the release](operations.md#upgrading) that records these
+  accounts.
+
+So before you rename a person who has such a run, suspend their record, wait until their runs have
+ended or cancel them, and then replace the record. A run that waits for the suspended person's own
+answer can't end by itself, so cancel it.
+
+#### The GitHub ID in a record
+
+A `github` account is the numeric user ID. `gh api users/octocat --jq .id` prints it. The person
+gets it as `githubID`, never as `github`, which is the key of a login. So a login made of the same
+digits is nobody's ID (`TestARecordsGitHubIDIsNeverALogin`). With it, `excludeInitiator` and
+`starter` tell the person from [whoever started a run](#who-counts-as-the-initiator) on GitHub.
+Test: `TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack` (`internal/slackbridge`).
+
+**Give a record one GitHub ID.** The server refuses a person whose Slack account or sign-in is in
+a record with two, because it could compare only one of them with a run's starter.
+
+**One such record is enough to open the tasks of runs from GitHub.** A task with
+`excludeInitiator` opens only when the inbox knows people's GitHub accounts. An account claim or a static token's
+account says so, and so does a record with a GitHub ID. Without any of them the run fails with
+`InitiatorUnmapped`, and the trigger has the condition `SeparationOfDutiesUnenforced`. The
+gateway and the controller each count the records:
+
+- A record counts for nothing when it is suspended or broken, when it lists two GitHub IDs, and
+  when a second record has its GitHub ID (`TestOnlyAGitHubIDThatStandsForSomebodyCounts`).
+- The record of someone who approves nothing counts too, because neither process compares the
+  records with the policy. The task then opens, and the inbox refuses each approver who has no
+  GitHub account.
+- While the records aren't listed, none counts (`TestMapsCountsRecordsWithAGitHubID`). The
+  server's event consumers wait for the first list (`TestConsumersWaitForThePeople`). The
+  controller leaves each trigger's condition as it is until then, and goes on with everything
+  else.
+
+Tests: `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRechecksTheTriggers`,
+`TestRecordsWithoutAnAnswerLeaveTheConditionAlone`.
+
+#### What a suspension stops
+
+A suspended or broken record refuses the person at each of these entrances. Test:
+`TestASuspendedPersonIsRefusedAtEveryEntrance`.
 
 | Entrance | Who is looked up | Where |
 |---|---|---|
-| A static token | The token's user | `inbox.go:Inbox.identify` |
-| An OIDC sign-in | The prefixed username | `inbox.go:Inbox.identify` |
+| A static token | The token's user | `inbox.go:Inbox.signedIn` |
+| An OIDC sign-in | The record that lists the sign-in. When none does, the prefixed username | `inbox.go:Inbox.signedIn` |
 | `Kworkflow-Account` from a bridge | The record that lists the account, after the bridge's grant passed | `bridges.go:Inbox.byAccount` |
-| `Impersonate-User` from a bridge | The named person, after the bridge's grant passed, when no record lists the account | `messages.go:Inbox.actAs` |
+| `Impersonate-User` from a bridge | The named person, after the bridge's grant passed, when the call names no account or no record lists it | `messages.go:Inbox.actAs` |
 | A chat event from a bridge | The person who wrote or clicked, by their account and then by the bridge's name, when the event is for the bot | `internal/chat/intake/intake.go:Handler.deliver`, test `TestASuspendedPersonsEventsAreNotStored` |
-| A thread's read of its Slack thread | Each writer on the page whom the bridge acts for, through `GET /v1/admitted` | `internal/slackbridge/chat.go:Chat.ReadThread`, test `TestASuspendedPersonHearsItOnce` |
+| A thread's read of its Slack thread | Each writer on the page whom the bridge acts for, through `GET /v1/admitted` | `internal/slackbridge/chat.go:Chat.ReadThread` |
 | `/codec/` | The caller, through the same sign-in | `inbox.go:Inbox.Authorize` |
 
 A ServiceAccount is not a person, and the inbox never looks one up. Agents at the authoring server
-and senders at event ingress aren't people either, and no record applies to them.
+and senders at event ingress aren't people either, and no record applies to them. Deleting a
+record suspends nobody.
 
-A refused person gets 403 with "this person may not use kworkflow. Ask an administrator".
-The answer doesn't say why. Its header `Kworkflow-Reason: person_refused` tells it from the
-403 of a person who lacks a right. The server logs `person refused` with `audit`, `person` and
-`reason`, and the reason names the record and what is wrong with it. For an account it logs
-`system` and `account`, and `person` when one record lists the account. `GET /v1/admitted` answers 200 for a person whom the inbox takes,
-with [whom it took them for](#a-slack-account-and-its-record), and does nothing else.
+**What the person hears.** The inbox answers 403 with "this person may not use kworkflow. Ask an
+administrator" and `Kworkflow-Reason: person_refused`, which tells it from the 403 of a person who
+lacks a right. The answer doesn't say why. The server's log does, in the line
+[`person refused`](operations.md#logs). In Slack the person gets a note that only they see:
 
-A chat event is different. The server takes the event of a refused person and doesn't
-store it, with the reason `suspended`, or `names_differ` when the bridge's name isn't the
-record's, so the bridge acknowledges it and Slack sends
-nothing again. The server ignores a message that isn't for the bot before the lookup, as
-for anyone.
-In Slack the person hears "I can't take messages from you right now. Ask an operator to
-check your kworkflow account." in a note that only they see. The words fit a suspension, a
-broken record and two records alike. When the names differ, the person hears "I can't act for you
-until an operator fixes your kworkflow account. My settings and your record don't give you the same
-name." The server doesn't deliver a refused message after the fix, so the person has to send it again.
-A message to other people gets no note. Each bridge process sends the note at most once a minute for each person, so two bridges can send two.
-An answer or a
-stop that they click goes to the inbox in their name, and the note for its 403 starts with
-"I couldn't take your answer". While the records
-aren't listed the server answers 503, and Slack sends the event again. Tests:
-`TestASuspendedPersonsEventsAreNotStored`, `TestASuspendedPersonHearsItOnce`.
+| The server refuses them because | What they did | The note |
+|---|---|---|
+| The record is suspended or broken, or two records list the account | Wrote to the bot, or clicked | "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent." |
+| The same | Answered a task, started or stopped a run, or typed a `/kw` command | "I can't act for you right now. Ask an operator to check your kworkflow account." |
+| [The names differ](#one-name-for-each-person) | Any of these | "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent." |
 
-A refused message stays in Slack, and a thread reads its Slack thread again with each
-new message there. So nothing that a person writes takes effect in a thread before the
-server admits them, in two places:
+For a message or a click, each bridge process sends its note at most once a minute for each
+person, and none for a message to other people. The inbox refuses an answer, a start or a stop
+on its own, and that note comes each time. So a suspended person who presses Stop can read both. When the
+inbox refuses a message for a run, everyone in the thread reads the bot's answer, so it says only "I
+can't take messages from you here." Tests: `TestASuspendedPersonHearsItOnce`,
+`TestARefusedPersonReadsTheSameEverywhere`.
 
-- At the intake, for an event. The server tells the thread's workflow of a refused
-  message or edit, without the text, and starts the workflow for that when it doesn't
-  run. When it can't tell the workflow, it answers 503, or 429 for a thread that is too
-  far behind, and Slack sends the event again.
-- In the read, for what no event brought. The bridge asks the inbox once for each writer
-  on the page whom it acts for, and marks the messages of one whom the inbox refuses with
-  `Kworkflow-Reason: person_refused` or `names_differ`. Another answer about the writer marks nothing, such
-  as a 403 without the header, the 404 of an older server, or a 200 whose body isn't the route's JSON, like
-  a proxy's login page or an empty body. The thread then acts on the message as it did before this check
-  existed, and the bridge logs `the inbox doesn't say whether it takes a writer` once for
-  the read. After 401, 408, 429, a 5xx or no answer, the read fails as `unavailable`, the
-  thread takes nothing of it and reads again (`TestWhatTheInboxSaysOfAWriter`).
+**A refused message stays refused.** It stays in Slack, and a thread reads its Slack thread again
+with each new message there. So the server and the thread note each refusal, and nothing that the
+person wrote takes effect later, also when the person edits it after the suspension ends:
 
-The thread notes a refused message or edit and does nothing else with it. It posts
-nothing and tells the person nothing, also for `status`, `stop` or a file. Neither the
-run nor the agent gets the message later, also when the person edits it after the
-suspension ends. A refused first message doesn't make its thread a conversation with the
-bot. Replies there count as for the bot only when they mention it, each one by itself.
+- For an event, the server stores no text. It tells the thread's workflow that the message or edit
+  was refused, and starts the workflow for that when it doesn't run. The bridge gets 200 with
+  the reason, so Slack sends nothing again. When the server can't tell the workflow, it answers
+  503, or 429 for a thread that is too far behind, and Slack sends the event again.
+- In a read, the bridge asks the inbox once for each writer whom it acts for, and marks the
+  messages of one whom the inbox refuses with `person_refused` or `names_differ`. After 401, 408,
+  429, a 5xx or no answer, the read fails as `unavailable`, and the thread takes nothing of it and
+  reads again. Any other answer marks nothing, such as a 403 without the header, the 404 of an
+  older server, or a proxy's login page. The thread then acts on the message, and the bridge logs `the inbox
+  doesn't say whether it takes a writer` once for the read (`TestWhatTheInboxSaysOfAWriter`).
+- The thread posts nothing about a refused message, also for `status`, `stop` or a file. A
+  refused first message doesn't make its thread a conversation with the bot. Replies there count
+  as for the bot only when they mention it, each one by itself.
+
 Tests: `TestNothingComesOfARefusedMessage`, which has each kind of message by an event
 and by a read, `TestARefusedMessageNeverReachesTheAgent`,
 `TestARefusedFirstMessageIsNoRequestLater`, `TestARefusedEditIsNoEditLater`,
 `TestARefusalTakesTheMessageFromTheQueue`,
 `TestARefusedFirstMessageOutlastsWhatTheThreadHeard` and `TestAReadWhileTheServerIsAway`.
 
-**What a suspension doesn't stop.** It refuses the person at the entrances above, from
-then on. It doesn't undo or stop what is already there:
+**How soon a suspension applies.** The server learns of it through its watch. While the watch is down, a person suspended meanwhile still acts, for at most
+[5 minutes](#how-old-the-servers-copy-may-be). After a 3-second outage the server refuses that
+person within 15 seconds of the API server's return
+(`TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns`, envtest). After a longer outage
+client-go waits up to 30 to 60 seconds between tries, and no test here measures that.
+
+#### What a suspension doesn't stop
+
+A suspension doesn't undo or stop what is already there:
 
 - Runs that the person started stay open and go on.
 - Answers and approvals that the inbox accepted before the suspension still count.
@@ -874,37 +779,77 @@ then on. It doesn't undo or stop what is already there:
   else writes to the bot there, as a stranger's messages do.
 - A message that no event brought, and that a thread first reads after the suspension
   ended, counts like any other. Nothing noted that the server would have refused it.
-- A message that a read admitted and the run didn't take yet, because the inbox didn't
-  answer, when the refusal of the same message comes after it. The thread tries the
-  message again. The person hears in public that the thread keeps trying, and the run gets
-  the message after the suspension ends.
-- A message that the server admitted at the intake or in a read, and whose writer is
-  suspended before the thread acts on it, goes to the inbox in their name. The inbox
-  refuses it, and the thread says that it couldn't take the message, in public in a run's
-  thread.
+- A thread may have admitted a message that the run didn't take yet, because the inbox didn't
+  answer. When the refusal of the same message comes after that, the thread keeps trying and says
+  so in public. The run gets the message after the suspension ends.
+- A message that the server admitted, and whose writer is suspended before the thread acts on it,
+  goes to the inbox in their name. The inbox refuses it, and the thread says that it couldn't
+  take the message, in public in a run's thread.
 
-**How soon a suspension applies.** The server learns of a change through its watch. When
-the watch drops, the server keeps its copy, so a person suspended meanwhile still acts, for
-at most 5 minutes. After that the server lets [nobody](#people-and-their-records) act until its
-copy is confirmed again.
-After a 3-second outage the server refuses that person within 15 seconds of the API
-server's return. Test: `TestASuspensionDuringAWatchOutageIsSeenOnceTheWatchReturns`
-(envtest). After a longer outage the watch retries less often. client-go's reflector
-backs off until its tries are 30 to 60 seconds apart, and no test here measures that. Deleting a record
-doesn't suspend anyone. It only forgets the person.
+#### How old the server's copy may be
 
-**Reserved names.** No person or group may have a name that starts with `system:`,
-`kworkflow:` or `machine:`. One check, `people.Reserved`, refuses such a name in an ID
-token, in the token file, in `Impersonate-User` and `Impersonate-Group`, and on a record.
-Tests: `TestReserved`, `TestOIDCRefusesSystemIdentities`,
-`TestLoadTokensRefusesReservedNames`, `TestImpersonationRefusesSystemAndEmptyNames`.
+The server keeps a copy of the records through a watch (`internal/people/people.go:Index`), and
+answers each lookup from it. Each replica has a copy of its own. With 10,000 records a lookup
+took 7 µs on a laptop, the same as with 10.
 
-**Who may write a record.** Whoever Kubernetes RBAC lets write `people` in
-`kworkflow.dev` in the release namespace. That is an administrator with `kubectl`,
-GitOps, or the chart's `people.records`. The server may read the records and update their
-status, and the chart gives no other ServiceAccount a rule on them. The `people` that the
-Slack bridge may `impersonate` is a resource name in `inbox.kworkflow.dev`, an API group
-that no CRD serves, and has nothing to do with these objects.
+**At the start,** the server has no copy. Until it has listed the records, the inbox answers 503
+and `/readyz` fails. A server without its Role on `people` stays there. Tests:
+`TestNobodySignsInBeforeThePeopleAreListed`, `TestALookupFailsWhileTheServerMayNotListPeople`
+(envtest), `TestTheServerIsReadyOnceThePeopleAreListed` (envtest).
+
+**After that,** the server reads the metadata of all records from the API server every 30 seconds.
+It confirms its copy when the copy has every change that the API server had. After 5 minutes
+without a confirmation, nobody can say who was suspended meanwhile. So the inbox answers 503 to
+everyone, with a static token too, until the copy is confirmed again:
+
+- **The API server is away or refuses the read.** After 5 minutes nobody can use the inbox
+  or act in Slack. Test: `TestACopyThatNothingConfirmsStopsAnswering` (envtest).
+- **The watch is broken.** It stops nobody while no record changes. The 5 minutes count from the
+  first change that the watch misses, even if it delivers all others. Tests:
+  `TestASuspensionThatTheWatchMissesHoldsWithinTheLimit` and
+  `TestAWatchThatIsStuckOnOneRecordStopsTheAnswers` (envtest).
+- **Many records change, as in an import.** It stops nobody. When the copy lacks a change
+  that was made during a comparison, but has every change from the comparison before, that one counts. Test:
+  `TestRecordsThatKeepChangingDoNotStopTheAnswers` (envtest).
+
+**After you restore etcd from a backup, restart the server and the controller.** The restored
+records can have [smaller resource versions](https://etcd.io/docs/v3.6/op-guide/recovery/)
+than the copy, and then the comparison takes the old copy for a newer one. So a person whom
+the restored record suspends can go on acting. The 5 minutes don't count, and no alert
+fires. The watch may not notice either. client-go resumes it at the last version it saw
+and doesn't list the records again, and the API server
+[may wait](https://kubernetes.io/docs/reference/using-api/api-concepts/#unavailable-resource-versions)
+for that version to come. No test here covers a restore.
+
+The comparison needs resource versions that are growing numbers. Kubernetes
+[promises that](https://kubernetes.io/docs/reference/using-api/api-concepts/#resource-versions)
+for custom resources from 1.35 on. The chart also installs on 1.30 to 1.34, which don't
+promise it. If a version isn't a number, the server never confirms its copy, and after
+5 minutes the inbox refuses everyone.
+
+While the inbox refuses everyone:
+
+- **What people hear.** The inbox page and the API say "temporarily unavailable". In Slack,
+  the bot tells whoever writes to it that it can't take the message right now, also someone whom
+  kworkflow doesn't know. Slack sends the message three more times within about six minutes.
+  `/kw whoami` says that kworkflow doesn't answer. Nobody reads that they are suspended or unknown.
+- **What goes on.** `/readyz` stays ready and events start runs, because events don't need to know
+  a person. [Whether a record holds a GitHub ID](#the-github-id-in-a-record) is a question that the
+  server and the controller answer from their copy at any age. The answer lets nobody act, and a
+  wrong "no" would fail the runs that start meanwhile.
+
+The alert [`KworkflowPeopleOutOfDate`](operations.md#alerts) fires after 2.5 minutes without a
+confirmation, so before anyone is refused. It reads the gauge `kw_people_confirmed_timestamp_seconds`. The
+log line `the copy of the people isn't confirmed` gives the reason each time. The alert
+[`KworkflowWatchFailing`](operations.md#alerts) fires when the API server keeps refusing lists or
+watches for 10 minutes, which `kw_kube_watch_errors_total{watch="people"}` counts. An API server
+that takes no connection doesn't count there, because client-go tries that again and reports nothing.
+Test: `TestAWatchThatStaysBrokenIsCounted` (envtest).
+
+Every replica writes the same conditions on the records. A write that loses to another replica's is no
+error (`TestAWriteThatLosesToAnotherServerIsNoError`). When a write fails for another reason, the
+server logs `write the conditions of people` and tries again after 10 seconds
+(`TestAConditionThatFailedToWriteIsWrittenLater`).
 
 ### Who sees and answers a task
 
@@ -941,7 +886,7 @@ that no CRD serves, and has nothing to do with these objects.
 - **Answering for someone.** A bridge answers for a person with `Impersonate-User` and
   `Impersonate-Group`, under the same check as messages. The response, its signature and every
   check the task makes name the person, and the response and the decision record the bridge as
-  `via`. The audit line logs both. A person whom a bridge names carries no accounts. A task
+  `via`. The audit line logs both. A person whom a bridge names carries no GitHub or Kubernetes account. A task
   that sets `excludeInitiator` refuses their answer, unless a person started the run through
   the inbox, where the inbox user name is enough to tell the initiator apart. A person whose
   [record lists their Slack account](#a-slack-account-and-its-record) carries the record's
@@ -966,27 +911,33 @@ account in that system, because the inbox can't tell they didn't cause the run. 
 `TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem` and, end to end,
 `TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem`.
 
-A run also records the initiator's accounts that nobody else can get later, each as
-`<system>:<id>`. For an event from GitHub that is the sender's user ID. For a person who
-started the run through the inbox it is the Slack account that a bridge sent, once the
-server checked the bridge's grant on `chataccounts`, every Slack account of their Person
-record, and their GitHub ID. No other account is one. Another person can take over a
-GitHub login or share a Kubernetes account, and a Slack account in a sign-in's claims is
-one that no bridge sent (`TestOnlyAGitHubIDAndChatAccountsNameTheStarter`,
-`TestASharedKubernetesAccountMakesNoStarter`). A responder brings the same accounts, of
-the call and of their record at that time. One with an account of the run is the
-initiator, under any name and from any account of either record, also when they had no
-record at the start (`TestAStarterIsKnownByEveryAccountOfTheirRecord`). An account that
-a caller sends without that grant gets 403, and one that names `github`, `githubID` or
-`kubernetes` gets 400, so a bridge can't make a caller a GitHub user
-(`TestAnAccountNeedsTheGrant`, `TestABridgeActsForTheRecordOfAnAccount`). A called run
-takes the accounts from its caller's run. They are in the run's input and the task's memo.
-The inbox's `TaskSummary` has no field for them, and whoever can read Temporal can read
-them. Tests: `TestTheStartersAccountMayNotApprove`,
-`TestACalledRunsGateExcludesTheRootsInitiator`.
+A run also records those of the initiator's accounts that nobody else can get later, each as
+`<system>:<id>`:
+
+| The run was started by | Accounts |
+|---|---|
+| An event from GitHub | The sender's user ID |
+| A person through the inbox | Their GitHub ID, their sign-in, the Slack account that a bridge sent, and every Slack account and sign-in in their [Person record](#people-and-their-records) |
+| Another run | Those of its caller's run |
+
+A responder brings the same accounts, of the call and of their record at that time. One who has an
+account of the run is the initiator, under any name, also when they had no record at the start.
+Tests: `TestTheStartersAccountMayNotApprove`, `TestAStarterIsKnownByEveryAccountOfTheirRecord`,
+`TestAStarterOnTheWebIsKnownUnderALaterRecord`, `TestACalledRunsGateExcludesTheRootsInitiator`.
+
+A GitHub login and a Kubernetes account aren't recorded, because another person can take over the one or
+share the other. Nor is a Slack account in a sign-in's claims, which no bridge sent
+(`TestOnlyAGitHubIDAndChatAccountsNameTheStarter`, `TestASharedKubernetesAccountMakesNoStarter`).
+The inbox takes an account from a bridge only with the bridge's grant on `chataccounts`, and refuses
+one that names `github`, `githubID`, `kubernetes` or `oidc`. So a bridge can't make a caller a GitHub
+user (`TestAnAccountNeedsTheGrant`, `TestABridgeActsForTheRecordOfAnAccount`).
+
+The accounts are in the run's input and the task's memo. The inbox's `TaskSummary` has no field for
+them, and whoever can read Temporal can read them.
 
 A run that GitHub started records the sender's login and numeric user ID. A person's accounts,
-from claims or a static token, can hold the login as `github`, the ID as `githubID`, or both.
+from claims or a static token, can hold the login as `github`, the ID as `githubID`, or both. A
+[Person record](#the-github-id-in-a-record) holds only the ID.
 The server compares an ID only with an ID and a login only with a login
 (`internal/engine/humantask.go:sameAccount`):
 
@@ -1006,10 +957,6 @@ it counts as no ID. For `tokens.json` the server then logs `inbox token's accoun
 the user and the account's key, and loads the rest of the file. For a claim it logs nothing, and
 the refusal says why. Tests: `TestOIDCReadsAccountsInOtherSystemsFromTheirClaims`,
 `TestATokensFileNamesAGitHubID` and `TestABadAccountInATokensFileIsLoggedAndLeftOut`.
-
-A person who acts through the Slack bridge has neither from `slack.people`, which names only
-a user and groups. They have a `githubID` when a
-[record lists their Slack account](#a-slack-account-and-its-record) and a GitHub ID.
 
 Some runs have no ID, such as those that an older server started.
 [Upgrading](operations.md#upgrading) says what to do about them.
@@ -1228,7 +1175,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, and as everyone whose record lists a Slack account in any workspace, wherever those people may. It can also send a made-up account beside a name from the grant, and act as that name with any group from the grant, whatever the person's record says of their real account. It can write as a channel's reader, which the bridge never does. Both end when `slack.people` goes. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. A suspended record of that name still refuses. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, and as everyone whose record lists a Slack account in any workspace, wherever those people may. It can also send a made-up account beside a name from the grant, and act as that name with any group from the grant, whatever the person's record says of their real account. It can write as a channel's reader, which the bridge never does. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. A suspended record of that name still refuses. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
 | A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people and groups it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
 | A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 33 reviews a request, and a kept answer costs none. A caller that sends new names on each request still costs up to 33 reviews a request, and a caller with no grant costs one review for each new user name. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
 | A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
@@ -2016,7 +1963,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, to record its events, and to `list` and `watch` the Person records (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
-| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record), and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

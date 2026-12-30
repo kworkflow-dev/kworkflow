@@ -2,9 +2,6 @@ package inbox
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -12,9 +9,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -45,31 +39,26 @@ func signInInbox(t *testing.T, r records) (*Inbox, *http.ServeMux, func(claims m
 // one that only starts like alice's is not alice, and one with a # in it is the person whose
 // record lists exactly that.
 func TestASignInIsThePersonOfItsRecord(t *testing.T) {
-	alice := aliceRecord.DeepCopy()
-	alice.Spec.Accounts = append(alice.Spec.Accounts, signInAccount("a1"))
-	dana := &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "dana", Accounts: []v1alpha1.Account{signInAccount("a1#b")}}}
-	carol := &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "carol@example.com", Groups: []v1alpha1.PrincipalName{"dev"}, Accounts: []v1alpha1.Account{slackAccount("T1/U3")}}}
+	alice := aliceRecord(signInAccount("a1"))
+	dana := record("dana", signInAccount("a1#b"))
+	carol := record("carol@example.com", slackAccount("T1/U3"))
+	carol.Person.Spec.Groups = []v1alpha1.PrincipalName{"dev"}
 	ib, mux, sign := signInInbox(t, records{
-		answers:  map[string]people.Answer{"alice": {Person: alice}, "dana": {Person: dana}, "carol@example.com": {Person: carol}},
-		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): {Person: alice}, signInAccount("a1#b"): {Person: dana}},
+		answers:  map[string]people.Answer{"alice": alice, "dana": dana, "carol@example.com": carol},
+		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): alice, signInAccount("a1#b"): dana},
 	})
 	ib.Temporal = &fakeTemporal{}
 	who := func(claims map[string]any) (Admitted, []string) {
 		token := sign(claims)
 		w, a := admitted(mux, token, "", "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
-		r.Header.Set("Authorization", "Bearer "+token)
-		w = httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
+		w = callFor(mux, "/v1/tasks", token, "", "")
 		var list struct {
 			User Admitted `json:"user"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list), w.Body.String())
 		require.Equal(t, a, list.User, "the task list names the person as /v1/admitted does")
-		id, err := ib.identify(r)
-		require.NoError(t, err)
-		return a, id.ids()
+		return a, identified(t, ib, token).ids()
 	}
 
 	a, ids := who(map[string]any{"sub": "a1", "email": "someone.else@example.com"})
@@ -123,10 +112,10 @@ func TestARefusedSignInDoesNotFallBackToItsName(t *testing.T) {
 // Alice's record lists her sign-in. Another sign-in whose token computes her name is refused. A
 // static token of that name is the operator's own word and works as before.
 func TestASignInUnderTheNameOfAnotherSignInIsRefused(t *testing.T) {
-	alice := &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "alice@example.com", Accounts: []v1alpha1.Account{signInAccount("a1")}}}
+	alice := record("alice@example.com", signInAccount("a1"))
 	_, mux, sign := signInInbox(t, records{
-		answers:  map[string]people.Answer{"alice@example.com": {Person: alice}},
-		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): {Person: alice}},
+		answers:  map[string]people.Answer{"alice@example.com": alice},
+		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): alice},
 	})
 	w, _ := admitted(mux, sign(map[string]any{"sub": "x9", "email": "alice@example.com"}), "", "")
 	require.Equal(t, http.StatusForbidden, w.Code)
@@ -159,9 +148,9 @@ func TestAStarterOnTheWebIsKnownUnderALaterRecord(t *testing.T) {
 	carol := identified(t, ib, sign(map[string]any{"sub": "c1", "email": "carol@example.com"}))
 	require.Equal(t, []string{"oidc:" + issuer + "#c1"}, carol.ids())
 
-	carla := &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "carla", Accounts: []v1alpha1.Account{slackAccount("T1/U9"), signInAccount("c1"), signInAccount("c2")}}}
-	ib.People = records{answers: map[string]people.Answer{"carla": {Person: carla}}, accounts: map[v1alpha1.Account]people.Answer{
-		slackAccount("T1/U9"): {Person: carla}, signInAccount("c1"): {Person: carla}, signInAccount("c2"): {Person: carla}}}
+	carla := record("carla", slackAccount("T1/U9"), signInAccount("c1"), signInAccount("c2"))
+	ib.People = records{answers: map[string]people.Answer{"carla": carla}, accounts: map[v1alpha1.Account]people.Answer{
+		slackAccount("T1/U9"): carla, signInAccount("c1"): carla, signInAccount("c2"): carla}}
 	inSlack, found, err := ib.Account(t.Context(), "slack", "T1/U9", "")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -180,19 +169,9 @@ func TestAStarterOnTheWebIsKnownUnderALaterRecord(t *testing.T) {
 // sign-in is named by the issuer that the server is configured with, so it is the string that a record lists.
 func TestASignInIsNamedByTheConfiguredIssuer(t *testing.T) {
 	const google = "https://accounts.google.com"
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
-	require.NoError(t, err)
-	o := &OIDC{Issuer: google, UserClaim: "email", Verifier: oidc.NewVerifier(google, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{key.Public()}}, &oidc.Config{ClientID: "inbox"})}
-	claims := standard(map[string]any{"iss": "accounts.google.com", "sub": "g1"})
-	token, err := jwt.Signed(signer).Claims(claims).Serialize()
-	require.NoError(t, err)
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.Header.Set("Authorization", "Bearer "+token)
-	id, err := o.identify(r)
-	require.NoError(t, err)
-	require.Equal(t, google+"#g1", id.signIn)
+	o, sign := testIssuerAt(t, google)
+	token := sign(standard(map[string]any{"iss": "accounts.google.com", "sub": "g1"}))
+	require.Equal(t, google+"#g1", identified(t, &Inbox{OIDC: o}, token).signIn)
 }
 
 // Alice's record has one GitHub ID, and her token's claims give another and a login. She acts with the record's
@@ -200,12 +179,11 @@ func TestASignInIsNamedByTheConfiguredIssuer(t *testing.T) {
 // disagree, without the IDs. When the two IDs are the same she keeps the login, so a run that the login started
 // with no ID knows her. Dana's record has no GitHub ID, so the token's claims are hers.
 func TestARecordAndATokenThatDisagreeOnGitHub(t *testing.T) {
-	alice := aliceRecord.DeepCopy()
-	alice.Spec.Accounts = append(alice.Spec.Accounts, signInAccount("a1"))
-	dana := &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "dana", Accounts: []v1alpha1.Account{signInAccount("d1")}}}
+	alice := aliceRecord(signInAccount("a1"))
+	dana := record("dana", signInAccount("d1"))
 	ib, _, sign := signInInbox(t, records{
-		answers:  map[string]people.Answer{"alice": {Person: alice}, "dana": {Person: dana}},
-		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): {Person: alice}, signInAccount("d1"): {Person: dana}},
+		answers:  map[string]people.Answer{"alice": alice, "dana": dana},
+		accounts: map[v1alpha1.Account]people.Answer{signInAccount("a1"): alice, signInAccount("d1"): dana},
 	})
 	var log bytes.Buffer
 	ib.Logger = slog.New(slog.NewJSONHandler(&log, nil))

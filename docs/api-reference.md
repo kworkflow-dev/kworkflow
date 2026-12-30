@@ -365,7 +365,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `users` _string array_ | Users who may respond. |  | Optional: \{\} <br /> |
 | `groups` _string array_ | Groups whose members may respond. |  | Optional: \{\} <br /> |
-| `separationOfDuties` _[SeparationOfDuties](#separationofduties)_ | SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The<br />inbox matches the initiator by each responder's account in the initiator's system. For<br />GitHub it compares the numeric user IDs, or the logins when one side has no ID. A step whose run has an initiator the<br />inbox can't map fails when its task would open. |  | Enum: [none excludeInitiator] <br />Optional: \{\} <br /> |
+| `separationOfDuties` _[SeparationOfDuties](#separationofduties)_ | SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The<br />inbox matches the initiator by each responder's account in the initiator's system. For<br />GitHub it compares the numeric user IDs, or the logins when one side has no ID. A step<br />whose run has an initiator the inbox can't map fails when its task would open. |  | Enum: [none excludeInitiator] <br />Optional: \{\} <br /> |
 | `deadline` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Deadline for a response, as a Go duration. On an agent step it may not exceed the engine's session idle budget. |  | Optional: \{\} <br /> |
 | `onDeadline` _[OnDeadline](#ondeadline)_ | OnDeadline says what a missed deadline does. With reject, it denies an agent's tool call and<br />rejects an approval with onReject set to continue. Any other task fails its step. With fail,<br />every task does. |  | Enum: [reject fail] <br />Optional: \{\} <br /> |
 | `remind` _[Remind](#remind)_ | Remind starts a notifier agent on an interval while the task is open. |  | Optional: \{\} <br /> |
@@ -659,9 +659,9 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `user` _[PrincipalName](#principalname)_ | User is the person's name, as Workflows, policies and the audit log use it. It can't<br />change. The server matches it exactly, with no case folding, and it can't start or end<br />with white space. The object's name is this name when it is a valid object name, and u-<br />plus the first 32 hex digits of its SHA-256 otherwise. |  | MaxLength: 1024 <br />MinLength: 1 <br />Required: \{\} <br /> |
-| `groups` _[PrincipalName](#principalname) array_ | Groups are the person's groups, at most 32. |  | MaxItems: 32 <br />MaxLength: 1024 <br />MinLength: 1 <br />Optional: \{\} <br /> |
-| `accounts` _[Account](#account) array_ | Accounts are the person's accounts in other systems. An account belongs to one person.<br />When two Persons list the same account, it stands for neither and both get the<br />Conflict condition. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
-| `suspended` _boolean_ | Suspended refuses the person at every sign-in and for every bridge that acts for them. |  | Optional: \{\} <br /> |
+| `groups` _[PrincipalName](#principalname) array_ | Groups are the person's groups, at most 32. They count for a person who signs in or acts<br />in Slack from an account in accounts. A sign-in keeps the token's groups too. |  | MaxItems: 32 <br />MaxLength: 1024 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `accounts` _[Account](#account) array_ | Accounts are the person's accounts in other systems. An account belongs to one person.<br />When two Persons list the same account, it stands for neither and both get the<br />Conflict condition. List one github account. The server refuses a person whose Slack<br />account or sign-in is in a record with two. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `suspended` _boolean_ | Suspended refuses the person at every sign-in, with a static token, and for every bridge<br />that acts for them. |  | Optional: \{\} <br /> |
 
 
 #### PersonStatus

@@ -413,7 +413,6 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 	require.NotContains(t, r.log.String(), "floodflood")
 }
 
-// TestAGrantForDirectMessagesIsForThose has a bridge that serves no channel.
 // The bridge may act for alice, and her record is suspended. What she writes to the bot and clicks is
 // taken and not stored, so the bridge needn't send it again. What she writes to others is not for the
 // bot, as for anyone. A click of another person on a message she wrote before is stored. While the
@@ -678,6 +677,7 @@ func TestARefusedMessageNeverReachesTheAgent(t *testing.T) {
 	require.Empty(t, fake.Notes(alice.ID))
 }
 
+// TestAGrantForDirectMessagesIsForThose has a bridge that serves no channel.
 func TestAGrantForDirectMessagesIsForThose(t *testing.T) {
 	r := newRoom(t, thread.Threads{})
 	r.rights = []string{"fake/direct", "alice"}

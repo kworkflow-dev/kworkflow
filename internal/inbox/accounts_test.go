@@ -23,13 +23,25 @@ func slackAccount(id string) v1alpha1.Account {
 	return v1alpha1.Account{System: v1alpha1.AccountSlack, ID: id}
 }
 
-// aliceRecord lists a Slack account and the GitHub ID 583231.
-var aliceRecord = &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "alice", Groups: []v1alpha1.PrincipalName{"ops"},
-	Accounts: []v1alpha1.Account{slackAccount("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "583231"}}}}
+func gitHubAccount(id string) v1alpha1.Account {
+	return v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: id}
+}
 
-// admitted asks GET /v1/admitted as token, with the account and the name that a bridge sends.
-func admitted(mux *http.ServeMux, token, account, user string, groups ...string) (*httptest.ResponseRecorder, Admitted) {
-	r := httptest.NewRequest(http.MethodGet, "/v1/admitted", nil)
+// record is the answer of a record that lists accounts for user.
+func record(user string, accounts ...v1alpha1.Account) people.Answer {
+	return people.Answer{Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user), Accounts: accounts}}}
+}
+
+// aliceRecord is a record in the group ops with a Slack account, the GitHub ID 583231 and more accounts.
+func aliceRecord(more ...v1alpha1.Account) people.Answer {
+	alice := record("alice", append([]v1alpha1.Account{slackAccount("T1/U1"), gitHubAccount("583231")}, more...)...)
+	alice.Person.Spec.Groups = []v1alpha1.PrincipalName{"ops"}
+	return alice
+}
+
+// callFor sends a GET as token, with the account, the name and the groups that a bridge sends.
+func callFor(mux *http.ServeMux, path, token, account, user string, groups ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	if account != "" {
 		r.Header.Set(AccountHeader, account)
@@ -42,6 +54,12 @@ func admitted(mux *http.ServeMux, token, account, user string, groups ...string)
 	}
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
+	return w
+}
+
+// admitted asks GET /v1/admitted with callFor.
+func admitted(mux *http.ServeMux, token, account, user string, groups ...string) (*httptest.ResponseRecorder, Admitted) {
+	w := callFor(mux, "/v1/admitted", token, account, user, groups...)
 	var who Admitted
 	_ = json.Unmarshal(w.Body.Bytes(), &who)
 	return w, who
@@ -66,12 +84,11 @@ func TestABridgeActsForTheRecordOfAnAccount(t *testing.T) {
 		People: records{
 			answers: map[string]people.Answer{"dave": {Refused: "the Person dave is suspended"}, "twice": {Refused: "more than one Person has this user"}},
 			accounts: map[v1alpha1.Account]people.Answer{
-				slackAccount("T1/U1"): {Person: aliceRecord},
-				slackAccount("T1/U4"): {Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "twice"}}},
-				slackAccount("T1/U5"): {Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "frank", Accounts: []v1alpha1.Account{
-					{System: v1alpha1.AccountGitHub, ID: "583231"}, {System: v1alpha1.AccountGitHub, ID: "42"}, {System: "oidc", ID: "f1"}}}}},
-				slackAccount("T1/U6"): {Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "grace", Accounts: []v1alpha1.Account{{System: "oidc", ID: "g1"}}}}},
-				slackAccount("T1/U7"): {Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: "hank", Accounts: []v1alpha1.Account{slackAccount("T1/U7"), slackAccount("T1/U8")}}}},
+				slackAccount("T1/U1"): aliceRecord(),
+				slackAccount("T1/U4"): record("twice"),
+				slackAccount("T1/U5"): record("frank", slackAccount("T1/U5"), gitHubAccount("583231"), gitHubAccount("42"), signInAccount("f1")),
+				slackAccount("T1/U6"): record("grace", slackAccount("T1/U6"), signInAccount("g1")),
+				slackAccount("T1/U7"): record("hank", slackAccount("T1/U7"), slackAccount("T1/U8")),
 				slackAccount("T1/U2"): {Refused: "more than one Person lists this account (Conflict)"},
 				slackAccount("T1/U3"): {Refused: "the Person erin is suspended"},
 			},
@@ -89,7 +106,7 @@ func TestABridgeActsForTheRecordOfAnAccount(t *testing.T) {
 	w, who = admitted(mux, "bridge-token", "slack:T1/U6", "grace")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "grace", who.User)
-	require.Equal(t, map[string]string{"slack": "T1/U6"}, who.Accounts, "an account in a system of a later version is no key of an identity")
+	require.Equal(t, map[string]string{"slack": "T1/U6"}, who.Accounts, "a sign-in that the record lists isn't the account of this call")
 
 	for name, account := range map[string]string{"two records list it": "slack:T1/U2", "suspended": "slack:T1/U3",
 		"two records have its user": "slack:T1/U4", "its record has two GitHub IDs": "slack:T1/U5"} {
@@ -134,7 +151,7 @@ func TestAnAccountNeedsTheGrant(t *testing.T) {
 		Temporal: &fakeTemporal{}, Logger: slog.New(slog.DiscardHandler),
 		Impersonation: impersonates{"old-bridge": {"user:carol", "group:dev"}},
 		Tokens:        Tokens{"old-token": {User: "old-bridge"}},
-		People:        records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): {Person: aliceRecord}}},
+		People:        records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): aliceRecord()}},
 	}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
@@ -181,7 +198,7 @@ func TestAPersonActsUnderOneName(t *testing.T) {
 		Temporal: &fakeTemporal{}, Logger: slog.New(slog.NewJSONHandler(&log, nil)),
 		Impersonation: impersonates{bridgeAccount: {"accounts:slack", "user:al"}},
 		Tokens:        Tokens{"bridge-token": {User: bridgeAccount}},
-		People:        records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): {Person: aliceRecord}}},
+		People:        records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): aliceRecord()}},
 	}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
@@ -191,7 +208,7 @@ func TestAPersonActsUnderOneName(t *testing.T) {
 	require.Equal(t, NamesDiffer, w.Header().Get(httpx.ReasonHeader))
 	require.NotContains(t, w.Body.String(), "alice")
 	require.NotContains(t, w.Body.String(), "U1")
-	require.Contains(t, log.String(), `"account":"T1/U1","person":"alice","bridge_name":"al"`)
+	require.Contains(t, log.String(), `"audit":true,"system":"slack","account":"T1/U1","person":"alice","bridge_name":"al"`)
 
 	for way, account := range map[string]string{"an older bridge": "", "a workspace that the record lacks": "slack:T2/U7"} {
 		w, who := admitted(mux, "bridge-token", account, "al")
@@ -207,16 +224,15 @@ func TestAPersonActsUnderOneName(t *testing.T) {
 // A record lists two Slack accounts. The person starts a run from one, the record is replaced by
 // one with another user and the same accounts, and they answer from the other account.
 func TestAStarterIsKnownByEveryAccountOfTheirRecord(t *testing.T) {
-	record := func(user string) people.Answer {
-		return people.Answer{Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user), Accounts: []v1alpha1.Account{slackAccount("T1/UALICE"), slackAccount("T2/UALICE")}}}}
-	}
+	first, second := slackAccount("T1/UALICE"), slackAccount("T2/UALICE")
 	inbox := func(user string) *Inbox {
-		return &Inbox{Logger: slog.New(slog.DiscardHandler), People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/UALICE"): record(user), slackAccount("T2/UALICE"): record(user)}}}
+		answer := record(user, first, second, v1alpha1.Account{System: "teams", ID: "alice"})
+		return &Inbox{Logger: slog.New(slog.DiscardHandler), People: records{accounts: map[v1alpha1.Account]people.Answer{first: answer, second: answer}}}
 	}
 	alice, found, err := inbox("alice").Account(t.Context(), "slack", "T1/UALICE", "")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, []string{"slack:T1/UALICE", "slack:T2/UALICE"}, alice.ids())
+	require.Equal(t, []string{"slack:T1/UALICE", "slack:T2/UALICE", "teams:alice"}, alice.ids(), "also an account in a system that is new here")
 
 	alice2, found, err := inbox("alice2").Account(t.Context(), "slack", "T2/UALICE", "")
 	require.NoError(t, err)
@@ -229,7 +245,7 @@ func TestAStarterIsKnownByEveryAccountOfTheirRecord(t *testing.T) {
 // A record holds a person's numeric GitHub ID, and their identity has it under githubID. Under
 // github, the key of a login, a run that the login "583231" started would count as alice's.
 func TestARecordsGitHubIDIsNeverALogin(t *testing.T) {
-	ib := &Inbox{Logger: slog.New(slog.DiscardHandler), People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): {Person: aliceRecord}}}}
+	ib := &Inbox{Logger: slog.New(slog.DiscardHandler), People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): aliceRecord()}}}
 	alice, found, err := ib.Account(t.Context(), "slack", "T1/U1", "")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -245,14 +261,14 @@ func TestARecordsGitHubIDIsNeverALogin(t *testing.T) {
 // its tasks. A record with a GitHub ID is enough. Records with Slack accounts alone are not, and
 // neither are records that aren't listed yet, so such a run's tasks fail closed.
 func TestMapsCountsRecordsWithAGitHubID(t *testing.T) {
-	github := v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: "583231"}
+	github := gitHubAccount("583231")
 	for name, c := range map[string]struct {
 		people personLookup
 		want   bool
 	}{
-		"a record with a GitHub ID":     {records{accounts: map[v1alpha1.Account]people.Answer{github: {Person: aliceRecord}}}, true},
-		"records with Slack accounts":   {records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): {Person: aliceRecord}}}, false},
-		"records that aren't listed":    {records{accounts: map[v1alpha1.Account]people.Answer{github: {Person: aliceRecord}}, err: people.ErrNotListed}, false},
+		"a record with a GitHub ID":     {records{accounts: map[v1alpha1.Account]people.Answer{github: aliceRecord()}}, true},
+		"records with Slack accounts":   {records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): aliceRecord()}}, false},
+		"records that aren't listed":    {records{accounts: map[v1alpha1.Account]people.Answer{github: aliceRecord()}, err: people.ErrNotListed}, false},
 		"no records":                    {records{}, false},
 		"a server that reads no people": {nil, false},
 	} {
@@ -272,22 +288,12 @@ func TestABridgesNameListsATaskThatItCanNotCompare(t *testing.T) {
 	ib := &Inbox{
 		Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub)}}, Logger: slog.New(slog.DiscardHandler),
 		Impersonation: anyone{}, Tokens: Tokens{"bridge-token": {User: bridgeAccount}, "carol-token": {User: "carol"}},
-		People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): {Person: aliceRecord}}},
+		People: records{accounts: map[v1alpha1.Account]people.Answer{slackAccount("T1/U1"): aliceRecord()}},
 	}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
 	list := func(token, account, user string) []string {
-		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
-		r.Header.Set("Authorization", "Bearer "+token)
-		if account != "" {
-			r.Header.Set(AccountHeader, account)
-		}
-		if user != "" {
-			r.Header.Set("Impersonate-User", user)
-		}
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		return listedIDs(t, w)
+		return listedIDs(t, callFor(mux, "/v1/tasks", token, account, user))
 	}
 	require.Empty(t, list("carol-token", "", ""))
 	require.Equal(t, []string{"pr"}, list("bridge-token", "", "reader"))

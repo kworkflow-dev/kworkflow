@@ -51,12 +51,13 @@ What the bridge does:
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
 - **`/kw whoami`** tells the person, and nobody else, whom kworkflow takes them for: their
-  name, groups and accounts, and whether these come from their Person record or from
-  `slack.people`. A person whom kworkflow doesn't know reads their Slack account in the
-  form that a record takes, to pass on to an operator. When the server refuses the bridge's
-  question, the person reads that the bridge isn't allowed to look them up. A person whose
-  record is suspended or broken reads that the bridge can't act for them, and with a server
-  from before records the person reads that the bridge can't tell.
+  name, groups and accounts, and whether these come from their
+  [Person record](auth.md#people-and-their-records) or from `slack.people`. A person whom
+  kworkflow doesn't know reads their Slack account in the form that a record takes, to pass on to
+  an operator. A person whose record is suspended or broken reads that the bridge can't act for
+  them. When the server refuses the bridge's question, the person reads that the bridge isn't
+  allowed to look them up, and with a server that is older than Person records, that the bridge
+  can't tell.
 
 ### Ask for a run
 
@@ -100,15 +101,10 @@ The bridge compares the message with the phrases. No model reads it. Case, extra
 
 Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
 
-A person whose [record](auth.md#people-and-their-records) is suspended gets none of these.
-A private note says "I can't take messages from you right now. Ask an operator to check
-your kworkflow account." They get it at most once a minute from each bridge, for a message
-to the bot or a click, and not for a message to other people
-(`TestASuspendedPersonHearsItOnce`). A click on Stop or on an answer that the server
-refuses because of the record gets "I can't act for you right now. Ask an operator to check
-your kworkflow account." each time (`TestARefusedPersonReadsTheSameEverywhere`). The bot
-doesn't act on such a message later, except in the cases under
-[what a suspension doesn't stop](auth.md#people-and-their-records).
+A person whose [Person record](auth.md#what-a-suspension-stops) is suspended gets none of these. A private
+note tells them to ask an operator. The bot doesn't act on the message later, except when no event brought it or
+when a thread had already admitted it. [What a suspension doesn't stop](auth.md#what-a-suspension-doesnt-stop)
+has both cases.
 
 - **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`
   gets a card for issue 78 when the link's path begins with a text of the run's input, here
@@ -1397,15 +1393,10 @@ with `Impersonate-User` and `Impersonate-Group`
 - **Acting.** A reply, a click or a `/kw` command runs as the person whose
   [Person record](auth.md#a-slack-account-and-its-record) lists the Slack account, with the
   record's groups and accounts. With no such record it runs as the person that `slack.people`
-  maps the Slack user to, with that person's groups. Once a record lists the account, the
-  groups of the `slack.people` entry count for nothing, and the record's `user` must be the
-  entry's.
-  If it isn't, the person reads that an operator has to fix their account, and
-  [the server's log has both names](auth.md#a-slack-account-and-its-record). A person
-  with a record needs no entry in `slack.people`. For an account that `slack.people`
-  doesn't name, the bridge sends no name, and
-  [asks the server](auth.md#a-slack-account-and-its-record) whether a record lists it. The inbox takes at most 32 groups for
-  one person and refuses the call with 400 past that. The key's team is the user's own
+  maps the Slack user to, with that person's groups. A person with a record needs no entry in
+  `slack.people`. If they have one, it must give
+  [the same name as the record](auth.md#one-name-for-each-person), and its groups count for
+  nothing. The inbox takes at most 32 groups for one person and refuses the call with 400 past that. The key's team is the user's own
   workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
   Only members of the workspace that installed the app can run a command, so a command's
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless

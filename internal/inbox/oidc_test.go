@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,7 +64,9 @@ func testIssuerAt(t *testing.T, issuer string) (*OIDC, func(claims map[string]an
 		require.NoError(t, err)
 		return token
 	}
-	return &OIDC{Verifier: verifier, Issuer: issuer, UserClaim: "email", GroupsClaim: "groups", GroupsPrefix: "oidc:"}, sign
+	o := &OIDC{Issuer: issuer, UserClaim: "email", GroupsClaim: "groups", GroupsPrefix: "oidc:"}
+	o.verifier.Store(verifier)
+	return o, sign
 }
 
 func standard(overrides map[string]any) map[string]any {
@@ -273,8 +277,10 @@ func unreachable(t *testing.T, dial func(context.Context, string, string) (net.C
 	require.NoError(t, err)
 	transport := client.Transport.(*http.Transport)
 	transport.Proxy, transport.DialContext = nil, dial
-	return &OIDC{UserClaim: "email", Verifier: oidc.NewVerifier(issuer,
-		oidc.NewRemoteKeySet(oidc.ClientContext(t.Context(), client), "http://idp.example/keys"), &oidc.Config{ClientID: "inbox"})}
+	o := &OIDC{UserClaim: "email"}
+	o.verifier.Store(oidc.NewVerifier(issuer,
+		oidc.NewRemoteKeySet(oidc.ClientContext(t.Context(), client), "http://idp.example/keys"), &oidc.Config{ClientID: "inbox"}))
+	return o
 }
 
 func refuseDial(context.Context, string, string) (net.Conn, error) {
@@ -415,6 +421,162 @@ func TestARefusedRequestLeavesAnAuditLine(t *testing.T) {
 	}
 }
 
+// syncBuffer is a bytes.Buffer safe for a retry goroutine and the test.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func shortOIDCRetry(t *testing.T) {
+	t.Helper()
+	old := oidcRetry
+	oidcRetry = 10 * time.Millisecond
+	t.Cleanup(func() { oidcRetry = old })
+}
+
+const (
+	idpDown = iota
+	idpWrong
+	idpUp
+)
+
+// fakeIDP serves discovery and keys, in whichever mode it is set to.
+type fakeIDP struct {
+	server *httptest.Server
+	mode   atomic.Int32
+	sign   func(map[string]any) string
+}
+
+func newFakeIDP(t *testing.T) *fakeIDP {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	require.NoError(t, err)
+	idp := &fakeIDP{}
+	idp.mode.Store(idpDown)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		switch idp.mode.Load() {
+		case idpDown:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case idpWrong:
+			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": "https://other.example", "jwks_uri": idp.server.URL + "/keys"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": idp.server.URL, "jwks_uri": idp.server.URL + "/keys"})
+		}
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
+	})
+	idp.server = httptest.NewServer(mux)
+	t.Cleanup(idp.server.Close)
+	idp.sign = func(overrides map[string]any) string {
+		claims := map[string]any{
+			"iss": idp.server.URL, "aud": "inbox", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
+			"email": "alice@example.com", "groups": []string{"team-a"},
+		}
+		for k, v := range overrides {
+			if v == nil {
+				delete(claims, k)
+			} else {
+				claims[k] = v
+			}
+		}
+		token, err := jwt.Signed(signer).Claims(claims).Serialize()
+		require.NoError(t, err)
+		return token
+	}
+	return idp
+}
+
+func oidcInbox(t *testing.T, idp *fakeIDP, logger *slog.Logger) (*OIDC, func(string) int) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	o, err := NewOIDC(ctx, idp.server.URL, "inbox", "", logger)
+	require.NoError(t, err)
+	o.UserClaim, o.UserPrefix = "email", ""
+	o.GroupsClaim, o.GroupsPrefix = "groups", "oidc:"
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{"alice-token": {User: "alice"}}, OIDC: o, Logger: logger}).Routes(mux)
+	return o, func(token string) int {
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+}
+
+func TestNewOIDCStartsWhenIssuerIsDownAndRecovers(t *testing.T) {
+	shortOIDCRetry(t)
+	idp := newFakeIDP(t)
+	var logs syncBuffer
+	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
+	require.Nil(t, o.verifier.Load())
+	require.Equal(t, http.StatusOK, send("alice-token"))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.sign(nil)))
+	require.Equal(t, http.StatusUnauthorized, send("not-a-token"))
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
+
+	idp.mode.Store(idpUp)
+	require.Eventually(t, func() bool { return send(idp.sign(nil)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
+}
+
+func TestNewOIDCFailsWhenFirstDiscoveryNamesAnotherIssuer(t *testing.T) {
+	idp := newFakeIDP(t)
+	idp.mode.Store(idpWrong)
+	o, err := NewOIDC(t.Context(), idp.server.URL, "inbox", "", slog.New(slog.DiscardHandler))
+	require.Error(t, err)
+	require.Nil(t, o)
+	var mismatch *oidc.IssuerMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	require.Equal(t, idp.server.URL, mismatch.Provided)
+	require.Equal(t, "https://other.example", mismatch.Discovered)
+}
+
+func TestNewOIDCRetriesPastALaterMismatch(t *testing.T) {
+	shortOIDCRetry(t)
+	idp := newFakeIDP(t)
+	var logs syncBuffer
+	o, send := oidcInbox(t, idp, slog.New(slog.NewJSONHandler(&logs, nil)))
+	require.Nil(t, o.verifier.Load())
+	require.Equal(t, http.StatusOK, send("alice-token"))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.sign(nil)))
+
+	idp.mode.Store(idpWrong)
+	require.Eventually(t, func() bool { return strings.Count(logs.String(), "oidc issuer names another issuer") >= 1 }, testutil.Scale(10*time.Second), 5*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer names another issuer"), logs.String())
+	require.Contains(t, logs.String(), idp.server.URL)
+	require.Contains(t, logs.String(), "https://other.example")
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
+	require.Equal(t, http.StatusOK, send("alice-token"))
+	require.Equal(t, http.StatusServiceUnavailable, send(idp.sign(nil)))
+
+	idp.mode.Store(idpUp)
+	require.Eventually(t, func() bool { return send(idp.sign(nil)) == http.StatusOK }, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer names another issuer"), logs.String())
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer reachable"), logs.String())
+	require.Equal(t, 1, strings.Count(logs.String(), "oidc issuer not reachable"), logs.String())
+}
+
 // An issuer behind a private CA is reached only when that CA is given.
 func TestNewOIDCTrustsTheGivenCA(t *testing.T) {
 	var idp *httptest.Server
@@ -425,11 +587,19 @@ func TestNewOIDCTrustsTheGivenCA(t *testing.T) {
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idp.Certificate().Raw}), 0o600))
 
-	o, err := NewOIDC(t.Context(), idp.URL, "inbox", ca)
+	discard := slog.New(slog.DiscardHandler)
+	o, err := NewOIDC(t.Context(), idp.URL, "inbox", ca, discard)
 	require.NoError(t, err)
 	require.Equal(t, idp.URL, o.Issuer)
-	_, err = NewOIDC(t.Context(), idp.URL, "inbox", "")
-	require.Error(t, err, "the system roots trusted a private CA")
+	require.NotNil(t, o.verifier.Load())
+	// Without the CA the discovery fetch fails, which is an outage, not a bad
+	// CA file: the call returns a usable OIDC with no verifier yet.
+	untrusted, err := NewOIDC(t.Context(), idp.URL, "inbox", "", discard)
+	require.NoError(t, err)
+	require.Nil(t, untrusted.verifier.Load())
+	// A CA file that holds no certificate still fails the call.
+	_, err = NewOIDC(t.Context(), idp.URL, "inbox", filepath.Join(t.TempDir(), "empty.pem"), discard)
+	require.Error(t, err)
 }
 
 // TestAPersonsRefusedIDTokenGets401WithTokenReviewOn sends ID tokens the inbox or the
@@ -458,9 +628,10 @@ func TestAPersonsRefusedIDTokenGets401WithTokenReviewOn(t *testing.T) {
 	src := &v1alpha1.EventSource{Namespace: "kw", Name: "api", Spec: v1alpha1.EventSourceSpec{Direct: &v1alpha1.DirectSource{}}}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(src).Build()
 	mux := http.NewServeMux()
+	oidcInbox := &OIDC{UserClaim: "email", GroupsClaim: "groups"}
+	oidcInbox.verifier.Store(oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{person.Public()}}, &oidc.Config{ClientID: "inbox"}))
 	(&Inbox{Temporal: &fakeTemporal{}, Logger: slog.New(slog.DiscardHandler),
-		OIDC: &OIDC{UserClaim: "email", GroupsClaim: "groups",
-			Verifier: oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{person.Public()}}, &oidc.Config{ClientID: "inbox"})},
+		OIDC:        oidcInbox,
 		TokenReview: &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox", Keys: keys}}).Routes(mux)
 	(&gateway.Gateway{Kube: kube, Logger: slog.New(slog.DiscardHandler),
 		Callers: &gateway.Callers{Kube: kube, Audience: "kworkflow", Keys: keys}}).Routes(mux)

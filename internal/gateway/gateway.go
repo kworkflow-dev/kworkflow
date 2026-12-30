@@ -106,8 +106,8 @@ type Event struct {
 	Type      string
 	Subject   string
 	Initiator string
-	// InitiatorID is the initiator's GitHub user ID, or "".
-	InitiatorID string
+	// InitiatorAccounts is the initiator's GitHub user ID as engine.AccountIDs gives it, or nil.
+	InitiatorAccounts []string
 	// InitiatorSystem is the system the gateway verified Initiator in, or empty when the
 	// sender chose it.
 	InitiatorSystem string
@@ -367,7 +367,7 @@ func (g *Gateway) dispatch(ctx context.Context, src *v1alpha1.EventSource, ev Ev
 		EventID:           ev.ID,
 		Event:             ev.data(),
 		Initiator:         ev.Initiator,
-		InitiatorID:       ev.InitiatorID,
+		InitiatorAccounts: ev.InitiatorAccounts,
 		InitiatorSystem:   ev.InitiatorSystem,
 		InitiatorUnmapped: ev.InitiatorSystem == "" || g.Maps == nil || !g.Maps(ev.InitiatorSystem),
 	}

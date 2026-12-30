@@ -386,6 +386,18 @@ func idleBudgetFlag(fs *flag.FlagSet, budget *time.Duration) {
 	fs.DurationVar(budget, "session-idle-budget", 0, "Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default")
 }
 
+// peopleNamespaceFlag is the namespace of the Person records, which the server and the controller read.
+func peopleNamespaceFlag(fs *flag.FlagSet, namespace *string) {
+	fs.StringVar(namespace, "people-namespace", "", "Namespace of the Person records. The chart sets the release namespace. The process stops when the API server doesn't serve the Person kind")
+}
+
+func checkPeopleNamespace(namespace string) error {
+	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+		return fmt.Errorf("--people-namespace is required, the namespace of the Person records: %q: %s", namespace, errs[0])
+	}
+	return nil
+}
+
 // runUntilDone runs a Temporal worker until ctx ends.
 func runUntilDone(ctx context.Context, logger *slog.Logger, w worker.Worker) error {
 	if err := w.Start(); err != nil {
@@ -407,21 +419,26 @@ func connected(tc client.Client) func(context.Context) error {
 
 type controllerFlags struct {
 	commonFlags
-	idleBudget    time.Duration
-	mappedSystems string
-	leaseID       string
-	leaseNS       string
+	idleBudget      time.Duration
+	mappedSystems   string
+	peopleNamespace string
+	leaseID         string
+	leaseNS         string
 }
 
 func (f *controllerFlags) register(fs *flag.FlagSet) {
 	f.commonFlags.register(fs)
 	idleBudgetFlag(fs, &f.idleBudget)
-	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in, such as github. githubID counts as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced")
+	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in without a Person record, such as github. githubID counts as github. A trigger whose source names initiators in a system that neither this nor a Person record names reports SeparationOfDutiesUnenforced")
+	peopleNamespaceFlag(fs, &f.peopleNamespace)
 	fs.StringVar(&f.leaseID, "leader-election-id", "kworkflow-controller", "Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own")
 	fs.StringVar(&f.leaseNS, "leader-election-namespace", "", "Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it")
 }
 
 func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
+	if err := checkPeopleNamespace(f.peopleNamespace); err != nil {
+		return err
+	}
 	// Connect on first use: only triggers with schedule sources need Temporal.
 	opts, err := f.temporal(ctx, logger)
 	if err != nil {
@@ -433,18 +450,25 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer tc.Close()
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), controllerOptions(f.leaseID, f.leaseNS))
+	cfg := ctrl.GetConfigOrDie()
+	mgr, err := ctrl.NewManager(cfg, controllerOptions(f.leaseID, f.leaseNS))
 	if err != nil {
 		return err
 	}
 	if err := (&controller.WorkflowReconciler{Client: mgr.GetClient(), SessionIdleBudget: f.idleBudget}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}, SessionIdleBudget: f.idleBudget, MappedSystems: commaList(f.mappedSystems)}).SetupWithManager(mgr); err != nil {
+	g, ctx := errgroup.WithContext(ctx)
+	// Not the manager's cache, which holds back every reconcile while it can't list a kind
+	// (TestTheControllerCountsRecords).
+	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, logger)
+	if err != nil {
 		return err
 	}
-	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}, SessionIdleBudget: f.idleBudget, MappedSystems: commaList(f.mappedSystems), People: persons}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, persons.Listed) })
 	g.Go(func() error { return mgr.Start(ctx) })
 	return g.Wait()
 }
@@ -666,7 +690,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
 	fs.StringVar(&f.tokensFile, "inbox-tokens", "", "JSON file mapping inbox tokens to identities")
 	fs.StringVar(&f.eventNamespaces, "event-namespaces", "", "Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster")
-	fs.StringVar(&f.peopleNamespace, "people-namespace", "", "Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind")
+	peopleNamespaceFlag(fs, &f.peopleNamespace)
 	fs.StringVar(&f.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens")
 	fs.StringVar(&f.oidcClientID, "oidc-client-id", "", "Audience the ID tokens must carry")
 	fs.StringVar(&f.oidcCA, "oidc-ca-file", "", "CA bundle the issuer's certificate chains to. Empty uses the system roots")
@@ -713,8 +737,8 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if len(claims) > 0 && f.oidcIssuer == "" {
 		return errors.New("--oidc-account-claims needs --oidc-issuer, whose ID tokens carry the claims")
 	}
-	if errs := validation.IsDNS1123Label(f.peopleNamespace); len(errs) > 0 {
-		return fmt.Errorf("--people-namespace is required, the namespace of the Person records: %q: %s", f.peopleNamespace, errs[0])
+	if err := checkPeopleNamespace(f.peopleNamespace); err != nil {
+		return err
 	}
 	// Connect on first use, so a Temporal outage gives senders a retryable 503 instead of
 	// crashing the server that should be returning it. For the same reason /readyz does
@@ -770,10 +794,11 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.inboxAudience != "" {
 		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
 	}
-	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, kube.Status(), logger)
+	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, logger)
 	if err != nil {
 		return err
 	}
+	g.Go(func() error { persons.WriteConditions(ctx, kube.Status()); return nil })
 	ib.People = persons
 	if f.tenancy {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}

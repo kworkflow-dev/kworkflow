@@ -93,7 +93,7 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	if slices.ContainsFunc(bob.Tasks(), func(x inbox.TaskItem) bool { return x.ID == task.ID }) {
 		t.Error("bob has the sender's GitHub ID, so he must not see the run he caused")
 	}
-	if status, resp := bob.Respond(task.ID, map[string]any{"approved": true}); status != http.StatusForbidden || !strings.Contains(resp, "whoever started this may not answer it") {
+	if status, resp := bob.Respond(task.ID, map[string]any{"approved": true}); status != http.StatusForbidden || !strings.Contains(resp, engine.StartedThis) {
 		t.Errorf("bob approving his own run: %d %s, want 403", status, resp)
 	}
 	if status, resp := alice.Respond(task.ID, map[string]any{"approved": true}); status != http.StatusOK {
@@ -103,8 +103,8 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	if err := tc.GetWorkflow(ctx, fromGitHub, "").Get(ctx, &result); err != nil || result.Output["approvedBy"] != "alice" {
 		t.Fatalf("github run: %+v, %v; want approved by alice", result.Output, err)
 	}
-	if in := runInput(t, ctx, tc, fromGitHub); in.Initiator != "alice-gh" || in.InitiatorID != "583231" || in.InitiatorSystem != engine.SystemGitHub || in.InitiatorUnmapped {
-		t.Errorf("github run's initiator %q with ID %q in %q, unmapped %v", in.Initiator, in.InitiatorID, in.InitiatorSystem, in.InitiatorUnmapped)
+	if in := runInput(t, ctx, tc, fromGitHub); in.Initiator != "alice-gh" || !slices.Equal(in.InitiatorAccounts, []string{"githubID:583231"}) || in.InitiatorSystem != engine.SystemGitHub || in.InitiatorUnmapped {
+		t.Errorf("github run's initiator %q with accounts %q in %q, unmapped %v", in.Initiator, in.InitiatorAccounts, in.InitiatorSystem, in.InitiatorUnmapped)
 	}
 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/v1/events/"+testNS+"/ci",

@@ -212,7 +212,12 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	if err := b.Admit(r.Context(), user); err != nil {
 		return Identity{}, "", err
 	}
-	return Identity{User: user, Groups: groups, source: SourceBridge}, caller.User, nil
+	person = Identity{User: user, Groups: groups, source: SourceBridge}
+	// byAccount checked that the caller may act for the accounts of this system (TestAnAccountNeedsTheGrant).
+	if system, id, ok := strings.Cut(r.Header.Get(AccountHeader), ":"); ok {
+		person.Accounts, person.chats = map[string]string{system: id}, []string{system + ":" + id}
+	}
+	return person, caller.User, nil
 }
 
 func readMessage(w http.ResponseWriter, r *http.Request) (messageRequest, error) {

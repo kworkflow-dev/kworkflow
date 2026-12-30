@@ -469,7 +469,8 @@ Each rule prevents a failure that the schema alone does not catch.
    `direct` source names the Kubernetes username of a caller that sent a Kubernetes token.
    A step reads the system that verified the name as `run.initiatorSystem`, `github` or
    `kubernetes`. A run a person started through the inbox has the system `inbox`, and the
-   inbox matches its initiator by each responder's inbox user name, exactly. The system is
+   inbox matches its initiator by each responder's inbox user name, exactly, and by the
+   accounts that the run recorded for them, such as a Slack account or a GitHub ID. The system is
    empty when no source verified a name: the sender chose it, the source names none, or
    nobody caused the run.
    The inbox learns each person's accounts from ID token claims that the chart's

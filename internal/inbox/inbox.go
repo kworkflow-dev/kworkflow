@@ -63,7 +63,15 @@ type Identity struct {
 	Accounts map[string]string `json:"accounts,omitempty"`
 	// source is SourceRecord, SourceBridge or SourceSignIn, once actAs has set it.
 	source string
+	// chats are the chat account that the caller may act for and those of the person's record,
+	// each as system:id.
+	chats []string
 }
+
+// ids are the accounts that a run remembers its starter by: their GitHub ID, the chat account
+// of the call and every chat account of their record, so that the person is the starter from
+// each of them (TestAStarterIsKnownByEveryAccountOfTheirRecord).
+func (i Identity) ids() []string { return engine.AccountIDs(i.Accounts, i.chats...) }
 
 // Tokens maps static bearer tokens to people, for development and machines.
 type Tokens map[string]Identity
@@ -676,7 +684,7 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
 		}
-		if same, known := engine.StartedBy(m.Initiator, m.InitiatorID, m.InitiatorSystem, id.User, id.Accounts); m.ExcludeInitiator && (same || !known && id.source != SourceBridge) {
+		if same, known := engine.StartedBy(m.Initiator, m.InitiatorSystem, m.InitiatorAccounts, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceBridge) {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})
@@ -731,6 +739,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 		Via:       via,
 		Groups:    id.Groups,
 		Accounts:  id.Accounts,
+		Chats:     id.chats,
 		Approved:  req.Approved,
 		Answers:   req.Answers,
 		Reason:    req.Reason,

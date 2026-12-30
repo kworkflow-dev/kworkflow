@@ -304,11 +304,11 @@ server:
     # webhook's sender, and kubernetes, for a Kubernetes identity that sends to a direct
     # source. separationOfDuties: excludeInitiator compares the initiator with the
     # responder's account in the initiator's system, and fails the step for a run from a
-    # system not listed here. For github, githubID names the claim with the numeric user ID, as
-    # a number or as text, and github the claim with the login. Give githubID. With only the
-    # login, a person who renames it can approve a run they started. Give both when some runs
-    # have no ID yet, as "Upgrading" in docs/operations.md says. Only the issuer may set these
-    # claims. A static token names accounts in tokens.json as "accounts": {"githubID": "583231"}.
+    # system not listed here, unless the system is github and a Person record lists a GitHub ID.
+    # For github, githubID names the claim with the numeric user ID, as a number or as text, and
+    # github the claim with the login. Give githubID. With only the login, a person who renames
+    # it can approve a run they started. Give both when some runs have no ID yet, as "Upgrading"
+    # in docs/operations.md says. Only the issuer may set these claims. A static token names accounts in tokens.json as "accounts": {"githubID": "583231"}.
     accountClaims: {}
   # -- With payloadEncryption on, the server decrypts payloads for Temporal's UI and CLI at
   # /codec/. This is the UI's origin, such as https://temporal.example.com, which its

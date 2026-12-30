@@ -542,7 +542,8 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 `TestANameThatIsNotTheRecordsIsRefused` and
 `TestARefusedAccountNeverFallsBackToTheBridgesName` (`internal/chat/intake`).
 
-- **One name.** A run that someone started through the inbox knows its starter by name. If
+- **One name.** A run that someone started through the inbox knows its starter by name and by
+  [their accounts](#who-counts-as-the-initiator). If
   a person could act as `alice` on one call and as `alice.smith` on the next, they could
   approve their own run. So the server refuses an account whose record has another `user`
   than `slack.people` gives. The person reads in Slack "I can't act for you until an
@@ -555,22 +556,33 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   - List every Slack account of a person in their record. `slack.people` alone names an
     account that the record lacks, so a suspension reaches it only by that name, and a
     different name there is a second person to kworkflow.
-  - To give a person another name, suspend their record, or take their entry out when they
-    have no record, wait until their runs have ended or cancel them,
-    and then replace the record and change or remove their `slack.people` entry. A record's
-    `user` can't change.
-  - A person under a new name is a stranger to the runs that they started under the old one,
-    so they can answer those runs' tasks, their own approval included. Three changes give a
-    person a new name, and kworkflow refuses none of them: a new name in `slack.people` for
-    a person with no record, a record replaced by one with another `user`, and a record
-    deleted with an entry added under another name. Wait until the person's runs have ended,
-    or cancel them, before any of them. A run that waits for the suspended person's own
-    answer can't end by itself.
+  - Three changes give a person another name: a new name in `slack.people` for a person
+    with no record, a record replaced by one with another `user`, and a record deleted with
+    an entry added under another name. A record's `user` can't change. A run that the person
+    started [remembers their accounts](#who-counts-as-the-initiator), so under the new name
+    they still can't answer a task of that run that excludes its starter. They read "You
+    started this run, so you can't answer it, whatever name you have now."
+    (`TestTheStartersAccountMayNotApprove`).
+  - Some runs share no account with the person who answers. A run that they started on the
+    web page has the accounts of their sign-in and no Slack account, so it knows them in
+    Slack only by a GitHub ID that both the sign-in and their record have. The same holds
+    for a run that an event of theirs on GitHub started, and for an answer on the web page
+    to a run that they started in Slack. A run and an answer from two Slack accounts share
+    one only when a record listed both, at the start or at the answer.
+    A run that was open before the upgrade to this version has no accounts. Neither has a
+    task that a worker of the older version opened during the rollout, also after a new
+    worker took it over. The same goes for an answer that an older server took. In these
+    cases a person under a new name is a stranger to the run, and can answer its tasks,
+    their own approval included. If the person has such a run, suspend their record, wait
+    until their runs have ended or cancel them, and then replace it. A run that waits for the suspended person's own answer can't end by itself.
 
 - **The ID.** Write the account as `<team>/<user>`, such as `T0123/U0456`, with the IDs as
   Slack shows them. The team is the workspace of the event. For a Slack Connect guest it is
   the guest's own workspace. A person who uses two workspaces has an account in each, and a
-  record may list both. The API server refuses a Slack ID that isn't a team ID, which starts
+  record may list both. The bridge takes the team from `user_team` in a reply,
+  `user.team_id` in a click and `team_id` in a command. No test covers an Enterprise Grid
+  organization. If Slack sent the organization's `E` ID in one of these and the
+  workspace's `T` ID in another, a person would have two accounts, so list both. The API server refuses a Slack ID that isn't a team ID, which starts
   with `T` or `E`, a slash, and a member ID, which starts with `U` or `W`, all in capitals
   and digits (`TestTheCRDRefusesWhatItCan`). It doesn't check a record from before that
   rule until the record changes, so look over the Slack IDs of existing records once:
@@ -587,16 +599,22 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   `TestARecordsGitHubIDIsNeverALogin`,
   `TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack` (`internal/slackbridge`).
   The gateway counts a record with a GitHub ID as "the inbox knows people's GitHub accounts",
-  as it counts an account claim. A suspended or broken record counts for nothing
-  (`TestTheServerMarksWhatTheCRDCanNotRefuse`), and while the records aren't listed none
-  does (`TestMapsCountsRecordsWithAGitHubID`). The server's event consumers wait for the
+  as it counts an account claim. A record counts for nothing when it is suspended or broken
+  (`TestTheServerMarksWhatTheCRDCanNotRefuse`), when it lists two GitHub IDs, and when a
+  second record has its GitHub ID or its user
+  (`TestOnlyAGitHubIDThatStandsForSomebodyCounts`). While the records aren't listed, none
+  counts (`TestMapsCountsRecordsWithAGitHubID`). The server's event consumers wait for the
   first list (`TestConsumersWaitForThePeople`). From the first such record on, a run from
   GitHub with an `excludeInitiator` task opens the task and no longer fails with
   `InitiatorUnmapped`. Only people whose record lists a GitHub ID can answer it, in Slack.
   A person who signs in can't, until their token or claim has `githubID`. The controller
-  doesn't read the records yet. A
-  trigger can keep the condition `SeparationOfDutiesUnenforced` although its runs' tasks now
-  work for people with a record.
+  counts the same records through a watch of its own, so such a trigger no longer has the
+  condition `SeparationOfDutiesUnenforced`. The condition comes back when no such record is
+  left. The record of someone who approves nothing counts too, because neither process
+  compares the records with the policy. The inbox still refuses an approver without a GitHub
+  account. Until a controller has listed the records, it leaves each trigger's condition as it is, and goes on with everything else. Tests:
+  `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRechecksTheTriggers`,
+  `TestRecordsWithoutAnAnswerLeaveTheConditionAlone`.
 - **The grant.** The bridge needs `impersonate` on `chataccounts` named `slack` in
   `inbox.kworkflow.dev`, which the chart grants. The grant covers every workspace, so its
   holder acts for every person whose record lists a Slack account in any workspace. So does
@@ -817,6 +835,25 @@ account in that system, because the inbox can't tell they didn't cause the run. 
 `TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem`,
 `TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem` and, end to end,
 `TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem`.
+
+A run also records the initiator's accounts that nobody else can get later, each as
+`<system>:<id>`. For an event from GitHub that is the sender's user ID. For a person who
+started the run through the inbox it is the Slack account that a bridge sent, once the
+server checked the bridge's grant on `chataccounts`, every Slack account of their Person
+record, and their GitHub ID. No other account is one. Another person can take over a
+GitHub login or share a Kubernetes account, and a Slack account in a sign-in's claims is
+one that no bridge sent (`TestOnlyAGitHubIDAndChatAccountsNameTheStarter`,
+`TestASharedKubernetesAccountMakesNoStarter`). A responder brings the same accounts, of
+the call and of their record at that time. One with an account of the run is the
+initiator, under any name and from any account of either record, also when they had no
+record at the start (`TestAStarterIsKnownByEveryAccountOfTheirRecord`). An account that
+a caller sends without that grant gets 403, and one that names `github`, `githubID` or
+`kubernetes` gets 400, so a bridge can't make a caller a GitHub user
+(`TestAnAccountNeedsTheGrant`, `TestABridgeActsForTheRecordOfAnAccount`). A called run
+takes the accounts from its caller's run. They are in the run's input and the task's memo.
+The inbox's `TaskSummary` has no field for them, and whoever can read Temporal can read
+them. Tests: `TestTheStartersAccountMayNotApprove`,
+`TestACalledRunsGateExcludesTheRootsInitiator`.
 
 A run that GitHub started records the sender's login and numeric user ID. A person's accounts,
 from claims or a static token, can hold the login as `github`, the ID as `githubID`, or both.
@@ -1054,8 +1091,9 @@ it when its resources and verbs match too. With `resources: ["*"]` and `verbs: [
 holder can act for anyone. Keep such rules to cluster admins, who can already act as anyone.
 
 A person whom a bridge names has no accounts in other systems, so `starter` matches them only on
-a run started through the inbox, by inbox user name. A person whose record lists their Slack
-account has the record's. To let a bridge send for the person
+a run started through the inbox, by inbox user name or by
+[the Slack account that the run recorded](#who-counts-as-the-initiator). A person whose
+record lists their Slack account has the record's. To let a bridge send for the person
 who caused a run from an event, list that person in `users` or in a policy.
 
 | Threat | Effect | Control |
@@ -1845,7 +1883,7 @@ so the worker can't mint a token for a run in any other namespace
 
 | ServiceAccount | Grants |
 |---|---|
-| `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
+| `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, to record its events, and to `list` and `watch` the Person records (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |

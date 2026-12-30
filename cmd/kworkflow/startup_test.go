@@ -172,6 +172,7 @@ func TestStartupRefusesAnIncompleteConfiguration(t *testing.T) {
 		{"inbox tokens for the events audience", "server", []string{"--inbox-tokens", agentTokens, "--inbox-token-audience", "kworkflow"}, "--inbox-token-audience must differ"},
 		{"server without a signing key", "server", []string{"--inbox-tokens", agentTokens, "--response-signing-key", ""}, "--response-signing-key is required"},
 		{"server without a namespace for people", "server", []string{"--inbox-tokens", agentTokens}, "--people-namespace is required"},
+		{"controller without a namespace for people", "controller", nil, "--people-namespace is required"},
 		{"server with a public key to sign with", "server", []string{"--inbox-tokens", agentTokens, "--response-signing-key", filepath.Join(publicKeys, "inbox.pem")}, "no PEM PRIVATE KEY"},
 		{"unreadable key ring", "worker", []string{"--payload-keys-dir", noKeys}, noKeys},
 		{"worker without response keys", "worker", []string{"--response-keys-dir", ""}, "--response-keys-dir is required"},

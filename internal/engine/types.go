@@ -251,15 +251,16 @@ type RunInput struct {
 	Input      map[string]any
 	Event      map[string]any
 	Initiator  string
-	// InitiatorID is the initiator's numeric GitHub user ID, which a rename keeps. It is empty in any
-	// other system, and on a run from before the gateway recorded it.
-	InitiatorID string `json:",omitempty"`
 	// InitiatorSystem is the system Initiator is a name in, such as github or kubernetes,
 	// when the gateway verified the name. It is empty when the sender chose the name.
 	// InitiatorUnmapped says someone sent the event but the inbox can't tell a responder
 	// is not them. Both are zero on a run nobody caused.
 	InitiatorSystem   string `json:",omitempty"`
 	InitiatorUnmapped bool   `json:",omitempty"`
+	// InitiatorAccounts are the initiator's accounts that a rename keeps, as AccountIDs gives them:
+	// the GitHub user ID of an event's sender, or the accounts of a person who started the run
+	// through the inbox.
+	InitiatorAccounts []string `json:",omitempty"`
 	// Via is the caller that started the run for Initiator through the inbox, or "".
 	Via string `json:",omitempty"`
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
@@ -326,10 +327,10 @@ type AgentStepInput struct {
 	Data      map[string]any
 	Policy    *ir.Policy
 	Initiator string
-	// InitiatorID, InitiatorSystem and InitiatorUnmapped are the run's.
-	InitiatorID       string `json:",omitempty"`
-	InitiatorSystem   string `json:",omitempty"`
-	InitiatorUnmapped bool   `json:",omitempty"`
+	// InitiatorSystem, InitiatorUnmapped and InitiatorAccounts are the run's.
+	InitiatorSystem   string   `json:",omitempty"`
+	InitiatorUnmapped bool     `json:",omitempty"`
+	InitiatorAccounts []string `json:",omitempty"`
 	Timeout           time.Duration
 	// Item is the index of the forEach item the step runs for, and nil outside a forEach.
 	Item *int `json:",omitempty"`
@@ -402,10 +403,10 @@ type TaskInput struct {
 	// started before it existed, which time out Deadline after they start.
 	DeadlineAt time.Time `json:",omitzero"`
 	Initiator  string
-	// InitiatorID, InitiatorSystem and InitiatorUnmapped are the run's.
-	InitiatorID       string `json:",omitempty"`
-	InitiatorSystem   string `json:",omitempty"`
-	InitiatorUnmapped bool   `json:",omitempty"`
+	// InitiatorSystem, InitiatorUnmapped and InitiatorAccounts are the run's.
+	InitiatorSystem   string   `json:",omitempty"`
+	InitiatorUnmapped bool     `json:",omitempty"`
+	InitiatorAccounts []string `json:",omitempty"`
 	// Item is the index of the forEach item the task is for, and nil outside a forEach.
 	Item *int `json:",omitempty"`
 	// DiscussWith is the agent stage that answers a message sent while the task is open, or
@@ -422,6 +423,8 @@ type Response struct {
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the responder in other systems, by system, as the inbox knows them.
 	Accounts map[string]string `json:"accounts,omitempty"`
+	// Chats are the responder's chat accounts that the inbox checked, each as system:id.
+	Chats []string `json:"chats,omitempty"`
 	// Approved answers an approval or tool approval.
 	Approved bool `json:"approved"`
 	// Answers holds one list per question.
@@ -467,9 +470,9 @@ type Decision struct {
 type DispatchInput struct {
 	EventID string
 	Event   map[string]any `json:",omitempty"`
-	// Initiator, InitiatorID, InitiatorSystem and InitiatorUnmapped are every run's, as in RunInput.
+	// Initiator, InitiatorAccounts, InitiatorSystem and InitiatorUnmapped are every run's, as in RunInput.
 	Initiator         string          `json:",omitempty"`
-	InitiatorID       string          `json:",omitempty"`
+	InitiatorAccounts []string        `json:",omitempty"`
 	InitiatorSystem   string          `json:",omitempty"`
 	InitiatorUnmapped bool            `json:",omitempty"`
 	Definitions       []ir.Definition `json:",omitempty"`
@@ -510,7 +513,7 @@ func (in *DispatchInput) Target(i int) DispatchTarget {
 		Input:             t.Input,
 		Event:             in.Event,
 		Initiator:         in.Initiator,
-		InitiatorID:       in.InitiatorID,
+		InitiatorAccounts: in.InitiatorAccounts,
 		InitiatorSystem:   in.InitiatorSystem,
 		InitiatorUnmapped: in.InitiatorUnmapped,
 	}}

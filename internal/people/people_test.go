@@ -178,8 +178,9 @@ func watchWith(t *testing.T, cfg *rest.Config, status ctrlclient.SubResourceWrit
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	g, ctx := errgroup.WithContext(ctx)
-	x, err := Watch(ctx, g, cfg, namespace, status, logger)
+	x, err := Watch(ctx, g, cfg, namespace, logger)
 	require.NoError(t, err)
+	g.Go(func() error { x.WriteConditions(ctx, status); return nil })
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, g.Wait())
@@ -376,9 +377,9 @@ func TestWatchFailsWithoutTheCRD(t *testing.T) {
 	older, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^p]*.yaml"))
 	require.NoError(t, err)
 	require.Len(t, older, 3)
-	cfg, kube := cluster(t, older...)
+	cfg, _ := cluster(t, older...)
 	g, ctx := errgroup.WithContext(t.Context())
-	_, err = Watch(ctx, g, cfg, namespace, kube.Status(), slog.New(slog.DiscardHandler))
+	_, err = Watch(ctx, g, cfg, namespace, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	stopped := make(chan error, 1)
 	go func() { stopped <- g.Wait() }()
@@ -396,7 +397,7 @@ func TestWatchFailsWithoutTheCRD(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		g, ctx := errgroup.WithContext(ctx)
 		tried := make(logged, 1)
-		x, err := Watch(ctx, g, &rest.Config{Host: "http://" + away.Addr().String()}, namespace, kube.Status(), slog.New(slog.NewTextHandler(tried, nil)))
+		x, err := Watch(ctx, g, &rest.Config{Host: "http://" + away.Addr().String()}, namespace, slog.New(slog.NewTextHandler(tried, nil)))
 		require.NoError(t, err)
 		select {
 		case line := <-tried:
@@ -459,11 +460,11 @@ func (f *failing) left() int {
 }
 
 // The API server refuses the first two passes over three records. The server logs one line for
-// each pass, with the number of records and one error, and writes the conditions after statusRetry.
+// each pass, with the number of records and one error, and writes the conditions after retryAfter.
 func TestAConditionThatFailedToWriteIsWrittenLater(t *testing.T) {
-	retry := statusRetry
-	statusRetry = 50 * time.Millisecond
-	t.Cleanup(func() { statusRetry = retry })
+	retry := retryAfter
+	retryAfter = 50 * time.Millisecond
+	t.Cleanup(func() { retryAfter = retry })
 	cfg, kube := cluster(t)
 	names := []string{"u-00000000000000000000000000000001", "u-00000000000000000000000000000002", "u-00000000000000000000000000000003"}
 	for i, name := range names {
@@ -484,6 +485,88 @@ func TestAConditionThatFailedToWriteIsWrittenLater(t *testing.T) {
 	require.Contains(t, line, "level=ERROR")
 	require.Contains(t, line, "records=3")
 	require.Equal(t, 1, strings.Count(line, "the API server is busy"), line)
+}
+
+// Two records that share a GitHub ID, a record with two of them, and a person whom two records
+// name can't act by their account, so none of them counts. A record beside them does.
+func TestOnlyAGitHubIDThatStandsForSomebodyCounts(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	with := func(ids ...string) func(*v1alpha1.Person) {
+		return func(p *v1alpha1.Person) {
+			for _, id := range ids {
+				p.Spec.Accounts = append(p.Spec.Accounts, v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: id})
+			}
+		}
+	}
+	misnamed := func(p *v1alpha1.Person) { p.Name = "u-00000000000000000000000000000000" }
+	create := func(people ...v1alpha1.Person) {
+		t.Helper()
+		for i := range people {
+			require.NoError(t, kube.Create(t.Context(), &people[i]))
+		}
+	}
+	holds := func(records int) bool {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			all, err := x.records(t.Context())
+			return err == nil && len(all) == records
+		}, testutil.Scale(20*time.Second), 20*time.Millisecond)
+		holds, err := x.Holds(t.Context(), v1alpha1.AccountGitHub)
+		require.NoError(t, err)
+		return holds
+	}
+	create(person("alice", with("1")), person("bob", with("1")))
+	require.False(t, holds(2), "one ID in two records")
+	create(person("carol", with("2", "3")))
+	require.False(t, holds(3), "two IDs in one record")
+	create(person("dave@example.com", with("4")), person("dave@example.com", misnamed))
+	require.False(t, holds(5), "two records for one user")
+	create(person("erin", with("5")))
+	require.True(t, holds(6))
+}
+
+// The controller follows the records only once it leads, which can be long after they were
+// listed. Follow then calls at once, also when there is no record, and again after a change.
+func TestFollowCallsOnceAndAfterEachChange(t *testing.T) {
+	cfg, kube := cluster(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	g, ctx := errgroup.WithContext(ctx)
+	x, err := Watch(ctx, g, cfg, namespace, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return x.Listed(ctx) == nil }, testutil.Scale(20*time.Second), 20*time.Millisecond)
+	calls := make(chan bool)
+	g.Go(func() error {
+		x.Follow(ctx, func() error {
+			holds, err := x.Holds(ctx, v1alpha1.AccountGitHub)
+			select {
+			case calls <- holds:
+			case <-ctx.Done():
+			}
+			return err
+		})
+		return nil
+	})
+	next := func() bool {
+		t.Helper()
+		select {
+		case holds := <-calls:
+			return holds
+		case <-time.After(testutil.Scale(20 * time.Second)):
+			t.Fatal("Follow didn't call")
+			return false
+		}
+	}
+	require.False(t, next())
+	bob := person("bob", func(p *v1alpha1.Person) {
+		p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "42"}}
+	})
+	require.NoError(t, kube.Create(t.Context(), &bob))
+	require.True(t, next(), "the record is in the copy before the call")
+	require.NoError(t, kube.Delete(t.Context(), &bob))
+	require.False(t, next())
+	cancel()
+	require.NoError(t, g.Wait())
 }
 
 // Two servers write the same condition, and the API server refuses the later write with a

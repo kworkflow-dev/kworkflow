@@ -36,8 +36,8 @@ subjects:
     name: {{ .Release.Name }}-controller
     namespace: {{ .Release.Namespace }}
 ---
-# The Lease that elects one controller to reconcile, and the events it records on a change of
-# leader.
+# The Lease that elects one controller to reconcile, the events it records on a change of
+# leader, and the Person records, which live in the release namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -56,6 +56,9 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  - apiGroups: [kworkflow.dev]
+    resources: [people]
+    verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -103,6 +106,8 @@ spec:
             {{- include "kworkflow.env" (dict "root" $ "name" "controller") | nindent 12 }}
             - name: LEADER_ELECTION_ID
               value: {{ .Release.Name }}-controller
+            - name: PEOPLE_NAMESPACE
+              value: {{ .Release.Namespace }}
             {{- with .Values.kagent.sessionIdleBudget }}
             - name: SESSION_IDLE_BUDGET
               value: {{ . | quote }}

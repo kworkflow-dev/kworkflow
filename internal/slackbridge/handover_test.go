@@ -77,6 +77,7 @@ type wholePath struct {
 	agent   *fakea2a.Server
 	ready   atomic.Bool
 	server  http.Handler
+	inbox   *inbox.Inbox
 	address string
 	token   string
 	// noTemporal has Temporal answer nobody.
@@ -236,6 +237,7 @@ spec:
 	server := wiring.NewServer(p.onQueue(), p.queue, p.kube, inboxkey.Key, p.logger())
 	server.Inbox.Tokens = inbox.Tokens{"bridge-token": {User: bridgeUser}, "alice-token": {User: "alice", Accounts: map[string]string{"github": "alice"}}}
 	server.Inbox.People = p
+	p.inbox = server.Inbox
 	server.Routes(mux)
 	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()

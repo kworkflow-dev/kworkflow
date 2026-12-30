@@ -301,7 +301,7 @@ func (b *Inbox) routes() map[string]http.HandlerFunc {
 		"GET /v1/tasks/{id...}":  b.actingFor("task", b.getTask),
 		"POST /v1/tasks/respond": b.actingFor("respond", b.respond),
 		"GET /v1/admitted": b.actingFor("admitted", func(w http.ResponseWriter, _ *http.Request, person Identity, _ string) error {
-			httpx.WriteJSON(w, http.StatusOK, Admitted{Identity: person, Source: person.source})
+			httpx.WriteJSON(w, http.StatusOK, Admitted{Identity: person, Source: person.source, SignIn: person.signIn})
 			return nil
 		}),
 		"GET /v1/runs":                                              b.actingFor("runs", b.listRuns),
@@ -488,6 +488,8 @@ func (b *Inbox) signedIn(ctx context.Context, id Identity) (Identity, error) {
 type Admitted struct {
 	Identity
 	Source string `json:"source"`
+	// SignIn is the issuer, # and the subject of the caller's ID token, as a Person lists an oidc account.
+	SignIn string `json:"signIn,omitempty"`
 }
 
 // requestTimeout covers a whole request, its access reviews included. It is under the Slack bridge's

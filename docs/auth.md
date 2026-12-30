@@ -582,7 +582,8 @@ refuses to start with a `server.oidc.issuer` that holds `#` or `?`.
 Tests: `TestASignInIsThePersonOfItsRecord`, `TestARefusedSignInDoesNotFallBackToItsName`,
 `TestASignInUnderTheNameOfAnotherSignInIsRefused`,
 `TestAStarterOnTheWebIsKnownUnderALaterRecord`, `TestASignInIsNamedByTheConfiguredIssuer`,
-`TestARecordAndATokenThatDisagreeOnGitHub`.
+`TestARecordAndATokenThatDisagreeOnGitHub`, and `TestTheStarterInSlackMayNotApproveOnTheWeb`
+(`internal/slackbridge`), which starts a run in Slack and answers it on the web.
 
 ### A Slack account and its record
 
@@ -724,7 +725,9 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   to look them up, and not that kworkflow doesn't know them.
 - **Whom the server took someone for.** `GET /v1/admitted` answers with `user`, `groups`,
   `accounts` and `source`, which is `record`, `bridge` for a name that a bridge sent, or
-  `sign-in`. A request's span has the same as `kworkflow.person_source`, and a chat event's
+  `sign-in`. For a caller with an ID token it also has `signIn`, the issuer, `#` and the
+  subject. That is the string to write into the person's record as an `oidc` account when
+  `source` is `sign-in`, which says that no record lists it yet. A request's span has the same as `kworkflow.person_source`, and a chat event's
   span and its `chat event` log line have it as `chat.person_source` and `source`. At debug
   level the inbox logs `caller acts` with `person`, `via` and `source`.
 - **A channel's reader.** The bridge reads a channel's runs and tasks as the reader's name,

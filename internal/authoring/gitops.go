@@ -348,7 +348,9 @@ func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, e
 // is logged and skipped, uncached; other errors fail the list.
 func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
 	dir := strings.Trim(path.Clean("/"+s.dir), "/")
-	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, g.repo.Branch+":"+dir, false)
+	// GetTree does not escape its argument, so a directory with # or % in
+	// its name would truncate the URL or fail to parse.
+	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, (&url.URL{Path: g.repo.Branch + ":" + dir}).EscapedPath(), false)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict) {
 			tree = &github.Tree{}
@@ -385,7 +387,9 @@ func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*githu
 			return nil, err
 		}
 		if f != nil {
-			if f.sha == e.GetSHA() {
+			// A symlink's contents reply carries the link's SHA, not the
+			// target's, so the SHA check cannot tell a changed target.
+			if f.sha == e.GetSHA() && e.GetMode() != "120000" {
 				g.mu.Lock()
 				g.cache[p] = cachedFile{sha: e.GetSHA(), author: f.author, digest: f.digest}
 				g.mu.Unlock()

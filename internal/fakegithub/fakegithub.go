@@ -31,19 +31,18 @@ type Pull struct {
 type Repo struct {
 	owner, name, base string
 
-	mu       sync.Mutex
-	token    string
-	trees    map[string]map[string]string
-	parents  map[string]string
-	objects  map[string]map[string]string
-	subtrees map[string][]treeEntry
-	refs     map[string]string
-	pulls    []*Pull
+	mu      sync.Mutex
+	token   string
+	trees   map[string]map[string]string
+	parents map[string]string
+	objects map[string]map[string]string
+	refs    map[string]string
+	pulls   []*Pull
 }
 
 // New returns an empty repository with branch base, which accepts only token.
 func New(owner, name, base, token string) *Repo {
-	r := &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, subtrees: map[string][]treeEntry{}, refs: map[string]string{}}
+	r := NewEmpty(owner, name, base, token)
 	r.refs[base] = r.commit("", map[string]string{})
 	return r
 }
@@ -51,7 +50,7 @@ func New(owner, name, base, token string) *Repo {
 // NewEmpty returns a repository with no branches or commits, as GitHub
 // answers 409 for a tree lookup on one, which accepts only token.
 func NewEmpty(owner, name, base, token string) *Repo {
-	return &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, subtrees: map[string][]treeEntry{}, refs: map[string]string{}}
+	return &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, refs: map[string]string{}}
 }
 
 // SetToken rotates the token the repository accepts.
@@ -136,81 +135,12 @@ func (r *Repo) commit(parent string, tree map[string]string) string {
 	return sha
 }
 
-// treeEntry is one direct child of a subtree, as GET git/trees returns it.
-type treeEntry struct {
-	SHA  string `json:"sha"`
-	Path string `json:"path"`
-	Mode string `json:"mode"`
-	Type string `json:"type"`
-}
-
-// store keeps tree under its own SHA, which it returns, and registers a subtree
-// object per directory prefix, keyed by a deterministic SHA of the prefix and
-// its contents, so GET git/trees/{sha} can serve each subtree non-recursively.
+// store keeps tree under its own SHA, which it returns.
 func (r *Repo) store(tree map[string]string) string {
 	data, _ := json.Marshal(tree)
 	sha := blobSHA(string(data))
 	r.objects[sha] = tree
-	if r.subtrees == nil {
-		r.subtrees = map[string][]treeEntry{}
-	}
-	r.subtrees[sha] = r.subtreeEntries(tree, "")
-	prefixes := map[string]bool{}
-	for file := range tree {
-		parts := strings.Split(file, "/")
-		for i := 1; i < len(parts); i++ {
-			prefixes[strings.Join(parts[:i], "/")] = true
-		}
-	}
-	for _, prefix := range slices.Sorted(maps.Keys(prefixes)) {
-		r.subtrees[r.subtreeSHA(tree, prefix)] = r.subtreeEntries(tree, prefix)
-	}
 	return sha
-}
-
-// subtreeEntries returns the direct children of prefix, blobs for files directly
-// under it and trees for subdirectories, sorted by name.
-func (r *Repo) subtreeEntries(tree map[string]string, prefix string) []treeEntry {
-	dirs := map[string]bool{}
-	files := map[string]string{}
-	for _, file := range slices.Sorted(maps.Keys(tree)) {
-		rest, ok := strings.CutPrefix(file, prefix+"/")
-		if prefix == "" {
-			rest, ok = file, true
-		}
-		if !ok {
-			continue
-		}
-		if name, _, found := strings.Cut(rest, "/"); found {
-			dirs[name] = true
-		} else {
-			files[rest] = tree[file]
-		}
-	}
-	var entries []treeEntry
-	for _, name := range slices.Sorted(maps.Keys(dirs)) {
-		child := name
-		if prefix != "" {
-			child = prefix + "/" + name
-		}
-		// A non-recursive tree call names each entry by its name only.
-		entries = append(entries, treeEntry{SHA: r.subtreeSHA(tree, child), Path: name, Mode: "040000", Type: "tree"})
-	}
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		entries = append(entries, treeEntry{SHA: blobSHA(files[name]), Path: name, Mode: "100644", Type: "blob"})
-	}
-	slices.SortFunc(entries, func(a, b treeEntry) int { return strings.Compare(a.Path, b.Path) })
-	return entries
-}
-
-// subtreeSHA is a deterministic SHA of prefix and the subtree under it.
-func (r *Repo) subtreeSHA(tree map[string]string, prefix string) string {
-	var b strings.Builder
-	b.WriteString(prefix)
-	for _, e := range r.subtreeEntries(tree, prefix) {
-		fmt.Fprintf(&b, "\x00%s\x00%s\x00%s", e.Type, e.Path, e.SHA)
-	}
-	return blobSHA(b.String())
 }
 
 func (r *Repo) pull(number int) *Pull {
@@ -374,31 +304,29 @@ func (r *Repo) getCommit(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Repo) getTree(w http.ResponseWriter, req *http.Request) {
-	sha := req.PathValue("sha")
-	if ref, dir, ok := strings.Cut(sha, ":"); ok {
-		if len(r.refs) == 0 {
-			reply(w, http.StatusConflict, map[string]any{"message": "Git Repository is empty."})
-			return
-		}
-		head, ok := r.refs[ref]
-		if !ok || r.trees[head] == nil {
-			notFound(w)
-			return
-		}
-		entries := r.subtreeEntries(r.trees[head], dir)
-		if len(entries) == 0 {
-			notFound(w)
-			return
-		}
-		reply(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries})
+	if len(r.refs) == 0 {
+		reply(w, http.StatusConflict, map[string]any{"message": "Git Repository is empty."})
 		return
 	}
-	entries, ok := r.subtrees[sha]
-	if !ok {
+	branch, dir, _ := strings.Cut(req.PathValue("sha"), ":")
+	tree, ok := r.trees[r.refs[branch]]
+	if !ok || tree == nil {
 		notFound(w)
 		return
 	}
-	reply(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries})
+	var entries []map[string]any
+	for _, file := range slices.Sorted(maps.Keys(tree)) {
+		d, name := path.Split(file)
+		if strings.TrimSuffix(d, "/") != dir {
+			continue
+		}
+		entries = append(entries, map[string]any{"sha": blobSHA(tree[file]), "path": name, "mode": "100644", "type": "blob"})
+	}
+	if len(entries) == 0 {
+		notFound(w)
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"sha": req.PathValue("sha"), "tree": entries})
 }
 
 func (r *Repo) createCommit(w http.ResponseWriter, req *http.Request) {

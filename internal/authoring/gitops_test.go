@@ -574,7 +574,7 @@ func TestGitOpsListCachesUnchangedFiles(t *testing.T) {
 // The directory is cleaned before the tree call, so a trailing slash and the
 // root spellings all find the same merged watch.
 func TestGitOpsListFindsAWatchInEachDirectorySpelling(t *testing.T) {
-	for _, dir := range []string{"watches", "watches/", ".", ""} {
+	for _, dir := range []string{"watches", "watches/", ".", "", "a#b", "100%"} {
 		t.Run(fmt.Sprintf("directory %q", dir), func(t *testing.T) {
 			repo := fakegithub.New("example", "gitops", "main", "token")
 			var calls atomic.Int64
@@ -590,18 +590,26 @@ func TestGitOpsListFindsAWatchInEachDirectorySpelling(t *testing.T) {
 	}
 }
 
-// A leading slash is cleaned the same way, so the call returns instead of hanging.
+// A leading slash is cleaned the same way, so a watch merged through a
+// server on watches lists through a second server on /watches.
 func TestGitOpsListReturnsForASlashedDirectory(t *testing.T) {
 	repo := fakegithub.New("example", "gitops", "main", "token")
 	var calls atomic.Int64
-	assistant, _ := gitOpsServerWith(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
-		repo.ServeHTTP(w, r)
-	}, "/watches", "main", slog.Default())
+	serve := func(n int64, w http.ResponseWriter, r *http.Request) { repo.ServeHTTP(w, r) }
+	assistant, _ := gitOpsServerWith(t, repo, &calls, serve, "watches", "main", slog.Default())
+	mergeWatch(t, repo, assistant, watch)
+	slashed, _ := gitOpsServerWith(t, repo, &calls, serve, "/watches", "main", slog.Default())
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	res, err := assistant.CallTool(ctx, &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	res, err := slashed.CallTool(ctx, &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
 	require.NoError(t, err)
 	require.False(t, res.IsError, res.Content)
+	var mine authoring.Mine
+	data, _ := json.Marshal(res.StructuredContent)
+	require.NoError(t, json.Unmarshal(data, &mine))
+	require.Len(t, mine.Items, 1)
+	require.Equal(t, "jira-dashboard-watch", mine.Items[0].Name)
+	require.Equal(t, authoring.StateMerged, mine.Items[0].State)
 }
 
 // An empty repository answers 409 for a tree lookup and a missing branch 404;
@@ -623,4 +631,73 @@ func TestGitOpsListIsEmptyForAnEmptyRepositoryAndAMissingBranch(t *testing.T) {
 		}, "clusters/production/workflows", "missing", slog.Default())
 		require.Empty(t, list(t, assistant).Items)
 	})
+}
+
+// A truncated tree could hide watches, so the list fails instead of
+// reporting a short list.
+func TestGitOpsListFailsOnATruncatedTree(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.Contains(r.URL.Path, "/git/trees/") {
+			rec := httptest.NewRecorder()
+			repo.ServeHTTP(rec, r)
+			if rec.Code == http.StatusOK {
+				var body map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					repo.ServeHTTP(w, r)
+					return
+				}
+				body["truncated"] = true
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(body)
+				return
+			}
+		}
+		repo.ServeHTTP(w, r)
+	})
+	mergeWatch(t, repo, assistant, watch)
+
+	armed.Store(true)
+	res, err := assistant.CallTool(t.Context(), &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+	require.NoError(t, err)
+	require.True(t, res.IsError, res.Content)
+}
+
+// If a merge lands between the tree call and the contents call, the
+// contents reply's SHA differs from the tree entry's, so the changed
+// digest is not cached under the tree entry's SHA. After a revert to
+// the tree's version, the list reads the file again instead of serving
+// that wrong digest.
+func TestGitOpsListDoesNotCacheAFileChangedBetweenTreeAndContents(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	var calls atomic.Int64
+	var armed atomic.Bool
+	var pending atomic.Int32
+	assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+		repo.ServeHTTP(w, r)
+		if armed.Load() && pending.Load() != 0 && strings.HasSuffix(r.URL.Path, "/git/trees/main:clusters/production/workflows") {
+			armed.Store(false)
+			_ = repo.Merge(int(pending.Swap(0)))
+		}
+	})
+	changed := strings.Replace(watch, "report the changes", "report the changes again", 1)
+	changedAgain := strings.Replace(changed, "report the changes again", "report the changes again and again", 1)
+	mergeWatch(t, repo, assistant, watch)
+	require.Len(t, list(t, assistant).Items, 1)
+	mergeWatch(t, repo, assistant, changed)
+
+	_, msg := call(t, assistant, "proposeWorkflow", map[string]any{"yaml": changedAgain})
+	require.Empty(t, msg)
+	pending.Store(int32(len(repo.Pulls())))
+	armed.Store(true)
+	mid := list(t, assistant)
+	require.Len(t, mid.Items, 1)
+
+	mergeWatch(t, repo, assistant, changed)
+	again := list(t, assistant)
+	require.Len(t, again.Items, 1)
+	require.NotEqual(t, mid.Items[0].Digest, again.Items[0].Digest)
 }

@@ -157,10 +157,11 @@ Workflow has a policy with `separationOfDuties: excludeInitiator` and one of the
 sources gives runs an initiator the inbox can't map. Its message names the policies and the
 sources. Those sources are `genericHMAC` and `alertmanager` webhooks, a `direct` source with
 `secretRef`, NATS and Kafka, and a `github` webhook or a `direct` source without
-`secretRef` when the chart's `server.oidc.accountClaims` has no `github` or `githubID` entry,
-or no `kubernetes` entry. The trigger still starts runs from those sources, and each fails with
+`secretRef` when the inbox knows no accounts there. It knows them for `github` when the
+chart's `server.oidc.accountClaims` has a `github` or `githubID` entry, or when a `Person`
+record that isn't suspended lists a `github` account. For `kubernetes`, only a `kubernetes` entry counts. The trigger still starts runs from those sources, and each fails with
 `InitiatorUnmapped` at the first task under such a policy. The controller knows only the
-OIDC claims, so with static tokens alone it reports GitHub and Kubernetes sources even when
+OIDC claims and the records, so with static tokens alone it reports GitHub and Kubernetes sources even when
 the tokens name accounts. The condition is absent otherwise.
 
 The authoring servers, in both modes, refuse a `kworkflow.dev/` annotation in what an agent

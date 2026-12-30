@@ -591,16 +591,22 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
   `TestARecordsGitHubIDIsNeverALogin`,
   `TestWhoeverStartedARunOnGitHubMayNotApproveItInSlack` (`internal/slackbridge`).
   The gateway counts a record with a GitHub ID as "the inbox knows people's GitHub accounts",
-  as it counts an account claim. A suspended or broken record counts for nothing
-  (`TestTheServerMarksWhatTheCRDCanNotRefuse`), and while the records aren't listed none
-  does (`TestMapsCountsRecordsWithAGitHubID`). The server's event consumers wait for the
+  as it counts an account claim. A record counts for nothing when it is suspended or broken
+  (`TestTheServerMarksWhatTheCRDCanNotRefuse`), when it lists two GitHub IDs, and when a
+  second record has its GitHub ID or its user
+  (`TestOnlyAGitHubIDThatStandsForSomebodyCounts`). While the records aren't listed, none
+  counts (`TestMapsCountsRecordsWithAGitHubID`). The server's event consumers wait for the
   first list (`TestConsumersWaitForThePeople`). From the first such record on, a run from
   GitHub with an `excludeInitiator` task opens the task and no longer fails with
   `InitiatorUnmapped`. Only people whose record lists a GitHub ID can answer it, in Slack.
   A person who signs in can't, until their token or claim has `githubID`. The controller
-  doesn't read the records yet. A
-  trigger can keep the condition `SeparationOfDutiesUnenforced` although its runs' tasks now
-  work for people with a record.
+  counts the same records through a watch of its own, so such a trigger no longer has the
+  condition `SeparationOfDutiesUnenforced`. The condition comes back when no such record is
+  left. The record of someone who approves nothing counts too, because neither process
+  compares the records with the policy. The inbox still refuses an approver without a GitHub
+  account. Until a controller has listed the records, it leaves each trigger's condition as it is, and goes on with everything else. Tests:
+  `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRechecksTheTriggers`,
+  `TestRecordsWithoutAnAnswerLeaveTheConditionAlone`.
 - **The grant.** The bridge needs `impersonate` on `chataccounts` named `slack` in
   `inbox.kworkflow.dev`, which the chart grants. The grant covers every workspace, so its
   holder acts for every person whose record lists a Slack account in any workspace. So does
@@ -1869,7 +1875,7 @@ so the worker can't mint a token for a run in any other namespace
 
 | ServiceAccount | Grants |
 |---|---|
-| `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
+| `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, to record its events, and to `list` and `watch` the Person records (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name, and `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |

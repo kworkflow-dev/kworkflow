@@ -161,11 +161,10 @@ func conditions(p *v1alpha1.Person, claimed map[v1alpha1.Account]int) []metav1.C
 	}
 }
 
-// Index is the server's copy of the Person records in one namespace.
+// Index is one process's copy of the Person records in one namespace.
 type Index struct {
 	cache     ctrlcache.Cache
 	namespace string
-	status    ctrlclient.SubResourceWriter
 	logger    *slog.Logger
 	informer  atomic.Pointer[ctrlcache.Informer]
 	changed   chan struct{}
@@ -174,8 +173,8 @@ type Index struct {
 // discoveryTimeout bounds each discovery request, as in gateway.WatchTriggers.
 const discoveryTimeout = 32 * time.Second
 
-// statusRetry is how long the Index waits after it failed to write a condition.
-var statusRetry = 10 * time.Second
+// retryAfter is how long Follow waits after its do failed.
+var retryAfter = 10 * time.Second
 
 // The cache's indexes of the records: by spec.user, by each account, and by each account's system.
 const (
@@ -186,11 +185,10 @@ const (
 
 func accountKey(a v1alpha1.Account) string { return string(a.System) + "/" + a.ID }
 
-// Watch starts following the Persons in namespace and writing their conditions through
-// status. It returns before they are listed, and until then a lookup returns ErrNotListed.
-// When the API server doesn't serve the kind, g fails with a message that says to apply the
-// CRDs (TestWatchFailsWithoutTheCRD).
-func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace string, status ctrlclient.SubResourceWriter, logger *slog.Logger) (*Index, error) {
+// Watch starts following the Persons in namespace. It returns before they are listed, and
+// until then a lookup returns ErrNotListed. When the API server doesn't serve the kind, g
+// fails with a message that says to apply the CRDs (TestWatchFailsWithoutTheCRD).
+func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace string, logger *slog.Logger) (*Index, error) {
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
 		return nil, err
@@ -210,7 +208,7 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 	if err != nil {
 		return nil, err
 	}
-	x := &Index{cache: c, namespace: namespace, status: status, logger: logger, changed: make(chan struct{}, 1)}
+	x := &Index{cache: c, namespace: namespace, logger: logger, changed: make(chan struct{}, 1)}
 	g.Go(func() error { return c.Start(ctx) })
 	// Not in g, because discovery ignores ctx and ends only at discoveryTimeout.
 	followed := make(chan error, 1)
@@ -235,11 +233,10 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 			return nil
 		case err := <-followed:
 			if err != nil {
-				return fmt.Errorf("the API server doesn't serve Person: apply the new CRDs, then start the server again: %w", err)
+				return fmt.Errorf("the API server doesn't serve Person: apply the new CRDs, then start this process again: %w", err)
 			}
+			return nil
 		}
-		x.writeConditions(ctx)
-		return nil
 	})
 	return x, nil
 }
@@ -284,7 +281,7 @@ func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
 	return nil
 }
 
-// poke asks writeConditions for another pass.
+// poke has Follow call its do again.
 func (x *Index) poke() {
 	select {
 	case x.changed <- struct{}{}:
@@ -303,7 +300,7 @@ func (x *Index) records(ctx context.Context, match ...ctrlclient.ListOption) ([]
 	return list.Items, err
 }
 
-// Listed fails until the records are listed, for the server's readiness.
+// Listed fails until the records are listed, for the process's readiness.
 func (x *Index) Listed(context.Context) error {
 	if informer := x.informer.Load(); informer == nil || !(*informer).HasSynced() {
 		return ErrNotListed
@@ -330,17 +327,34 @@ func (x *Index) Account(ctx context.Context, account v1alpha1.Account) (Answer, 
 	return byAccount(account, records), nil
 }
 
-// Holds says whether a record that isn't suspended or broken lists an account in system. It fails
+// Holds says whether a record lists an account in system of somebody who may act by it. The inbox
+// acts for nobody whose account or user a second record has, or whose record lists two GitHub IDs,
+// so such a record counts for nothing (TestOnlyAGitHubIDThatStandsForSomebodyCounts). It fails
 // when the records aren't listed.
 func (x *Index) Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool, error) {
 	records, err := x.records(ctx, ctrlclient.MatchingFields{systemField: string(system)})
-	return slices.ContainsFunc(records, func(p v1alpha1.Person) bool { return broken(&p) == "" }), err
+	for i := range records {
+		accounts := slices.DeleteFunc(slices.Clone(records[i].Spec.Accounts), func(a v1alpha1.Account) bool { return a.System != system })
+		if broken(&records[i]) != "" || system == v1alpha1.AccountGitHub && len(accounts) > 1 {
+			continue
+		}
+		user := string(records[i].Spec.User)
+		named, err := x.records(ctx, ctrlclient.MatchingFields{userField: user})
+		if err != nil {
+			return false, err
+		}
+		if byUser(user, named).Person != nil && slices.ContainsFunc(accounts, func(a v1alpha1.Account) bool { return byAccount(a, records).Person != nil }) {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
-// writeConditions brings the conditions of every record up to date after each change, until
-// ctx ends.
-func (x *Index) writeConditions(ctx context.Context) {
-	if !toolscache.WaitForCacheSync(ctx.Done(), (*x.informer.Load()).HasSynced) {
+// Follow calls do once the records are listed, and again after they change or after do failed,
+// until ctx ends. Changes during a call share the next one. An Index has one Follow,
+// WriteConditions included.
+func (x *Index) Follow(ctx context.Context, do func() error) {
+	if !toolscache.WaitForCacheSync(ctx.Done(), func() bool { return x.Listed(ctx) == nil }) {
 		return
 	}
 	x.poke()
@@ -349,32 +363,42 @@ func (x *Index) writeConditions(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-x.changed:
+			if do() != nil {
+				time.AfterFunc(retryAfter, x.poke)
+			}
 		}
+	}
+}
+
+// WriteConditions brings the conditions of every record up to date through status after each
+// change, until ctx ends.
+func (x *Index) WriteConditions(ctx context.Context, status ctrlclient.SubResourceWriter) {
+	x.Follow(ctx, func() error {
 		records, err := x.records(ctx)
 		claimed := claims(records)
 		failed := 0
 		for i := range records {
 			// The cache's record is shared, so only a copy changes.
-			status := v1alpha1.PersonStatus{Conditions: slices.Clone(records[i].Status.Conditions)}
+			next := v1alpha1.PersonStatus{Conditions: slices.Clone(records[i].Status.Conditions)}
 			changed := false
 			for _, condition := range conditions(&records[i], claimed) {
-				changed = meta.SetStatusCondition(&status.Conditions, condition) || changed
+				changed = meta.SetStatusCondition(&next.Conditions, condition) || changed
 			}
 			if !changed {
 				continue
 			}
 			p := records[i].DeepCopy()
-			p.Status = status
+			p.Status = next
 			// A conflict means a newer record, which the watch brings with another pass
 			// (TestAWriteThatLosesToAnotherServerIsNoError).
-			if werr := x.status.Update(ctx, p); werr != nil && !apierrors.IsConflict(werr) {
+			if werr := status.Update(ctx, p); werr != nil && !apierrors.IsConflict(werr) {
 				failed++
 				err = cmp.Or(err, werr)
 			}
 		}
 		if err != nil && ctx.Err() == nil {
 			x.logger.ErrorContext(ctx, "write the conditions of people", "records", failed, "error", err)
-			time.AfterFunc(statusRetry, x.poke)
 		}
-	}
+		return err
+	})
 }

@@ -26,12 +26,12 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
   Without Flux, apply them yourself before each upgrade, as [Upgrading](#upgrading) shows.
-  The chart doesn't check that they are there. The server does: when the API server
-  doesn't serve the `Person` kind, the server logs "apply the new CRDs" and exits.
-- **People.** The server reads the [`Person` records](auth.md#people-and-their-records) in
-  the release namespace, and the inbox answers 503 until it has listed them. So the server
-  needs the Kubernetes API server once after it starts, even with static tokens only.
-  `/readyz` fails until the records are listed. No
+  The chart doesn't check that they are there. The server and the controller do: when the
+  API server doesn't serve the `Person` kind, they log "apply the new CRDs" and exit.
+- **People.** The server and the controller read the
+  [`Person` records](auth.md#people-and-their-records) in the release namespace. `/readyz`
+  of each fails until it has listed them, and until then the inbox answers 503. So the server
+  needs the Kubernetes API server once after it starts, even with static tokens only. No
   record is needed, and `people.records` in the values creates some.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
@@ -1627,15 +1627,19 @@ An open run evaluates such an expression in the steps that it still has to start
 skipped` for a key that doesn't compile and delivers no events by it, as it did before for any wrong key.
 
 The first release after 0.39.0-alpha.10 adds the `Person` kind, and the server reads it.
-Open runs replay and go on. Do these before the upgrade:
+Open runs replay and go on. Do these before the upgrade, in this order:
 
-- Apply the new CRDs, as below. Without the `Person` kind the new server logs "apply the
-  new CRDs" and exits. The
-  chart can't check for the kind, because `helm template` and Argo CD see no cluster.
+- Apply the new CRDs, as below. Without the `Person` kind the new server and the new
+  controller log "apply the new CRDs" and exit. The chart can't check for the kind, because
+  `helm template` and Argo CD see no cluster. With the chart, this and the tokens file are
+  all you do yourself.
 - Check the inbox tokens file. The server no longer loads a file that names a user or a
   group that starts with `system:`, `kworkflow:` or `machine:`.
-- Outside the chart, give the server `--people-namespace` and a Role to `get`, `list` and
-  `watch` `people` and `update` `people/status` there. The chart sets both.
+- Outside the chart, create the Roles in the people's namespace. The server's lets it
+  `get`, `list` and `watch` `people` and `update` `people/status`. The controller's lets it
+  `list` and `watch` `people`.
+- Outside the chart, start the new server and the new controller with `--people-namespace`,
+  last. The controller refuses to start without the flag, and an older one doesn't know it.
 
 After the upgrade the inbox answers 503 until the server has listed the Person records.
 `/readyz` fails until then too.
@@ -1666,6 +1670,9 @@ upgrade:
   suspension by that account stops nobody.
 - Once a record that isn't suspended lists a GitHub ID, a run from GitHub with an
   `excludeInitiator` task opens the task and no longer fails with `InitiatorUnmapped`.
+  A record with `Conflict` or two GitHub IDs doesn't count. When there are only such
+  records, the run fails at once with `InitiatorUnmapped`. Before, its task opened and
+  nobody could answer it.
   People whose record lists a GitHub ID answer it in Slack. A person who signs in can't
   answer it until their token or claim has `githubID`.
 - Outside the chart, grant the bridge's ServiceAccount `impersonate` on `chataccounts` named
@@ -1701,8 +1708,8 @@ older server started, those whose event an older server had queued in a lane, an
 started during the rollout. On a run without an ID, a person who has only `githubID` can't answer an approval or a question
 that excludes the initiator, and doesn't count as the `starter` who may send messages. A person who has `github`
 too is compared by login there, as before. Keep `github` until every run without an ID has ended and you plan no
-rollback. The controller's `SeparationOfDutiesUnenforced` check reads only `server.oidc.accountClaims`, so with
-static tokens alone it reports GitHub sources even when the tokens hold `githubID`. An older server can't load a `tokens.json` that holds an ID as a number, so write it as text until every
+rollback. The controller's `SeparationOfDutiesUnenforced` check reads `server.oidc.accountClaims` and the Person
+records, so with static tokens alone it reports GitHub sources even when the tokens hold `githubID`. An older server can't load a `tokens.json` that holds an ID as a number, so write it as text until every
 server runs the new release, and before a rollback.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
@@ -1822,7 +1829,8 @@ then `/readyz` answers 503 with the last error from the API server, such as a re
 connection or `forbidden` with the namespace. During a rollout, the Service sends events to
 the old pod until the new one is ready. The inbox, which the same pod serves, gets no
 traffic until then either. The server doesn't check Temporal, because it must keep answering
-503 during a Temporal outage. The controller is ready once it listens, also while another one has the Lease. `/metrics` also
+503 during a Temporal outage. The controller is ready once it has listed the Person records, also while another one has the Lease. It
+reconciles without them, so a missing Role on `people` stops a rollout and no reconcile. `/metrics` also
 carries Go runtime, controller-runtime and Temporal SDK series.
 
 A server that starts while the API server is unreachable still starts and answers
@@ -1837,7 +1845,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
-| `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. |
+| `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. The server counts both, and the controller counts `people`. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
@@ -2150,7 +2158,7 @@ When events start no runs:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
-| `KworkflowWatchFailing` | The server acts on its copy of the [people](auth.md#people-and-their-records) or the triggers and misses each change since. A person who is suspended still acts, or a new trigger does nothing. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the server's log, which has the cause. Most often the server's Role is missing | 5 minutes after the last failed list or watch |
+| `KworkflowWatchFailing` | The process that `container` names acts on its copy of the [people](auth.md#people-and-their-records) or the triggers and misses each change since. At the server, a person who is suspended still acts, or a new trigger does nothing. At the controller, only `SeparationOfDutiesUnenforced` is out of date. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the process's log, which has the cause. Most often its Role is missing | 5 minutes after the last failed list or watch |
 | `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Query `kw_consumer_up == 0`, whose `pod` label names the server. Then read `source not consumed` in that pod's log, which says why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
@@ -3491,7 +3499,7 @@ generates the table from the code. After you change a flag, run
 | `--leader-election-namespace` | `LEADER_ELECTION_NAMESPACE` |  | controller | Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it |
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops, tools | Listen address |
 | `--listen` | `LISTEN` | `:8080` | slack | Listen address for the worker's calls |
-| `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. githubID counts as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
+| `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in without a Person record, such as github. githubID counts as github. A trigger whose source names initiators in a system that neither this nor a Person record names reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities each worker pod runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack, tools | Address for /metrics, /healthz and /readyz |
@@ -3509,7 +3517,7 @@ generates the table from the code. After you change a flag, run
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
 | `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
-| `--people-namespace` | `PEOPLE_NAMESPACE` |  | server | Namespace whose Person records say who is suspended. The chart sets the release namespace. The server stops when the API server doesn't serve the Person kind |
+| `--people-namespace` | `PEOPLE_NAMESPACE` |  | controller, server | Namespace of the Person records. The chart sets the release namespace. The process stops when the API server doesn't serve the Person kind |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |

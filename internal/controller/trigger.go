@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
@@ -42,11 +44,26 @@ type WorkflowTriggerReconciler struct {
 	APIReader         client.Reader
 	Schedules         Schedules
 	SessionIdleBudget time.Duration
-	// MappedSystems are the systems the inbox knows people's accounts in.
+	// MappedSystems are the systems the inbox knows people's accounts in without a record.
 	MappedSystems []string
+	// People are the Person records, whose accounts the inbox knows too.
+	People personRecords
+	// answers keeps what a reconcile heard from People apart from what followRecords heard last.
+	answers struct {
+		sync.Mutex
+		holds bool
+		// recheck says that a reconcile heard something else than holds, or nothing.
+		recheck bool
+	}
 	// readFailures holds, for each trigger, when Reconcile last changed its Compiled
 	// condition to report a failed Workflow read.
 	readFailures sync.Map
+}
+
+// personRecords is what the reconciler asks of the Person records.
+type personRecords interface {
+	Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool, error)
+	Follow(ctx context.Context, do func() error)
 }
 
 // Reconcile compiles one WorkflowTrigger and applies its schedules.
@@ -312,7 +329,9 @@ func forEachExisting(ctx context.Context, ids []string, op func(context.Context,
 // policy that excludes the initiator and a source's runs carry an initiator the inbox
 // can't map, so their tasks under that policy fail, and removes it otherwise. A failed
 // read leaves the condition as it was, so the warning never holds back compiling or
-// scheduling (TestAFailedSeparationCheckNeverHoldsBackScheduling).
+// scheduling (TestAFailedSeparationCheckNeverHoldsBackScheduling). That holds for all sources
+// together, because the message names each one that fails
+// (TestRecordsWithoutAnAnswerLeaveTheConditionAlone).
 func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context, t *v1alpha1.WorkflowTrigger) {
 	var wf v1alpha1.Workflow
 	err := r.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &wf)
@@ -339,7 +358,11 @@ func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context,
 		if err != nil {
 			return
 		}
-		if kind := r.unmappedInitiator(src.Spec); kind != "" {
+		kind, err := r.unmappedInitiator(ctx, src.Spec)
+		if err != nil {
+			return
+		}
+		if kind != "" {
 			sources = append(sources, fmt.Sprintf("%q (%s)", src.Name, kind))
 		}
 	}
@@ -358,57 +381,101 @@ func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context,
 	})
 }
 
-func (r *WorkflowTriggerReconciler) maps(system string) bool {
-	return engine.Maps(system, func(key string) bool { return slices.Contains(r.MappedSystems, key) })
+// maps says whether the inbox knows people's accounts in system, as far as the controller can
+// tell. It fails when that takes the Person records and they have no answer.
+func (r *WorkflowTriggerReconciler) maps(ctx context.Context, system string) (bool, error) {
+	var err error
+	mapped := engine.Maps(system, func(key string) bool {
+		if slices.Contains(r.MappedSystems, key) {
+			return true
+		}
+		if key != engine.GitHubIDAccount {
+			return false
+		}
+		r.answers.Lock()
+		defer r.answers.Unlock()
+		var holds bool
+		holds, err = r.People.Holds(ctx, v1alpha1.AccountGitHub)
+		r.answers.recheck = r.answers.recheck || err != nil || holds != r.answers.holds
+		return holds
+	})
+	return mapped, err
 }
 
 // unmappedInitiator names the kind of a source whose runs carry an initiator the inbox
 // can't map: the sender chose it or sent none, or the gateway verifies it in a system the
 // inbox knows no accounts in. It returns "" for a source whose initiators the inbox maps.
-func (r *WorkflowTriggerReconciler) unmappedInitiator(s v1alpha1.EventSourceSpec) string {
+func (r *WorkflowTriggerReconciler) unmappedInitiator(ctx context.Context, s v1alpha1.EventSourceSpec) (string, error) {
+	unless := func(system, kind string) (string, error) {
+		mapped, err := r.maps(ctx, system)
+		if mapped {
+			kind = ""
+		}
+		return kind, err
+	}
 	switch {
 	case s.Webhook != nil && s.Webhook.Profile == v1alpha1.ProfileGitHub:
-		if r.maps(engine.SystemGitHub) {
-			return ""
-		}
-		return "github webhook, no github accounts"
+		return unless(engine.SystemGitHub, "github webhook, no github accounts")
 	case s.Webhook != nil:
-		return string(s.Webhook.Profile) + " webhook"
+		return string(s.Webhook.Profile) + " webhook", nil
 	case s.Direct != nil && s.Direct.SecretRef != nil:
-		return "direct, shared token"
+		return "direct, shared token", nil
 	case s.Direct != nil:
-		if r.maps(engine.SystemKubernetes) {
-			return ""
-		}
-		return "direct, no kubernetes accounts"
+		return unless(engine.SystemKubernetes, "direct, no kubernetes accounts")
 	case s.NATS != nil:
-		return "nats"
+		return "nats", nil
 	case s.Kafka != nil:
-		return "kafka"
+		return "kafka", nil
 	}
-	return ""
+	return "", nil
 }
 
 // triggersOf enqueues the triggers that name a Workflow, so an edit re-pins their
 // schedules to the new definition and rechecks separation of duties.
 func (r *WorkflowTriggerReconciler) triggersOf(ctx context.Context, wf client.Object) []reconcile.Request {
-	return r.triggersWhere(ctx, wf.GetNamespace(), func(t *v1alpha1.WorkflowTrigger) bool { return t.Spec.WorkflowRef.Name == wf.GetName() })
+	reqs, _ := r.triggersWhere(ctx, wf.GetNamespace(), func(t *v1alpha1.WorkflowTrigger) bool { return t.Spec.WorkflowRef.Name == wf.GetName() })
+	return reqs
 }
 
 // triggersOfSource enqueues the triggers that name an EventSource, so their
 // SeparationOfDutiesUnenforced condition follows its kind.
 func (r *WorkflowTriggerReconciler) triggersOfSource(ctx context.Context, src client.Object) []reconcile.Request {
-	return r.triggersWhere(ctx, src.GetNamespace(), func(t *v1alpha1.WorkflowTrigger) bool {
+	reqs, _ := r.triggersWhere(ctx, src.GetNamespace(), func(t *v1alpha1.WorkflowTrigger) bool {
 		return slices.ContainsFunc(t.Spec.Sources, func(s v1alpha1.TriggerSource) bool {
 			return s.EventSourceRef != nil && s.EventSourceRef.Name == src.GetName()
 		})
 	})
+	return reqs
 }
 
-func (r *WorkflowTriggerReconciler) triggersWhere(ctx context.Context, namespace string, match func(*v1alpha1.WorkflowTrigger) bool) []reconcile.Request {
+// followRecords enqueues every trigger when the answer that the conditions rest on is no longer the
+// records' answer: the first GitHub ID came, the last one went, or a reconcile heard something
+// else in between (TestOnlyAnotherAnswerRechecksTheTriggers).
+func (r *WorkflowTriggerReconciler) followRecords(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	go r.People.Follow(ctx, func() error {
+		r.answers.Lock()
+		defer r.answers.Unlock()
+		holds, err := r.People.Holds(ctx, v1alpha1.AccountGitHub)
+		if err != nil || !r.answers.recheck && holds == r.answers.holds {
+			return err
+		}
+		all, err := r.triggersWhere(ctx, "", func(*v1alpha1.WorkflowTrigger) bool { return true })
+		if err != nil {
+			return err
+		}
+		r.answers.holds, r.answers.recheck = holds, false
+		for _, req := range all {
+			queue.Add(req)
+		}
+		return nil
+	})
+	return nil
+}
+
+func (r *WorkflowTriggerReconciler) triggersWhere(ctx context.Context, namespace string, match func(*v1alpha1.WorkflowTrigger) bool) ([]reconcile.Request, error) {
 	var triggers v1alpha1.WorkflowTriggerList
 	if err := r.List(ctx, &triggers, client.InNamespace(namespace)); err != nil {
-		return nil
+		return nil, err
 	}
 	var reqs []reconcile.Request
 	for i := range triggers.Items {
@@ -416,7 +483,7 @@ func (r *WorkflowTriggerReconciler) triggersWhere(ctx context.Context, namespace
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(t)})
 		}
 	}
-	return reqs
+	return reqs, nil
 }
 
 // gateChanged passes an added or removed mark and a changed author label, which move no
@@ -440,5 +507,6 @@ func (r *WorkflowTriggerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.WorkflowTrigger{}).
 		Watches(&v1alpha1.Workflow{}, handler.EnqueueRequestsFromMapFunc(r.triggersOf), builder.WithPredicates(workflowChanged)).
 		Watches(&v1alpha1.EventSource{}, handler.EnqueueRequestsFromMapFunc(r.triggersOfSource), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		WatchesRawSource(ctrlsource.Func(r.followRecords)).
 		Complete(r)
 }

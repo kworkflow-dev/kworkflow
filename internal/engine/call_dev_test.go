@@ -768,7 +768,7 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 		}
 		h, err := l.UpdateWorkflow(t.Context(), client.UpdateWorkflowOptions{
 			WorkflowID: task, RunID: d.WorkflowExecution.RunID, UpdateName: engine.RespondUpdate, WaitForStage: client.WorkflowUpdateStageCompleted,
-			Args: []any{inboxkey.Sign(d.WorkflowExecution, engine.Response{Responder: who, Accounts: accounts, Chats: chats, Approved: true, At: time.Now()})},
+			Args: []any{inboxkey.Sign(d.WorkflowExecution, engine.Response{Responder: who, Accounts: accounts, CheckedAccounts: chats, Approved: true, At: time.Now()})},
 		})
 		if err != nil {
 			return err

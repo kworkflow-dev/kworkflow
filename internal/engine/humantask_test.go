@@ -192,17 +192,17 @@ func TestOnlyAGitHubIDAndChatAccountsNameTheStarter(t *testing.T) {
 		t.Fatalf("the starter's accounts are %q, want %q", started, want)
 	}
 	bob := map[string]string{"github": "octocat", "githubID": "2"}
-	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "bob", bob); refusal != "" {
+	if refusal := engine.InitiatorRefusal(engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: started}, "bob", bob); refusal != "" {
 		t.Errorf("bob, with the login that alice had, is refused: %s", refusal)
 	}
 	watcher := map[string]string{"kubernetes": "system:serviceaccount:ci:shared", "slack": "T1/U1"}
-	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "watcher", watcher); refusal != "" {
+	if refusal := engine.InitiatorRefusal(engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: started}, "watcher", watcher); refusal != "" {
 		t.Errorf("watcher, with alice's Kubernetes account and an unchecked Slack account, is refused: %s", refusal)
 	}
-	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "alice2", map[string]string{"githubID": "1"}); refusal != engine.StartedThis {
+	if refusal := engine.InitiatorRefusal(engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: started}, "alice2", map[string]string{"githubID": "1"}); refusal != engine.StartedThis {
 		t.Errorf("alice under another name gets %q, want the starter's refusal", refusal)
 	}
-	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "alice2", nil, "slack:T2/U1"); refusal != engine.StartedThis {
+	if refusal := engine.InitiatorRefusal(engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: started}, "alice2", nil, "slack:T2/U1"); refusal != engine.StartedThis {
 		t.Errorf("alice from her second Slack account gets %q, want the starter's refusal", refusal)
 	}
 }

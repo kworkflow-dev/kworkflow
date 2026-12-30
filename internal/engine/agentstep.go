@@ -375,16 +375,13 @@ func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Re
 	}
 	stepLeft -= margin(stepLeft)
 	task := TaskInput{
-		Namespace:         in.Namespace,
-		Workflow:          in.Workflow,
-		Step:              in.Step,
-		Policy:            *in.Policy,
-		Initiator:         in.Initiator,
-		InitiatorSystem:   in.InitiatorSystem,
-		InitiatorUnmapped: in.InitiatorUnmapped,
-		InitiatorAccounts: in.InitiatorAccounts,
-		Deadline:          minPositive(in.Policy.Deadline, cmp.Or(in.SessionIdleBudget, ir.DefaultSessionIdleBudget), stepLeft),
-		Item:              in.Item,
+		Namespace: in.Namespace,
+		Workflow:  in.Workflow,
+		Step:      in.Step,
+		Policy:    *in.Policy,
+		Starter:   in.Starter,
+		Deadline:  minPositive(in.Policy.Deadline, cmp.Or(in.SessionIdleBudget, ir.DefaultSessionIdleBudget), stepLeft),
+		Item:      in.Item,
 	}
 	switch req.Type {
 	case kagent.TypeAskUserRequest:

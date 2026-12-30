@@ -237,8 +237,8 @@ func TestAStarterIsKnownByEveryAccountOfTheirRecord(t *testing.T) {
 	alice2, found, err := inbox("alice2").Account(t.Context(), "slack", "T2/UALICE", "")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal("alice", engine.SystemInbox, alice.ids(), alice2.User, alice2.Accounts, alice2.chats...))
-	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal("alice", engine.SystemInbox, []string{"slack:T1/UALICE"}, alice2.User, alice2.Accounts, alice2.chats...),
+	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: alice.ids()}, alice2.User, alice2.Accounts, alice2.chats...))
+	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: "alice", InitiatorSystem: engine.SystemInbox, InitiatorAccounts: []string{"slack:T1/UALICE"}}, alice2.User, alice2.Accounts, alice2.chats...),
 		"a run that she started from T1 before she had a record knows her when she answers from T2")
 }
 
@@ -251,10 +251,10 @@ func TestARecordsGitHubIDIsNeverALogin(t *testing.T) {
 	require.True(t, found)
 	require.NotContains(t, alice.Accounts, engine.SystemGitHub)
 
-	require.NotContains(t, engine.InitiatorRefusal("583231", engine.SystemGitHub, []string{"githubID:42"}, alice.User, alice.Accounts), engine.StartedThis)
-	require.NotContains(t, engine.InitiatorRefusal("583231", engine.SystemGitHub, nil, alice.User, alice.Accounts), engine.StartedThis)
-	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal("octocat", engine.SystemGitHub, []string{"githubID:583231"}, alice.User, alice.Accounts))
-	require.Empty(t, engine.InitiatorRefusal("octocat", engine.SystemGitHub, []string{"githubID:42"}, alice.User, alice.Accounts))
+	require.NotContains(t, engine.InitiatorRefusal(engine.Starter{Initiator: "583231", InitiatorSystem: engine.SystemGitHub, InitiatorAccounts: []string{"githubID:42"}}, alice.User, alice.Accounts), engine.StartedThis)
+	require.NotContains(t, engine.InitiatorRefusal(engine.Starter{Initiator: "583231", InitiatorSystem: engine.SystemGitHub}, alice.User, alice.Accounts), engine.StartedThis)
+	require.Equal(t, engine.StartedThis, engine.InitiatorRefusal(engine.Starter{Initiator: "octocat", InitiatorSystem: engine.SystemGitHub, InitiatorAccounts: []string{"githubID:583231"}}, alice.User, alice.Accounts))
+	require.Empty(t, engine.InitiatorRefusal(engine.Starter{Initiator: "octocat", InitiatorSystem: engine.SystemGitHub, InitiatorAccounts: []string{"githubID:42"}}, alice.User, alice.Accounts))
 }
 
 // The gateway asks Maps whether a run's starter on GitHub can be told from the people who answer

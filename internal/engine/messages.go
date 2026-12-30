@@ -54,8 +54,8 @@ type Sender struct {
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the sender in other systems, to match the run's initiator.
 	Accounts map[string]string `json:"accounts,omitempty"`
-	// Chats are the sender's chat accounts and sign-ins that the inbox checked, each as system:id.
-	Chats []string `json:"chats,omitempty"`
+	// CheckedAccounts are the sender's chat accounts and sign-ins that the inbox checked, each as system:id.
+	CheckedAccounts []string `json:"chats,omitempty"`
 }
 
 // Message is what a person sends a run, with the sender set by the inbox. It is recorded
@@ -298,7 +298,7 @@ func (r *runner) maySend(s Sender) bool {
 	if s.Agent != "" {
 		return allowed.Starter && r.in.InitiatorSystem == SystemAgent && r.in.Initiator == s.Agent
 	}
-	starter, _ := sameAccount(r.in.Initiator, r.in.InitiatorSystem, r.in.InitiatorAccounts, s.User, s.Accounts, s.Chats...)
+	starter, _ := sameAccount(r.in.Starter, s.User, s.Accounts, s.CheckedAccounts...)
 	return allowed.Starter && starter ||
 		slices.Contains(allowed.Users, s.User) ||
 		slices.ContainsFunc(s.Groups, func(g string) bool { return slices.Contains(allowed.Groups, g) })

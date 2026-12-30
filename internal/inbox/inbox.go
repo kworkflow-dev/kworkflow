@@ -740,7 +740,8 @@ func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.Wo
 			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
 		}
-		if same, known := engine.StartedBy(m.Initiator, m.InitiatorSystem, m.InitiatorAccounts, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceBridge) {
+		starter := engine.Starter{Initiator: m.Initiator, InitiatorSystem: m.InitiatorSystem, InitiatorAccounts: m.InitiatorAccounts}
+		if same, known := engine.StartedBy(starter, id.User, id.Accounts, id.chats...); m.ExcludeInitiator && (same || !known && id.source != SourceBridge) {
 			continue
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})
@@ -791,15 +792,15 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 		}
 	}()
 	response := engine.Response{
-		Responder: id.User,
-		Via:       via,
-		Groups:    id.Groups,
-		Accounts:  id.Accounts,
-		Chats:     id.chats,
-		Approved:  req.Approved,
-		Answers:   req.Answers,
-		Reason:    req.Reason,
-		At:        b.now(),
+		Responder:       id.User,
+		Via:             via,
+		Groups:          id.Groups,
+		Accounts:        id.Accounts,
+		CheckedAccounts: id.chats,
+		Approved:        req.Approved,
+		Answers:         req.Answers,
+		Reason:          req.Reason,
+		At:              b.now(),
 	}
 	if response.Size() > engine.MaxResponseSize {
 		return errResponseTooBig

@@ -139,7 +139,7 @@ func TestABadAccountInATokensFileIsLoggedAndLeftOut(t *testing.T) {
 	mux := http.NewServeMux()
 	(&Inbox{Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub)}}, Tokens: tokens, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
 	require.Empty(t, listedIDs(t, call(mux, http.MethodGet, "/v1/tasks", "alice-secret", "")), "alice signs in, and nothing tells her from the starter")
-	require.Contains(t, engine.InitiatorRefusal("octocat", engine.SystemGitHub, []string{"githubID:583231"}, "alice", tokens["alice-secret"].Accounts), "knows no github account for alice")
+	require.Contains(t, engine.InitiatorRefusal(engine.Starter{Initiator: "octocat", InitiatorSystem: engine.SystemGitHub, InitiatorAccounts: []string{"githubID:583231"}}, "alice", tokens["alice-secret"].Accounts), "knows no github account for alice")
 	require.Equal(t, []string{"pr"}, listedIDs(t, call(mux, http.MethodGet, "/v1/tasks", "bob-secret", "")))
 }
 
@@ -645,7 +645,7 @@ func TestTheStarterIsKnownByChatAccountInTheListAndAsASender(t *testing.T) {
 	h := newMux(&fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "from-slack", fromSlack)}})
 	require.Equal(t, []string{"from-slack"}, listedIDs(t, call(h, http.MethodGet, "/v1/tasks", "alice-token", "")))
 	require.Empty(t, listedIDs(t, call(h, http.MethodGet, "/v1/tasks", "erin-token", "")))
-	require.Equal(t, []string{"slack:T1/U1"}, Caller{person: Identity{User: "erin", chats: []string{"slack:T1/U1"}}}.sender().Chats)
+	require.Equal(t, []string{"slack:T1/U1"}, Caller{person: Identity{User: "erin", chats: []string{"slack:T1/U1"}}}.sender().CheckedAccounts)
 }
 
 func TestListTasksDecryptsTheMemo(t *testing.T) {

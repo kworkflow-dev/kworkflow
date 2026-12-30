@@ -258,7 +258,7 @@ func TestASharedKubernetesAccountMakesNoStarter(t *testing.T) {
 	if allowed(t, in, engine.Sender{User: "zed", Accounts: shared}) {
 		t.Error("zed may send to alice's run as its starter")
 	}
-	if !allowed(t, in, engine.Sender{User: "alice2", Chats: []string{"slack:T1/U1"}}) {
+	if !allowed(t, in, engine.Sender{User: "alice2", CheckedAccounts: []string{"slack:T1/U1"}}) {
 		t.Error("alice under another name, from her Slack account, may not send to her run")
 	}
 }

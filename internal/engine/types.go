@@ -423,7 +423,7 @@ type Response struct {
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the responder in other systems, by system, as the inbox knows them.
 	Accounts map[string]string `json:"accounts,omitempty"`
-	// Chats are the responder's chat accounts that the inbox checked, each as system:id.
+	// Chats are the responder's chat accounts and sign-ins that the inbox checked, each as system:id.
 	Chats []string `json:"chats,omitempty"`
 	// Approved answers an approval or tool approval.
 	Approved bool `json:"approved"`

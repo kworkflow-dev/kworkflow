@@ -44,8 +44,8 @@ func (i *Impersonators) MayActForAccounts(ctx context.Context, bridge Identity, 
 // slack:T0123/U0456.
 const AccountHeader = "Kworkflow-Account"
 
-// maxAccount bounds an AccountHeader. A chat account is far shorter. A sign-in can be longer, and it never
-// comes in the header.
+// maxAccount bounds an AccountHeader. A chat account is far shorter. A sign-in can be longer, and the header
+// may not name one (TestARefusedSignInDoesNotFallBackToItsName).
 const maxAccount = 300
 
 // Where an Identity's name and groups come from.
@@ -76,19 +76,13 @@ func (b *Inbox) personOf(ctx context.Context, system, id, name string) (Identity
 		return Identity{}, false, nil
 	}
 	answer, err := b.People.Account(ctx, v1alpha1.Account{System: v1alpha1.AccountSystem(system), ID: id})
-	if err != nil {
-		b.strangers.Do("people", func() { b.Logger.ErrorContext(ctx, "look up person", "error", err) })
-		return Identity{}, false, errUnavailable
-	}
-	if answer.Refused != "" {
-		b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "reason", answer.Refused)
-		return Identity{}, false, errRefused
-	}
-	p := answer.Person
+	p, err := b.answered(ctx, answer, err, "system", system, "account", id)
 	if p == nil {
-		return Identity{}, false, nil
+		return Identity{}, false, err
 	}
-	person := Identity{User: string(p.Spec.User), Accounts: map[string]string{}, source: SourceRecord}
+	// Of the record's chat accounts and sign-ins, Accounts names the one of this call
+	// (TestABridgeActsForTheRecordOfAnAccount).
+	person := Identity{User: string(p.Spec.User), Accounts: map[string]string{system: id}, source: SourceRecord}
 	// The name is checked as a sign-in's is, which also refuses a name that two records have.
 	if err := b.Admit(ctx, person.User); err != nil {
 		return Identity{}, false, err
@@ -97,26 +91,22 @@ func (b *Inbox) personOf(ctx context.Context, system, id, name string) (Identity
 		person.Groups = append(person.Groups, string(g))
 	}
 	for _, a := range p.Spec.Accounts {
-		switch a.System {
-		// Each of these names one person, so a run that any of them started knows the person from every
-		// other (TestAStarterIsKnownByEveryAccountOfTheirRecord, TestAStarterOnTheWebIsKnownUnderALaterRecord).
-		case v1alpha1.AccountSlack, v1alpha1.AccountOIDC:
+		if a.System != v1alpha1.AccountGitHub {
+			// Each account names one person, so a run that any of them started knows the person from every other,
+			// also in a system that is new here (TestAStarterIsKnownByEveryAccountOfTheirRecord,
+			// TestAStarterOnTheWebIsKnownUnderALaterRecord).
 			person.chats = append(person.chats, string(a.System)+":"+a.ID)
-		case v1alpha1.AccountGitHub:
-			// An identity holds one GitHub ID. With two, the one left out could have started a run
-			// that this person then approves.
-			if person.Accounts[engine.GitHubIDAccount] != "" {
-				b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "person", person.User, "reason", "the Person lists more than one github account")
-				return Identity{}, false, errRefused
-			}
-			// A record holds the numeric ID, and engine.SystemGitHub is the key of a login.
-			person.Accounts[engine.GitHubIDAccount] = a.ID
+			continue
 		}
+		// An identity holds one GitHub ID. With two, the one left out could have started a run
+		// that this person then approves.
+		if person.Accounts[engine.GitHubIDAccount] != "" {
+			b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "person", person.User, "reason", "the Person lists more than one github account")
+			return Identity{}, false, errRefused
+		}
+		// A record holds the numeric ID, and engine.SystemGitHub is the key of a login.
+		person.Accounts[engine.GitHubIDAccount] = a.ID
 	}
-	// The account that the caller acts for is the one that a run of this person remembers, whichever the
-	// record lists last (TestABridgeActsForTheRecordOfAnAccount).
-	person.Accounts[system] = id
-	person.chats = append(person.chats, system+":"+id)
 	if name != "" && name != person.User {
 		b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "person", person.User, "bridge_name", name,
 			"reason", "the bridge's name for the account isn't the user of the Person that lists it")

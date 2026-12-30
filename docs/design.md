@@ -282,12 +282,11 @@ A real deployment must replace these:
   the run in the inbox. The run records which of these systems the initiator is in. When
   an agent starts a run with `startRun`, the run records the `agent` system, where no person
   has an account, so `startRun` refuses a Workflow whose task policy uses `excludeInitiator`. The
-  inbox compares it with the responder's account in that system, which an ID token claim
-  or a static token names, and refuses a responder with no account there. For webhooks of other profiles, shared tokens, NATS and
+  inbox compares it with the responder's account in that system, which an ID token claim,
+  a static token or, for GitHub, a [Person record](auth.md#the-github-id-in-a-record) names, and refuses a responder with no account there. For webhooks of other profiles, shared tokens, NATS and
   Kafka, the sender chooses the initiator or names none. A step that excludes such an
   initiator fails with `InitiatorUnmapped` when its task would open, as does one whose
-  initiator is in a system the inbox knows no accounts in. The inbox also knows the GitHub
-  accounts that Person records list. The trigger reports sources
+  initiator is in a system the inbox knows no accounts in. The trigger reports sources
   whose runs would fail with a `SeparationOfDutiesUnenforced` condition. Only the issuer
   may set the account claims. A person who can set their own `github` claim can name
   another account and approve their own run.

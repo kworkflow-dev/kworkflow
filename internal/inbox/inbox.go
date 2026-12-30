@@ -66,14 +66,13 @@ type Identity struct {
 	// signIn is the issuer, # and the subject of the ID token that the person signed in with, as an
 	// oidc account of a Person has it.
 	signIn string
-	// chats are the chat account that the caller may act for and those of the person's record,
-	// each as system:id.
+	// chats are the accounts that the inbox checked, each as system:id: the chat account that the
+	// caller may act for, the sign-in, and the chat accounts and sign-ins of the person's record.
 	chats []string
 }
 
-// ids are the accounts that a run remembers its starter by: their GitHub ID, the chat account
-// of the call and every chat account of their record, so that the person is the starter from
-// each of them (TestAStarterIsKnownByEveryAccountOfTheirRecord).
+// ids are the accounts that a run remembers its starter by, their GitHub ID and chats, so that the
+// person is the starter from each of them (TestAStarterIsKnownByEveryAccountOfTheirRecord).
 func (i Identity) ids() []string { return engine.AccountIDs(i.Accounts, i.chats...) }
 
 // Tokens maps static bearer tokens to people, for development and machines.
@@ -286,7 +285,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	b.strangers = &httpx.Lines{}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		// No other site may show the page in a frame, where its own clicks would count as the person's.
+		// In another site's frame, that site's clicks would count as the person's (TestNoOtherSiteFramesThePage).
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		_, _ = w.Write(page)
 	})
@@ -402,20 +401,22 @@ var (
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
 	errRefused         = &httpx.StatusError{Status: http.StatusForbidden, Msg: "this person may not use kworkflow. Ask an administrator", Reason: PersonRefused}
 	errNamesDiffer     = &httpx.StatusError{Status: http.StatusForbidden, Msg: "the chat app's name for this person isn't the user of their Person record. Ask an administrator to make the two agree", Reason: NamesDiffer}
+	errNoRecord        = &httpx.StatusError{Status: http.StatusForbidden, Msg: "no Person record lists this account", Reason: NoRecord}
+	errCrossSite       = &httpx.StatusError{Status: http.StatusForbidden, Reason: CrossSite,
+		Msg: "the browser sent this request from another site or subdomain, or its Origin and the Host that reached the inbox differ"}
 )
 
-// NamesDiffer is the reason of the 403 for a person whom a bridge names otherwise than the record
-// that lists their account does.
-const NamesDiffer = "names_differ"
-
-// NoRecord is the reason of the 403 for an account that no Person record lists, when the caller names nobody
-// beside it.
-const NoRecord = "no_record"
-
-var errNoRecord = &httpx.StatusError{Status: http.StatusForbidden, Msg: "no Person record lists this account", Reason: NoRecord}
-
-// PersonRefused is the reason, in httpx.ReasonHeader, of the 403 for a person whose record refuses them.
-const PersonRefused = "person_refused"
+// The reasons that a 403 of the inbox gives in httpx.ReasonHeader.
+const (
+	// PersonRefused is for a person whose record refuses them.
+	PersonRefused = "person_refused"
+	// NamesDiffer is for a person whom a bridge names otherwise than the record that lists their account does.
+	NamesDiffer = "names_differ"
+	// NoRecord is for an account that no Person record lists, when the caller names nobody beside it.
+	NoRecord = "no_record"
+	// CrossSite is for a request that changes something and comes from another site or subdomain.
+	CrossSite = "cross_site"
+)
 
 // Admit refuses user when their Person record is suspended or broken, and answers 503 while
 // the records aren't listed. The log has the reason, and the caller doesn't.
@@ -429,12 +430,17 @@ func (b *Inbox) record(ctx context.Context, user string) (*v1alpha1.Person, erro
 		return nil, nil
 	}
 	answer, err := b.People.Lookup(ctx, user)
+	return b.answered(ctx, answer, err, "person", user)
+}
+
+// answered is the record in answer, or nil when none matched. A refusal's log line names the person with who.
+func (b *Inbox) answered(ctx context.Context, answer people.Answer, err error, who ...any) (*v1alpha1.Person, error) {
 	if err != nil {
 		b.strangers.Do("people", func() { b.Logger.ErrorContext(ctx, "look up person", "error", err) })
 		return nil, errUnavailable
 	}
 	if answer.Refused != "" {
-		b.Logger.InfoContext(ctx, "person refused", "audit", true, "person", user, "reason", answer.Refused)
+		b.Logger.InfoContext(ctx, "person refused", slices.Concat([]any{"audit", true}, who, []any{"reason", answer.Refused})...)
 		return nil, errRefused
 	}
 	return answer.Person, nil
@@ -502,16 +508,8 @@ type Admitted struct {
 // TestARequestEndsBeforeTheBridgeGivesUp checks the 20 seconds and the 10.
 const requestTimeout = 20 * time.Second
 
-// CrossSite is the reason of the 403 for a request that changes something and comes from another site or
-// subdomain.
-const CrossSite = "cross_site"
-
 // A browser behind a login proxy sends the proxy's cookie with a request that another site makes.
-var (
-	crossOrigin  = http.NewCrossOriginProtection()
-	errCrossSite = &httpx.StatusError{Status: http.StatusForbidden, Reason: CrossSite,
-		Msg: "the browser sent this request from another site or subdomain, or its Origin and the Host that reached the inbox differ"}
-)
+var crossOrigin = http.NewCrossOriginProtection()
 
 const maxLoggedHeader = 128
 
@@ -540,11 +538,11 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 				return err
 			}
 			person, via, err := b.actAs(r, caller)
-			if asks := route == "admitted" && errors.Is(err, errNoRecord); err != nil && !asks {
-				as := r.Header.Get("Impersonate-User")
-				b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
-			}
 			if err != nil {
+				if asks := route == "admitted" && errors.Is(err, errNoRecord); !asks {
+					as := r.Header.Get("Impersonate-User")
+					b.refused(ctx, "caller may not act", Person(caller, ""), err, "as", as[:min(len(as), maxImpersonatedName)])
+				}
 				return err
 			}
 			trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.person_source", person.source))

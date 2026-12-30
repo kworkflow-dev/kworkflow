@@ -54,7 +54,7 @@ type Sender struct {
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the sender in other systems, to match the run's initiator.
 	Accounts map[string]string `json:"accounts,omitempty"`
-	// Chats are the sender's chat accounts that the inbox checked, each as system:id.
+	// Chats are the sender's chat accounts and sign-ins that the inbox checked, each as system:id.
 	Chats []string `json:"chats,omitempty"`
 }
 

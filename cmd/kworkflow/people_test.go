@@ -28,6 +28,25 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
+// peopleCluster is an API server with the CRDs.
+func peopleCluster(t *testing.T) (*envtest.Environment, ctrlclient.Client) {
+	t.Helper()
+	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
+	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
+	require.NoError(t, err)
+	return env, kube
+}
+
+// userOn is the kubeconfig of a new user name of env, who has no rights yet.
+func userOn(t *testing.T, env *envtest.Environment, name string) []byte {
+	t.Helper()
+	user, err := env.AddUser(envtest.User{Name: name}, nil)
+	require.NoError(t, err)
+	kubeconfig, err := user.KubeConfig()
+	require.NoError(t, err)
+	return kubeconfig
+}
+
 // serverOn starts the server as a subprocess against the API server of kubeconfig, with static
 // tokens for alice and bob and the Person records in the namespace people. flags follow the
 // server's others.
@@ -44,7 +63,7 @@ func serverOn(t *testing.T, kubeconfigOf []byte, flags ...string) (cmd *exec.Cmd
 }
 
 // processOn starts kworkflow with args as a subprocess against the API server of kubeconfig,
-// with the Person records in the namespace people and no Temporal.
+// with the Person records in the namespace people and no Temporal, until the test ends.
 func processOn(t *testing.T, kubeconfigOf []byte, args ...string) (*exec.Cmd, *lockedBuffer) {
 	t.Helper()
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
@@ -59,6 +78,10 @@ func processOn(t *testing.T, kubeconfigOf []byte, args ...string) (*exec.Cmd, *l
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+	})
 	return cmd, output
 }
 
@@ -66,11 +89,7 @@ func processOn(t *testing.T, kubeconfigOf []byte, args ...string) (*exec.Cmd, *l
 // token is refused, and alice, who has no record, gets past the check. Temporal is away, so
 // what she gets is 503 from the list and not a refusal.
 func TestTheServerRefusesASuspendedPerson(t *testing.T) {
-	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
-	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
-	if err != nil {
-		t.Fatal(err)
-	}
+	env, kube := peopleCluster(t)
 	for _, obj := range []ctrlclient.Object{
 		&corev1.Namespace{Name: "people"},
 		&v1alpha1.Person{Namespace: "people", Name: "bob", Spec: v1alpha1.PersonSpec{User: "bob", Suspended: true}},
@@ -79,11 +98,7 @@ func TestTheServerRefusesASuspendedPerson(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd, url, output := serverOn(t, env.KubeConfig)
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	})
+	_, url, output := serverOn(t, env.KubeConfig)
 	tasks := func(token string) int {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/v1/tasks", nil)
 		if err != nil {
@@ -114,19 +129,8 @@ func TestTheServerRefusesASuspendedPerson(t *testing.T) {
 // Role goes again, the server says that nothing confirms its copy, and stays ready, because
 // events don't need the people.
 func TestTheServerIsReadyOnceThePeopleAreListed(t *testing.T) {
-	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
-	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, err := env.AddUser(envtest.User{Name: "server"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kubeconfig, err := server.KubeConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
+	env, kube := peopleCluster(t)
+	kubeconfig := userOn(t, env, "server")
 	reads := []string{"get", "list", "watch"}
 	subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "server"}}
 	for _, obj := range []ctrlclient.Object{
@@ -142,11 +146,7 @@ func TestTheServerIsReadyOnceThePeopleAreListed(t *testing.T) {
 		}
 	}
 	metricsAddr := freeAddr(t)
-	cmd, _, output := serverOn(t, kubeconfig, "--metrics-addr", metricsAddr)
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	})
+	_, _, output := serverOn(t, kubeconfig, "--metrics-addr", metricsAddr)
 	untilReadyz(t, metricsAddr, output, "503 for the people alone", func(code int, body string) bool {
 		return code == http.StatusServiceUnavailable && strings.Contains(body, people.ErrNotListed.Error())
 	})
@@ -189,13 +189,8 @@ func untilReadyz(t *testing.T, metricsAddr string, output *lockedBuffer, what st
 // the Role, it marks the trigger until a record holds a GitHub ID, and again once that person is
 // suspended.
 func TestTheControllerCountsRecords(t *testing.T) {
-	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
-	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
-	require.NoError(t, err)
-	user, err := env.AddUser(envtest.User{Name: "controller"}, nil)
-	require.NoError(t, err)
-	kubeconfig, err := user.KubeConfig()
-	require.NoError(t, err)
+	env, kube := peopleCluster(t)
+	kubeconfig := userOn(t, env, "controller")
 	create := func(objects ...ctrlclient.Object) {
 		t.Helper()
 		for _, obj := range objects {
@@ -228,11 +223,7 @@ func TestTheControllerCountsRecords(t *testing.T) {
 		trig,
 	)
 	metricsAddr := freeAddr(t)
-	cmd, output := processOn(t, kubeconfig, "controller", "--leader-election-namespace", "people", "--metrics-addr", metricsAddr)
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	})
+	_, output := processOn(t, kubeconfig, "controller", "--leader-election-namespace", "people", "--metrics-addr", metricsAddr)
 	status := func(kind string) metav1.ConditionStatus {
 		var got v1alpha1.WorkflowTrigger
 		require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKeyFromObject(trig), &got))

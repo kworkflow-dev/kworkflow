@@ -42,14 +42,14 @@ const (
 	namesDifferNote = "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent."
 	// personRefusedNote is what a person hears for a click or command that the inbox refuses because their record does.
 	personRefusedNote = "I can't act for you right now. Ask an operator to check your kworkflow account."
-	// suspendedEvery is how often a suspended person hears refusedNote.
+	// suspendedEvery is how often Deliver sends a person refusedNote or namesDifferNote.
 	suspendedEvery = time.Minute
 )
 
 // Deliver has the server store e. It tries again until ctx is over, or the server refuses e
 // (TestTheBridgeSendsAnEventAgain). Whoever wrote more than a thread takes hears that, and Slack needn't send it again
-// (TestAMessageThatNoThreadTakes). A person whose record refuses them and who writes to the bot or clicks hears that once a minute from each bridge
-// (TestASuspendedPersonHearsItOnce).
+// (TestAMessageThatNoThreadTakes). A person whose record refuses them and who writes to the bot or clicks hears that
+// once a minute from each bridge (TestASuspendedPersonHearsItOnce).
 func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	because := func(reason string) {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.reason", reason))

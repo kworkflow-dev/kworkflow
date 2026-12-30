@@ -69,7 +69,7 @@ as the Kubernetes API server does:
   `sre` group is `oidc:sre`. `oidc` names the inbox's one issuer. `-` turns the prefix off,
   and any other value is used as given.
 - The inbox refuses a token whose username or any group starts with `system:`, `kworkflow:`
-  or `machine:` after the prefix is added. kworkflow keeps the last two for itself. Kubernetes reserves that prefix for its own users and groups, and
+  or `machine:` after the prefix is added. kworkflow keeps the last two for itself. Kubernetes reserves `system:` for its own users and groups, and
   tenancy sends the person's groups to the API server, so an issuer that hands out a group
   named `system:masters` would otherwise give its holder every tenant's runs. The API server
   does this only when its `userValidationRules` say so, and the inbox always does. With the
@@ -129,9 +129,9 @@ Otherwise the person who sent the event looks like someone else and may approve 
 ServiceAccount can't sign in to the inbox, so it never responds. The inbox refuses a
 responder with no `kubernetes` account, because it can't tell whether they sent the event.
 
-A GitHub run is matched the same way, through each responder's `github` account. The
-account can also be `githubID`, the numeric user ID, and
-[only the ID survives a rename](auth.md#who-counts-as-the-initiator). GitHub ignores case in
+A GitHub run is matched the same way, through each responder's `github` account, the login, or
+`githubID`, the numeric user ID. A [Person record](auth.md#the-github-id-in-a-record) can hold the ID
+too. [Only the ID survives a rename](auth.md#who-counts-as-the-initiator). GitHub ignores case in
 logins, so the inbox does too. Every other source gives an initiator that
 its sender chose, or none: `genericHMAC`, shared tokens, NATS, Kafka and `alertmanager`. A
 step whose policy sets `excludeInitiator` fails with `InitiatorUnmapped` on runs from

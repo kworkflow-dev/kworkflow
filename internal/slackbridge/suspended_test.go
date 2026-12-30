@@ -2,7 +2,6 @@ package slackbridge
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,8 +16,9 @@ import (
 // TestASuspendedPersonHearsItOnce suspends alice after she asked for a run. Slack gets an acknowledgement
 // for everything she writes and clicks then, so it sends nothing again and the bridge gives nothing up.
 // She hears refusedNote once for what she writes to the bot and clicks, and nothing for what she writes
-// to others, in the channel or in the run's thread. The inbox refuses her approval, and a note says so. While the records aren't listed, her message to the bot isn't
-// acknowledged, so Slack sends it again.
+// to others, in the channel or in the run's thread. The inbox refuses her approval and her stop, and she hears
+// personRefusedNote for each. While the records aren't listed, her message to the bot isn't acknowledged, so
+// Slack sends it again.
 func TestASuspendedPersonHearsItOnce(t *testing.T) { onBothTransports(t, aSuspendedPersonHearsItOnce) }
 
 func aSuspendedPersonHearsItOnce(t *testing.T, p *wholePath) {
@@ -74,15 +74,9 @@ func aSuspendedPersonHearsItOnce(t *testing.T, p *wholePath) {
 	acked(p.say("", "UALICE", bot+"ship 998"))
 	p.press(card, "Approve")
 	require.Len(t, told(), 1, "one note a minute")
-	notes := func(text string) []fakeslack.Post {
-		return p.fs.Sent(func(q fakeslack.Post) bool {
-			return q.Method == "chat.postEphemeral" && q.User == "UALICE" && q.Text == text
-		})
-	}
-	p.soon("the same words for her approval", func() bool { return len(notes(personRefusedNote)) == 1 })
-	run := p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == asked.ts && strings.Contains(q.Text, "Run ID: ") })[0]
-	p.press(run, "Stop")
-	p.soon("the same words for her stop", func() bool { return len(notes(personRefusedNote)) == 2 })
+	p.soon("the same words for her approval", func() bool { return p.told("UALICE", personRefusedNote) == 1 })
+	p.press(p.in(asked.ts, "Run ID: ")[0], "Stop")
+	p.soon("the same words for her stop", func() bool { return p.told("UALICE", personRefusedNote) == 2 })
 	require.InDelta(t, before, gaveUp(), 0)
 	all, marked, _ = hers()
 	require.Equal(t, 3, all, "her first message and two replies")
@@ -130,8 +124,7 @@ func TestASuspendedPersonsDirectMessageInARead(t *testing.T) {
 
 // TestWhatTheInboxSaysOfAWriter has the inbox answer the bridge's question about alice in each way. Only its refusal
 // of her as a person marks her messages. Another answer about her marks nothing, and the thread goes on with her
-// message. An answer about the bridge or the server, or none, has the
-// thread read again.
+// message. An answer about the bridge or the server, or none, has the thread read again.
 func TestWhatTheInboxSaysOfAWriter(t *testing.T) {
 	p := newWholePath(t)
 	defer p.serve()()

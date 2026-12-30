@@ -62,10 +62,10 @@ that forbids something, such as "nobody approves outside office hours".
 
 ## 4. Person records are Kubernetes objects
 
-2026-12-28. Being built in [#350](https://github.com/kworkflow-dev/kworkflow/issues/350).
+2026-12-28. In use. [#350](https://github.com/kworkflow-dev/kworkflow/issues/350) tracks what is left to build.
 
-A `Person` record says which groups and which Slack and GitHub accounts belong to one
-person, and whether that person is suspended. The identity provider stays the place where an
+A [`Person` record](auth.md#people-and-their-records) says which groups, sign-ins, Slack accounts and
+GitHub ID belong to one person, and whether that person is suspended. The identity provider stays the place where an
 organization manages its people. kworkflow needs a small copy, and Kubernetes can hold it,
 control who reads it and tell every server about a change.
 

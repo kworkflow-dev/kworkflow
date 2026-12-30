@@ -168,10 +168,7 @@ func personIn(place chat.Place, team, user string) chat.Person {
 
 // accountIn is the workspace and the user of the Person with id, who did something in place.
 func accountIn(place chat.Place, id string) (team, user string) {
-	team, user, other := strings.Cut(id, "/")
-	if !other {
-		return place.Workspace, id
-	}
+	team, user, _ = strings.Cut(chat.Person{ID: id}.Account(place), "/")
 	return team, user
 }
 
@@ -358,7 +355,7 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		out.Next = next + "|"
 	}
 	size := pageRoom
-	var kept []slack.Message
+	var messages []chat.Message
 	var ids []string
 	for _, m := range msgs {
 		switch {
@@ -371,8 +368,10 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		case at.ts == "" && last != "" && m.Timestamp >= last:
 			continue
 		}
-		kept = append(kept, m)
-		if p := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg).Person; gated && at.ts != "" && p != nil && !slices.Contains(ids, p.ID) {
+		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
+		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
+		messages = append(messages, message)
+		if p := message.Person; gated && at.ts != "" && p != nil && !slices.Contains(ids, p.ID) {
 			ids = append(ids, p.ID)
 		}
 	}
@@ -382,12 +381,10 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 		c.logger.WarnContext(ctx, "a thread's call", "call", "read_thread", "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
 		return chat.Thread{Result: r}
 	}
-	for _, m := range kept {
-		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
-		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
-		if message.Person != nil && slices.Contains(ids, message.Person.ID) {
-			w := writers[message.Person.ID]
-			message.Person.User, message.Refused = cmp.Or(message.Person.User, w.user), w.refused
+	for _, message := range messages {
+		if p := message.Person; p != nil {
+			w := writers[p.ID]
+			p.User, message.Refused = cmp.Or(p.User, w.user), w.refused
 		}
 		encoded, _ := json.Marshal(message)
 		if size += len(encoded) + 1; size > chat.MaxPage {

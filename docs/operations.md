@@ -1557,24 +1557,13 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
-The same release signs a person's chat accounts with their answer, and the sign-in of a person who answers with an
-ID token, even in an install with no Person records. An older worker doesn't know them and refuses an
-answer that has any, so a click in Slack or on the inbox page gets an error and decides nothing. Upgrade the workers
-before the server, and roll the server back before the workers. If you upgrade both at once, as the chart does, answer
-again once every worker runs the new release. A run that was open before the upgrade doesn't know its starter's
-sign-in, so a record that later gives them another name makes them a stranger to it. A run from
-before the upgrade that stored no GitHub ID for its starter still compares logins. Another person who has taken over
-the starter's old login then counts as the starter of that run.
-
-The same release refuses to start the server with a `server.oidc.issuer` that holds `#` or `?`.
-
 The same release shows an agent's prose for a report that fails or comes out empty on
 [a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
 report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
 until those runs have ended before you roll back.
 
-The first release with [Person records](auth.md#people-and-their-records) has the server tell a thread of a
-message whose writer a record refuses, and the thread notes it and does nothing else. An older worker doesn't know
+The same release has the server tell a thread of a message whose writer a
+[Person record](auth.md#what-a-suspension-stops) refuses, and the thread notes it and does nothing else. An older worker doesn't know
 that signal and takes it for a message without a person. So the two can't replay each other's threads that got
 such a signal while they were at work:
 
@@ -1632,94 +1621,72 @@ upgrade, so run the new release's `kworkflow compile -f` on yours first. For the
 An open run evaluates such an expression in the steps that it still has to start. The gateway logs `correlation key
 skipped` for a key that doesn't compile and delivers no events by it, as it did before for any wrong key.
 
-The first release after 0.39.0-alpha.10 adds the `Person` kind, and the server reads it.
-Open runs replay and go on. Do these before the upgrade, in this order:
+The first release after 0.39.0-alpha.10 adds the [`Person` kind](auth.md#people-and-their-records), and the server and the controller read it.
+Open runs replay and go on. Before the upgrade:
 
 - Apply the new CRDs, as below. Without the `Person` kind the new server and the new
   controller log "apply the new CRDs" and exit. The chart can't check for the kind, because
-  `helm template` and Argo CD see no cluster. With the chart, this and the tokens file are
-  all you do yourself.
+  `helm template` and Argo CD see no cluster.
 - Check the inbox tokens file. The server no longer loads a file that names a user or a
   group that starts with `system:`, `kworkflow:` or `machine:`.
-- Outside the chart, create the Roles in the people's namespace. The server's lets it
-  `get`, `list` and `watch` `people` and `update` `people/status`. The controller's lets it
-  `list` and `watch` `people`.
-- Outside the chart, start the new server and the new controller with `--people-namespace`,
-  last. The controller refuses to start without the flag, and an older one doesn't know it.
+- Check `server.oidc.issuer`. The server refuses to start with one that holds `#` or `?`.
 
-After the upgrade the inbox answers 503 until the server has listed the Person records.
-`/readyz` fails until then too. Later, when the API server is away for more than 5 minutes, the inbox answers
-503 to everyone, with a static token too, because the server
-[can't tell who is suspended](auth.md#people-and-their-records). Runs and events go on. The new alert
-`KworkflowPeopleOutOfDate` fires before that. An import of many records stops nobody.
+With the chart, that is all. It upgrades every process at once. A click in Slack or on the inbox page can get an
+error and decide nothing while an old worker still runs, so answer again once every worker runs the new release.
+Without the chart, do these too, in this order:
 
-The first release after 0.39.0-alpha.10 also has the server take a person in Slack from the
-[record that lists their Slack account](auth.md#a-slack-account-and-its-record). Open runs
-replay and go on, and the server and the bridge work together in either order. Before the
-upgrade:
+1. Create the Roles in the people's namespace. The server's lets it `get`, `list` and `watch`
+   `people` and `update` `people/status`. The controller's lets it `list` and `watch` `people`.
+2. Grant the bridge's ServiceAccount `impersonate` on `chataccounts` named `slack` in
+   `inbox.kworkflow.dev`. Without it the new inbox answers the new bridge 403 for every person.
+3. Upgrade the workers. The new server signs a person's Slack accounts and sign-in with their answer, even
+   with no Person records, and an older worker refuses such an answer.
+4. Start the new server and the new controller with `--people-namespace`. The controller refuses to start
+   without the flag, and an older one doesn't know it.
+5. Upgrade the Slack bridge. With an older server, a new bridge lets a person with only a record pass, and the
+   server then refuses each thing that they try. If such a person writes a message that only a read finds, they hear that
+   kworkflow can't match their account. A proxy between the two that drops an empty
+   `Impersonate-User` header makes this worse. If the bridge's token is a person's, that person's token then acts for a
+   stranger.
 
-- For each person who is in `slack.people` and has a record with a Slack account, compare the
-  two. The `user` must be the same in both. Where it isn't, the server refuses the person
-  in Slack with the reason `names_differ` and logs `person refused` with `account`, `person`
-  and `bridge_name`. Records are new, so write each record with the `user` that
-  `slack.people` already gives. A person's open runs know them by that name. Don't change
-  the name in `slack.people` to fit a record. To give a person another name, follow
-  [the steps for a rename](auth.md#a-slack-account-and-its-record). After the
-  upgrade the person has the record's `groups` alone, so move a group that only
-  `slack.people` has into the record.
-- Give each record one GitHub ID. The server refuses a person in Slack whose record lists
-  two, and logs `person refused` with the reason "the Person lists more than one github
-  account".
-- Look for records with the condition `Conflict`, which two records with one account get,
-  and `NameMismatch`. The server refuses their people in Slack as it refuses them at a
-  sign-in. `kubectl get people -o yaml` shows the conditions.
-- The API server now refuses a Slack ID in a record that isn't `<team ID>/<user ID>`, such
-  as `T0123/U0456`. It checks a stored record only when the record changes, so look over
-  the Slack IDs of your records once. An ID in another form matches nobody, and a
-  suspension by that account stops nobody.
-- Once a record that isn't suspended lists a GitHub ID, a run from GitHub with an
-  `excludeInitiator` task opens the task and no longer fails with `InitiatorUnmapped`.
-  A record with `Conflict` or two GitHub IDs doesn't count. When there are only such
-  records, the run fails at once with `InitiatorUnmapped`. Before, its task opened and
-  nobody could answer it.
-  People whose record lists a GitHub ID answer it in Slack. A person who signs in can't
-  answer it until their token or claim has `githubID`.
-- Outside the chart, grant the bridge's ServiceAccount `impersonate` on `chataccounts` named
-  `slack` in `inbox.kworkflow.dev`. Without it the inbox answers the bridge 403 for every
-  person. The chart grants it.
-- Keep `slack.people`. A person with no record needs it, and so does a rollback.
-- Upgrade the server before the Slack bridge. A person with a record and no entry in
-  `slack.people` can use Slack once both are new. The bridge then asks the server about
-  each account that `slack.people` doesn't name. Before a click, a reply or a command it
-  asks at most once in 5 seconds for each account and copy of the bridge. A thread's read
-  asks once for each writer in the thread, whoever they are. For an account that no record lists, the server answers 403 with
-  `Kworkflow-Reason: no_record`. It logs nothing for the question, and counts it in
-  `kw_inbox_requests_total` with `route="admitted"` and `outcome="forbidden"`, so that
-  series grows with each read of a thread that a stranger wrote in. No alert of the chart
-  reads it. A new bridge with an older server
-  lets a person with only a record pass, and the server then refuses each thing that they
-  try. The bridge logs once at ERROR that the inbox doesn't say who a Slack account is.
-  It logs the same when it lacks the grant on `chataccounts`. A proxy between the
-  bridge and the server that drops an empty `Impersonate-User` header, together with an
-  older server and a bridge whose token is a person's, lets that person's token act for a
-  stranger again. In both cases above a person with
-  only a record who writes a message that only a read finds hears that kworkflow can't
-  match their account.
-- The server's event consumers now start once it has listed the Person records. A server
+To roll back, take the bridge first, then the server, and the workers last.
+
+What changes after the upgrade:
+
+- The inbox answers 503 until the server has listed the Person records, and `/readyz` fails until then. Later it
+  answers 503 to everyone when the server [can't confirm its copy](auth.md#how-old-the-servers-copy-may-be) for 5 minutes.
+  The new alert `KworkflowPeopleOutOfDate` fires before that.
+- The server's event consumers start once it has listed the Person records. A server
   that may not list them takes no events from a broker, and isn't ready. After 10 seconds it
   logs once at WARN "the event consumers wait for the Person records", beside the `watch
   people` errors, which have the API server's answer.
+- Keep `slack.people`. A person with no record needs it, and so does a rollback. When you write a record for a person
+  who is in it, use [the same `user`](auth.md#one-name-for-each-person), and put every group that they need into the
+  record. The groups in `slack.people` count for nothing then.
+- A run that was open before the upgrade doesn't know its starter's Slack accounts and sign-in. Neither does a
+  task that an older worker opened during the rollout, even after a new worker took it over, nor an answer that an older server
+  took. A record that gives the person another name then makes them a stranger to the run, and they can approve
+  it. So write no such record before these runs have ended, or
+  [suspend the person first](auth.md#one-name-for-each-person).
+- The bridge asks the server about each Slack account that `slack.people` doesn't name. For an account that no record
+  lists, the server answers 403 with `Kworkflow-Reason: no_record` and logs nothing. It counts the question in
+  `kw_inbox_requests_total` with `route="admitted"` and `outcome="forbidden"`, so that series grows with
+  each read of a thread that a stranger wrote in. No alert of the chart reads it.
 
 The same release records a GitHub sender's numeric user ID with the run, so that `excludeInitiator` still
-[knows a person who renamed their login](auth.md#who-counts-as-the-initiator). To use it, add `githubID` to
-`server.oidc.accountClaims` or to `accounts` in `tokens.json`, and keep `github`. Some runs have no ID: those that an
-older server started, those whose event an older server had queued in a lane, and those that an older worker
-started during the rollout. On a run without an ID, a person who has only `githubID` can't answer an approval or a question
-that excludes the initiator, and doesn't count as the `starter` who may send messages. A person who has `github`
-too is compared by login there, as before. Keep `github` until every run without an ID has ended and you plan no
-rollback. The controller's `SeparationOfDutiesUnenforced` check reads `server.oidc.accountClaims` and the Person
-records, so with static tokens alone it reports GitHub sources even when the tokens hold `githubID`. An older server can't load a `tokens.json` that holds an ID as a number, so write it as text until every
-server runs the new release, and before a rollback.
+[knows a person who renamed their login](auth.md#who-counts-as-the-initiator). To use it, give each person's ID in their
+[record](auth.md#the-github-id-in-a-record), in `server.oidc.accountClaims` as `githubID`, or in `accounts` in `tokens.json`. Keep
+the login under `github` until every run without an ID has ended and you plan no rollback:
+
+- Some runs have no ID: those that an older server started, those whose event an older server had queued in a lane,
+  and those that an older worker started during the rollout.
+- On such a run the server compares logins. A person who has only an ID can't answer an approval or a question that
+  excludes the initiator, and doesn't count as the `starter` who may send messages. Another person who has taken over the
+  starter's old login counts as the starter.
+- An older server can't load a `tokens.json` that holds an ID as a number. Write it as text until every
+  server runs the new release, and before a rollback.
+- The controller doesn't read `tokens.json`. With static tokens alone, its `SeparationOfDutiesUnenforced` check reports
+  GitHub sources even when the tokens hold `githubID`.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -1855,7 +1822,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 |---|---|---|---|
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
 | `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. The server counts both, and the controller counts `people`. |
-| `kw_people_confirmed_timestamp_seconds` | gauge | none | When the server's copy of the [Person records](auth.md#people-and-their-records) last had every change, in Unix time. The server compares it with the API server every 30 seconds, so it's normally up to a minute old, and at 5 minutes the inbox answers 503 to everyone. Only the server has it. |
+| `kw_people_confirmed_timestamp_seconds` | gauge | none | When the server's copy of the [Person records](auth.md#how-old-the-servers-copy-may-be) last had every change, in Unix time. The server compares it with the API server every 30 seconds, so it's normally up to a minute old, and at 5 minutes the inbox answers 503 to everyone. Only the server has it. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
@@ -1886,7 +1853,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, `socket` for a Socket Mode connection that was lost, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `denied` (Slack refuses the call until someone [changes the app, a token or the channel](#slack-alerts)), `refused` (Slack answered with another error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered, or the answer was cut off) or `other`. For `socket` it is `ping_timeout`, `closed` or `connection`. The call's span has the code of an `other`. |
 | `kw_slack_inbox_calls_total` | counter | `acting_for`, `outcome`, `error` | The bridge's calls to the inbox, each try counted. `acting_for` is `reader` when the bridge reads runs as a channel's reader, `person` when it acts for someone in Slack, and `bridge` when it [hands over an event](auth.md#what-the-slack-bridge-may-tell-the-server). `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
 | `kw_slack_gave_up_total` | counter | `kind` | What the bridge stopped trying to do in Slack. [Slack alerts](#slack-alerts) lists the kinds. The bridge exports each at 0 from its start, and logs `gave up` at ERROR with the kind and the cause. |
-| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `suspended` when the person's [record](auth.md#people-and-their-records) refuses them, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
+| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `suspended` when the person's [record](auth.md#what-a-suspension-stops) refuses them, `names_differ` when `slack.people` and the record [name them differently](auth.md#one-name-for-each-person), or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
 | `kw_inbox_chat_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check which channels a bridge may speak for. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. |
 | `kw_chat_served_total` | counter | `call`, `outcome`, `reason` | [The worker's calls](auth.md#who-may-call-the-slack-bridge) that the Slack bridge answered. `outcome` is `done`, `refused`, `later` (it didn't happen, and can be tried again) or `uncertain` (Slack or the inbox gave no clear answer). `reason` is `caller` for a caller that isn't the worker. Each call has a span `chat serve <call>`. The bridge logs a call that Slack or the inbox refused or failed, and the username of a ServiceAccount that isn't the worker's. A caller without a good token shows only in the span and this counter. |
 | `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
@@ -2168,8 +2135,8 @@ When events start no runs:
 | Alert | What people notice | What to do | How long it stays, and what says that it's over |
 |---|---|---|---|
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
-| `KworkflowWatchFailing` | The process that `container` names acts on its copy of the [people](auth.md#people-and-their-records) or the triggers and misses each change since. At the server, a new trigger does nothing, or a person who is suspended still acts for up to 5 minutes. `KworkflowPeopleOutOfDate` fires before that time is over. At the controller, only `SeparationOfDutiesUnenforced` is out of date. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the process's log, which has the cause. Most often its Role is missing | 5 minutes after the last failed list or watch |
-| `KworkflowPeopleOutOfDate` (critical) | A server can't confirm its copy of the [people](auth.md#people-and-their-records), so it may not know who is suspended. 5 minutes after the last confirmation, its inbox answers 503 to everyone. Fires after 2.5 minutes, also when the API server takes no connection. An import of many records doesn't fire it | Read `the copy of the people isn't confirmed` in the server's log, which has the cause: the API server is away, the server's Role is missing, or the watch missed a change. For a missed change, restart the server's pod | At the next confirmation, within 30 seconds or a minute |
+| `KworkflowWatchFailing` | The process that `container` names acts on its copy of the [people](auth.md#how-old-the-servers-copy-may-be) or the triggers and misses each change since. At the server, a new trigger does nothing, or a person who is suspended still acts for up to 5 minutes. `KworkflowPeopleOutOfDate` fires before that time is over. At the controller, only `SeparationOfDutiesUnenforced` is out of date. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the process's log, which has the cause. Most often its Role is missing | 5 minutes after the last failed list or watch |
+| `KworkflowPeopleOutOfDate` (critical) | A server can't confirm its copy of the [people](auth.md#how-old-the-servers-copy-may-be), so it may not know who is suspended. 5 minutes after the last confirmation, its inbox answers 503 to everyone. Fires after 2.5 minutes, also when the API server takes no connection. An import of many records doesn't fire it | Read `the copy of the people isn't confirmed` in the server's log, which has the cause: the API server is away, the server's Role is missing, or the watch missed a change. For a missed change, restart the server's pod | At the next confirmation, within 30 seconds or a minute |
 | `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Query `kw_consumer_up == 0`, whose `pod` label names the server. Then read `source not consumed` in that pod's log, which says why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |
@@ -2471,11 +2438,11 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
-| `person refused`, when a [Person record](auth.md#people-and-their-records) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. A refusal by a Slack account has `system` and `account`, and `person` when one record lists the account. When the bridge's name isn't that record's `user`, it also has `bridge_name`. The person gets a 403 that doesn't say why. For a chat event the bridge gets 200 with the reason `suspended`, or `names_differ` when the two names differ, and the person a private note. A read of a Slack thread that has messages of a refused person writes the line once for each read |
+| `person refused`, when a [Person record](auth.md#what-a-suspension-stops) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. A refusal by a Slack account or a listed sign-in has `system` and `account`, and `person` when one record that is in order lists the account. When the bridge's name [isn't that record's `user`](auth.md#one-name-for-each-person), it also has `bridge_name`. When the record of the person's name lists another sign-in, it has `sign_in`, the one that they used. [What the person hears](auth.md#what-a-suspension-stops) doesn't say why. A read of a Slack thread that has messages of a refused person writes the line once for each read |
 | `inbox token's account left out`, at ERROR, each time the server loads a `tokens.json` in which a `githubID` isn't [a GitHub user ID](auth.md#who-counts-as-the-initiator) or another account isn't text | `user` and `account`, the account's key. The person signs in without that account |
-| `look up person`, at ERROR, when the server hasn't listed the Person records yet, or its copy [may be too old](auth.md#people-and-their-records) | `error`. The caller gets a 503 |
+| `look up person`, at ERROR, when the server hasn't listed the Person records yet, or its copy [may be too old](auth.md#how-old-the-servers-copy-may-be) | `error`. The caller gets a 503 |
 | `the copy of the people isn't confirmed`, at WARN, every 30 seconds while the server can't read the Person records or its copy lacks a change | `error`, `for`, the time since the copy was last confirmed, and `refuses_after`, the time after which the inbox answers 503 to everyone |
-| `caller acts`, at DEBUG, for each inbox request that passed the identity checks | `person`, `via`, and `source`: `record` when a [Person record lists the Slack account](auth.md#a-slack-account-and-its-record), `bridge` for a name that a bridge sent, `sign-in` otherwise |
+| `caller acts`, at DEBUG, for each inbox request that passed the identity checks | `person`, `via`, and `source`: `record` when a [Person record](auth.md#people-and-their-records) lists the Slack account or the sign-in, `bridge` for a name that a bridge sent, `sign-in` otherwise |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
 | `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
 | `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |

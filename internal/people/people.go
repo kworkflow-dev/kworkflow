@@ -89,34 +89,24 @@ func byUser(user string, records []v1alpha1.Person) Answer {
 	if Reserved(user) {
 		return Answer{Refused: "the name is reserved"}
 	}
-	var matches []*v1alpha1.Person
-	for i := range records {
-		if string(records[i].Spec.User) == user {
-			matches = append(matches, &records[i])
-		}
-	}
-	switch {
-	case len(matches) == 0:
-		return Answer{}
-	case len(matches) > 1:
-		return Answer{Refused: "more than one Person has this user"}
-	}
-	if reason := broken(matches[0]); reason != "" {
-		return Answer{Refused: reason}
-	}
-	return Answer{Person: matches[0]}
+	return only(records, func(p *v1alpha1.Person) bool { return string(p.Spec.User) == user }, "more than one Person has this user")
 }
 
 // byAccount answers for the person whose record lists account, from records, which may hold
 // other people's.
 func byAccount(account v1alpha1.Account, records []v1alpha1.Person) Answer {
+	return only(records, func(p *v1alpha1.Person) bool { return slices.Contains(p.Spec.Accounts, account) }, "more than one Person lists this account (Conflict)")
+}
+
+// only answers for the one record that matches. When more than one does, it refuses with several.
+func only(records []v1alpha1.Person, matches func(*v1alpha1.Person) bool, several string) Answer {
 	var found *v1alpha1.Person
 	for i := range records {
-		if !slices.Contains(records[i].Spec.Accounts, account) {
+		if !matches(&records[i]) {
 			continue
 		}
 		if found != nil {
-			return Answer{Refused: "more than one Person lists this account (Conflict)"}
+			return Answer{Refused: several}
 		}
 		found = &records[i]
 	}

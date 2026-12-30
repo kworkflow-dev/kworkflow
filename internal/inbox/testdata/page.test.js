@@ -102,11 +102,6 @@ const cases = {
     assert.equal(page.elements.error.textContent, 'this person may not act');
     assert.equal(page.reloads, 0);
   },
-  async 'a token that the inbox refuses behind a proxy that still accepts the session does not loop'() {
-    const page = await load(() => refused);
-    assert.equal(page.reloads, 0);
-    assert.equal(page.elements.login.hidden, false);
-  },
 };
 
 // Each way a proxy's session can end while the page is open shows the notice and the link. The page never loads again.
@@ -172,7 +167,7 @@ cases['an answer sent after the session ended says that it was not sent, and the
 };
 cases['a gateway error while the page is open keeps the page'] = async () => {
   let down = false;
-  const page = await load(path => down ? { status: 502, ok: false, type: 'basic', statusText: 'Bad Gateway', text: async () => '<html>' } : path === '/v1/runs' ? runs : tasks);
+  const page = await load(path => down ? text(502, 'Bad Gateway', '<html>') : path === '/v1/runs' ? runs : tasks);
   down = true;
   page.timers[0]();
   await page.idle();

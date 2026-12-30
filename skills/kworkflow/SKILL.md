@@ -16,13 +16,11 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 A fourth kind, `Person`, is the record of a person. An administrator writes it in the
 release namespace, and no Workflow refers to one. The names in `humanPolicies`,
-`allowedStarters` and `allowedSenders` work with no record. The inbox refuses a person
-whose record has `suspended: true`. When it can't reach the records for 5 minutes, it refuses
-everyone until it can. A person who acts in Slack from an account that their
-record lists has the record's `user`, `groups` and GitHub ID. The Slack bridge's own name
-for that account must be the record's `user`, and a record lists one GitHub ID. A person
-with such a record needs no entry in the bridge's `slack.people`, and `/kw whoami` in Slack
-tells them whom kworkflow takes them for.
+`allowedStarters` and `allowedSenders` work with no record. When a record lists a person's
+sign-in or Slack account, they act as its `user`, with its `groups` and GitHub ID, so a policy
+must name that `user`. `/kw whoami` in Slack tells a person whom kworkflow takes them for. The
+inbox refuses a person whose record has `suspended: true`. When it can't check the records for 5
+minutes, it refuses everyone until it can.
 
 [references/schema.md](references/schema.md) lists every field with its type and rules.
 [references/events.md](references/events.md) shows what each source delivers as `event`.
@@ -475,8 +473,8 @@ Each rule prevents a failure that the schema alone does not catch.
    empty when no source verified a name: the sender chose it, the source names none, or
    nobody caused the run.
    The inbox learns each person's accounts from ID token claims that the chart's
-   `server.oidc.accountClaims` names, such as `{githubID: github_id}`, or from `accounts`
-   in a static token's entry. `githubID` is the numeric GitHub user ID and `github` is the
+   `server.oidc.accountClaims` names, such as `{githubID: github_id}`, from `accounts`
+   in a static token's entry, or, for GitHub, from the person's `Person` record. `githubID` is the numeric GitHub user ID and `github` is the
    login. Tell the operator to give `githubID`: with only the login, a person who renames it
    can approve a run they started. The inbox compares the IDs when the run and the person
    both have one, and otherwise the logins. When it can compare neither, it refuses the person. The inbox refuses a responder whose account is the

@@ -308,7 +308,8 @@ server:
     # For github, githubID names the claim with the numeric user ID, as a number or as text, and
     # github the claim with the login. Give githubID. With only the login, a person who renames
     # it can approve a run they started. Give both when some runs have no ID yet, as "Upgrading"
-    # in docs/operations.md says. Only the issuer may set these claims. A static token names accounts in tokens.json as "accounts": {"githubID": "583231"}.
+    # in docs/operations.md says. Only the issuer may set these claims. A static token names
+    # accounts in tokens.json as "accounts": {"githubID": "583231"}.
     accountClaims: {}
   # -- With payloadEncryption on, the server decrypts payloads for Temporal's UI and CLI at
   # /codec/. This is the UI's origin, such as https://temporal.example.com, which its
@@ -344,20 +345,21 @@ server:
 people:
   # -- People the chart creates a Person record for, in the release namespace. Each entry
   # has `user`, and optionally `groups`, `accounts` and `suspended`, as in the Person's
-  # spec. The chart names each record after its user. A person needs no record to sign in.
-  # A record is how you suspend a person. A Slack account in a record's accounts makes whoever
-  # acts from it in Slack the record's person. slack.people must give that account the same
-  # user. Write a Slack account as <team ID>/<user ID> and give a record one GitHub ID. An oidc
-  # account is <issuer>#<subject>, with the issuer as server.oidc.issuer has it. Whoever signs in
-  # with it is the record's person. Apply the CRDs
-  # before an upgrade that adds records, because Helm doesn't upgrade CRDs. The chart refuses
-  # an entry with any other field. Apply a long list as Person objects instead, because Helm
-  # keeps the release in one Secret of at most 1 MiB.
+  # spec. The chart names each record after its user, and refuses an entry with any other field.
+  # A person needs no record to sign in. A record suspends a person, and whoever acts from a
+  # Slack account or signs in with an oidc account that it lists is its person. Write a Slack
+  # account as <team ID>/<user ID>, and an oidc account as <issuer>#<subject>, with the issuer as
+  # server.oidc.issuer has it. Give a record one GitHub ID. When slack.people has an entry for a
+  # Slack account, its user must be the record's. Apply the CRDs before an upgrade that adds
+  # records, because Helm doesn't upgrade CRDs. Apply a long list as Person objects instead, because
+  # Helm keeps the release in one Secret of at most 1 MiB. See
+  # docs/auth.md#people-and-their-records.
   records: []
   # - user: alice@example.com
   #   groups: [dev]
   #   accounts:
   #     - {system: slack, id: T0123/U0456}
+  #     - {system: oidc, id: "https://id.example.com#a1b2c3"}
   #   suspended: false
 
 # -- The authoring servers, through which agents add Workflows and WorkflowTriggers. Each mode
@@ -489,7 +491,8 @@ slack:
   # people reply, answer tasks, talk to agents and use /kw as themselves. With mode socket it connects
   # to Slack and needs no inbound route. It signs in to the inbox with a projected
   # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
-  # impersonate on the users and groups that people and channels name, and on no one else.
+  # impersonate on the users and groups that people and channels name, and lets it act for whoever's
+  # Person record lists a Slack account, and for no one else.
   # Temporal keeps the threads: the bridge hands the server what people do in Slack, and the worker
   # posts through the bridge on port 8080, which a NetworkPolicy opens to the worker's pods alone. So it
   # needs worker.enabled and server.enabled too. See docs/slack.md, and
@@ -514,10 +517,9 @@ slack:
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
   # server.oidc.groupsPrefix. The inbox takes at most 32 groups for one person. Anyone else
-  # can read threads but not act, unless a Person record lists their Slack account. Such a
-  # person needs no entry here. For a Slack user whose account a Person record lists
-  # (people.records), give the same user here as in the record, or the server refuses the
-  # person in Slack. The record's groups apply and the ones here count for nothing.
+  # can read threads but not act. A person whose Person record (people.records) lists their Slack
+  # account needs no entry here. If they have one, give the record's user, or the server refuses
+  # the person in Slack. The groups here then count for nothing.
   people: {}
   # -- Where runs go: each item posts the runs whose IDs start with
   # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,

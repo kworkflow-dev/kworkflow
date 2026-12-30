@@ -12,7 +12,6 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -40,12 +39,11 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 	signIn := func(subject string) v1alpha1.Account {
 		return v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: issuer + "#" + subject}
 	}
-	slack := v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UALICE"}
-	record := func(user string, accounts ...v1alpha1.Account) people.Answer {
-		return people.Answer{Person: &v1alpha1.Person{Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user), Groups: []v1alpha1.PrincipalName{"ops"}, Accounts: accounts}}}
+	alice, bob := record("alice", alicesAccount, signIn("a1")), record("bob", signIn("b1"))
+	for _, someone := range []people.Answer{alice, bob} {
+		someone.Person.Spec.Groups = []v1alpha1.PrincipalName{"ops"}
 	}
-	alice := record("alice", slack, signIn("a1"))
-	p.accounts.Store(&map[v1alpha1.Account]people.Answer{slack: alice, signIn("a1"): alice, signIn("b1"): record("bob", signIn("b1"))})
+	p.accounts.Store(&map[v1alpha1.Account]people.Answer{alicesAccount: alice, signIn("a1"): alice, signIn("b1"): bob})
 	p.entries = map[string]Person{}
 
 	defer p.serve()()
@@ -55,10 +53,7 @@ func TestTheStarterInSlackMayNotApproveOnTheWeb(t *testing.T) {
 	asked := p.ask()
 	p.untilAcked(asked)
 	p.shown(asked)
-	var run string
-	for _, q := range p.fs.Sent(func(q fakeslack.Post) bool { return q.Thread == asked.ts && strings.Contains(q.Text, "Run ID: ") }) {
-		run = runIDIn.FindStringSubmatch(q.Text)[1]
-	}
+	run := p.runOf(asked)
 
 	web := func(subject, method, path, body string, out any) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

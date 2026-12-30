@@ -52,7 +52,8 @@ spec:
                 description: |-
                   Accounts are the person's accounts in other systems. An account belongs to one person.
                   When two Persons list the same account, it stands for neither and both get the
-                  Conflict condition.
+                  Conflict condition. List one github account. The server refuses a person whose Slack
+                  account or sign-in is in a record with two.
                 items:
                   description: Account is a person's account in another system.
                   properties:
@@ -93,7 +94,9 @@ spec:
                 - id
                 x-kubernetes-list-type: map
               groups:
-                description: Groups are the person's groups, at most 32.
+                description: |-
+                  Groups are the person's groups, at most 32. They count for a person who signs in or acts
+                  in Slack from an account in accounts. A sign-in keeps the token's groups too.
                 items:
                   description: |-
                     PrincipalName is the name of a person or a group, as policies and RBAC use it. The
@@ -109,8 +112,9 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               suspended:
-                description: Suspended refuses the person at every sign-in and for
-                  every bridge that acts for them.
+                description: |-
+                  Suspended refuses the person at every sign-in, with a static token, and for every bridge
+                  that acts for them.
                 type: boolean
               user:
                 description: |-

@@ -1116,7 +1116,7 @@ func TestTheInboxRefusesAPostFromAnotherSite(t *testing.T) {
 		} {
 			w := call(http.MethodPost, c.target, c.headers)
 			require.Equal(t, http.StatusForbidden, w.Code, "%s: %s", path, name)
-			require.Equal(t, CrossSite, w.Header().Get(httpx.ReasonHeader), "%s: %s", path, name)
+			require.Equal(t, "cross_site", w.Header().Get(httpx.ReasonHeader), "%s: %s", path, name)
 			require.Contains(t, w.Body.String(), "Origin and the Host", "%s: %s", path, name)
 		}
 		for name, headers := range map[string]map[string]string{

@@ -236,17 +236,15 @@ topic or stream. A source edited into a `webhook` or `direct` source loses `Read
 
 The record of one person, in the release namespace. An administrator writes it, and no
 Workflow refers to one. A person needs no record to sign in or to be named in a policy.
-A record suspends a person. A person who acts in Slack from an account that the record
-lists has its `user`, `groups` and GitHub ID. So has a person who signs in with an ID
-token whose issuer and subject the record lists as an `oidc` account. A sign-in that no
-record lists, and a static token, get nothing from a record but a suspension. `metadata.name` is `spec.user` when that is a valid object
-name, and `u-` plus the first 32 hex digits of the user's SHA-256 otherwise.
+A person who signs in with an ID token, or acts in Slack, from an account that the record lists has
+its `user`, `groups` and GitHub ID. Any other sign-in, and a static token, get nothing from a record
+but a refusal. `metadata.name` is `spec.user` when that is a valid object name, and `u-` plus the first 32 hex digits of the user's SHA-256 otherwise.
 
 | Field | Type | Rules | Meaning |
 |---|---|---|---|
 | `spec.user` | string | Required, 1 to 1,024 characters, can't change, no white space at its start or end, not starting with `system:`, `kworkflow:` or `machine:` | The person's name, as `humanPolicies`, `allowedStarters` and `allowedSenders` use it. The server matches it exactly, with no case folding |
-| `spec.groups` | list of strings | Optional, at most 32, each unique, none starting with `system:`, `kworkflow:` or `machine:` | The person's groups, for a person who acts in Slack from an account that the record lists. A sign-in doesn't read them yet |
-| `spec.accounts` | list | Optional, at most 16, each `system` and `id` pair once | The person's accounts in other systems. When two Persons list the same account, both get the `Conflict` condition and the account stands for neither |
+| `spec.groups` | list of strings | Optional, at most 32, each unique, none starting with `system:`, `kworkflow:` or `machine:` | The person's groups, when they come in by an account that the record lists. A sign-in also keeps the token's groups |
+| `spec.accounts` | list | Optional, at most 16, each `system` and `id` pair once | The person's accounts in other systems. When two Persons list the same account, both get the `Conflict` condition and the account stands for neither. List one `github` account. With two, the server refuses the person in Slack and at a listed sign-in |
 | `spec.accounts[].system` | `slack`, `github` or `oidc` | Required | The system |
 | `spec.accounts[].id` | string | Required, 1 to 512 characters | For `slack` the team and user as `T0123/U0456`. The team ID starts with `T` or `E` and the member ID with `U` or `W`, both in capitals and digits. For `github` the numeric user ID, as a string of 1 to 19 digits. The API server refuses a login. For `oidc` the person's sign-in, as the issuer, `#` and the ID token's `sub` claim, such as `https://id.example.com#a1b2c3`, with the issuer exactly as `server.oidc.issuer` has it. Whoever signs in with it is this person |
 | `spec.suspended` | boolean | Default `false` | `true` refuses the person at every sign-in, with a static token, and when a bridge acts for them |

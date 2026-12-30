@@ -167,15 +167,17 @@ type messageRequest struct {
 // Impersonate-User and Impersonate-Group headers name. via names the caller when it acts for
 // someone else.
 func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via string, err error) {
-	if account := r.Header.Get(AccountHeader); account != "" {
-		if person, found, err := b.byAccount(r.Context(), caller, account, r.Header.Get("Impersonate-User")); err != nil || found {
+	account, name := r.Header.Get(AccountHeader), r.Header.Get("Impersonate-User")
+	if account != "" {
+		person, found, err := b.byAccount(r.Context(), caller, account, name)
+		switch {
+		case err != nil || found:
 			return person, caller.User, err
+		case name == "":
+			return Identity{}, "", errNoRecord
 		}
 	}
 	users, groups := r.Header.Values("Impersonate-User"), r.Header.Values("Impersonate-Group")
-	if r.Header.Get(AccountHeader) != "" && r.Header.Get("Impersonate-User") == "" {
-		return Identity{}, "", errNoRecord
-	}
 	if len(users) == 0 {
 		if len(groups) > 0 {
 			return Identity{}, "", httpx.Error(http.StatusBadRequest, "Impersonate-Group needs Impersonate-User")
@@ -215,7 +217,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	}
 	person = Identity{User: user, Groups: groups, source: SourceBridge}
 	// byAccount checked that the caller may act for the accounts of this system (TestAnAccountNeedsTheGrant).
-	if system, id, ok := strings.Cut(r.Header.Get(AccountHeader), ":"); ok {
+	if system, id, ok := strings.Cut(account, ":"); ok {
 		person.Accounts, person.chats = map[string]string{system: id}, []string{system + ":" + id}
 	}
 	return person, caller.User, nil

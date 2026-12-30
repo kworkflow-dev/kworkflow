@@ -285,14 +285,18 @@ func (b *apis) stop(ctx context.Context, at spot, user string, person Person, ou
 }
 
 // messageRefusal says why a run didn't get a message. The inbox's own words can name the person,
-// and everyone in the thread reads these (TestARefusedReplyNamesNoAccount).
+// and everyone in the thread reads these (TestARefusedReplyNamesNoAccount). It doesn't say that
+// the person's record refuses them, for the same reason (TestARefusedPersonReadsTheSameEverywhere).
 func messageRefusal(err error) string {
 	if unconfirmedBy(err) {
 		return "I don't know whether I got your message. If nothing comes of it, send it again."
 	}
 	switch statusOf(err) {
 	case http.StatusForbidden:
-		return cmp.Or(accountNote(err), "I can't take messages from you here.")
+		if note := accountNote(err); note != "" && reasonOf(err) != inbox.PersonRefused {
+			return note
+		}
+		return "I can't take messages from you here."
 	case http.StatusNotFound:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
 	case http.StatusTooManyRequests:

@@ -1814,8 +1814,6 @@ func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) 
 		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from %s.", escape(who.User), escape(said), from), nil
 	case reasonOf(err) == inbox.NoRecord:
 		return fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user), err
-	case reasonOf(err) == inbox.PersonRefused:
-		return "I can't act for you right now. Ask an operator to check your kworkflow account.", err
 	case accountNote(err) != "":
 		return accountNote(err), err
 	case noAnswer(err):

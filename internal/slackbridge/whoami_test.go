@@ -307,7 +307,7 @@ func TestAStaleAnswerLetsNobodyAct(t *testing.T) {
 	_, known = p.bridge.who(t.Context(), "T1", "UERIN")
 	require.True(t, known, "the bridge holds the old answer")
 	p.pressAs("UERIN", task, "Approve")
-	p.soon("a refusal", p.toldErin("I couldn't take your answer"))
+	p.soon("a refusal", p.toldErin(personRefusedNote))
 	require.Contains(t, p.logs.String(), `"reason":"the Person erin is suspended"`, "the server looked her up again")
 	d, err := p.client.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
 	require.NoError(t, err)

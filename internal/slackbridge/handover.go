@@ -40,6 +40,8 @@ const (
 	// namesDifferNote is what a person hears whose name in slack.people isn't the user of the record that lists
 	// their Slack account.
 	namesDifferNote = "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent."
+	// personRefusedNote is what a person hears for a click or command that the inbox refuses because their record does.
+	personRefusedNote = "I can't act for you right now. Ask an operator to check your kworkflow account."
 	// suspendedEvery is how often a suspended person hears refusedNote.
 	suspendedEvery = time.Minute
 )

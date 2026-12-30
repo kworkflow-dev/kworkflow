@@ -300,8 +300,9 @@ libraries' documentation describes each function: [Strings](https://pkg.go.dev/c
   evaluation holds up nothing else. A deadline gets three attempts, 5 seconds apart,
   before the run fails. The gateway does not retry. The triggers on a source share 4
   seconds of expression time per event, split evenly among the evaluations still to run.
-  Reading a trigger's Workflow doesn't count against it. A trigger whose filter or input
-  runs past its share misses the event. The gateway logs an error and counts it in
+  Reading a trigger's Workflow doesn't count against it. A trigger that doesn't compile takes
+  none of it. A trigger whose filter or input runs past its share misses
+  the event. The gateway logs an error and counts it in
   `kw_trigger_skips_total` with `reason="deadline"`, while the other triggers on the source
   start. A correlation key past the deadline is a key the event doesn't have. An event
   makes one durable start, so a retry of one trigger alone is not possible. When the

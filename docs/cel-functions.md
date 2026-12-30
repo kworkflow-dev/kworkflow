@@ -73,8 +73,11 @@ policy applies.
 The gateway gives one event's expressions half of `acceptTimeout`, split evenly among the
 evaluations still to run, and unused time carries over. Each trigger's filter is one
 evaluation. When the filter keeps the event, the gateway reads the trigger's Workflow and
-then evaluates its inputs and concurrency key as a second evaluation. The correlation keys
-are the last. Each budget's deadline is its share, or `EvalTimeout` when shorter. The
+then evaluates its inputs and concurrency key as a second evaluation. For a trigger without a
+filter, the gateway reads the Workflow before it splits the time. The trigger's inputs and
+concurrency key are then its only evaluation. A trigger that doesn't compile takes no share.
+Neither does one without a filter whose Workflow is missing or doesn't compile
+(`TestBrokenTriggersTakeNoShare`). The correlation keys are the last. Each budget's deadline is its share, or `EvalTimeout` when shorter. The
 gateway charges only the time inside an evaluation, so a slow Workflow read costs no
 trigger its share. A deadline stops a slow filter at its share, and the triggers after it
 keep theirs. A call the deadline can't stop, such as `matches` on a long string, runs past

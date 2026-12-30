@@ -545,20 +545,27 @@ func (g *Gateway) match(ctx context.Context, shares *shares, ns, source string, 
 	if err != nil {
 		return misses, err
 	}
-	var listening []*v1alpha1.WorkflowTrigger
+	var listening []listener
 	for i := range triggers {
 		switch t := &triggers[i]; {
 		case !listens(t, source):
 		case t.Spec.Suspend:
 			misses.suspended = append(misses.suspended, t.Name)
 		default:
-			listening = append(listening, t)
+			l := g.listener(ctx, t)
+			if ctx.Err() != nil {
+				return misses, g.pastDeadline(ctx, shares, ns, source, ev.ID)
+			}
+			if l.err == nil {
+				shares.left++
+			}
+			listening = append(listening, l)
 		}
 	}
-	shares.left += len(listening)
-	for _, t := range listening {
+	for _, l := range listening {
+		t := l.trigger
 		logger := g.Logger.With("namespace", ns, "trigger", t.Name, "source", source, "event", ev.ID)
-		target, def, err := g.target(ctx, shares, ns, source, t, ev)
+		target, def, err := g.target(ctx, shares, ns, source, l, ev)
 		switch {
 		case ctx.Err() != nil:
 			return misses, g.pastDeadline(ctx, shares, ns, source, ev.ID)
@@ -594,22 +601,44 @@ func countSkip(ctx context.Context, ns, source, reason string) {
 // errFilterFailed is a filter that failed on the event.
 var errFilterFailed = errors.New("filter failed on the event")
 
-// target is the run t starts for the event and the Definition it runs, or nil when its
-// filter says no. Its filter takes one share, and a trigger whose filter keeps the event
-// takes a second for its inputs and concurrency key, after the Workflow read.
-func (g *Gateway) target(ctx context.Context, shares *shares, ns, source string, t *v1alpha1.WorkflowTrigger, ev Event) (*engine.Target, *ir.Definition, error) {
-	trig, err := compiler.CompileTrigger(t)
-	if err != nil {
-		return nil, nil, err
+// listener is a compiled trigger on the event's source, or the err that keeps it from starting
+// a run. One with an err takes no share (TestBrokenTriggersTakeNoShare).
+type listener struct {
+	trigger *v1alpha1.WorkflowTrigger
+	trig    *ir.Trigger
+	// def is set when trig has no filter. The Workflow of one with a filter is read only for an
+	// event the filter keeps, so a broken one is reported only for the events it misses.
+	def *ir.Definition
+	err error
+}
+
+func (g *Gateway) listener(ctx context.Context, t *v1alpha1.WorkflowTrigger) listener {
+	l := listener{trigger: t}
+	if l.trig, l.err = compiler.CompileTrigger(t); l.err == nil && l.trig.Filter == "" {
+		l.def, l.err = g.definition(ctx, t)
 	}
-	if keep, err := keeps(ctx, shares, trig.Filter, ev); err != nil || !keep {
-		return nil, nil, err
+	return l
+}
+
+// target is the run l starts for the event and the Definition it runs, or nil when its
+// filter says no. A filter takes one share, and when it keeps the event, the inputs and
+// concurrency key take a second one after the Workflow read. Without a filter they take the
+// first.
+func (g *Gateway) target(ctx context.Context, shares *shares, ns, source string, l listener, ev Event) (*engine.Target, *ir.Definition, error) {
+	if l.err != nil {
+		return nil, nil, l.err
 	}
-	def, err := g.definition(ctx, t)
-	if err != nil {
-		return nil, nil, err
+	t, trig, def := l.trigger, l.trig, l.def
+	if trig.Filter != "" {
+		keep, err := keeps(ctx, shares, trig.Filter, ev)
+		if err != nil || !keep {
+			return nil, nil, err
+		}
+		if def, err = g.definition(ctx, t); err != nil {
+			return nil, nil, err
+		}
+		shares.left++
 	}
-	shares.left++
 	b, done := shares.next(ctx)
 	defer done()
 	run, err := engine.NewRun(b, trig, def, ev.data())
@@ -631,9 +660,6 @@ func (g *Gateway) target(ctx context.Context, shares *shares, ns, source string,
 func keeps(ctx context.Context, shares *shares, filter string, ev Event) (bool, error) {
 	b, done := shares.next(ctx)
 	defer done()
-	if filter == "" {
-		return true, nil
-	}
 	keep, err := b.Bool(filter, map[string]any{"event": ev.data()})
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("%w: %w", errFilterFailed, err)

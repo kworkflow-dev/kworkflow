@@ -183,7 +183,7 @@ func TestAChangedFirstMessage(t *testing.T) {
 func TestWhyTheAgentDidNotGetAMessage(t *testing.T) {
 	for reason, want := range map[chat.Reason]string{
 		chat.Unmapped:      agentUnmapped,
-		chat.PersonRefused: notKept,
+		chat.PersonRefused: maybeKept,
 		chat.Forbidden:     "You don't have access to me here, so I didn't take your message. Ask an operator for access.",
 		chat.Gone:          "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",
 		chat.NoAgent:       "I'm not set up for this conversation, or you don't have access to it. Ask an operator to check the bridge's settings for this channel.",

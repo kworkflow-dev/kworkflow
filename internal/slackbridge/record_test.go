@@ -82,7 +82,7 @@ func TestASuspensionBeforeARetryRefusesThePerson(t *testing.T) {
 	p.broken.Store(nil)
 	p.eventually("another try", func() bool { return starts() > failed })
 	p.eventually("a note for alice", func() bool { return len(toldTo(p.fs, "UALICE")) > 0 })
-	require.Equal(t, refusedNote, toldTo(p.fs, "UALICE")[0].Text)
+	require.Equal(t, personRefusedNote+" I may not have kept what you sent. If nothing comes of it here, try again once your account works.", toldTo(p.fs, "UALICE")[0].Text)
 	require.Empty(t, p.in(asked.ts, "Run ID: "), "no run started")
 	list, err := p.client.ListWorkflow(t.Context(), &workflowservice.ListWorkflowExecutionsRequest{
 		Query: "WorkflowType = '" + engine.RunWorkflowName + "' AND WorkflowId STARTS_WITH 'run/team-a/" + p.workflow + "/'"})

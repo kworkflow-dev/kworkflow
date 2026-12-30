@@ -348,7 +348,7 @@ func TestARefusedPersonOnTheDevServer(t *testing.T) {
 	s.eventually(func() bool { return len(s.told(alice)) == 1 })
 	s.say(place, "use a file")
 	s.eventually(func() bool { return len(s.told(alice)) == 2 })
-	require.Equal(t, []string{personRefused, notKept}, s.told(alice))
+	require.Equal(t, []string{personRefused, maybeKept}, s.told(alice))
 	s.close(place)
 	s.ends(place)
 	require.Len(t, s.Sent(s.id), 1)

@@ -1225,7 +1225,7 @@ thread's first message to tell. The [trace](#find-out-why-in-tempo) says why.
 |---|---|
 | kworkflow doesn't know the person, who mentions the bot or writes to it directly | An operator must write a Person record with their Slack account |
 | The message has no text besides the mention, or only a file | The bot can only read text |
-| The person's [record refuses them](auth.md#what-a-suspension-stops) | An operator must check their kworkflow account. The bot didn't keep the message, so they have to try again |
+| The person's [record refuses them](auth.md#what-a-suspension-stops) | An operator must check their kworkflow account. The bot may not have kept the message. If nothing comes of it, they try again once their account works |
 | The inbox answers another 403 | They don't have access to the bot here |
 | 404 | The bot isn't set up for this conversation, or they don't have access to it. The agent doesn't exist, or they may not reach it |
 | 413 | The message is over 4 KiB. The bridge doesn't split it, because each part would be a turn of its own |

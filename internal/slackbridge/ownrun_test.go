@@ -72,19 +72,48 @@ func TestTheStartersAccountMayNotApprove(t *testing.T) {
 			bridge, stopBridge = p.connect()
 			defer stopBridge()
 			defer p.work(bridge)()
-			p.pressAs("UALICE", card, "Approve")
+			told := func(text string) int {
+				return len(p.fs.Sent(func(q fakeslack.Post) bool {
+					return q.Method == "chat.postEphemeral" && q.User == "UALICE" && strings.Contains(q.Text, text)
+				}))
+			}
+			status := func() enumspb.WorkflowExecutionStatus {
+				d, err := p.client.DescribeWorkflow(t.Context(), id, "")
+				if err != nil {
+					return enumspb.WORKFLOW_EXECUTION_STATUS_UNSPECIFIED
+				}
+				return d.Status
+			}
+			decided := func() bool {
+				if c.excludes == "" {
+					return status() == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+				}
+				return told(engine.StartedThis) > 0
+			}
+			defer func() {
+				if !t.Failed() {
+					return
+				}
+				for _, q := range p.fs.Sent(func(q fakeslack.Post) bool { return q.User == "UALICE" }) {
+					t.Logf("UALICE got %s: %s", q.Method, q.Text)
+				}
+				for line := range strings.SplitSeq(p.logs.String(), "\n") {
+					if strings.Contains(line, `"level":"ERROR"`) {
+						t.Log(line)
+					}
+				}
+			}()
+			// The worker has only just started again. When the inbox doesn't answer the bridge in time, the bridge
+			// says that it doesn't know, and she answers again, as docs/slack.md tells her to.
+			for presses := 1; !decided(); presses++ {
+				require.LessOrEqual(t, presses, 5, "the inbox answers one of five clicks")
+				p.pressAs("UALICE", card, "Approve")
+				p.soon("an answer to the click", func() bool { return decided() || told(answerUnconfirmed) >= presses })
+			}
 			if c.excludes == "" {
-				require.NoError(t, p.client.GetWorkflow(t.Context(), id, "").Get(t.Context(), nil))
 				return
 			}
-			p.soon("a refusal of the starter", func() bool {
-				return len(p.fs.Sent(func(q fakeslack.Post) bool {
-					return q.Method == "chat.postEphemeral" && q.User == "UALICE" && strings.Contains(q.Text, engine.StartedThis)
-				})) == 1
-			})
-			d, err := p.client.DescribeWorkflow(t.Context(), id, "")
-			require.NoError(t, err)
-			require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status)
+			require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, status())
 		})
 	}
 }

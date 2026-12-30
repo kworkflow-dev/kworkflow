@@ -1165,27 +1165,31 @@ type WorkflowTriggerList struct {
 type PrincipalName string
 
 // AccountSystem is a system outside kworkflow in which a person has an account.
-// +kubebuilder:validation:Enum=slack;github
+// +kubebuilder:validation:Enum=slack;github;oidc
 type AccountSystem string
 
 const (
 	AccountSlack  AccountSystem = "slack"
 	AccountGitHub AccountSystem = "github"
+	AccountOIDC   AccountSystem = "oidc"
 )
 
 // Account is a person's account in another system.
 // +kubebuilder:validation:XValidation:rule="self.system != 'github' || self.id.matches('^[1-9][0-9]{0,18}$')",message="a github id is the numeric user ID of at most 19 digits, not the login"
 // +kubebuilder:validation:XValidation:rule="self.system != 'slack' || self.id.matches('^[TE][A-Z0-9]+/[UW][A-Z0-9]+$')",message="a slack id is <team ID>/<user ID>, such as T0123/U0456"
+// +kubebuilder:validation:XValidation:rule="self.system != 'oidc' || self.id.matches('^https?://[^#?[:space:][:cntrl:]]+#[^[:space:][:cntrl:]]([^[:cntrl:]]*[^[:space:][:cntrl:]])?$')",message="an oidc id is <issuer>#<subject>, such as https://id.example.com#a1b2c3"
 type Account struct {
-	// System is slack or github.
+	// System is slack, github or oidc.
 	// +required
 	System AccountSystem `json:"system"`
 	// ID is the account in that system. For slack it is the team and user as "T0123/U0456".
 	// The team is the ID of the person's own workspace, which starts with T or E. The user is
 	// their member ID, which starts with U or W.
 	// For github it is the numeric user ID, which stays when the person renames their login.
+	// For oidc it is the sign-in at an identity provider, as the issuer, # and the ID token's
+	// sub claim, such as "https://id.example.com#a1b2c3". No sign-in reads it yet.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:MaxLength=512
 	// +required
 	ID string `json:"id"`
 }

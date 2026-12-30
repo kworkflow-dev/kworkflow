@@ -92,7 +92,7 @@ func TestLookupByUser(t *testing.T) {
 		person("misnamed-and-suspended@example.com", func(p *v1alpha1.Person) { p.Name, p.Spec.Suspended = "u-1", true }),
 		person("crowded", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }),
 		person("grouped", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"dev", "system:masters"} }),
-		person("elsewhere", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "oidc", ID: "a1"}} }),
+		person("elsewhere", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "discord", ID: "a1"}} }),
 		person("twice"),
 		person("twice", func(p *v1alpha1.Person) { p.Name = "twice-again" }),
 	}
@@ -192,7 +192,8 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 	create := func(p v1alpha1.Person) error { return kube.Create(t.Context(), &p) }
 
 	require.NoError(t, create(person("alice", func(p *v1alpha1.Person) {
-		p.Spec.Groups, p.Spec.Accounts = groups(MaxGroups), []v1alpha1.Account{slack("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "583231"}}
+		p.Spec.Groups, p.Spec.Accounts = groups(MaxGroups), []v1alpha1.Account{slack("T1/U1"), {System: v1alpha1.AccountGitHub, ID: "583231"},
+			{System: v1alpha1.AccountOIDC, ID: "https://id.example.com#0a1b2c3d-subject"}}
 	})))
 	require.NoError(t, create(person("alice@example.com")))
 	require.NoError(t, create(person(strings.Repeat("a", 253))))
@@ -217,7 +218,7 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		"a system: group":                 {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"system:masters"} }), "can't start with"},
 		"a kworkflow: group":              {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"kworkflow:admins"} }), "can't start with"},
 		"more than 32 groups":             {person("bob", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }), "must have at most 32 items"},
-		"an account in an unknown system": {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "oidc", ID: "a1"}} }), "Unsupported value"},
+		"an account in an unknown system": {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: "discord", ID: "a1"}} }), "Unsupported value"},
 		"an account without an ID":        {person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountSlack}} }), "spec.accounts[0].id"},
 		"a GitHub login as the ID": {person("bob", func(p *v1alpha1.Person) {
 			p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountGitHub, ID: "octocat"}}
@@ -233,6 +234,22 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 		"a blank at the end": "T1/U1 ", "an email": "bob@example.com", "a third part": "T1/U1/U2"} {
 		err := create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack(id)} }))
 		require.ErrorContains(t, err, "a slack id is <team ID>/<user ID>", name)
+	}
+	const idp = "https://id.example.com#"
+	var signIns []v1alpha1.Account
+	for _, id := range []string{"https://id.example.com/realms/main#a1", "https://id.example.com/#a1", "https://id.example.com:8443#a1", "http://localhost:1411#a1",
+		idp + "1234567890", idp + "auth0|a1", idp + "alice@example.com", idp + "a#1", idp + strings.Repeat("a", 512-len(idp))} {
+		signIns = append(signIns, v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: id})
+	}
+	require.NoError(t, create(person("dana", func(p *v1alpha1.Person) { p.Spec.Accounts = signIns })))
+	tooLong := v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: idp + strings.Repeat("a", 513-len(idp))}
+	require.ErrorContains(t, create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{tooLong} })), "Too long")
+	for name, id := range map[string]string{"a subject alone": "a1b2c3", "no subject": idp, "no issuer": "#a1b2c3",
+		"an email": "bob@example.com", "a blank at the end": idp + "a1b2c3 ", "a blank in the issuer": "https://id.example.com /#a1",
+		"a tab in the issuer": "https://id.example.com\t#a1", "a tab in the subject": idp + "a\t1", "a subject after a line break": idp + "\na1",
+		"an issuer with a query": "https://id.example.com?tenant=a#a1"} {
+		err := create(person("bob", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: id}} }))
+		require.ErrorContains(t, err, "an oidc id is <issuer>#<subject>", name)
 	}
 	require.NoError(t, create(person("grid", func(p *v1alpha1.Person) { p.Spec.Accounts = []v1alpha1.Account{slack("E0123/W0456")} })))
 

@@ -62,14 +62,17 @@ spec:
                         The team is the ID of the person's own workspace, which starts with T or E. The user is
                         their member ID, which starts with U or W.
                         For github it is the numeric user ID, which stays when the person renames their login.
-                      maxLength: 256
+                        For oidc it is the sign-in at an identity provider, as the issuer, # and the ID token's
+                        sub claim, such as "https://id.example.com#a1b2c3". No sign-in reads it yet.
+                      maxLength: 512
                       minLength: 1
                       type: string
                     system:
-                      description: System is slack or github.
+                      description: System is slack, github or oidc.
                       enum:
                       - slack
                       - github
+                      - oidc
                       type: string
                   required:
                   - id
@@ -81,6 +84,8 @@ spec:
                     rule: self.system != 'github' || self.id.matches('^[1-9][0-9]{0,18}$')
                   - message: a slack id is <team ID>/<user ID>, such as T0123/U0456
                     rule: self.system != 'slack' || self.id.matches('^[TE][A-Z0-9]+/[UW][A-Z0-9]+$')
+                  - message: an oidc id is <issuer>#<subject>, such as https://id.example.com#a1b2c3
+                    rule: self.system != 'oidc' || self.id.matches('^https?://[^#?[:space:][:cntrl:]]+#[^[:space:][:cntrl:]]([^[:cntrl:]]*[^[:space:][:cntrl:]])?$')
                 maxItems: 16
                 type: array
                 x-kubernetes-list-map-keys:

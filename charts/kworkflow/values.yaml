@@ -347,7 +347,8 @@ people:
   # spec. The chart names each record after its user. A person needs no record to sign in.
   # A record is how you suspend a person. A Slack account in a record's accounts makes whoever
   # acts from it in Slack the record's person. slack.people must give that account the same
-  # user. Write a Slack account as <team ID>/<user ID> and give a record one GitHub ID. Apply the CRDs
+  # user. Write a Slack account as <team ID>/<user ID> and give a record one GitHub ID. An oidc
+  # account is <issuer>#<subject>, which no sign-in reads yet. Apply the CRDs
   # before an upgrade that adds records, because Helm doesn't upgrade CRDs. The chart refuses
   # an entry with any other field. Apply a long list as Person objects instead, because Helm
   # keeps the release in one Secret of at most 1 MiB.

@@ -10,6 +10,8 @@ spec:
   accounts:
     - {system: slack, id: T0123/U0456}
     - {system: github, id: "583231"}
+    # Her sign-in at the identity provider: the issuer, # and the ID token's sub claim.
+    - {system: oidc, id: "https://id.example.com#a1b2c3"}
 ---
 # An email address is not a valid object name, so the record is named u- and the first
 # 32 hex digits of the address's SHA-256:

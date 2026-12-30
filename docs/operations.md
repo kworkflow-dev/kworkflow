@@ -1981,7 +1981,8 @@ with a connection reset. Set its idle timeout below 2 minutes.
 The gateway runs the filter of every trigger that listens on the source. For each trigger
 whose filter keeps the event, it reads the trigger's Workflow, then runs the trigger's
 inputs and concurrency key.
-The expressions share 4 of the 8 seconds. The reads and the durable start don't count
+The expressions share 4 of the 8 seconds. A trigger that doesn't compile takes none of them.
+The reads and the durable start don't count
 against those 4 seconds, but everything must fit in the 8. Once the 4 seconds are gone,
 each filter, input or concurrency key left fails at once with the deadline. A call already
 running, such as `matches` on a long string, runs to its end, as no deadline stops it.

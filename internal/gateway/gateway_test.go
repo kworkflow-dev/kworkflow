@@ -497,6 +497,56 @@ func TestSlowTriggersDoNotStarveTheHealthyOne(t *testing.T) {
 	}
 }
 
+// Ten triggers that can start nothing take no expression time from the healthy one or from the
+// correlation keys, whether the gateway comes to them before or after it.
+func TestBrokenTriggersTakeNoShare(t *testing.T) {
+	broken := workflow("broken")
+	broken.Spec.Steps[0].Approval.Policy = "absent"
+	for _, tt := range []struct {
+		name     string
+		workflow string
+		mutate   func(*v1alpha1.WorkflowTriggerSpec)
+	}{
+		{"filter does not compile", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "${{ event.type }}" }},
+		{"input does not compile", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Input = map[string]string{"x": "${{ nope }}"} }},
+		{"workflow missing", "absent", func(*v1alpha1.WorkflowTriggerSpec) {}},
+		{"workflow does not compile", "broken", func(*v1alpha1.WorkflowTriggerSpec) {}},
+	} {
+		for _, place := range []string{"before", "after"} {
+			t.Run(tt.name+", "+place, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					expr.Stall = expr.EvalTimeout * 9 / 10
+					t.Cleanup(func() { expr.Stall = 0 })
+					objects := []ctrlclient.Object{ciSource(time.Hour), broken, trigger("m-healthy", "ci", "review", func(s *v1alpha1.WorkflowTriggerSpec) {
+						s.Filter = "event.type == 'check_suite'"
+					})}
+					for i := range 10 {
+						name := fmt.Sprintf("%s-%d", map[string]string{"before": "a", "after": "z"}[place], i)
+						objects = append(objects, trigger(name, "ci", tt.workflow, tt.mutate))
+					}
+					starter := &fakeStarter{}
+					g := &Gateway{Kube: newKube(t, objects...), Temporal: starter, Logger: slog.New(slog.DiscardHandler)}
+					errs := skipped(t, "ci", "error")
+					data := map[string]any{"repository": map[string]any{"full_name": "o/r"}, "check_suite": map[string]any{"head_sha": "abc"}}
+					res, err := g.dispatch(t.Context(), ciSource(time.Hour), Event{ID: "e-1", Type: "check_suite", Data: data})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(res.Targets) != 1 || !strings.Contains(res.Targets[0], "/m-healthy/") {
+						t.Errorf("targets = %v, want the healthy trigger", res.Targets)
+					}
+					if len(res.Mailboxes) != 1 {
+						t.Errorf("mailboxes = %v, want the commit's", res.Mailboxes)
+					}
+					if got := errs(); got != 10 {
+						t.Errorf("error skips = %v, want 10", got)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A Workflow read is not charged to the expressions. Eleven reads of 450 ms take more than
 // the 4 s the expressions share, and every trigger still starts. With every expression
 // stalled, the shares still bound them, and each stalled trigger counts as a skip.

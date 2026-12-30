@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
@@ -24,7 +27,7 @@ import (
 // and forwards the ID token as a bearer token; the inbox verifies it itself, because a
 // forwarded user header could be set by anything in the cluster.
 type OIDC struct {
-	Verifier *oidc.IDTokenVerifier
+	verifier atomic.Pointer[oidc.IDTokenVerifier]
 	// Issuer is the issuer as the server is configured with it. A sign-in is Issuer, # and the token's
 	// subject, and not the token's own iss, which go-oidc also accepts without https:// for Google
 	// (TestASignInIsNamedByTheConfiguredIssuer).
@@ -37,20 +40,84 @@ type OIDC struct {
 	// as {"githubID": "github_id"}. Only the issuer may set these claims, or a person
 	// could name someone else's account and approve their own run.
 	AccountClaims map[string]string
+
+	client   *http.Client
+	clientID string
+	logger   *slog.Logger
 }
 
+var oidcRetry = 10 * time.Second
+
+// errOIDCNotReady says that the server has not read the discovery document yet. Inbox.identify answers it with a 503.
+var errOIDCNotReady = errors.New("oidc issuer not loaded")
+
 // NewOIDC reads the issuer's discovery document. caFile, if set, is the only CA the
-// issuer is trusted under. The caller sets the claims and prefixes.
-func NewOIDC(ctx context.Context, issuer, clientID, caFile string) (*OIDC, error) {
+// issuer is trusted under. It fails on a bad CA file and on a document that names another
+// issuer. After any other failure it returns an OIDC that refuses ID tokens with
+// errOIDCNotReady, and tries again every oidcRetry until ctx ends. The caller sets the
+// claims and prefixes.
+func NewOIDC(ctx context.Context, issuer, clientID, caFile string, logger *slog.Logger) (*OIDC, error) {
 	client, err := httpx.IssuerClient(caFile)
 	if err != nil {
 		return nil, err
 	}
-	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, client), issuer)
-	if err != nil {
+	o := &OIDC{Issuer: issuer, client: client, clientID: clientID, logger: logger}
+	verifier, err := o.discover(ctx)
+	if err == nil {
+		o.verifier.Store(verifier)
+		return o, nil
+	}
+	if _, ok := errors.AsType[*oidc.IssuerMismatchError](err); ok {
 		return nil, fmt.Errorf("oidc issuer %s: %w", issuer, err)
 	}
-	return &OIDC{Verifier: provider.Verifier(&oidc.Config{ClientID: clientID}), Issuer: issuer}, nil
+	logger.ErrorContext(ctx, "oidc issuer not reachable, retrying discovery", "issuer", issuer, "error", err)
+	go o.retry(ctx, oidcRetry)
+	return o, nil
+}
+
+func (o *OIDC) discover(ctx context.Context) (*oidc.IDTokenVerifier, error) {
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, o.client), o.Issuer)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := provider.Claims(&doc); err != nil {
+		return nil, err
+	}
+	if doc.JWKSURI == "" {
+		return nil, fmt.Errorf("oidc issuer %s: discovery document has no jwks_uri", o.Issuer)
+	}
+	return provider.Verifier(&oidc.Config{ClientID: o.clientID}), nil
+}
+
+// retry logs another issuer's name once until the answer changes. It logs no other
+// failure, because NewOIDC logged the outage.
+func (o *OIDC) retry(ctx context.Context, every time.Duration) {
+	mismatched := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		verifier, err := o.discover(ctx)
+		if err == nil {
+			o.verifier.Store(verifier)
+			o.logger.InfoContext(ctx, "oidc issuer reachable", "issuer", o.Issuer)
+			return
+		}
+		if mismatch, ok := errors.AsType[*oidc.IssuerMismatchError](err); ok {
+			if !mismatched {
+				mismatched = true
+				o.logger.ErrorContext(ctx, "oidc issuer names another issuer, retrying discovery",
+					"issuer", mismatch.Provided, "discovered", mismatch.Discovered, "error", err)
+			}
+			continue
+		}
+		mismatched = false
+	}
 }
 
 // UsernamePrefix resolves a prefix flag as the Kubernetes API server resolves
@@ -106,7 +173,14 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 	if len(raw) > maxOIDCToken {
 		return Identity{}, fmt.Errorf("the token is over %d bytes", maxOIDCToken)
 	}
-	token, err := o.Verifier.Verify(r.Context(), raw)
+	verifier := o.verifier.Load()
+	if verifier == nil {
+		if strings.Count(raw, ".") != 2 {
+			return Identity{}, errors.New("malformed jwt")
+		}
+		return Identity{}, errOIDCNotReady
+	}
+	token, err := verifier.Verify(r.Context(), raw)
 	if err != nil {
 		return Identity{}, err
 	}

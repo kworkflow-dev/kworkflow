@@ -596,7 +596,7 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 	switch {
 	case r.Header.Get("Authorization") == "":
 		reason = "no token"
-	case err == errUnauthenticated && httpx.IssuerDown(oidcErr) && !errors.Is(ctx.Err(), context.Canceled):
+	case err == errUnauthenticated && (httpx.IssuerDown(oidcErr) || errors.Is(oidcErr, errOIDCNotReady)) && !errors.Is(ctx.Err(), context.Canceled):
 		reason, level, err = "issuer", slog.LevelError, oidcErr
 	case httpx.Unavailable(err):
 		reason, level = "review", slog.LevelError

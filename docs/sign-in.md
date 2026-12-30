@@ -25,6 +25,22 @@ pastes a static token from `inbox-tokens`.
 The inbox has no sign-in of its own, and [decision 6](decisions.md#6-a-login-proxy-signs-the-browser-in)
 says why.
 
+## When the provider is down
+
+The server reads the provider's discovery document when it starts.
+
+- **It can't read the document.** The provider is down or slow, its certificate isn't trusted,
+  or the document has no `jwks_uri`. The server starts and tries again every 10 seconds, so you
+  don't have to restart it. Until a read works, a request with an ID token gets a 503 and not a
+  401, because the token may be fine. Static tokens and webhooks keep working. The log says
+  `oidc issuer not reachable` once, and `oidc issuer reachable` when it's over. A typo in
+  `issuer` can look the same, so read the log when the 503 doesn't end.
+- **The first read names another issuer.** The setting is wrong, so the server doesn't start.
+  Correct `issuer`. Often only a trailing slash is missing or too much.
+- **A later read names another issuer.** The server keeps running and trying, and ID tokens
+  keep getting a 503. The log says `oidc issuer names another issuer` with both names, once
+  until the answer changes.
+
 ## What you need
 
 - The inbox on `https`, under one host name, such as `https://inbox.example.com`.
@@ -33,7 +49,8 @@ says why.
   [the inbox](auth.md#the-inbox) describes.
 - An identity provider whose certificate a public CA signed. The server reads the
   provider's discovery document when it starts, and the chart has no setting for a CA of
-  your own.
+  your own. [When the provider is down](#when-the-provider-is-down) says what
+  happens when it can't.
 - An oauth2-proxy for the inbox alone, with its own client at the provider. The token's
   audience is that client, so the inbox accepts only tokens that this proxy got. The
   provider's list of who may use the client is then the list of who may open the inbox.
@@ -357,6 +374,8 @@ ID.
 |---|---|
 | The token box, after the provider signed you in | The inbox refused the proxy's token, or got none. The server's log has `caller not identified` with the reason. For `no bearer token`, check `--set-authorization-header` and `authResponseHeaders`, or `--pass-authorization-header` when oauth2-proxy is the reverse proxy. For `expected audience`, check `clientID` |
 | The server doesn't start, and its log has `oidc issuer` | `issuer` isn't what the provider's discovery document says, often by a trailing slash |
+| ID tokens get 503, and the log has `oidc issuer not reachable` | The server can't read the provider's discovery document. See [When the provider is down](#when-the-provider-is-down) |
+| ID tokens get 503, and the log has `oidc issuer names another issuer` | The provider was down when the server started, and now its discovery document names another issuer. Correct `issuer` |
 | An error above the token box | The inbox read the token and refuses the person. The message says why |
 | 403 on a click, with `Kworkflow-Reason: cross_site` | Another site or subdomain sent the request, or the browser sends no `Sec-Fetch-Site` and the proxy changes `Host`. See [operations](operations.md#the-page-answers-403-behind-a-proxy) |
 | oauth2-proxy's page with "403 Forbidden" after you signed in | oauth2-proxy's log has the reason. `email not verified` means `--oidc-email-claim=sub` is missing. `invalid_request` means `--code-challenge-method` is missing. It also happens when you open the inbox on `http` |

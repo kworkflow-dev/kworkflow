@@ -787,7 +787,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 	}
 	if f.oidcIssuer != "" {
-		if ib.OIDC, err = inbox.NewOIDC(ctx, f.oidcIssuer, f.oidcClientID, f.oidcCA); err != nil {
+		if ib.OIDC, err = inbox.NewOIDC(ctx, f.oidcIssuer, f.oidcClientID, f.oidcCA, logger); err != nil {
 			return err
 		}
 		ib.OIDC.UserClaim, ib.OIDC.UserPrefix = f.userClaim, inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)

@@ -244,7 +244,7 @@ const (
 )
 
 // Starter is who started a run. DispatchInput and LoadInput have the fields themselves, because their
-// JSON leaves out an empty Initiator (TestTheJSONOfAStarterStaysTheSame).
+// JSON leaves out an empty Initiator. TestTheJSONOfAStarterStaysTheSame shows it for DispatchInput.
 type Starter struct {
 	Initiator string
 	// InitiatorSystem is the system Initiator is a name in, such as github or kubernetes,

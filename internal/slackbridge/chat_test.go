@@ -268,7 +268,12 @@ func TestWhatTheInboxsAnswersMean(t *testing.T) {
 	} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			e, c, place := chatting(t)
-			e.status = func(*http.Request) int { return status }
+			e.status = func(r *http.Request) int {
+				if r.URL.Path == "/v1/admitted" {
+					return 0
+				}
+				return status
+			}
 			who, id := "UALICE", place.Thread
 			require.Equal(t, tt.act, c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: who, Message: id, Text: "a", Run: stubRun}).Result)
 			require.Equal(t, tt.act, c.InterruptRun(t.Context(), chat.InterruptCall{Place: place, Person: who, Run: stubRun, Message: 1}))

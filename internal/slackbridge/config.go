@@ -146,6 +146,11 @@ func (c Config) person(team, user string) (Person, bool) {
 	return p, ok
 }
 
+// names gives the name in People of a user of team, or "".
+func (c Config) names(team string) func(user string) string {
+	return func(user string) string { return c.People["slack:"+team+"/"+user].User }
+}
+
 // channel is the Channel that posts run, preferring one that names its trigger or Workflow.
 func (c Config) channel(run string) (Channel, bool) {
 	ns, rest, _ := strings.Cut(strings.TrimPrefix(run, "run/"), "/")

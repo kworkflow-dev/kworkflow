@@ -319,7 +319,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere = b.around(ctx, team, msg.Channel, *msg.Message, thread, unread, phrases)
+		around, elsewhere, err = b.around(ctx, team, msg.Channel, *msg.Message, thread, unread, phrases)
 	}
 
 	b.mu.Lock()
@@ -330,7 +330,10 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	}
 	t.sending++
 	b.mu.Unlock()
-	turn, err := b.say(ctx, t, person, text, msg.Channel+"/"+msg.TimeStamp, around)
+	var turn int
+	if err == nil {
+		turn, err = b.say(ctx, t, person, text, msg.Channel+"/"+msg.TimeStamp, around)
+	}
 	if err == nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.turn", turn))
 		if err := b.slack.AddReactionContext(ctx, working, slack.NewRefToMessage(msg.Channel, msg.TimeStamp)); err != nil {

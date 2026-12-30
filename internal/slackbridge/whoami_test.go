@@ -59,7 +59,7 @@ spec:
 	require.NoError(p.t, err)
 	id := "run/team-a/" + p.working.Name + "/" + name
 	run, err := p.client.ExecuteWorkflow(p.t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName,
-		engine.RunInput{Definition: *def, Input: map[string]any{}, Initiator: "octocat", InitiatorID: "583231", InitiatorSystem: engine.SystemGitHub})
+		engine.RunInput{Definition: *def, Input: map[string]any{}, Initiator: "octocat", InitiatorAccounts: []string{"githubID:583231"}, InitiatorSystem: engine.SystemGitHub})
 	require.NoError(p.t, err)
 	p.t.Cleanup(func() { _ = p.client.TerminateWorkflow(p.t.Context(), id, "", "the test is over") })
 	var task []fakeslack.Post
@@ -135,7 +135,7 @@ func TestARecordAloneIsEnough(t *testing.T) {
 
 		p.erin(erinsRecord())
 		require.Equal(t, "You are *erin* in kworkflow. You are in these groups: ops. Your accounts: GitHub user ID 42, Slack T1/UERIN. I know this from your Person record.", p.whoami("UERIN"))
-		require.Equal(t, "You are *alice* in kworkflow. You are in no group. I know this from my settings, because no Person record lists your Slack account.", p.whoami("UALICE"))
+		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from my settings, because no Person record lists your Slack account.", p.whoami("UALICE"))
 		p.pressAs("UERIN", task, "Approve")
 		require.NoError(t, run.Get(t.Context(), nil))
 		require.Contains(t, p.command("UERIN", "runs"), "runs, newest first", "the server takes the record's name from the bridge")

@@ -98,12 +98,13 @@ func TestAnAgentsQuestionAndAnApprovalKnowTheInitiatorsGitHubID(t *testing.T) {
 	)))
 	tasks := people(env)
 	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: definition(agentStep("a", "go"), excludingApproval()),
-		Input: map[string]any{"v": "1"}, Initiator: "octocat", InitiatorID: "583231", InitiatorSystem: engine.SystemGitHub})
+		Input: map[string]any{"v": "1"}, Initiator: "octocat", InitiatorSystem: engine.SystemGitHub,
+		InitiatorAccounts: []string{"githubID:583231", "slack:T1/U1"}})
 	var got [][2]string
 	for _, task := range *tasks {
-		got = append(got, [2]string{task.Kind, task.InitiatorID})
+		got = append(got, [2]string{task.Kind, strings.Join(task.InitiatorAccounts, " ")})
 	}
-	if want := [][2]string{{engine.KindQuestion, "583231"}, {engine.KindApproval, "583231"}}; !slices.Equal(got, want) {
+	if want := [][2]string{{engine.KindQuestion, "githubID:583231 slack:T1/U1"}, {engine.KindApproval, "githubID:583231 slack:T1/U1"}}; !slices.Equal(got, want) {
 		t.Errorf("tasks and the ID they have = %v, want %v (%v)", got, want, env.GetWorkflowError())
 	}
 }

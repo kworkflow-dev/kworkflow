@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,8 +210,8 @@ func TestARunRecordsTheSystemItsInitiatorIsIn(t *testing.T) {
 				t.Fatalf("status = %d, body = %s", w.Code, w.Body)
 			}
 			run := starter.starts[0].input.Target(0).Run
-			if run.Initiator != tt.initiator || run.InitiatorID != tt.id || run.InitiatorSystem != tt.system || run.InitiatorUnmapped != tt.wantUnmapped {
-				t.Errorf("initiator %q with ID %q in %q, unmapped %v; want %q with ID %q in %q, unmapped %v", run.Initiator, run.InitiatorID, run.InitiatorSystem, run.InitiatorUnmapped, tt.initiator, tt.id, tt.system, tt.wantUnmapped)
+			if run.Initiator != tt.initiator || !slices.Equal(run.InitiatorAccounts, engine.AccountIDs(map[string]string{"githubID": tt.id})) || run.InitiatorSystem != tt.system || run.InitiatorUnmapped != tt.wantUnmapped {
+				t.Errorf("initiator %q with ID %q in %q, unmapped %v; want %q with ID %q in %q, unmapped %v", run.Initiator, run.InitiatorAccounts, run.InitiatorSystem, run.InitiatorUnmapped, tt.initiator, tt.id, tt.system, tt.wantUnmapped)
 			}
 		})
 	}

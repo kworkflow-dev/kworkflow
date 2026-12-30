@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel/metric"
@@ -61,6 +62,9 @@ const (
 // (TestAPersonActsUnderOneName). It answers 503 while the records aren't listed
 // (TestAnAccountBeforeThePeopleAreListed).
 func (b *Inbox) Account(ctx context.Context, system, id, name string) (Identity, bool, error) {
+	if slices.Contains([]string{engine.SystemGitHub, engine.GitHubIDAccount, engine.SystemKubernetes}, system) {
+		return Identity{}, false, httpx.Error(http.StatusBadRequest, AccountHeader+" must name an account in a chat")
+	}
 	if b.People == nil {
 		return Identity{}, false, nil
 	}
@@ -88,7 +92,7 @@ func (b *Inbox) Account(ctx context.Context, system, id, name string) (Identity,
 	for _, a := range p.Spec.Accounts {
 		switch a.System {
 		case v1alpha1.AccountSlack:
-			person.Accounts[string(a.System)] = a.ID
+			person.chats = append(person.chats, string(a.System)+":"+a.ID)
 		case v1alpha1.AccountGitHub:
 			// An identity holds one GitHub ID. With two, the one left out could have started a run
 			// that this person then approves.
@@ -100,6 +104,10 @@ func (b *Inbox) Account(ctx context.Context, system, id, name string) (Identity,
 			person.Accounts[engine.GitHubIDAccount] = a.ID
 		}
 	}
+	// The account that the caller acts for is the one that a run of this person remembers, whichever the
+	// record lists last (TestABridgeActsForTheRecordOfAnAccount).
+	person.Accounts[system] = id
+	person.chats = append(person.chats, system+":"+id)
 	if name != "" && name != person.User {
 		b.Logger.InfoContext(ctx, "person refused", "audit", true, "system", system, "account", id, "person", person.User, "bridge_name", name,
 			"reason", "the bridge's name for the account isn't the user of the Person that lists it")

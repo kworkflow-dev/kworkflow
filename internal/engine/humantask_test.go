@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,8 +184,31 @@ func TestEligibleRespondersDecide(t *testing.T) {
 	}
 }
 
+// Alice starts a run on the web page with the GitHub login octocat and a Kubernetes account that
+// she shares. Bob takes over that login, and watcher has the same Kubernetes account.
+func TestOnlyAGitHubIDAndChatAccountsNameTheStarter(t *testing.T) {
+	started := engine.AccountIDs(map[string]string{"github": "octocat", "githubID": "1", "slack": "T9/U9", "kubernetes": "system:serviceaccount:ci:shared"}, "slack:T2/U1", "slack:T1/U1")
+	if want := []string{"githubID:1", "slack:T1/U1", "slack:T2/U1"}; !slices.Equal(started, want) {
+		t.Fatalf("the starter's accounts are %q, want %q", started, want)
+	}
+	bob := map[string]string{"github": "octocat", "githubID": "2"}
+	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "bob", bob); refusal != "" {
+		t.Errorf("bob, with the login that alice had, is refused: %s", refusal)
+	}
+	watcher := map[string]string{"kubernetes": "system:serviceaccount:ci:shared", "slack": "T1/U1"}
+	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "watcher", watcher); refusal != "" {
+		t.Errorf("watcher, with alice's Kubernetes account and an unchecked Slack account, is refused: %s", refusal)
+	}
+	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "alice2", map[string]string{"githubID": "1"}); refusal != engine.StartedThis {
+		t.Errorf("alice under another name gets %q, want the starter's refusal", refusal)
+	}
+	if refusal := engine.InitiatorRefusal("alice", engine.SystemInbox, started, "alice2", nil, "slack:T2/U1"); refusal != engine.StartedThis {
+		t.Errorf("alice from her second Slack account gets %q, want the starter's refusal", refusal)
+	}
+}
+
 func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
-	const refused = "whoever started this may not answer it"
+	const refused = engine.StartedThis
 	github := func(account string) map[string]string { return map[string]string{"github": account} }
 	tests := []struct {
 		name                  string
@@ -221,7 +245,7 @@ func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			in := question()
-			in.Initiator, in.InitiatorID, in.InitiatorSystem = tt.initiator, tt.id, tt.system
+			in.Initiator, in.InitiatorSystem, in.InitiatorAccounts = tt.initiator, tt.system, engine.AccountIDs(map[string]string{"githubID": tt.id})
 			env := newEnv(t, nil)
 			tt.r.Answers = [][]string{{"A"}}
 			got := respond(env, time.Minute, tt.r)

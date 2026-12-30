@@ -60,5 +60,5 @@ func (c Caller) sender() engine.Sender {
 	if c.agent != "" {
 		return engine.Sender{Agent: c.agent}
 	}
-	return engine.Sender{User: c.person.User, Groups: c.person.Groups, Accounts: c.person.Accounts}
+	return engine.Sender{User: c.person.User, Groups: c.person.Groups, Accounts: c.person.Accounts, Chats: c.person.chats}
 }

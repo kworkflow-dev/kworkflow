@@ -76,7 +76,7 @@ func EventDispatch(ctx workflow.Context, in DispatchInput) (*DispatchResult, err
 	}
 	var batches []batch
 	for chunk := range slices.Chunk(targets, max(startBatch, (len(targets)+maxBatches-1)/maxBatches)) {
-		b := DispatchInput{EventID: in.EventID, Event: in.Event, Initiator: in.Initiator, InitiatorID: in.InitiatorID, InitiatorSystem: in.InitiatorSystem, InitiatorUnmapped: in.InitiatorUnmapped}
+		b := DispatchInput{EventID: in.EventID, Event: in.Event, Initiator: in.Initiator, InitiatorAccounts: in.InitiatorAccounts, InitiatorSystem: in.InitiatorSystem, InitiatorUnmapped: in.InitiatorUnmapped}
 		for _, t := range chunk {
 			b.Add(t, in.Definitions[t.Definition])
 		}

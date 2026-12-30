@@ -61,7 +61,7 @@ spec:
 	require.NoError(t, err)
 	id := "run/team-a/" + p.working.Name + "/from-github"
 	run, err := p.client.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: p.queue}, engine.RunWorkflowName,
-		engine.RunInput{Definition: *def, Input: map[string]any{}, Initiator: "octocat", InitiatorID: "583231", InitiatorSystem: engine.SystemGitHub})
+		engine.RunInput{Definition: *def, Input: map[string]any{}, Initiator: "octocat", InitiatorAccounts: []string{"githubID:583231"}, InitiatorSystem: engine.SystemGitHub})
 	require.NoError(t, err)
 	var task []fakeslack.Post
 	p.soon("the task", func() bool {
@@ -81,7 +81,7 @@ spec:
 
 	p.records(aliceWith("583231"))
 	p.press(task[0], "Approve")
-	p.soon("a refusal of the starter", func() bool { return refusals("whoever started this may not answer it") == 1 })
+	p.soon("a refusal of the starter", func() bool { return refusals(engine.StartedThis) == 1 })
 	require.Equal(t, 1, refusals("knows no github account"))
 
 	p.records(aliceWith("42"))
@@ -223,7 +223,7 @@ spec:
 
 	p.records(aliceWith("42"))
 	p.press(task[0], "Approve")
-	p.soon("a refusal of the starter", told("whoever started this may not answer it", 1))
+	p.soon("a refusal of the starter", told(engine.StartedThis, 1))
 }
 
 // Whatever a person tried, a refusal for names that differ reads the same, and another 403 doesn't.

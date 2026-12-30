@@ -180,7 +180,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (_ Started, err
 	}
 	t := engine.DispatchTarget{
 		WorkflowID: engine.RunID(s.Namespace, s.Workflow, RunIDPrefix+ids.Short(suffix)),
-		Run:        engine.RunInput{Definition: *def, Input: s.Input, Initiator: c.name(), InitiatorSystem: c.system(), Via: c.via},
+		Run:        engine.RunInput{Definition: *def, Input: s.Input, Initiator: c.name(), InitiatorSystem: c.system(), InitiatorAccounts: c.person.ids(), Via: c.via},
 		Memo:       &engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system(), Thread: s.Thread},
 	}
 	logger := b.Logger.With("run", t.WorkflowID, "initiator", c.name(), "system", c.system(), "via", c.via)

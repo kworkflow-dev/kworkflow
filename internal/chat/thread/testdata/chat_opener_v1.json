@@ -167,7 +167,7 @@
       "taskId": "1050024",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:909011af-8c9a-4508-b315-fe0ef66e7511",
+          "name": "sticky:909011af-8c9a-4508-b315-fe0ef66e7511",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestAWholeThreadOnTheDevServer-ATZGKJMW"
         },
@@ -288,7 +288,7 @@
       "taskId": "1050039",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:909011af-8c9a-4508-b315-fe0ef66e7511",
+          "name": "sticky:909011af-8c9a-4508-b315-fe0ef66e7511",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestAWholeThreadOnTheDevServer-ATZGKJMW"
         },
@@ -421,7 +421,7 @@
       "taskId": "1050062",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:909011af-8c9a-4508-b315-fe0ef66e7511",
+          "name": "sticky:909011af-8c9a-4508-b315-fe0ef66e7511",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestAWholeThreadOnTheDevServer-ATZGKJMW"
         },
@@ -541,7 +541,7 @@
       "taskId": "1050095",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "macbook.local:909011af-8c9a-4508-b315-fe0ef66e7511",
+          "name": "sticky:909011af-8c9a-4508-b315-fe0ef66e7511",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "TestAWholeThreadOnTheDevServer-ATZGKJMW"
         },

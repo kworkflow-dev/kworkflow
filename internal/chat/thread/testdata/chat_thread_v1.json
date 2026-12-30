@@ -180,7 +180,7 @@
       "taskId":  "1048959",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -423,7 +423,7 @@
       "taskId":  "1049093",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -650,7 +650,7 @@
       "taskId":  "1049193",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -807,7 +807,7 @@
       "taskId":  "1049253",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -1025,7 +1025,7 @@
       "taskId":  "1049337",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -1359,7 +1359,7 @@
       "taskId":  "1049414",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -1574,7 +1574,7 @@
       "taskId":  "1049532",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -1801,7 +1801,7 @@
       "taskId":  "1049620",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -1953,7 +1953,7 @@
       "taskId":  "1049710",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2117,7 +2117,7 @@
       "taskId":  "1049836",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2237,7 +2237,7 @@
       "taskId":  "1049919",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2480,7 +2480,7 @@
       "taskId":  "1050012",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2601,7 +2601,7 @@
       "taskId":  "1050042",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2719,7 +2719,7 @@
       "taskId":  "1050068",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2847,7 +2847,7 @@
       "taskId":  "1050080",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -2968,7 +2968,7 @@
       "taskId":  "1050091",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -3144,7 +3144,7 @@
       "taskId":  "1050132",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -3265,7 +3265,7 @@
       "taskId":  "1050155",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -3347,7 +3347,7 @@
       "taskId":  "1050164",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -3467,7 +3467,7 @@
       "taskId":  "1050177",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -3710,7 +3710,7 @@
       "taskId":  "1050221",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -3831,7 +3831,7 @@
       "taskId":  "1050250",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4031,7 +4031,7 @@
       "taskId":  "1050282",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4152,7 +4152,7 @@
       "taskId":  "1050312",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4283,7 +4283,7 @@
       "taskId":  "1050324",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4510,7 +4510,7 @@
       "taskId":  "1050377",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4696,7 +4696,7 @@
       "taskId":  "1050412",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4853,7 +4853,7 @@
       "taskId":  "1050435",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -4925,7 +4925,7 @@
       "taskId":  "1050450",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -5077,7 +5077,7 @@
       "taskId":  "1050483",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -5307,7 +5307,7 @@
       "taskId":  "1050517",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -5490,7 +5490,7 @@
       "taskId":  "1050552",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -5611,7 +5611,7 @@
       "taskId":  "1050569",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -5778,7 +5778,7 @@
       "taskId":  "1050597",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },
@@ -5899,7 +5899,7 @@
       "taskId":  "1050616",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
+          "name":  "sticky:eb3e45f9-ae29-402c-9a1e-31dda0a9a484",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAWholeThreadOnTheDevServer-B32DCXTZ"
         },

@@ -195,7 +195,7 @@
       "taskId":  "1048965",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
+          "name":  "sticky:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -424,7 +424,7 @@
       "taskId":  "1049104",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
+          "name":  "sticky:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -650,7 +650,7 @@
       "taskId":  "1049189",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
+          "name":  "sticky:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -820,7 +820,7 @@
       "taskId":  "1049243",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
+          "name":  "sticky:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -1028,7 +1028,7 @@
       "taskId":  "1049328",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
+          "name":  "sticky:cf3e9d44-aa50-4ba2-9621-628a9dd52b24",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -1226,7 +1226,7 @@
       "taskId":  "1049424",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -1347,7 +1347,7 @@
       "taskId":  "1049459",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -1536,7 +1536,7 @@
       "taskId":  "1049539",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -1741,7 +1741,7 @@
       "taskId":  "1049626",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -1908,7 +1908,7 @@
       "taskId":  "1049689",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -2029,7 +2029,7 @@
       "taskId":  "1049739",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },
@@ -2212,7 +2212,7 @@
       "taskId":  "1049851",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
+          "name":  "sticky:079392f1-1093-4fd1-b2a9-4809c6b96d3e",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAnInterruptOnTheDevServer-GSAYKYPL"
         },

@@ -195,7 +195,7 @@
       "taskId":  "1048689",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -334,7 +334,7 @@
       "taskId":  "1048808",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -453,7 +453,7 @@
       "taskId":  "1048899",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -528,7 +528,7 @@
       "taskId":  "1051349",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -687,7 +687,7 @@
       "taskId":  "1051366",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -842,7 +842,7 @@
       "taskId":  "1051384",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -917,7 +917,7 @@
       "taskId":  "1051397",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1037,7 +1037,7 @@
       "taskId":  "1051412",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1157,7 +1157,7 @@
       "taskId":  "1051427",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1365,7 +1365,7 @@
       "taskId":  "1051448",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1447,7 +1447,7 @@
       "taskId":  "1051460",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1628,7 +1628,7 @@
       "taskId":  "1051484",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1710,7 +1710,7 @@
       "taskId":  "1051501",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -1848,7 +1848,7 @@
       "taskId":  "1051519",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -2018,7 +2018,7 @@
       "taskId":  "1051543",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -2100,7 +2100,7 @@
       "taskId":  "1051563",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -2180,7 +2180,7 @@
       "taskId":  "1051585",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -2311,7 +2311,7 @@
       "taskId":  "1051601",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },
@@ -2444,7 +2444,7 @@
       "taskId":  "1051617",
       "workflowTaskScheduledEventAttributes":  {
         "taskQueue":  {
-          "name":  "worker.local:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
+          "name":  "sticky:8e508e83-fca4-4de8-a1e3-8b94c63b7592",
           "kind":  "TASK_QUEUE_KIND_STICKY",
           "normalName":  "TestAStartThatWaitsOnTheDevServer-GSONGNTH"
         },

@@ -153,9 +153,11 @@ binary's log. The test deletes the logs when it ends. To keep them, add `-artifa
 the test's directory in `-outputdir`, which defaults to the current directory.
 
 `hack/record-histories.sh` re-records the histories that `TestReplayRecordedHistories` in
-`internal/engine` and `TestReplayRecordedApprovals` in `internal/authoring` replay, and then
-runs both. It needs Temporal at `TEMPORAL_ADDRESS` and `KUBEBUILDER_ASSETS`, but no cluster and
-no kagent. Run it after a change to the commands a workflow issues.
+`internal/engine`, `TestReplayRecordedApprovals` in `internal/authoring` and
+`TestReplayRecordedThreads` in `internal/chat/thread` replay. It takes your computer's name out of
+the files, and then runs these tests and `TestHistoriesNameNoComputer` in `test/docnames`. It needs
+Temporal at `TEMPORAL_ADDRESS` and `KUBEBUILDER_ASSETS`, but no cluster and no kagent. Run it after a
+change to the commands a workflow issues.
 [AGENTS.md](../../AGENTS.md#sources-of-truth) says what else such a change needs.
 
 ## Cleanup

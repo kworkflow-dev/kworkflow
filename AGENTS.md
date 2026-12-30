@@ -49,8 +49,8 @@ or another way to do what a decision there covers, and add a decision when you m
   `internal/authoring/testdata` come from real runs. Don't edit them by hand. A change to the
   commands a workflow issues, such as a new activity, timer or child workflow, or the same ones
   in another order, needs no `workflow.GetVersion` before 1.0. Re-record the histories with
-  `hack/record-histories.sh`, and add a `BREAKING CHANGE:` footer that says open runs must
-  finish or be cancelled before the upgrade.
+  `hack/record-histories.sh`, which also takes your computer's name out of them, and add a
+  `BREAKING CHANGE:` footer that says open runs must finish or be cancelled before the upgrade.
 - Conventions are in kagent's [STYLE.md](https://github.com/kagent-dev/kagent/blob/main/STYLE.md),
   adjusted by the next section.
 

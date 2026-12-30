@@ -332,6 +332,29 @@ func TestAnInterruptOnTheDevServer(t *testing.T) {
 	s.record(place.ThreadID(), "chat_thread_interrupted_v1")
 }
 
+// TestARefusedPersonOnTheDevServer has a record refuse alice while the run's agent works on her first message. The
+// thread can't read her answer, and the run doesn't take her second message.
+func TestARefusedPersonOnTheDevServer(t *testing.T) {
+	t.Parallel()
+	s := newService(t, 0)
+	place := s.begin(atWork())
+	s.say(place, "why a channel?")
+	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
+	refused := chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}}
+	s.Always("ReadTurns", refused)
+	s.Always("MessageRun", refused)
+	s.Reply(place, s.id, 1, "It blocks.")
+	s.signals(place)
+	s.eventually(func() bool { return len(s.told(alice)) == 1 })
+	s.say(place, "use a file")
+	s.eventually(func() bool { return len(s.told(alice)) == 2 })
+	require.Equal(t, []string{personRefused, notKept}, s.told(alice))
+	s.close(place)
+	s.ends(place)
+	require.Len(t, s.Sent(s.id), 1)
+	s.record(place.ThreadID(), "chat_refused_thread_v1")
+}
+
 // record logs what the history of id costs, and writes it down when KW_E2E_RECORD_DIR is set.
 func (s *service) record(id, name string) {
 	s.t.Helper()

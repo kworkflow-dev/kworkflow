@@ -38,7 +38,7 @@ const (
 	lostChange = "change"
 	// lostRun is a run that the thread may no longer read, so it stands still.
 	lostRun = "run"
-	// lostReply is the answer of a channel's agent that the thread can't read.
+	// lostReply is the answer of an agent that the thread can't read.
 	lostReply = "reply"
 	// unordered is a message that the thread took without a read of those before it.
 	unordered = "order"

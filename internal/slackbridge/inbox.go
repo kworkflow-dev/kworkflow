@@ -84,11 +84,12 @@ func (c *Inbox) read(ctx context.Context, path string, ch Channel, out any) erro
 }
 
 // requests are the phrases of the Workflows in namespace that person may start. There are none in a
-// namespace that the person may not read.
+// namespace that the person may not read. A 403 with a reason is an
+// error, because it is about the person (TestWhyAPersonCanStartNothing).
 func (c *Inbox) requests(ctx context.Context, namespace string, person Person) ([]inbox.RequestItem, error) {
 	var out struct{ Requests []inbox.RequestItem }
 	err := c.call(ctx, http.MethodGet, "/v1/requests/"+url.PathEscape(namespace), person, nil, &out)
-	if status := statusOf(err); status == http.StatusForbidden || status == http.StatusNotFound {
+	if status := statusOf(err); status == http.StatusForbidden && reasonOf(err) == "" || status == http.StatusNotFound {
 		return nil, nil
 	}
 	return out.Requests, err

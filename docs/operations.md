@@ -1572,6 +1572,8 @@ such a signal while they were at work:
   record that refuses someone by then.
 - After a rollback, each open thread breaks in which a refused person wrote since the upgrade. So does one that
   had taken a person's message to a run, or had passed it to an agent, before the record refused them.
+- A thread gives its run up when a record refuses the channel's reader for 15 minutes. After a rollback, such a
+  thread breaks only if it still owes a post or an answer. Otherwise it ended when it gave up.
 
 Such a thread stays `Running` with `[TMPRL1100]`. It posts nothing more, a reply there reaches neither the run
 nor the agent, and its writer hears nothing. After the upgrade or a rollback, list the open threads, and terminate

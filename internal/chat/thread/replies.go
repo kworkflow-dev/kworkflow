@@ -28,6 +28,7 @@ const (
 	noAskEnd      = " again, or press Stop on this thread's first message if it has the button."
 	unmapped      = "I can't match your account here to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your account here."
 	personRefused = "I can't act for you right now. Ask an operator to check your kworkflow account."
+	notKept       = "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent."
 	// late follows the name of somebody whose message waits.
 	late      = ", I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	lateClick = ", I can't do that right now. I'll keep trying, so you don't need to press it again."

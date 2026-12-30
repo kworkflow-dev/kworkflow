@@ -110,7 +110,48 @@ func TestARecordThatRefusesAMessage(t *testing.T) {
 		w.Fail("MessageRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
 		w.say(alice, "use a channel")
 	})
-	w.then(func() { require.Equal(t, []string{personRefused}, w.told(alice)); require.Empty(t, w.posts()) })
+	w.then(func() { require.Equal(t, []string{notKept}, w.told(alice)); require.Empty(t, w.posts()) })
+	w.then(w.close)
+	w.lives()
+}
+
+// TestARecordThatRefusesAMessageAfterAnOutage has the thread say to everyone that it keeps trying, before alice's
+// record refuses her. She alone hears that it doesn't, and that she has to send the message again.
+func TestARecordThatRefusesAMessageAfterAnOutage(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() { w.Always("MessageRun", chattest.Unreadable); w.say(alice, "use a channel") })
+	w.after(lateAfter+5*time.Second, func() {
+		require.Equal(t, []string{"<@UALICE>" + late}, w.shown())
+		w.Always("MessageRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+	})
+	w.after(10*time.Minute, func() {
+		require.Equal(t, []string{notKept}, w.told(alice))
+		require.Equal(t, []string{"<@UALICE>" + late}, w.shown())
+		w.Always("MessageRun", chattest.Fault{})
+		w.say(alice, "use a channel, please")
+	})
+	w.after(10*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, []string{"use a channel, please"}, w.Sent(stubRun))
+}
+
+// TestARecordThatRefusesARunsAnswer has alice's record refuse her while the run's agent works on her message and
+// on bob's. She alone hears why no answer comes, and bob gets his at once.
+func TestARecordThatRefusesARunsAnswer(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() { w.say(alice, "why a channel?"); w.say(bob, "how far are you?") })
+	w.then(func() {
+		w.Fail("ReadTurns", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
+		w.reply(1, "It blocks.")
+		w.reply(2, "Not far.")
+	})
+	w.then(func() {
+		require.Equal(t, []string{personRefused}, w.told(alice))
+		require.Equal(t, []string{passedOn + "\n> Not far."}, w.shown())
+	})
+	w.after(2*engine.RunTurnTimeout, func() { require.Len(t, w.shown(), 1); require.Len(t, w.told(alice), 1) })
 	w.then(w.close)
 	w.lives()
 }

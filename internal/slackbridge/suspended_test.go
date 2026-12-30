@@ -122,6 +122,24 @@ func TestASuspendedPersonsDirectMessageInARead(t *testing.T) {
 	require.Equal(t, []bool{true, true}, refused())
 }
 
+// TestWhyAPersonCanStartNothing has the inbox refuse to list what alice may start. The bridge says so when her record
+// refuses her. In a namespace that she may not read she can start nothing.
+func TestWhyAPersonCanStartNothing(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	call := chat.RequestsCall{Place: p.place("1.000001"), Person: "UALICE"}
+	p.answers(alicesAccount, people.Answer{Refused: "the Person alice is suspended"})
+	require.Equal(t, chat.Requests{Outcome: chat.Refused, Reason: chat.PersonRefused}, bridge.Requests(t.Context(), call))
+	p.answers(alicesAccount, record("alice.smith", alicesAccount))
+	require.Equal(t, chat.Requests{Outcome: chat.Refused, Reason: chat.PersonRefused}, bridge.Requests(t.Context(), call))
+	p.answers(alicesAccount, record("alice", alicesAccount))
+	forbids := func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusForbidden); return true }
+	p.broken.Store(&forbids)
+	require.Equal(t, chat.Requests{Outcome: chat.Done}, bridge.Requests(t.Context(), call))
+}
+
 // TestWhatTheInboxSaysOfAWriter has the inbox answer the bridge's question about alice in each way. Only its refusal
 // of her as a person marks her messages. Another answer about her marks nothing, and the thread goes on with her
 // message. An answer about the bridge or the server, or none, has the thread read again.

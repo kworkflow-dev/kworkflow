@@ -725,15 +725,15 @@ lacks a right. The answer doesn't say why. The server's log does, in the line
 
 | The server refuses them because | What they did | The note |
 |---|---|---|
-| The record is suspended or broken, or two records list the account | Wrote to the bot, or clicked | "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent." |
-| The same | Answered a task, started, stopped or interrupted a run, or typed a `/kw` command. Or wrote a message that the server admitted before the record refused them | "I can't act for you right now. Ask an operator to check your kworkflow account." |
+| The record is suspended or broken, or two records list the account | Wrote to the bot, clicked, or wrote a message that the server admitted before the record refused them | "I can't take messages from you right now. Ask an operator to check your kworkflow account, and then try again. I don't keep what you sent." |
+| The same | Answered a task, stopped or interrupted a run, or typed a `/kw` command. Or waits for an agent's answer to a message that it got before the record refused them | "I can't act for you right now. Ask an operator to check your kworkflow account." |
 | [The names differ](#one-name-for-each-person) | Any of these | "I can't act for you until an operator fixes your kworkflow account. My settings and your record don't give you the same name. Try again after that, because I don't keep what you sent." |
 
 For a message or a click, each bridge process sends its note at most once a minute for each
 person, and none for a message to other people. The inbox refuses an answer, a start or a stop
-on its own, and that note comes each time. So a suspended person who presses Stop can read both. In a
-thread, a start, an interrupt and a message that the server admitted before get the second note also
-when the names differ. Tests: `TestASuspendedPersonHearsItOnce`,
+on its own, and that note comes each time. So a suspended person who presses Stop can read both. A
+start, an interrupt, a message or an answer that is refused only after the server admitted it gets the
+first or the second note, also when the names differ. Tests: `TestASuspendedPersonHearsItOnce`,
 `TestARefusedPersonReadsTheSameEverywhere`, `TestARecordThatRefusesAMessage`.
 
 **A refused message stays refused.** It stays in Slack, and a thread reads its Slack thread again
@@ -779,13 +779,15 @@ A suspension doesn't undo or stop what is already there:
   else writes to the bot there, as a stranger's messages do.
 - A message that no event brought, and that a thread first reads after the suspension
   ended, counts like any other. Nothing noted that the server would have refused it.
-- A thread may have admitted a message that the run didn't take yet, because the inbox didn't
-  answer. When the refusal of the same message comes after that, the thread keeps trying and says
-  so in public. The run gets the message after the suspension ends.
+- When the inbox doesn't answer, a thread keeps trying to pass on a message, and after a while says so
+  to everyone. If the inbox then refuses the writer, the thread stops trying. Only the writer hears
+  that the thread didn't keep the message and that they have to try again. What the thread said to
+  everyone stays (`TestARecordThatRefusesAMessageAfterAnOutage`).
 - A message that the server admitted, and whose writer is suspended before the thread acts on it,
   goes to the inbox in their name. The inbox refuses it, and only the writer hears why
   (`TestARecordThatRefusesAMessage`). An agent that already works on a message finishes its turn, but the
-  thread doesn't post the answer (`TestARecordThatRefusesAfterTheQuestion`).
+  thread doesn't post the answer, and only the writer hears why
+  (`TestARecordThatRefusesAfterTheQuestion`, and `TestARecordThatRefusesARunsAnswer` for the agent of a run).
 
 #### How old the server's copy may be
 

@@ -119,7 +119,7 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 		t.tellWriter(ctx, q, words(noAccount))
 		return "unmapped"
 	case asked.Reason == chat.PersonRefused:
-		t.tellOne(ctx, m.Person.ID, words(personRefused), q.Cause)
+		t.tellOne(ctx, m.Person.ID, words(notKept), q.Cause)
 		return "refused"
 	case asked.Outcome != chat.Done:
 		t.tellOne(ctx, m.Person.ID, words(askUnread), q.Cause)
@@ -236,7 +236,7 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 		t.tellOne(ctx, who, words(notHere), q.Cause)
 		return r, "refused"
 	case r.Reason == chat.PersonRefused:
-		t.tellOne(ctx, who, words(personRefused), q.Cause)
+		t.tellOne(ctx, who, words(notKept), q.Cause)
 		return r, "refused"
 	case r.Outcome != chat.Done:
 		why := "I can't start that. Try again later."

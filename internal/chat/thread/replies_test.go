@@ -264,6 +264,7 @@ func TestTheWordStatus(t *testing.T) {
 func TestHowATaskEnds(t *testing.T) {
 	for name, tt := range map[string]struct {
 		decisions []engine.TaskDecision
+		closing   bool
 		later     []engine.TaskDecision
 		want      string
 	}{
@@ -272,6 +273,7 @@ func TestHowATaskEnds(t *testing.T) {
 		"nobody answered":  {decisions: []engine.TaskDecision{{Task: "t", Outcome: engine.OutcomeTimedOut, Bridged: true}}, want: "Nobody answered in time."},
 		"a message did it": {decisions: []engine.TaskDecision{{Task: "t", Outcome: engine.OutcomeReplied}}, want: "A message sent me back to work on this."},
 		"one read missed":  {later: []engine.TaskDecision{{Task: "t", Outcome: engine.OutcomeRejected}}, want: "Rejected in the inbox."},
+		"the run is late":  {closing: true, later: []engine.TaskDecision{{Task: "t", Outcome: engine.OutcomeRejected}}, want: "Rejected in the inbox."},
 		"nobody can tell":  {want: noLongerOpen},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -281,10 +283,16 @@ func TestHowATaskEnds(t *testing.T) {
 			w.begins()
 			w.then(func() {
 				run.Tasks, run.Decisions = nil, tt.decisions
+				if tt.closing {
+					run.Closing = []string{"t"}
+				}
 				w.show(run)
 			})
+			if tt.closing {
+				w.after(2*clickWait, func() { w.show(run) })
+			}
 			w.after(2*time.Second, func() {
-				run.Decisions = append(run.Decisions, tt.later...)
+				run.Closing, run.Decisions = nil, append(run.Decisions, tt.later...)
 				w.SetRun(run)
 			})
 			w.then(w.close)

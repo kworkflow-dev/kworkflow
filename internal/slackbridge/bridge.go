@@ -1409,7 +1409,8 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 // and no click in the thread noted it, as TestTaskDecidedInTheInbox shows. A task a click is
 // still answering waits for the next poll, or for answered when the run closed. The inbox
 // reads the run before its tasks, so a poll can miss a task before the run says how it ended.
-// Such a task waits for one more poll, as TestADecisionAPollLate shows. The caller holds b.mu.
+// Such a task waits for one more poll, and for as long as run.Closing has it, as
+// TestADecisionAPollLate shows. The caller holds b.mu.
 func (b *Bridge) decidedElsewhere(ctx context.Context, t *thread, run inbox.RunDetail) {
 	for task, p := range t.tasks {
 		missed := p.missed
@@ -1418,7 +1419,7 @@ func (b *Bridge) decidedElsewhere(ctx context.Context, t *thread, run inbox.RunD
 			continue
 		}
 		text := howItEnded(task, run)
-		if text == noLongerOpen && !missed {
+		if text == noLongerOpen && (!missed || slices.Contains(run.Closing, task)) {
 			p.missed = true
 			continue
 		}

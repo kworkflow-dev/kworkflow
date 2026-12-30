@@ -766,7 +766,7 @@ One of these lines replaces a task's buttons (`TestHowATaskEnded`):
 | "Nobody answered in time." | The approval's deadline passed |
 | "A message sent me back to work on this." | Someone replied in the thread, or sent the run a message another way, while an approval was open in a run with `conversation.messagesTo`. The line promises no answer, because the agent can fail or the run can end first |
 | "This is over, so it can't be answered any more." | The run closed before anyone answered, or the run doesn't say how the task ended. It lists its latest 20 approvals |
-| "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
+| "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader. The buttons stay while the inbox has the task in the run's `closing` or can't read the run (`TestADecisionAPollLate`) |
 
 #### How a run ended
 

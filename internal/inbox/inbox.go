@@ -1003,6 +1003,9 @@ type RunDetail struct {
 	Thread string `json:"thread,omitempty"`
 	// Elsewhere says that the current step waits for a person on a task the caller may not answer.
 	Elsewhere bool `json:"elsewhere,omitempty"`
+	// Closing are the approval tasks that the run still waited for and that no list of open tasks has, whoever
+	// asks. Such a task just ended, and Decisions may lack it, or it just opened.
+	Closing []string `json:"closing,omitempty"`
 }
 
 // getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
@@ -1042,14 +1045,15 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 }
 
 // readTasks sets run's first maxRunTasks tasks that GET /v1/tasks would list id, whether there are
-// more, and which of its agents wait for a person. One query answers all of it, because each
-// poll of a Slack thread reads its run (TestGetRun).
+// more, which of its agents wait for a person, and which approvals the run waits for that aren't open.
+// One query answers all of it, because each poll of a Slack thread reads its run (TestGetRun).
 func (b *Inbox) readTasks(ctx context.Context, id Identity, run *RunDetail) error {
 	open, current, err := engine.ReadAsked(ctx, b.Temporal, &run.RunView)
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "list the tasks of a run", "run", run.ID, "error", err)
 		return errUnavailable
 	}
+	run.Closing = run.Unlisted(open)
 	terms := engine.Assignees([]string{id.User}, id.Groups)
 	assigned := slices.DeleteFunc(open, func(e *workflowpb.WorkflowExecutionInfo) bool {
 		var assignees []string

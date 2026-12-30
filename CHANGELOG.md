@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.39.0-alpha.13](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.12...v0.39.0-alpha.13) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **slackbridge:** the bridge doesn't start with a --slack-config that has people. The chart leaves it out. Without the chart, delete people from the config.
+* **inbox:** a Slack account acts only when a Person record lists it. slack.people names nobody any more, and the chart refuses an entry whose account or groups people.records doesn't repeat. A caller that acts by Impersonate-User needs a Person record for that name, and Impersonate-Group counts only for a channel's reader. Upgrade to v0.39.0-alpha.12 first, write the records there, and check them with /kw whoami. Without the chart, grant the bridge impersonate on chataccounts named slack, and on readers and readergroups, before the upgrade. Without chataccounts the server answers 403 to each chat event for the bot.
+* **slackbridge:** The metrics kw_slack_loop_progress_timestamp_seconds, kw_slack_run_answers_total, kw_slack_conversation_replies_total and kw_slack_conversation_messages_total are gone from the docs, and so are the alert KworkflowSlackLoopStalled and the dashboard stat "Last progress". The bridge has emitted none of them since the server kept the threads. kw_slack_gave_up_total has only the kinds event and private_note. A message that a bridge before 0.39.0-alpha.10 left unanswered stays unanswered until someone mentions the bot again.
+
+### Features
+
+* **inbox:** act for a person only through their record ([6833758](https://github.com/kworkflow-dev/kworkflow/commit/68337583df9f43376e54a2e0b4afc2b17cc19b34))
+
+
+### Bug Fixes
+
+* **authoring:** cache GitOps list and skip undecodable files ([50aef74](https://github.com/kworkflow-dev/kworkflow/commit/50aef7447ec0b4d503255db524b48af4c447f8ca))
+* **authoring:** cache GitOps list and skip undecodable files ([6ef8b49](https://github.com/kworkflow-dev/kworkflow/commit/6ef8b49efc8ace064aa169a4cbaca1a381aee4b1))
+* **authoring:** escape tree refs and never cache symlinks ([7a05452](https://github.com/kworkflow-dev/kworkflow/commit/7a054524907265bbdcee9dc16d3b63be6b09ddf3))
+* **authoring:** list GitOps shelves with one tree call each ([1657d81](https://github.com/kworkflow-dev/kworkflow/commit/1657d818d957d0e15d8ddf86fc8d46a189bc73dc))
+* **authoring:** sort shelf prefixes with slices, not sort ([f57ef76](https://github.com/kworkflow-dev/kworkflow/commit/f57ef76479647451e0db382e510862f509112188))
+* **slackbridge:** log the missing grant whoever is refused first ([13ba40c](https://github.com/kworkflow-dev/kworkflow/commit/13ba40c4caf0b8905eea7904e6ea4d37e2cf3a01))
+* **slackbridge:** log the missing grant whoever is refused first ([203cc72](https://github.com/kworkflow-dev/kworkflow/commit/203cc729a5005d1cd7734d7570d39e6d98da3fb4))
+
+
+### Code Refactoring
+
+* **slackbridge:** delete the threads that the bridge kept ([b7e1a5c](https://github.com/kworkflow-dev/kworkflow/commit/b7e1a5c05ebc69ee9db1f4fced49d3aeb3a41eab))
+* **slackbridge:** drop slack.people from the bridge ([b67e255](https://github.com/kworkflow-dev/kworkflow/commit/b67e255b4143daf6bc2495e8d0706c1e0912a9d1))
+
 ## [0.39.0-alpha.12](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.11...v0.39.0-alpha.12) (2026-12-30)
 
 

@@ -107,14 +107,40 @@ function shown(args) {
   try { return yamlish(args); } catch { return '\n' + JSON.stringify(args, null, 2); }
 }
 
-// visible writes each Unicode format character, such as a right-to-left override, as <U+XXXX>.
-const visible = s => s.replace(/\p{Cf}/gu, c => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
+// visible writes each character that can hide text as <U+XXXX>: a format character such as a right-to-left override, a
+// default-ignorable one such as U+3164 or U+034F, a variation selector other than the two that emoji need, and U+2800.
+// The "hides" cases in testdata/page.test.js, run by TestThePageSignsInWithAProxyAndWithAToken, check it.
+const visible = s => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800]/gu, c =>
+  c === '\ufe0e' || c === '\ufe0f' ? c : `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
+
+// documentView names the document that the approval shows and its version, and has the earlier versions behind a click.
+// A task's ID is its run's, then /s/<step>, then a /v<n> that visits add, then /h.
+function documentView(task) {
+  const d = task.document, name = el('div', { className: 'meta', textContent: `${visible(d.name)}, version ${d.version}` });
+  if (d.version < 2) return name;
+  const earlier = el('div'), box = el('details', {}, el('summary', { textContent: 'Earlier versions' }), earlier);
+  let asked = false;
+  box.ontoggle = async () => {
+    if (!box.open || asked) return;
+    asked = true;
+    try {
+      const run = task.id.replace(/\/s\/[^/]+(\/v\d+)?\/h$/, '').replace(/^run\//, '');
+      const all = (await api(`/v1/runs/${run}/documents`)).documents.find(x => x.step === d.step)?.versions ?? [];
+      const old = all.filter(v => v.version < d.version).reverse();
+      earlier.replaceChildren(...(old.length ? old.flatMap(v => [
+        el('div', { className: 'meta', textContent: `${visible(d.name)}, version ${v.version}` }),
+        el('div', { className: 'body', textContent: visible(v.text) })]) : [el('div', { className: 'empty', textContent: 'The run no longer keeps them.' })]));
+    } catch (e) { asked = false; earlier.replaceChildren(el('div', { className: 'error', textContent: e.message })); }
+  };
+  return el('div', {}, name, box);
+}
 
 function renderTask(task) {
   const form = el('form');
   const card = el('div', { className: 'card' },
-    el('div', { className: 'title', textContent: task.title }),
+    el('div', { className: 'title', textContent: visible(task.title) }),
     ...(task.body ? [el('div', { className: 'body', textContent: visible(task.body) })] : []),
+    ...(task.document ? [documentView(task)] : []),
     el('div', { className: 'meta', textContent:
       `${task.namespace}/${task.workflow} · step ${task.step}` +
       (task.item !== undefined ? ` · item ${task.item}` : '') +

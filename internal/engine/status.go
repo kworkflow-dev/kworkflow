@@ -66,6 +66,8 @@ type RunStatus struct {
 	// Earlier are the latest visits of steps that a later round replaced in Steps, in the order they ran. It has
 	// only visits with a report or a Back, and those that didn't end well.
 	Earlier []StepState `json:"earlier,omitempty"`
+	// Documents are the run's documents that have a version, without their texts.
+	Documents []RunDocument `json:"documents,omitempty"`
 	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
 	// Declined says that nobody approved the last approval and that the run did nothing after it.
@@ -144,7 +146,7 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Detail: def.Detail, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Detail: def.Detail, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Documents: r.documentList(false), Declined: r.declined,
 			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Shown: r.shownPosts(), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead

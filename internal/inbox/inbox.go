@@ -1016,6 +1016,9 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 	if err := b.checkNamespace(r.Context(), id, ns, errNoRun); err != nil {
 		return err
 	}
+	if run, ok := strings.CutSuffix(r.PathValue("id"), "/documents"); ok {
+		return b.runDocuments(w, r, "run/"+ns+"/"+run)
+	}
 	runID := "run/" + ns + "/" + r.PathValue("id")
 	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
 	defer cancel()
@@ -1039,6 +1042,24 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, run)
+	return nil
+}
+
+// runDocuments shows the documents of run runID with the texts it keeps. The caller may read the run's namespace,
+// which getRun checked (TestRunDocumentsAreForWhoeverMayReadTheRun).
+func (b *Inbox) runDocuments(w http.ResponseWriter, r *http.Request, runID string) error {
+	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
+	defer cancel()
+	docs, err := engine.ReadDocuments(ctx, b.Temporal, runID)
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		return errNoRun
+	}
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "read the documents of a run", "run", runID, "error", err)
+		return errUnavailable
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.documents", len(docs)))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"documents": docs})
 	return nil
 }
 

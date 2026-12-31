@@ -187,6 +187,37 @@ cases['a pasted token that expires shows the error and keeps the page'] = async 
   assert.equal(page.elements.error.textContent, 'unauthenticated');
 };
 
+cases['what hides in a task, a title and a document shows as <U+XXXX>, and an emoji stays whole'] = async () => {
+  const hides = 'a\u3164b\u115fc\uffa0d\u2800e\u034ff\u2065g\u202eh\u{e0100}i\u200bj';
+  const shown = 'a<U+3164>b<U+115F>c<U+FFA0>d<U+2800>e<U+034F>f<U+2065>g<U+202E>h<U+E0100>i<U+200B>j';
+  const task = { id: 'run/team-a/trig/1/s/approve/v1/h', kind: 'approval', title: 'T' + hides, body: 'B' + hides + ' \u2764\ufe0f', namespace: 'team-a', workflow: 'wf', step: 'approve',
+    document: { step: 'plan', name: 'P' + hides, version: 1 }, tools: [{ name: 'run', args: { cmd: hides } }] };
+  const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [task] }));
+  const texts = page.created.map(e => e.textContent);
+  assert.ok(texts.includes('T' + shown), 'title');
+  assert.ok(texts.includes('B' + shown + ' \u2764\ufe0f'), 'body');
+  assert.ok(texts.includes('P' + shown + ', version 1'), 'document name');
+  assert.ok(texts.some(t => t.startsWith('run') && t.includes('cmd: "a<U+3164>b')), 'tool arguments');
+};
+cases['an approval names its document and shows the earlier versions only when asked'] = async () => {
+  const task = { id: 'run/team-a/trig/1/s/approve/v2/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'approve', document: { step: 'plan', name: 'Plan', version: 3 } };
+  const versions = [1, 2, 3, 4].map(v => ({ version: v, at: '2026-01-01T00:00:00Z', text: `text ${v}\u3164` }));
+  const page = await load(path => path === '/v1/runs' ? runs : path.endsWith('/documents') ? json(200, { documents: [{ step: 'other', name: 'Other', version: 1, versions: [{ version: 1, text: 'no' }] }, { step: 'plan', name: 'Plan', version: 4, versions }] }) : json(200, { user: { user: 'carol' }, tasks: [task] }));
+  assert.ok(page.created.some(e => e.textContent === 'Plan, version 3'));
+  assert.equal(page.calls.some(c => c.path.endsWith('/documents')), false, 'nothing is asked before the click');
+  const box = page.created.find(e => e.ontoggle);
+  box.open = true;
+  await box.ontoggle();
+  assert.equal(page.calls.at(-1).path, '/v1/runs/team-a/trig/1/documents');
+  const shown = page.created.map(e => e.textContent).filter(t => /^(text \d|Plan, version)/.test(t) && t !== 'Plan, version 3');
+  assert.deepEqual(shown, ['Plan, version 2', 'text 2<U+3164>', 'Plan, version 1', 'text 1<U+3164>'], 'the earlier ones, newest first, and no other step');
+};
+cases['an approval at version 1 has no earlier versions to open'] = async () => {
+  const task = { id: 'run/team-a/trig/1/s/approve/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'approve', document: { step: 'plan', name: 'Plan', version: 1 } };
+  const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [task] }));
+  assert.equal(page.created.some(e => e.textContent === 'Earlier versions'), false);
+};
+
 (async () => {
   for (const [name, run] of Object.entries(cases)) {
     try { await run(); } catch (e) { console.error('FAIL ' + name + '\n' + e.message); process.exitCode = 1; }

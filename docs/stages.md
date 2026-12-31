@@ -354,6 +354,10 @@ plan:
 - An approval has the document of the stage that gets its messages. With no `body`, the approval shows the text, or
   "There's no Plan yet." before the first version. With a `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`. A
   message still closes the approval, as [below](#send-messages-to-one-agent) says.
+- The inbox names the document at the approval, as `document` with its `step`, `name` and `version`, and the web page shows "Plan, version 3"
+  with the earlier versions behind a click. `GET /v1/runs/{namespace}/{id}` lists a run's documents without their texts, and
+  `GET /v1/runs/{namespace}/{id}/documents` has the texts that the run keeps, for whoever may read the run. Test:
+  `TestRunDocumentsAreForWhoeverMayReadTheRun`.
 - A version keeps up to 64 KiB. A longer text ends with a line that says it was cut, and a version counts as new
   when anything after the cut differs. The run keeps in memory the text of the last 20 versions of a document, and of
   1 MiB in all, and an expression can read only these. Older versions keep their number and lose their text there, but

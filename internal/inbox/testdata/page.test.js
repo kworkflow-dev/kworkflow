@@ -237,6 +237,9 @@ cases['an approval with a body of its own offers the version being decided, also
   assert.deepEqual(texts(), ['two', 'Plan, version 2', 'Plan, version 1', 'one'], 'without a body the text is on the card already');
   page = await open(task(1, 'Look.\n\nPlan, version 1'), json(200, { documents: [{ step: 'plan', name: 'Plan', version: 1, versions: [{ version: 1, text: 'one' }] }] }));
   assert.deepEqual(texts(), ['Plan, version 1 (this approval)', 'one']);
+  const named = { ...task(2, 'Look.\n\nPlan\u200d, version 2'), document: { step: 'plan', name: 'Plan\u200d', version: 2 } };
+  page = await open(named);
+  assert.ok(page.created.some(e => e.textContent === 'Versions'), 'a name with a hidden character still matches the body');
   page = await open(task(1, 'one'));
   assert.equal(page.created.some(e => e.ontoggle), false, 'version 1 with no body has nothing else to show');
   page = await open(task(2, 'two'), json(404, { error: 'no such run' }));

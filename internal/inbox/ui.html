@@ -15,7 +15,7 @@
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); } input[type=password], input[type=text] { font: inherit; padding: 6px; width: 100%; box-sizing: border-box; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: 13px; } .error { color: var(--bad); } td, th { padding: 2px 10px 2px 0; text-align: left; font-size: 13px; word-break: break-all; }
   .version { border-left: 3px solid var(--line); padding-left: 10px; margin: 8px 0; }
-  .note { font-size: 13px; } #sign-in { user-select: all; }
+  .card { overflow-wrap: anywhere; } .note { font-size: 13px; } #sign-in { user-select: all; }
 </style>
 </head>
 <body>
@@ -120,7 +120,7 @@ const visible = s => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variat
 // A task's ID is its run's, then /s/<step>, then a /v<n> that visits add, then /h.
 function documentView(task) {
   const d = task.document, line = `${visible(d.name)}, version ${d.version}`;
-  const own = task.body?.endsWith('\n\n' + line);
+  const own = task.body?.endsWith(`\n\n${d.name}, version ${d.version}`);
   const last = own ? d.version : d.version - 1;
   const name = own ? [] : [el('div', { className: 'meta', textContent: line })];
   if (last < 1) return el('div', {}, ...name);

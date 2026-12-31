@@ -1557,6 +1557,11 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The first release after 0.39.0-alpha.13 tells a person whom the run refuses for their rights, or whom it can't show
+the run, [in a private note](slack.md#what-a-reply-gets-back), and no more in the thread. It can't replay an open
+thread that took such a message, and an older release can't replay its threads. Before the upgrade or a rollback, let each
+open `ChatThread_v1` workflow end, or terminate it with the command above. Open runs replay and go on.
+
 The same release shows an agent's prose for a report that fails or comes out empty on
 [a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
 report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait

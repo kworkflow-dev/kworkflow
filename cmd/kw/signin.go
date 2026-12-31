@@ -40,7 +40,14 @@ const (
 	codeLasts = 10 * time.Minute
 )
 
-var errSignedOut = errors.New("your sign-in ended. Sign in with kw in another terminal, and this one goes on. Or copy what you typed, quit, and start kw again")
+const signInAgain = "Sign in with kw in another terminal, and this one goes on. Or copy what you typed, quit, and start kw again"
+
+var (
+	errSignedOut = errors.New("your sign-in ended. " + signInAgain)
+	// errRefused is for an answer that doesn't say whether it refuses the sign-in or kw's client.
+	errRefused = errors.New("the OIDC provider refused with status 401. " + signInAgain + ". If that doesn't help, ask who runs kworkflow")
+	errClient  = errors.New("the OIDC provider refuses kw's client. Ask who runs kworkflow to check that client")
+)
 
 // newSignIn keeps the refresh token in dir, in a file for this provider and client. Another one can't use it.
 func newSignIn(issuer, clientID, dir string) (*signIn, error) {
@@ -87,7 +94,7 @@ func (s *signIn) start(ctx context.Context, out io.Writer) error {
 	s.config.Scopes = slices.DeleteFunc([]string{oidc.ScopeOpenID, "profile", "email", "groups", oidc.ScopeOfflineAccess}, func(scope string) bool {
 		return len(offered.Scopes) > 0 && !slices.Contains(offered.Scopes, scope)
 	})
-	if _, err := s.token(ctx); !errors.Is(err, errSignedOut) {
+	if _, err := s.token(ctx); !errors.Is(err, errSignedOut) && !errors.Is(err, errRefused) {
 		return err
 	}
 	return s.ask(ctx, out)
@@ -144,10 +151,12 @@ func (s *signIn) wait(ctx context.Context, code *oauth2.DeviceAuthResponse) (*oa
 			return nil, errors.New("nobody entered the code in time. Start kw again for a new one")
 		case refused != nil && refused.ErrorCode == "access_denied":
 			return nil, errors.New("the OIDC provider refused the sign-in. Ask who runs it whether you may use kw, or start kw again for a new code")
+		case refused != nil && refused.ErrorCode == "invalid_client":
+			return nil, errClient
 		case refused != nil && refused.Response.StatusCode < http.StatusInternalServerError && refused.Response.StatusCode != http.StatusTooManyRequests:
-			return nil, fmt.Errorf("sign in: %w", err)
+			return nil, fmt.Errorf("sign in: %w", withoutSecrets(err))
 		}
-		failed = err
+		failed = withoutSecrets(err)
 		code.Interval = max(code.Interval, 1) * 2 // RFC 8628, section 3.5
 	}
 }
@@ -176,15 +185,16 @@ func (s *signIn) token(ctx context.Context) (string, error) {
 	if refused, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
 		switch {
 		case refused.ErrorCode == "invalid_client":
-			return "", errors.New("the OIDC provider refuses kw's client. Ask who runs kworkflow to check that client")
+			return "", errClient
+		case refused.ErrorCode == "" && refused.Response.StatusCode == http.StatusUnauthorized:
+			return "", errRefused
 		case refusedForGood(refused):
 			return "", errSignedOut
 		}
-		// The rest of the answer can repeat the refresh token.
-		return "", fmt.Errorf("renew your sign-in: the OIDC provider answered with status %d. Try again later", refused.Response.StatusCode)
+		return "", fmt.Errorf("renew your sign-in: %w. Try again later", withoutSecrets(err))
 	}
 	if err != nil {
-		return "", fmt.Errorf("renew your sign-in: %w", err)
+		return "", fmt.Errorf("renew your sign-in: %w", withoutSecrets(err))
 	}
 	if err := s.save(token); err != nil {
 		return "", err
@@ -196,6 +206,18 @@ func (s *signIn) token(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return s.idToken, nil
+}
+
+// withoutSecrets leaves out what a provider wrote in its answer to a token request, and the address that it
+// redirects to. Both can repeat the refresh token or the device code.
+func withoutSecrets(err error) error {
+	if refused, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+		return fmt.Errorf("the OIDC provider answered with status %d", refused.Response.StatusCode)
+	}
+	if u, ok := errors.AsType[*url.Error](err); ok {
+		return u.Err
+	}
+	return err
 }
 
 // refusedForGood is whether the same refresh token would be refused again. RFC 6749, section 5.2, has 400 and

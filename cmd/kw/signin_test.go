@@ -241,7 +241,7 @@ func TestAProviderOutageKeepsTheSignIn(t *testing.T) {
 
 func TestACodeThatNobodyEnters(t *testing.T) {
 	p := newFakeProvider(t)
-	for refuse, want := range map[string]string{"expired_token": "nobody entered the code in time", "access_denied": "refused the sign-in", "invalid_client": "sign in: "} {
+	for refuse, want := range map[string]string{"expired_token": "nobody entered the code in time", "access_denied": "refused the sign-in", "invalid_client": "refuses kw's client", "invalid_request": "sign in: the OIDC provider answered with status 400"} {
 		p.set(func() { p.refuse = refuse })
 		require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), want)
 	}
@@ -350,7 +350,7 @@ func TestAnIDTokenThatLooksExpired(t *testing.T) {
 
 func TestAnErrorIsSafeToPrint(t *testing.T) {
 	p := newFakeProvider(t)
-	for _, path := range []string{"/.well-known/openid-configuration", "/code", "/token"} {
+	for _, path := range []string{"/.well-known/openid-configuration", "/code"} {
 		p.set(func() {
 			p.broken = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path == path {
@@ -378,7 +378,7 @@ func TestAProviderThatStopsAnsweringIsNotAnIdlePerson(t *testing.T) {
 		return r.URL.Path == "/token"
 	}
 	p.codeLasts = 2
-	require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), "down for maintenance")
+	require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), "answered with status 503")
 }
 
 func TestACodeThatEnds(t *testing.T) {
@@ -428,20 +428,59 @@ func TestAKilledSaveLeavesNoHalfWrittenSignIn(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
-func TestAFailedRenewalDoesntShowTheRefreshToken(t *testing.T) {
+func TestAnErrorDoesntShowASecret(t *testing.T) {
+	for name, answer := range map[string]func(w http.ResponseWriter, r *http.Request, secret string){
+		"refusal": func(w http.ResponseWriter, _ *http.Request, secret string) {
+			http.Error(w, secret, http.StatusForbidden)
+		},
+		"failure": func(w http.ResponseWriter, _ *http.Request, secret string) {
+			http.Error(w, secret, http.StatusInternalServerError)
+		},
+		"redirect": func(w http.ResponseWriter, r *http.Request, secret string) {
+			http.Redirect(w, r, "/?echo="+secret, http.StatusTemporaryRedirect)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newFakeProvider(t)
+			p.codeLasts = 2
+			dir := t.TempDir()
+			require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+			p.set(func() {
+				p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path == "/token" {
+						answer(w, r, "secret-"+r.PostFormValue("refresh_token")+r.PostFormValue("device_code"))
+					}
+					return r.URL.Path == "/token"
+				}
+			})
+			for _, dir := range []string{dir, t.TempDir()} { // a renewal and a new sign-in
+				err := p.signIn(t, dir).start(t.Context(), io.Discard)
+				require.ErrorContains(t, err, "the OIDC provider")
+				require.NotContains(t, err.Error(), "secret-")
+			}
+		})
+	}
+}
+
+func TestA401WithoutAReason(t *testing.T) {
 	p := newFakeProvider(t)
 	dir := t.TempDir()
-	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	s := p.signIn(t, dir)
+	require.NoError(t, s.start(t.Context(), io.Discard))
 	p.set(func() {
 		p.broken = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path == "/token" {
-				http.Error(w, "can't use "+r.PostFormValue("refresh_token"), http.StatusInternalServerError)
+			refresh := r.PostFormValue("grant_type") == "refresh_token"
+			if refresh {
+				http.Error(w, "no", http.StatusUnauthorized)
 			}
-			return r.URL.Path == "/token"
+			return refresh
 		}
 	})
-	err := p.signIn(t, dir).start(t.Context(), io.Discard)
-	require.EqualError(t, err, "renew your sign-in: the OIDC provider answered with status 500. Try again later")
+	s.expiry = time.Time{}
+	_, err := s.token(t.Context())
+	require.ErrorIs(t, err, errRefused)
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	require.Equal(t, 2, p.codes)
 }
 
 func TestARefusedClientIsNotAnEndedSignIn(t *testing.T) {

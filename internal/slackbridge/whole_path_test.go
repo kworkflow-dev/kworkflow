@@ -116,7 +116,8 @@ func TestARunThatIsCanceledBeforeItsOpenerStarts(t *testing.T) {
 	defer p.work(bridge)()
 	require.Error(t, run.Get(t.Context(), nil))
 	first := p.threadOf(run.GetID())
-	p.soon("the end", func() bool { return len(p.in(first.TS, "canceled")) > 0 })
+	// The thread first waits 10 seconds for the name of who stopped the run.
+	p.eventually("the end", func() bool { return len(p.in(first.TS, "canceled")) > 0 })
 	require.Len(t, p.in(first.TS, "canceled"), 1)
 }
 

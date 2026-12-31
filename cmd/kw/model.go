@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ type api interface {
 	runs(ctx context.Context) (runList, error)
 	run(ctx context.Context, id text) (runDetail, error)
 	send(ctx context.Context, id text, key, message string) (sent, error)
+	respond(ctx context.Context, body response) (decision, error)
 }
 
 type tab int
@@ -39,6 +41,7 @@ type draft struct {
 	// maybe is set once a try wasn't confirmed, until one is. The run may have the message whatever a later
 	// try answers (TestARetryKeepsItsKey).
 	maybe bool
+	sent  string // what the inbox said about the message before this one
 }
 
 // message is what was sent to a run.
@@ -72,6 +75,10 @@ type model struct {
 	since    time.Time // when the inbox last answered
 	notice   text
 	draft    *draft
+	answer   *answer
+	seen     seen
+	read     map[text]task // the tasks of which every line was on the screen, as they were then
+	done     map[text]task // the tasks that this person answered and the inbox still lists
 	// unconfirmed has the key of each message that may have arrived without an answer. The inbox delivers a
 	// key once, so the same message again must have the same key (TestARetryKeepsItsKey).
 	unconfirmed map[message]string
@@ -105,7 +112,7 @@ type delivered struct {
 type tick int
 
 func newModel(ctx context.Context, in api, interval time.Duration) model {
-	return model{ctx: ctx, inbox: in, interval: interval, width: 80, height: 24, fetching: true, unconfirmed: map[message]string{}}
+	return model{ctx: ctx, inbox: in, interval: interval, width: 80, height: 24, fetching: true, unconfirmed: map[message]string{}, read: map[text]task{}, done: map[text]task{}}
 }
 
 func (m model) Init() tea.Cmd { return m.fetch() }
@@ -138,8 +145,18 @@ func (m model) refresh() (model, tea.Cmd) {
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	m = next.(model)
+	m.markRead()
+	return m, cmd
+}
+
+func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		if msg.Width != m.width {
+			m.scroll = 0 // Lines wrap elsewhere now.
+		}
 		m.width, m.height = msg.Width, msg.Height
 	case fetched:
 		return m.took(msg)
@@ -156,10 +173,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case delivered:
 		return m.wasDelivered(msg)
+	case answered:
+		return m.wasAnswered(msg)
 	case tea.PasteMsg:
-		if m.draft != nil && !m.draft.sending {
-			lines := clean(strings.ReplaceAll(strings.ReplaceAll(msg.Content, "\r\n", "\n"), "\r", "\n"))
-			m.write(m.draft.text + strings.ReplaceAll(string(lines), "\n", " "))
+		pasted := strings.ReplaceAll(string(clean(strings.ReplaceAll(plain(msg.Content), "\r", "\n"))), "\n", " ")
+		switch {
+		case m.draft != nil && !m.draft.sending:
+			m.write(m.draft.text + pasted)
+		case m.answer != nil && m.answer.takesText():
+			a := *m.answer
+			a.text, a.hint = a.text+pasted, ""
+			m.answer = &a
 		}
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
@@ -168,9 +192,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.draft != nil {
 			return m.typed(msg)
 		}
+		if m.answer != nil {
+			return m.answering(msg)
+		}
 		return m.pressed(msg.String())
 	case tea.MouseClickMsg:
-		if m.draft == nil {
+		if m.draft == nil && m.answer == nil {
 			return m.clicked(msg.X, msg.Y)
 		}
 	case tea.MouseWheelMsg:
@@ -193,6 +220,11 @@ func (m model) took(f fetched) (tea.Model, tea.Cmd) {
 	if f.err != nil {
 		return m, next
 	}
+	var before *task
+	if t := m.task(); t != nil {
+		shown := *t
+		before = &shown
+	}
 	m.loaded, m.since = true, f.at
 	m.user, m.tasks, m.runs, m.cut = f.tasks.User.User, f.tasks.Tasks, f.runs.Runs, f.runs.Truncated
 	if f.opened == m.opened {
@@ -209,6 +241,13 @@ func (m model) took(f fetched) (tea.Model, tea.Cmd) {
 		} else if m.selected[t] == "" {
 			m.selected[t] = ids[0]
 		}
+	}
+	maps.DeleteFunc(m.done, func(id text, _ task) bool { return !slices.Contains(m.ids(tabTasks), id) })
+	switch a := m.answer; {
+	case a != nil && !a.sending && !a.over && a.task.changedIn(m.tasks):
+		m.taskChanged()
+	case a == nil && m.tab == tabTasks && !same(before, m.task()):
+		m.scroll = 0
 	}
 	return m, next
 }
@@ -262,9 +301,9 @@ func (m model) pressed(key string) (tea.Model, tea.Cmd) {
 	case "up", "k":
 		m.move(-1)
 	case "pgdown", "space":
-		m.scrollBy(m.layout().detail - 1)
+		m.scrollBy(m.page())
 	case "pgup", "b":
-		m.scrollBy(1 - m.layout().detail)
+		m.scrollBy(-m.page())
 	case "enter":
 		return m.open()
 	case "esc":
@@ -273,6 +312,10 @@ func (m model) pressed(key string) (tea.Model, tea.Cmd) {
 		return m.refresh()
 	case "m":
 		m.compose()
+	case "a":
+		m.decide(true)
+	case "x":
+		m.decide(false)
 	}
 	return m, nil
 }
@@ -311,10 +354,18 @@ func (m model) open() (tea.Model, tea.Cmd) {
 			m.notice = "This task belongs to a conversation, not to a run."
 			return m, nil
 		}
-		m.show(tabRuns)
-		m.pick(id)
+		return m.openRun(id)
 	}
 	if id == m.opened || m.tab == tabTasks || m.index() < 0 && m.selected[tabRuns] != id {
+		return m, nil
+	}
+	return m.openRun(id)
+}
+
+func (m model) openRun(id text) (tea.Model, tea.Cmd) {
+	m.show(tabRuns)
+	m.pick(id)
+	if id == m.opened {
 		return m, nil
 	}
 	m.closeRun()
@@ -345,8 +396,14 @@ func (m model) clicked(x, y int) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// page is how far a key scrolls. One line stays, so that the eye finds its place.
+func (m model) page() int { return max(m.layout().detail-1, 1) }
+
 func (m *model) scrollBy(n int) {
 	m.scroll = min(max(m.scroll+n, 0), max(len(m.detailLines())-m.layout().detail, 0))
+	if t := m.task(); t != nil && m.answer == nil && !m.isRead(t) {
+		m.scroll = min(m.scroll, m.seen.upTo) // A gap would keep the task unread.
+	}
 }
 
 // compose starts a message to the run of the selected task, or to the open run.
@@ -404,15 +461,13 @@ func (m model) typed(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "esc":
 		m.draft = nil
-	case "backspace":
-		m.write(dropLast(d.text))
-	case "ctrl+u":
-		m.write("")
 	case "enter":
+		next := *d
 		if strings.TrimSpace(d.text) == "" {
+			next.err = unsentError{errors.New("write a message first")}
+			m.draft = &next
 			return m, nil
 		}
-		next := *d
 		next.sending, next.err = true, nil
 		m.draft = &next
 		key := m.unconfirmed[message{next.run, next.text}]
@@ -421,11 +476,20 @@ func (m model) typed(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.deliver(&next, key)
 	default:
-		if key.Text != "" {
-			m.write(d.text + string(clean(key.Text)))
-		}
+		m.write(edited(d.text, key))
 	}
 	return m, nil
+}
+
+// edited is s after a key.
+func edited(s string, key tea.KeyPressMsg) string {
+	switch key.String() {
+	case "backspace":
+		return dropLast(s)
+	case "ctrl+u":
+		return ""
+	}
+	return s + string(clean(key.Text))
 }
 
 // deliver sends d, unless an approval or a wait opened after the draft last said what it closes.
@@ -476,10 +540,23 @@ func (m model) wasDelivered(msg delivered) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	delete(m.unconfirmed, what)
-	m.draft = nil
-	m.notice = text(fmt.Sprintf("Sent. It is message %d to this run.", msg.sent.Number))
+	// The screen stays, because what somebody types on would be keys for the lists (TestTypingOnApprovesNothing).
+	next := draft{run: m.draft.run, title: m.draft.title, closes: m.draft.closes, sent: fmt.Sprintf("Sent. It is message %d to this run.", msg.sent.Number)}
 	if msg.sent.Discussed {
-		m.notice += " It closed the open approval or wait."
+		next.closes = ""
+		next.sent += " It closed the open approval or wait."
 	}
+	m.draft = &next
 	return m.refresh()
+}
+
+// unsettled says what may have arrived although the inbox didn't confirm it.
+func (m model) unsettled() string {
+	switch {
+	case m.answer != nil && (m.answer.sending || m.answer.maybe):
+		return fmt.Sprintf("your answer to %q may have counted. Look at the task or its run before you answer again.", oneLine(m.answer.task.Title))
+	case m.draft != nil && (m.draft.sending || m.draft.maybe):
+		return fmt.Sprintf("your message to run %s may have arrived.", shortID(m.draft.run))
+	}
+	return ""
 }

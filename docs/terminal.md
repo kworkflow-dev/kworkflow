@@ -1,9 +1,9 @@
 # Read your inbox in a terminal
 
-`kw` shows your open tasks and the runs you may read, and sends messages to runs. It is a client of
-[the inbox API](auth.md#the-inbox) and follows the same rules as the inbox page.
+`kw` shows your open tasks and the runs you may read, answers tasks, and sends messages to runs. It
+is a client of [the inbox API](auth.md#the-inbox) and follows the same rules as the inbox page.
 
-It can't answer a task yet. Answer on the inbox page or in the run's Slack thread.
+It can't start or stop a run yet.
 
 ## Install it
 
@@ -23,8 +23,8 @@ Whoever has the token can act as you, so an agent that can read it could approve
 run `kw` as a user, or on a machine, where agents run.
 
 1. Save the token in `~/.config/kworkflow/token`.
-2. Run `chmod 600 ~/.config/kworkflow/token`. `kw` refuses a file
-   whose mode lets other users read it.
+2. Run `chmod 600 ~/.config/kworkflow/token`. `kw` refuses a file whose mode lets other users read
+   it.
 
 `-token-file` names another file. `KWORKFLOW_TOKEN` holds the token itself, and `kw` reads it only
 without `-token-file`.
@@ -40,12 +40,12 @@ redirects `kw` to a page that it can't use, and `kw` says so.
 
 `kw` refuses an `http` address that isn't on your machine, because it would send your token
 unencrypted. Set `-allow-http` only on a network that you trust, such as inside the cluster, where
-the server's Service has no TLS. With that flag, an
-HTTP proxy that your environment sets sees the token too.
+the server's Service has no TLS. With that flag, an HTTP proxy that your environment sets sees the
+token too.
 
 `kw` asks the inbox for changes 20 seconds after each answer. `-refresh 1m` changes that, and 5
-seconds is the least. It needs a terminal of at least 7 lines. It draws only what changed, and nothing on the screen depends on color, so it works on slow
-and monochrome displays.
+seconds is the least. It needs a terminal of at least 7 lines. It draws only what changed, and
+nothing on the screen depends on color, so it works on slow and monochrome displays.
 
 ## Keys
 
@@ -54,13 +54,38 @@ and monochrome displays.
 | Up and Down, or `k` and `j` | Select a task or a run |
 | Tab, Left and Right, or `1` and `2` | Switch between tasks and runs |
 | Enter | Open the selected run, or the run of the selected task |
-| Esc | Close the run |
+| Esc | Close the run, or leave the answer or message screen |
 | Space and `b`, or Page Down and Page Up | Scroll the lower pane |
+| `a` | Approve the selected task, or answer its questions |
+| `x` | Reject the selected task |
 | `m` | Write a message to the open run, or to the run of the selected task |
 | `r` | Ask the inbox for changes now |
 | `q` or Ctrl+C | Quit |
 
 You can also click a tab or a line. Click a selected line to open it.
+
+## Answer a task
+
+`a` approves and `x` rejects. Type `yes` to confirm and press Enter. Tab moves to an optional
+reason. An approval counts as given by the person whose token `kw` uses, and nobody can take it back.
+
+`a` works only once every line of the task was on the screen. Until then the last line says how many
+pages are left, and Space shows the next one. When the window gets another width before that, you
+start at the top, because the lines wrap elsewhere. When the task's text changes, you also read it
+again. A rejection doesn't wait for that. `kw` knows only what it wrote to the terminal, not what a
+slow display has drawn.
+
+For an agent's questions, `a` shows one question at a time. Pick a choice with its number, or with
+Up, Down and Space, and press Enter. A question without choices takes text. `kw` then shows all
+answers, and Enter sends them. Esc goes back one question, and from the first one to the list.
+
+An answer goes to the task that was on the screen when you pressed the key, even if the list changed
+since. When the task's text changed, `kw` says so and sends nothing. When the inbox refuses the answer, for
+example because somebody else decided first, `kw` says why. When the inbox doesn't confirm it, press
+Enter to send it again. The same answer counts once.
+
+A task also leaves the list while an agent reads a message about it. That doesn't mean that somebody
+answered it.
 
 ## Send a message
 
@@ -71,13 +96,16 @@ open approval or wait without a decision. `kw` tells you so before you send it. 
 you press Enter. If something opened while you typed, `kw` sends nothing, names it, and waits for
 another Enter. An approval that opens in the moment after that check can still close.
 
-Enter sends the message, Ctrl+U clears it, and Esc discards it. When the inbox doesn't confirm a
-message, `kw` keeps the text. Press Enter to send it again. The run gets it once, even if the first
-try arrived. That also holds when you write the same text to the same run again before you quit `kw`. If you mean a
-second message then, change the text.
+Enter sends the message, and the screen stays open for the next one. Ctrl+U clears the text, and Esc
+leaves the screen and discards it. When the inbox doesn't confirm a message, `kw` keeps the text.
+Press Enter to send it again. The run gets it once, even if the first try arrived. That also holds
+when you write the same text to the same run again before you quit `kw`. If you mean a second
+message then, change the text.
 
 ## Limits
 
 - The lists have what the inbox returns. When there are more runs than that, `kw` says so.
-- Agents write much of what `kw` shows. `kw` removes the control characters from it, and puts `|`
-  before the texts that it quotes, so that they can't look like a line of `kw`.
+- Agents write much of what `kw` shows. `kw` writes a character that a terminal hides or acts on as
+  its number, such as `<U+202E>`. It puts `|` before the texts that it quotes, so that they can't
+  look like a line of `kw`. In a tool's arguments, `>` starts each line of a text that has several,
+  and `…` starts the rest of a line that is too long.

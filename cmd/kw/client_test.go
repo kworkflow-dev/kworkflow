@@ -30,14 +30,15 @@ func decode[T any](t *testing.T, v any) T {
 
 func TestTypesMatchTheInbox(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	item := 2
 	theirs := inbox.TaskItem{ID: "run/team-a/ship/1/approve",
-		Kind: engine.KindApproval, Title: "Ship it?", Body: "The plan", Namespace: "team-a", Workflow: "ship", Step: "approve",
-		Questions: []kagent.Question{{Question: "Which?", Choices: []string{"a", "b"}, Multiple: true}},
+		Kind: engine.KindApproval, Title: "Ship it?", Body: "The plan", Namespace: "team-a", Workflow: "ship", Step: "approve", Item: &item,
+		Questions: []kagent.Question{{Question: "Which?", Choices: []string{"a", "b\u202e"}, Multiple: true}},
 		Tools:     []kagent.Tool{{Name: "delete", Args: kagent.Object{"n": json.Number("12345678901234567890")}}},
 		CreatedAt: at, DeadlineAt: &at, DiscussWith: "planner"}
 	mine := task{
-		ID: "run/team-a/ship/1/approve", Kind: "approval", Title: "Ship it?", Body: "The plan", Namespace: "team-a", Workflow: "ship", Step: "approve",
-		Questions: []question{{Question: "Which?", Choices: []text{"a", "b"}, Multiple: true}},
+		ID: "run/team-a/ship/1/approve", Kind: "approval", Title: "Ship it?", Body: "The plan", Namespace: "team-a", Workflow: "ship", Step: "approve", Item: &item,
+		Questions: []question{{Question: "Which?", Choices: []choice{{"a", "a"}, {"b\u202e", "b<U+202E>"}}, Multiple: true}},
 		Tools:     []tool{{Name: "delete", Args: json.RawMessage(`{"n":12345678901234567890}`)}},
 		CreatedAt: at, DeadlineAt: &at, DiscussWith: "planner",
 	}
@@ -61,33 +62,37 @@ func TestTypesMatchTheInbox(t *testing.T) {
 
 	require.Equal(t, sent{Number: 3, Discussed: true}, decode[sent](t, inbox.AskedMessage{ID: "x", Number: 3, Discussed: true}))
 
+	require.Equal(t, decision{Approved: true}, decode[decision](t, engine.Decision{Approved: true}))
+
 	who := decode[taskList](t, map[string]any{"user": inbox.Admitted{Identity: inbox.Identity{User: "alice"}}})
 	require.Equal(t, text("alice"), who.User.User)
 }
 
 func TestTextIsSafeToPrint(t *testing.T) {
-	for in, want := range map[string]text{
-		"plain\nlines\tand tabs":               "plain\nlines    and tabs",
-		"\x1b[2J\x1b[Hcleared":                 "[2J[Hcleared",
-		"\u009b31mred":                         "31mred",
-		"over\rwritten\b\x00\x7f":              "overwritten",
-		"\u202egnp.exe\u2066":                  "gnp.exe",
-		"two\u2028lines\u2029more":             "two\nlines\nmore",
-		"Deploy it.\x1b]0; Drop the database.": "Deploy it.]0; Drop the database.",
-		"\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645": "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+	for in, want := range map[string][2]text{ // what the server says, and what a person types
+		"plain\r\nlines\tand tabs": {"plain\nlines    and tabs", "plain\nlines    and tabs"},
+		"\x1b[2Jcleared":           {"<U+001B>[2Jcleared", "[2Jcleared"},
+		"\u009b31mred":             {"<U+009B>31mred", "31mred"},
+		"over\rwritten\b\x00\x7f":  {"over<U+000D>written<U+0008><U+0000><U+007F>", "overwritten"},
+		"\u202egnp.exe\u2066":      {"<U+202E>gnp.exe<U+2066>", "gnp.exe"},
+		"a\u3164b\u115f\u1160\uffa0\u2800\u034f\u2065\U000e0100c": {"a<U+3164>b<U+115F><U+1160><U+FFA0><U+2800><U+034F><U+2065><U+E0100>c", "abc"},
+		"\u2764\ufe0f":             {"\u2764\ufe0f", "\u2764\ufe0f"},
+		"two\u2028lines\u2029more": {"two\nlines\nmore", "two\nlines\nmore"},
+		"\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e": {"\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e", "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"},
 	} {
 		b, err := json.Marshal(in)
 		require.NoError(t, err)
 		var got text
 		require.NoError(t, json.Unmarshal(b, &got))
-		require.Equal(t, want, got, "%q", in)
+		require.Equal(t, want[0], got, "%q", in)
+		require.Equal(t, want[1], clean(in), "%q", in)
 	}
 }
 
 func FuzzClean(f *testing.F) {
 	f.Add("\x1b\x1b]\x1b[31m\u009b")
 	f.Fuzz(func(t *testing.T, s string) {
-		for _, r := range string(clean(s)) {
+		for _, r := range string(clean(s) + visible(s)) {
 			require.False(t, r < ' ' && r != '\n' || r >= 0x7f && r < 0xa0, "%q leaves %q", s, r)
 		}
 	})
@@ -133,7 +138,7 @@ func TestARefusalSaysWhy(t *testing.T) {
 		"refused": {func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"error":"you may \u001b[2Jnot"}`)
-		}, "the inbox answered 403: you may [2Jnot"},
+		}, "the inbox answered 403: you may <U+001B>[2Jnot"},
 		"no body": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, "the inbox answered 502: Bad Gateway"},
 		"a login proxy": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/login", http.StatusFound) },
 			"reach the inbox: the server sent a redirect, as a login proxy does. Use the address of the inbox itself"},

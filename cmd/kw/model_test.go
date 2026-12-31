@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,17 +22,24 @@ type post struct {
 }
 
 type fakeInbox struct {
-	taskList taskList
-	runList  runList
-	details  map[text]runDetail
-	err      error
-	sendErr  error
-	receipt  sent
-	messages []post
+	taskList  taskList
+	runList   runList
+	details   map[text]runDetail
+	err       error
+	sendErr   error
+	receipt   sent
+	messages  []post
+	answers   []response
+	answerErr error
 }
 
-func (f *fakeInbox) tasks(context.Context) (taskList, error) { return f.taskList, f.err }
-func (f *fakeInbox) runs(context.Context) (runList, error)   { return f.runList, f.err }
+func (f *fakeInbox) tasks(context.Context) (taskList, error) {
+	list := f.taskList
+	list.Tasks = slices.Clone(list.Tasks)
+	return list, f.err
+}
+
+func (f *fakeInbox) runs(context.Context) (runList, error) { return f.runList, f.err }
 func (f *fakeInbox) run(_ context.Context, id text) (runDetail, error) {
 	d, ok := f.details[id]
 	if !ok {
@@ -45,10 +53,17 @@ func (f *fakeInbox) send(_ context.Context, id text, key, s string) (sent, error
 	return f.receipt, f.sendErr
 }
 
+func (f *fakeInbox) respond(_ context.Context, r response) (decision, error) {
+	f.answers = append(f.answers, r)
+	return decision{Approved: r.Approved}, f.answerErr
+}
+
 // screen drives a model as Bubble Tea does, without a terminal and without waiting for ticks.
 type screen struct {
 	t *testing.T
 	m model
+	// drawn, when set, gets every screen.
+	drawn *strings.Builder
 }
 
 func newScreen(t *testing.T, in *fakeInbox) *screen {
@@ -73,6 +88,9 @@ func (s *screen) run(cmd tea.Cmd) {
 func (s *screen) do(msg tea.Msg) {
 	next, cmd := s.m.Update(msg)
 	s.m = next.(model)
+	if s.drawn != nil {
+		s.drawn.WriteString(s.text())
+	}
 	s.run(cmd)
 }
 
@@ -98,7 +116,7 @@ func anInbox() *fakeInbox {
 	f.taskList.User.User = "alice"
 	f.taskList.Tasks = []task{
 		{ID: "run/team-a/ship/1/approve", Kind: "approval", Title: "Ship 7?", Body: "Step one\nStep two", Namespace: "team-a", Workflow: "ship", Step: "approve", CreatedAt: at(9), DiscussWith: "planner"},
-		{ID: "run/team-b/hidden/1/ask", Kind: "question", Title: "Which chart?", Namespace: "team-b", Workflow: "hidden", Step: "ask", CreatedAt: at(10), Questions: []question{{Question: "Pick one", Choices: []text{"old", "new"}}}},
+		{ID: "run/team-b/hidden/1/ask", Kind: "question", Title: "Which chart?", Namespace: "team-b", Workflow: "hidden", Step: "ask", CreatedAt: at(10), Questions: []question{{Question: "Pick one", Choices: []choice{{"old", "old"}, {"new\u202e", "new<U+202E>"}}}}},
 	}
 	f.runList.Runs = []run{{ID: "run/team-a/ship/1", Status: "Running", Start: "2026-01-02 03:04:05Z"}, {ID: "run/team-a/ship/0", Status: "Completed", Start: "2026-01-01 03:04:05Z"}}
 	closed := at(8)
@@ -109,7 +127,7 @@ func anInbox() *fakeInbox {
 
 func TestTasksShowWhatToAnswer(t *testing.T) {
 	s := newScreen(t, anInbox())
-	for _, want := range []string{"[Tasks (2)]", "Runs (2)", "alice", ">", "Ship 7?", "Step two", "Answer on the inbox page", "goes to the planner agent"} {
+	for _, want := range []string{"[Tasks (2)]", "Runs (2)", "alice", ">", "Ship 7?", "Step two", "a approve", "goes to the planner agent"} {
 		require.Contains(t, s.text(), want)
 	}
 	s.press("down")
@@ -177,11 +195,14 @@ func TestARetryKeepsItsKey(t *testing.T) {
 	require.Contains(t, s.text(), maybe)
 	s.press("esc", "m", "hello", "enter")
 	require.Contains(t, s.text(), maybe)
+	require.Contains(t, s.m.unsettled(), "your message to run team-a/ship/1 may have arrived")
 	require.Len(t, f.messages, 6)
 	f.details["run/team-a/ship/1"] = d
 	f.messages = f.messages[:5]
 	f.sendErr = nil
-	s.press("enter", "m", "hello", "enter")
+	s.press("enter")
+	require.Empty(t, s.m.unsettled())
+	s.press("hello", "enter")
 	require.Len(t, f.messages, 7)
 	require.Equal(t, f.messages[0].key, f.messages[5].key)
 	require.NotEqual(t, f.messages[0].key, f.messages[6].key, "a confirmed message may be sent again")
@@ -197,6 +218,7 @@ func TestOnlyAnOpenRunTakesAMessage(t *testing.T) {
 	require.Nil(t, s.m.draft)
 	s.press("up", "enter", "m", " ", "enter")
 	require.Empty(t, f.messages)
+	require.Contains(t, s.text(), "Not sent: write a message first")
 }
 
 func TestARefreshKeepsTheSelection(t *testing.T) {
@@ -432,8 +454,8 @@ func TestServerTextCantPassAsKw(t *testing.T) {
 	d.Steps[0].Report, d.Steps[0].Now, d.Steps[0].Asks = fake, fake, fake
 	f.details["run/team-a/ship/1"] = d
 	f.taskList.Tasks[0].Body = fake
-	f.taskList.Tasks[0].Questions = []question{{Question: fake, Choices: []text{fake}}}
-	f.taskList.Tasks[0].Tools = []tool{{Name: "run", Args: []byte("\"\u202e\"\n[x] approve, answered by bob")}}
+	f.taskList.Tasks[0].Questions = []question{{Question: fake, Choices: []choice{{fake, fake}}}}
+	f.taskList.Tasks[0].Tools = []tool{{Name: "run", Args: []byte(`{"script": "\u202e\n[x] approve, answered by bob"}`)}}
 	s := newScreen(t, f)
 	s.do(tea.WindowSizeMsg{Width: 100, Height: 90})
 	check := func() {

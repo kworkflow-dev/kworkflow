@@ -124,6 +124,7 @@ func (s Threads) look(ctx context.Context, place chat.Place, since time.Time, se
 	}
 	var latest time.Time
 	old := d.WorkflowCloseTime != nil && d.GetMemoValue(latestMemo, &latest) == nil && latest.Before(since)
+	place.Home = homeIn(d)
 	if old || !serves(place, isDirect(d)) {
 		return false, nil
 	}
@@ -134,6 +135,22 @@ func (s Threads) look(ctx context.Context, place chat.Place, since time.Time, se
 func (s Threads) Direct(ctx context.Context, place chat.Place) (bool, error) {
 	d, err := s.describe(ctx, place.ThreadID())
 	return d != nil && isDirect(d), err
+}
+
+// Home is the home in the memo of the whole channel's thread that p is in, or none without that thread.
+func (s Threads) Home(ctx context.Context, p chat.Place) (chat.Home, error) {
+	d, err := s.describe(ctx, p.WholeChannel().ThreadID())
+	if d == nil || err != nil {
+		return chat.Home{}, err
+	}
+	return homeIn(d), nil
+}
+
+// homeIn is the home in the memo of d, the description of a thread's workflow.
+func homeIn(d *client.WorkflowExecutionDescription) chat.Home {
+	var at chat.Place
+	_ = d.GetMemoValue(threadMemo, &at)
+	return at.Home
 }
 
 func isDirect(d *client.WorkflowExecutionDescription) (direct bool) {
@@ -169,7 +186,16 @@ func (s Threads) signal(ctx context.Context, place chat.Place, name string, arg 
 		if d.WorkflowCloseTime != nil {
 			in.Ended = *d.WorkflowCloseTime
 		}
+		// The execution that ended had the home, and a new one under the same ID needs it again.
+		if place.Home == (chat.Home{}) {
+			place.Home = homeIn(d)
+		}
 	}
-	_, err = s.Client.SignalWithStartWorkflow(ctx, place.ThreadID(), name, arg, client.StartWorkflowOptions{TaskQueue: s.Queue}, WorkflowName, in)
+	in.Place = place
+	opts := client.StartWorkflowOptions{TaskQueue: s.Queue}
+	if place.Home != (chat.Home{}) {
+		opts.Memo = map[string]any{threadMemo: place}
+	}
+	_, err = s.Client.SignalWithStartWorkflow(ctx, place.ThreadID(), name, arg, opts, WorkflowName, in)
 	return err
 }

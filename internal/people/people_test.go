@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
@@ -89,6 +91,13 @@ func github(id string) v1alpha1.Account {
 	return v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: id}
 }
 
+// inactive has a person's identity provider make them inactive.
+func inactive(why v1alpha1.PersonInactive) func(*v1alpha1.Person) {
+	return func(p *v1alpha1.Person) {
+		p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "id-" + p.Name, Inactive: why}
+	}
+}
+
 // listing has a person list accounts.
 func listing(accounts ...v1alpha1.Account) func(*v1alpha1.Person) {
 	return func(p *v1alpha1.Person) { p.Spec.Accounts = accounts }
@@ -102,6 +111,10 @@ func TestLookupByUser(t *testing.T) {
 		person("suspended", func(p *v1alpha1.Person) { p.Spec.Suspended = true }),
 		person("misnamed", func(p *v1alpha1.Person) { p.Name = "someone-else" }),
 		person("misnamed-and-suspended@example.com", func(p *v1alpha1.Person) { p.Name, p.Spec.Suspended = "u-1", true }),
+		person("disabled", inactive(v1alpha1.InactiveDisabled)),
+		person("removed", inactive(v1alpha1.InactiveRemoved)),
+		person("inactive-and-suspended", inactive(v1alpha1.InactiveDisabled), func(p *v1alpha1.Person) { p.Spec.Suspended = true }),
+		person("on", func(p *v1alpha1.Person) { p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "1"} }),
 		person("crowded", func(p *v1alpha1.Person) { p.Spec.Groups = groups(MaxGroups + 1) }),
 		person("grouped", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"dev", "system:masters"} }),
 		person("elsewhere", listing(v1alpha1.Account{System: "discord", ID: "a1"})),
@@ -110,7 +123,7 @@ func TestLookupByUser(t *testing.T) {
 	}
 	// elsewhere has an account in a system that a later version adds. A server of this version
 	// lets the person in during that upgrade.
-	for _, user := range []string{"alice", "elsewhere"} {
+	for _, user := range []string{"alice", "elsewhere", "on"} {
 		found := byUser(user, records)
 		require.Empty(t, found.Refused)
 		require.Equal(t, user, found.Person.Name)
@@ -122,6 +135,9 @@ func TestLookupByUser(t *testing.T) {
 
 	for user, reason := range map[string]string{
 		"suspended":                          "suspended",
+		"disabled":                           "inactive at its identity provider (Disabled)",
+		"removed":                            "inactive at its identity provider (Removed)",
+		"inactive-and-suspended":             "suspended",
 		"misnamed":                           "NameMismatch",
 		"misnamed-and-suspended@example.com": "NameMismatch",
 		"crowded":                            "more than 32 groups",
@@ -146,6 +162,7 @@ func TestAnAccountTwoRecordsListStandsForNobody(t *testing.T) {
 		person("alice", listing(shared, own)),
 		person("bob", listing(shared)),
 		person("carol", func(p *v1alpha1.Person) { p.Spec.Suspended, p.Spec.Accounts = true, []v1alpha1.Account{slack("T1/U3")} }),
+		person("dave", listing(slack("T1/U4")), inactive(v1alpha1.InactiveRemoved)),
 	}
 	answer := byAccount(shared, records)
 	require.Nil(t, answer.Person)
@@ -157,14 +174,38 @@ func TestAnAccountTwoRecordsListStandsForNobody(t *testing.T) {
 	suspended := byAccount(slack("T1/U3"), records)
 	require.Nil(t, suspended.Person)
 	require.Contains(t, suspended.Refused, "suspended")
+	gone := byAccount(slack("T1/U4"), records)
+	require.Nil(t, gone.Person)
+	require.Contains(t, gone.Refused, "inactive")
 
 	require.Equal(t, "alice", byUser("alice", records).Person.Name)
 	require.Equal(t, "bob", byUser("bob", records).Person.Name)
 
 	claimed := claims(records)
-	for i, want := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionTrue, metav1.ConditionFalse} {
+	for i, want := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionFalse} {
 		require.Equal(t, want, meta.FindStatusCondition(conditions(&records[i], claimed), ConditionConflict).Status, records[i].Name)
 	}
+}
+
+func TestTwoRecordsWithOneScimIdentityConflict(t *testing.T) {
+	pushed := func(id string) func(*v1alpha1.Person) {
+		return func(p *v1alpha1.Person) { p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: id} }
+	}
+	records := []v1alpha1.Person{
+		person("alice", pushed("1")),
+		person("bob", pushed("1"), func(p *v1alpha1.Person) { p.Spec.SCIM.Inactive = v1alpha1.InactiveDisabled }),
+		person("carol", pushed("2")),
+		person("dave", func(p *v1alpha1.Person) { p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: "other", ExternalID: "1"} }),
+		person("erin"),
+	}
+	claimed := claims(records)
+	for i, want := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionFalse, metav1.ConditionFalse} {
+		require.Equal(t, want, meta.FindStatusCondition(conditions(&records[i], claimed), ConditionConflict).Status, records[i].Name)
+	}
+	for _, user := range []string{"alice", "carol"} {
+		require.Equal(t, user, byUser(user, records).Person.Name)
+	}
+	require.Contains(t, byUser("bob", records).Refused, "inactive")
 }
 
 // cluster is an API server with the CRDs and the namespace.
@@ -268,6 +309,76 @@ func TestTheCRDRefusesWhatItCan(t *testing.T) {
 	require.ErrorContains(t, kube.Update(t.Context(), &alice), "user can't change")
 }
 
+// A push owns the scim block and nothing else. GitOps applies source and externalID again and again,
+// and each apply leaves the inactive that the push wrote. Once set, source and externalID can't change, and
+// an operator may add the block to a record that has none.
+func TestAPushedInactiveSurvivesAGitOpsApply(t *testing.T) {
+	_, kube := cluster(t)
+	apply := func(owner string, spec map[string]any) error {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Person",
+			"metadata": map[string]any{"name": "jane", "namespace": namespace}, "spec": spec,
+		}}
+		return kube.Apply(t.Context(), ctrlclient.ApplyConfigurationFromUnstructured(obj), ctrlclient.FieldOwner(owner), ctrlclient.ForceOwnership)
+	}
+	handover := func(source, id string) map[string]any {
+		return map[string]any{"user": "jane", "scim": map[string]any{"source": source, "externalID": id}}
+	}
+	get := func() v1alpha1.Person {
+		var p v1alpha1.Person
+		require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: "jane"}, &p))
+		return p
+	}
+
+	require.NoError(t, apply("git", map[string]any{"user": "jane"}))
+	require.Nil(t, get().Spec.SCIM)
+	require.NoError(t, apply("git", handover("pocket-id", "1")), "an operator adds the block to a record without one")
+	require.NoError(t, apply("push", map[string]any{"user": "jane", "scim": map[string]any{
+		"source": "pocket-id", "externalID": "1", "inactive": "Disabled", "email": "jane@example.com"}}))
+	require.NoError(t, apply("git", handover("pocket-id", "1")))
+	require.Equal(t, &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "1", Inactive: v1alpha1.InactiveDisabled, Email: "jane@example.com"}, get().Spec.SCIM)
+
+	taken := get()
+	taken.Spec.SCIM = nil
+	require.ErrorContains(t, kube.Update(t.Context(), &taken), "scim can't be taken out")
+	require.ErrorContains(t, kube.Patch(t.Context(), &taken, ctrlclient.RawPatch(types.MergePatchType, []byte(`{"spec":{"scim":null}}`))), "scim can't be taken out")
+	require.NotNil(t, get().Spec.SCIM)
+	require.ErrorContains(t, apply("git", handover("pocket-id", "2")), "externalID can't change")
+	require.ErrorContains(t, apply("git", handover("other", "1")), "source can't change")
+	require.ErrorContains(t, apply("push", map[string]any{"user": "jane", "scim": map[string]any{"source": "pocket-id", "externalID": "1", "inactive": "Gone"}}), "Unsupported value")
+
+	for _, source := range []string{"system", "kworkflow", "machine"} {
+		fresh := map[string]any{"user": source + "-person", "scim": map[string]any{"source": source, "externalID": "1"}}
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Person",
+			"metadata": map[string]any{"name": source + "-person", "namespace": namespace}, "spec": fresh,
+		}}
+		require.ErrorContains(t, kube.Create(t.Context(), obj), "source can't be system, kworkflow or machine", source)
+	}
+}
+
+// YAML 1.1 reads off as a boolean, and helm template makes the key false of it. The values as text
+// go through the chart, which refuses off and renders inactive.
+func TestTheChartTakesInactiveFromYAMLText(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("needs helm on PATH to render the chart")
+	}
+	render := func(key string) (string, error) {
+		values := filepath.Join(t.TempDir(), "values.yaml")
+		text := "people:\n  records:\n    - user: carol\n      scim: {source: pocket-id, externalID: \"1\", " + key + ": Disabled}\n"
+		require.NoError(t, os.WriteFile(values, []byte(text), 0o600))
+		out, err := exec.CommandContext(t.Context(), "helm", "template", "kw", filepath.Join("..", "..", "charts", "kworkflow"),
+			"--set", "responseSigning.publicKeys={k}", "-s", "templates/people.yaml", "-f", values).CombinedOutput()
+		return string(out), err
+	}
+	out, err := render("inactive")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "inactive: Disabled")
+	out, err = render("off")
+	require.Error(t, err)
+	require.Contains(t, out, "has the field false")
+}
+
 // The chart refuses an entry with a field that it doesn't list, so its list is the CRD's.
 func TestTheChartKnowsEveryFieldOfAPerson(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_people.yaml"))
@@ -281,6 +392,10 @@ func TestTheChartKnowsEveryFieldOfAPerson(t *testing.T) {
 	listed := regexp.MustCompile(`omit \. ((?:"\w+" ?)+)`).FindSubmatch(template)
 	require.NotNil(t, listed, "the template's list of fields")
 	require.ElementsMatch(t, fields, strings.Fields(strings.ReplaceAll(string(listed[1]), `"`, "")))
+
+	nested := slices.Collect(maps.Keys(crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["scim"].Properties))
+	listed = regexp.MustCompile(`range \$field, \$_ := omit \. ((?:"\w+" ?)+)`).FindAllSubmatch(template, -1)[1]
+	require.ElementsMatch(t, nested, strings.Fields(strings.ReplaceAll(string(listed[1]), `"`, "")))
 }
 
 // The API server takes each record of the example, and the server would mark none.
@@ -303,7 +418,7 @@ func TestTheExampleRecordsAreAccepted(t *testing.T) {
 		require.Equal(t, NameFor(string(p.Spec.User)), p.Name)
 		users++
 	}
-	require.Equal(t, 3, users)
+	require.Equal(t, 4, users)
 }
 
 // acts says whether a lookup lets user act.
@@ -529,8 +644,10 @@ func TestOnlyAGitHubIDThatStandsForSomebodyCounts(t *testing.T) {
 	require.False(t, holds(3), "two IDs in one record")
 	create(person("dave@example.com", listing(github("4"))), person("dave@example.com", misnamed))
 	require.False(t, holds(5), "two records for one user")
+	create(person("frank", listing(github("6")), inactive(v1alpha1.InactiveRemoved)))
+	require.False(t, holds(6), "an inactive person")
 	create(person("erin", listing(github("5"))))
-	require.True(t, holds(6))
+	require.True(t, holds(7))
 }
 
 // The controller follows the records only once it leads, which can be long after they were

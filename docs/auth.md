@@ -443,6 +443,27 @@ spec:
   suspended: false
 ```
 
+An optional `scim` block says that an identity provider owns the person's record. Nothing in
+kworkflow serves SCIM yet, so no push writes it. An operator may write it today to prepare the
+handover:
+
+```yaml
+spec:
+  user: carol
+  scim: {source: pocket-id, externalID: a1b2c3}   # the provider's ID of the person
+```
+
+Once a push exists, it will own this block and nothing else in the record. It will set `inactive` to
+`Disabled` or `Removed`, which refuses the person wherever `suspended` does. The two are separate
+switches and either one refuses, so a push can't lift a suspension. `source` and `externalID` can't
+change. The API server also refuses `scim: null` and an apply that would remove the block, so
+neither turns an inactive person back on. An operator may add the block to a record that has none. To take the block out, delete the record. A later apply that holds only `source` and
+`externalID` keeps the `inactive` that the push wrote (`TestAPushedInactiveSurvivesAGitOpsApply`).
+The columns `Source` and `Inactive` of `kubectl get people` show them. Write the key as `inactive`.
+`off` is a boolean in YAML 1.1, so Helm values turn `off: Disabled` into the key `false`, and the
+chart refuses it. Upgrade all servers before you add `scim` to a record, because an older server
+doesn't know `inactive` and lets the person in.
+
 Nobody acts in Slack without a record that lists their Slack account. To sign in to the inbox a
 person needs none, because the ID token or the static token gives their name and groups. What a
 record adds depends on how the person comes in:
@@ -513,10 +534,14 @@ broken in these cases:
   can still have them.
 - A second record has the same user.
 
-When two records list the same account, both get the condition `Conflict`, and the account
-stands for neither person. Each of the two still comes in by name, or by an account that
-only their record lists. Tests:
-`TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest), `TestLookupByUser`.
+A record that is inactive through `scim.inactive` counts as suspended wherever this page says
+suspended or broken, and the log says why (`TestLookupByUser`).
+
+When two records list the same account, or hold the same `scim.source` and `scim.externalID`, both get
+the condition `Conflict`. An account then stands for neither person. A scim identity is read by
+nothing yet. Each of the two people still comes in by name, or by an account that only their record
+lists, unless the record is inactive. Tests: `TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest),
+`TestLookupByUser`, `TestTwoRecordsWithOneScimIdentityConflict`.
 
 An account in a system that the server doesn't know refuses nobody, so the server locks nobody out while an
 upgrade adds a system. A run that the person starts remembers that account like any other.
@@ -696,7 +721,7 @@ Tests: `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRecheck
 
 #### What a suspension stops
 
-A suspended or broken record refuses the person at each of these entrances. Test:
+A suspended, inactive or broken record refuses the person at each of these entrances. Test:
 `TestASuspendedPersonIsRefusedAtEveryEntrance`.
 
 | Entrance | Who is looked up | Where |
@@ -1510,6 +1535,16 @@ SubjectAccessReviews whose answers it keeps for 10 seconds:
   `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set. The bridge says itself
   whether a message is direct, and the server can't check that. So a bridge with `slack/direct` can speak
   for every channel. Grant it only to a bridge that you would let do so.
+  A channel without a grant of its own may belong to a channel that has one: the server reads that home from the
+  memo of the channel's own thread workflow, and never from the event, so a bridge can't name one
+  (`TestABridgeCantNameAHome`). Where the server finds no home for a channel, or the bridge has no grant for it, it
+  answers 200 with the reason `not_our_channel`. That is no 403, which means that the bridge has no rights, and the
+  bridge doesn't count it as a lost event. A direct message without a grant still gets 403. A Temporal error in that
+  look is a 503, so the bridge sends the event again (`TestATemporalErrorIsNoVerdict`). The bridge itself turns
+  `not_our_channel` for a channel in its config into the 403 of before, which shows a grant that nobody gave.
+  Temporal deletes an ended workflow after the namespace's retention. The server then no longer knows the home of a
+  channel whose whole-channel thread is gone, and answers `not_our_channel`, though a thread in that channel may
+  still run. The look for missed messages reads the home from that thread's own memo and still asks it.
 - **The person.** The bridge states which account wrote or clicked, and needs `impersonate` on
   `chataccounts` for that. The server names [the person whose record lists it](#a-slack-account-and-its-record),
   whatever the bridge says. For anyone else it names nobody, and the
@@ -1530,7 +1565,7 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 |---|---|---|
 | A message or an edit that mentions the bot, or a direct message | Stored | Starts one |
 | A click that starts or cancels a proposed run, or passes a message on | Stored | Starts one |
-| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal | Ignored |
+| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal, unless the bridge has no grant for the channel, which costs one look at the whole channel's thread (see above) | Ignored |
 | A reply, an edit or a deletion with no mention | Stored | Ignored, after one read of Temporal |
 | A click that answers a task or stops a run, which the bridge has taken to the inbox already | Stored | Ignored, after one read of Temporal |
 

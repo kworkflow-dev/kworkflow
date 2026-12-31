@@ -471,10 +471,11 @@ compare-and-swap is not available.
   where the server advertises a revocation endpoint. Coder does (`metadata.go:34`).
 - **Expiry or revocation found at use.** The refresh fails with `invalid_grant`. The step
   deletes the entry and opens a new `connect` task.
-- **Offboarding.** Removing a person removes their entries. Pocket ID v2.19.3 has no SCIM.
-  The docs for its next, unreleased version describe a SCIM push that removes users from
-  client apps (pocket-id.org/docs/configuration/scim). Until that ships, offboarding needs a
-  hook from the IdP or a periodic sweep that finds principals the IdP no longer knows.
+- **Offboarding.** Removing a person removes their entries. Pocket ID v3.5.0 and later push users
+  to a SCIM endpoint. kworkflow serves one, and a person that Pocket ID disables or removes gets
+  `inactive` on their `Person` record ([auth](auth.md#people-and-their-records)). Nothing here reads
+  that field yet, so offboarding still needs a hook from the IdP or a periodic sweep that finds
+  principals the IdP no longer knows. A hook can read `Person.spec.scim.inactive`.
 - **Key rotation.** Transit rotates its key and rewraps entries in place. The fallback's key
   ring rotates the way the payload key ring does. A new key becomes current, and old keys stay
   to decrypt. The payload ring has no rewrap job, because an old key can go once the

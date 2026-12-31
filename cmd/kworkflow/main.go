@@ -62,6 +62,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
+	"github.com/kworkflow-dev/kworkflow/internal/scim"
 	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/tools"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
@@ -247,6 +248,8 @@ var flagEnv = map[string]string{
 	"payload-keys-dir":            "PAYLOAD_KEYS_DIR",
 	"people-namespace":            "PEOPLE_NAMESPACE",
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
+	"scim-source":                 "SCIM_SOURCE",
+	"scim-tokens":                 "SCIM_TOKENS_FILE",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
 	"slack-app-token":             "SLACK_APP_TOKEN_FILE",
@@ -682,6 +685,8 @@ type serverFlags struct {
 	accountClaims   string
 	codecOrigin     string
 	codecAccess     string
+	scimTokens      string
+	scimSource      string
 	tenancy         bool
 	eventAudience   string
 	inboxAudience   string
@@ -705,6 +710,8 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.accountClaims, "oidc-account-claims", "", "Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login,githubID=github_id. githubID is the numeric GitHub user ID, which stays when a person renames their login. separationOfDuties: excludeInitiator needs the system a run's initiator is in")
 	fs.StringVar(&f.codecOrigin, "codec-cors-origin", "", "Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com")
 	fs.StringVar(&f.codecAccess, "codec-access", "", "Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one")
+	fs.StringVar(&f.scimTokens, "scim-tokens", "", "File of bearer tokens, one a line, that an identity provider pushes people to /scim/v2/ with. Needs --oidc-issuer and --oidc-username-claim sub. Empty serves no SCIM")
+	fs.StringVar(&f.scimSource, "scim-source", "scim", "Name of the identity provider that pushes, the scim.source of each Person it writes")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")
 	fs.StringVar(&f.eventAudience, "event-token-audience", "kworkflow", "Audience a Kubernetes token must carry to send to a direct or alertmanager source")
 	fs.StringVar(&f.inboxAudience, "inbox-token-audience", "", "Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token")
@@ -743,6 +750,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if len(claims) > 0 && f.oidcIssuer == "" {
 		return errors.New("--oidc-account-claims needs --oidc-issuer, whose ID tokens carry the claims")
+	}
+	if err := f.checkSCIM(); err != nil {
+		return err
 	}
 	if err := checkPeopleNamespace(f.peopleNamespace); err != nil {
 		return err
@@ -812,6 +822,10 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}
 	}
 	server.Routes(mux)
+	if f.scimTokens != "" {
+		(&scim.Handler{Kube: kube, Namespace: f.peopleNamespace, Source: f.scimSource, Issuer: f.oidcIssuer, TokensFile: f.scimTokens, Logger: logger,
+			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)}).Routes(mux)
+	}
 	if f.codec != nil {
 		var allow ir.Policy
 		if f.codecAccess != "" {
@@ -831,6 +845,19 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	})
 	g.Go(func() error { return once(ctx, logger, 10*time.Second, persons.Listed, consumers.Run) })
 	return g.Wait()
+}
+
+// checkSCIM refuses a push that the admission policy would hold to another user name than the sign-in gives.
+func (f *serverFlags) checkSCIM() error {
+	switch {
+	case f.scimTokens == "":
+		return nil
+	case f.oidcIssuer == "" || f.userClaim != "sub":
+		return errors.New("--scim-tokens needs --oidc-issuer and --oidc-username-claim sub: a pushed person's sign-in is the issuer and the subject")
+	case len(validation.IsDNS1123Label(f.scimSource)) > 0 || slices.Contains([]string{"system", "kworkflow", "machine"}, f.scimSource):
+		return fmt.Errorf("--scim-source %q must be a short lower case name other than system, kworkflow and machine", f.scimSource)
+	}
+	return nil
 }
 
 // toolHostsFlag is the hosts an agent-authored RemoteMCPServer may reach. The chart sets it

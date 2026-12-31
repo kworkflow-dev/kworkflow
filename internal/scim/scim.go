@@ -1,0 +1,434 @@
+// Package scim serves the SCIM routes that Pocket ID calls, and writes what an identity provider pushes
+// into Person records. It serves users only, and a provider may push GET, POST, PUT and DELETE.
+package scim
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
+)
+
+const (
+	// MaxPeople is the most people one source may push. A create above it is refused.
+	MaxPeople = 10000
+
+	// Owner is the field owner of every write.
+	Owner = "kworkflow-scim"
+
+	maxBody       = 64 << 10
+	maxPage       = 1000
+	maxName       = 256 // the CRD's limit of a name
+	maxEmail      = 320 // the CRD's limit of an address
+	minToken      = 32
+	requestBudget = 30 * time.Second
+
+	userSchema  = "urn:ietf:params:scim:schemas:core:2.0:User"
+	listSchema  = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+	errorSchema = "urn:ietf:params:scim:api:messages:2.0:Error"
+)
+
+var requests, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_scim_requests_total",
+	metric.WithDescription("SCIM requests, by resource, method and outcome."))
+
+// Handler serves /scim/v2/ for one source.
+type Handler struct {
+	Kube      ctrlclient.Client
+	Namespace string
+	// Source names the provider. It is the scim.source of each record that the handler writes.
+	Source string
+	// Issuer and UserPrefix make a new record's user and its oidc account: the user is UserPrefix and the
+	// provider's ID of the person, and the account is Issuer, # and that ID.
+	Issuer, UserPrefix string
+	// TokensFile holds one token a line, each at least 32 characters long. It is read on every request, so a
+	// change to the mounted Secret counts without a restart (TestTheTokens).
+	TokensFile string
+	Logger     *slog.Logger
+
+	// limit is MaxPeople, except in a test that fills it.
+	limit     int
+	strangers httpx.Lines
+}
+
+// Routes adds the handler's route to mux.
+func (h *Handler) Routes(mux *http.ServeMux) { mux.HandleFunc("/scim/v2/", h.serve) }
+
+// failure is an answer that says no. outcome is its label in the metric.
+type failure struct {
+	status  int
+	kind    string
+	detail  string
+	outcome string
+}
+
+func (f *failure) Error() string { return f.detail }
+
+func invalid(format string, a ...any) *failure {
+	return &failure{http.StatusBadRequest, "invalidValue", fmt.Sprintf(format, a...), "invalid"}
+}
+
+func conflict(format string, a ...any) *failure {
+	return &failure{http.StatusConflict, "uniqueness", fmt.Sprintf(format, a...), "conflict"}
+}
+
+// request is what the log line of one request says.
+type request struct {
+	resource, method string // the labels of the metric, from a short list
+	// person is the record that the request changed, or read by its ID.
+	person string
+	// people counts the records that a list answered.
+	people int
+	// status is the success status, when it is not 200.
+	status int
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), requestBudget)
+	defer cancel()
+	r = r.WithContext(ctx)
+	q := &request{resource: "other", method: "other"}
+	if slices.Contains([]string{"GET", "POST", "PUT", "DELETE"}, r.Method) {
+		q.method = r.Method
+	}
+	err := httpx.Recover(ctx, h.Logger, func() error { return h.handle(w, r, q) })
+	status, outcome := cmp.Or(q.status, http.StatusOK), "ok"
+	if err != nil {
+		var f *failure
+		if se, ok := errors.AsType[*httpx.StatusError](err); ok {
+			f = &failure{se.Status, "", se.Msg, "invalid"}
+		} else if !errors.As(err, &f) {
+			trace.SpanFromContext(ctx).RecordError(err)
+			h.Logger.ErrorContext(ctx, "scim request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+			w.Header().Set("Retry-After", "30")
+			f = &failure{http.StatusServiceUnavailable, "", "try again later", "unavailable"}
+		}
+		status, outcome = f.status, f.outcome
+		answer(w, f.status, map[string]any{"schemas": []string{errorSchema}, "status": strconv.Itoa(f.status), "scimType": f.kind, "detail": f.detail})
+	}
+	requests.Add(ctx, 1, metric.WithAttributes(attribute.String("resource", q.resource), attribute.String("method", q.method), attribute.String("outcome", outcome)))
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("scim.resource", q.resource), attribute.String("scim.outcome", outcome))
+	if outcome != "unauthorized" {
+		h.Logger.InfoContext(ctx, "scim request", "audit", true, "source", h.Source, "resource", q.resource, "method", q.method,
+			"outcome", outcome, "status", status, "person", q.person, "people", q.people)
+	}
+}
+
+func answer(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/scim+json")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func (h *Handler) handle(w http.ResponseWriter, r *http.Request, q *request) error {
+	if err := h.authorize(r); err != nil {
+		return err
+	}
+	resource, id, _ := strings.Cut(strings.Trim(strings.TrimPrefix(r.URL.Path, "/scim/v2/"), "/"), "/")
+	if id != "" {
+		resource += "/{id}"
+	}
+	allow, ok := map[string]string{"Users": "GET, POST", "Users/{id}": "PUT, DELETE", "Groups": "GET"}[resource]
+	if !ok || strings.Contains(id, "/") {
+		return &failure{http.StatusNotFound, "", "this server serves /Users and, with no groups in it, /Groups", "unsupported"}
+	}
+	q.resource = strings.ToLower(strings.TrimSuffix(resource, "/{id}"))
+	if !slices.Contains(strings.Split(allow, ", "), r.Method) {
+		w.Header().Set("Allow", allow)
+		return &failure{http.StatusMethodNotAllowed, "", "this server takes " + allow + " here", "unsupported"}
+	}
+	switch {
+	case q.resource == "groups":
+		answer(w, http.StatusOK, page(r, nil))
+		return nil
+	case r.Method == http.MethodGet:
+		return h.list(w, r, q)
+	}
+	body, err := httpx.ReadBody(w, r, maxBody, &failure{http.StatusRequestEntityTooLarge, "", "the body is over 64 KiB", "invalid"})
+	if err != nil {
+		return err
+	}
+	return h.write(w, r, q, id, body)
+}
+
+// authorize refuses a request without one of the tokens in the tokens file. It reads no body and asks no
+// API server first.
+func (h *Handler) authorize(r *http.Request) error {
+	data, err := os.ReadFile(h.TokensFile)
+	if err != nil {
+		return err
+	}
+	var tokens [][]byte
+	for line := range strings.Lines(string(data)) {
+		if line = strings.TrimSpace(line); len(line) >= minToken {
+			tokens = append(tokens, []byte(line))
+		}
+	}
+	if httpx.Match([]byte(httpx.BearerToken(r.Header)), tokens) < 0 {
+		h.strangers.Do("unauthorized", func() {
+			h.Logger.InfoContext(r.Context(), "scim request without a token that the tokens file holds", "audit", true, "remote", r.RemoteAddr)
+		})
+		return &failure{http.StatusUnauthorized, "", "send a token of this server as a bearer token", "unauthorized"}
+	}
+	return nil
+}
+
+func page(r *http.Request, all []user) map[string]any {
+	n := len(all)
+	start, _ := strconv.Atoi(cmp.Or(r.URL.Query().Get("startIndex"), "1"))
+	count, err := strconv.Atoi(r.URL.Query().Get("count"))
+	if err != nil || count < 0 || count > maxPage {
+		count = maxPage
+	}
+	from := min(max(start-1, 0), n)
+	out := append([]user{}, all[from:min(from+count, n)]...)
+	return map[string]any{"schemas": []string{listSchema}, "totalResults": n, "startIndex": from + 1, "itemsPerPage": len(out), "Resources": out}
+}
+
+// records lists every Person of the namespace live, not from a watch that may be behind.
+func (h *Handler) records(ctx context.Context) ([]v1alpha1.Person, error) {
+	var l v1alpha1.PersonList
+	if err := h.Kube.List(ctx, &l, ctrlclient.InNamespace(h.Namespace)); err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
+func (h *Handler) mine(p *v1alpha1.Person) bool {
+	return p.Spec.SCIM != nil && p.Spec.SCIM.Source == h.Source
+}
+
+func (h *Handler) list(w http.ResponseWriter, r *http.Request, q *request) error {
+	all, err := h.records(r.Context())
+	if err != nil {
+		return err
+	}
+	all = slices.DeleteFunc(all, func(p v1alpha1.Person) bool { return !h.mine(&p) || p.Spec.SCIM.Inactive == v1alpha1.InactiveRemoved })
+	slices.SortFunc(all, func(a, b v1alpha1.Person) int { return cmp.Compare(a.Name, b.Name) })
+	users := make([]user, len(all))
+	for i := range all {
+		users[i] = view(&all[i])
+	}
+	q.people = len(users)
+	answer(w, http.StatusOK, page(r, users))
+	return nil
+}
+
+type name struct {
+	Given  string `json:"givenName,omitempty"`
+	Family string `json:"familyName,omitempty"`
+}
+
+type email struct {
+	Value   string `json:"value"`
+	Type    string `json:"type,omitempty"`
+	Primary bool   `json:"primary,omitempty"`
+}
+
+// user is a SCIM user, as Pocket ID sends and reads it.
+type user struct {
+	Schemas    []string `json:"schemas"`
+	ID         string   `json:"id,omitempty"`
+	ExternalID string   `json:"externalId,omitempty"`
+	UserName   string   `json:"userName"`
+	Name       *name    `json:"name,omitempty"`
+	Display    string   `json:"displayName,omitempty"`
+	Active     *bool    `json:"active,omitempty"`
+	Emails     []email  `json:"emails,omitempty"`
+}
+
+// view is what a record says to the provider. It equals what the provider sent, or the provider writes
+// the person again at each sync.
+func view(p *v1alpha1.Person) user {
+	c := p.Spec.SCIM
+	u := user{Schemas: []string{userSchema}, ID: string(p.UID), ExternalID: c.ExternalID, UserName: c.UserName, Display: c.DisplayName, Active: new(c.Inactive == "")}
+	if c.GivenName != "" || c.FamilyName != "" {
+		u.Name = &name{c.GivenName, c.FamilyName}
+	}
+	if c.Email != "" {
+		u.Emails = []email{{c.Email, "work", true}}
+	}
+	return u
+}
+
+// block is the scim block that a user makes. It refuses what the CRD would, so that the sender is told which
+// field is wrong.
+func (h *Handler) block(u user) (v1alpha1.PersonSCIM, error) {
+	c := v1alpha1.PersonSCIM{Source: h.Source, ExternalID: u.ExternalID, UserName: u.UserName, DisplayName: u.Display}
+	if u.Name != nil {
+		c.GivenName, c.FamilyName = u.Name.Given, u.Name.Family
+	}
+	if u.Active != nil && !*u.Active {
+		c.Inactive = v1alpha1.InactiveDisabled
+	}
+	if len(u.Emails) > 0 {
+		c.Email = u.Emails[max(slices.IndexFunc(u.Emails, func(e email) bool { return e.Primary }), 0)].Value
+	}
+	if c.ExternalID == "" {
+		return c, invalid("externalId is required")
+	}
+	for field, value := range map[string]string{"externalId": c.ExternalID, "userName": c.UserName, "displayName": c.DisplayName, "givenName": c.GivenName, "familyName": c.FamilyName} {
+		if len(value) > maxName {
+			return c, invalid("%s is over %d characters. This server stores no more", field, maxName)
+		}
+	}
+	if len(c.Email) > maxEmail {
+		return c, invalid("the email is over %d characters. This server stores no more", maxEmail)
+	}
+	return c, nil
+}
+
+func (h *Handler) signIn(externalID string) string { return h.Issuer + "#" + externalID }
+
+// write handles POST, PUT and DELETE, which go through one apply of the whole scim block.
+func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
+	ctx := r.Context()
+	var u user
+	if r.Method != http.MethodDelete {
+		if err := json.Unmarshal(body, &u); err != nil {
+			return &failure{http.StatusBadRequest, "invalidSyntax", "the body is not a SCIM user in JSON", "invalid"}
+		}
+	}
+	all, err := h.records(ctx)
+	if err != nil {
+		return err
+	}
+	var current *v1alpha1.Person
+	if id != "" {
+		i := slices.IndexFunc(all, func(p v1alpha1.Person) bool { return h.mine(&p) && string(p.UID) == id })
+		if i < 0 {
+			return &failure{http.StatusNotFound, "", "no such user", "not_found"}
+		}
+		current = &all[i]
+		q.person = current.Name
+	}
+	if r.Method == http.MethodDelete {
+		c := *current.Spec.SCIM
+		c.Inactive, c.Email = v1alpha1.InactiveRemoved, ""
+		if _, err := h.upsert(ctx, current, c); err != nil {
+			return err
+		}
+		q.status = http.StatusNoContent
+		answer(w, q.status, nil)
+		return nil
+	}
+	c, err := h.block(u)
+	if err != nil {
+		return err
+	}
+	if current != nil && c.ExternalID != current.Spec.SCIM.ExternalID {
+		return invalid("externalId can't change. Delete the user and push another")
+	}
+	q.status = http.StatusOK
+	if r.Method == http.MethodPost {
+		q.status = http.StatusCreated
+		if current, err = h.forPost(ctx, all, c); err != nil {
+			return err
+		}
+	}
+	if err := h.clash(ctx, all, current, c); err != nil {
+		return err
+	}
+	saved, err := h.upsert(ctx, current, c)
+	if err != nil {
+		return err
+	}
+	q.person = saved.Name
+	answer(w, q.status, view(saved))
+	return nil
+}
+
+// forPost finds the record that a POST fills in again, or nil when the POST makes one.
+func (h *Handler) forPost(ctx context.Context, all []v1alpha1.Person, c v1alpha1.PersonSCIM) (*v1alpha1.Person, error) {
+	mine := 0
+	for i := range all {
+		if h.mine(&all[i]) {
+			if all[i].Spec.SCIM.ExternalID == c.ExternalID {
+				return &all[i], nil
+			}
+			mine++
+		}
+	}
+	if mine >= cmp.Or(h.limit, MaxPeople) {
+		h.Logger.WarnContext(ctx, "scim push refused: too many people", "audit", true, "source", h.Source, "limit", cmp.Or(h.limit, MaxPeople))
+		return nil, &failure{http.StatusForbidden, "", fmt.Sprintf("this server keeps at most %d people of one source", cmp.Or(h.limit, MaxPeople)), "limit"}
+	}
+	return nil, nil
+}
+
+// clash refuses a write that would leave a second record with this person's identity or sign-in, or give a
+// new record the name of one that exists. Nobody could sign in with either of two such records
+// (TestAPushForSomebodyWithARecordIsRefused).
+func (h *Handler) clash(ctx context.Context, all []v1alpha1.Person, current *v1alpha1.Person, c v1alpha1.PersonSCIM) error {
+	account := v1alpha1.Account{System: "oidc", ID: h.signIn(c.ExternalID)}
+	user := h.UserPrefix + c.ExternalID
+	name := people.NameFor(user)
+	if current != nil {
+		name = current.Name
+	}
+	for i := range all {
+		other := &all[i]
+		if current != nil && other.UID == current.UID {
+			continue
+		}
+		same := h.mine(other) && other.Spec.SCIM.ExternalID == c.ExternalID
+		if same || slices.Contains(other.Spec.Accounts, account) || current == nil && (string(other.Spec.User) == user || other.Name == name) {
+			h.Logger.WarnContext(ctx, "scim push refused: a record of this person exists", "audit", true, "source", h.Source, "record", other.Name, "pushed", name)
+			return conflict("another record of this server has this person's identity, sign-in or name. An operator hands it over with scim.source and scim.externalID")
+		}
+	}
+	return nil
+}
+
+// upsert writes the whole scim block, with the person's oidc account, by server-side apply. It writes
+// nothing when the record has them already. It sends no other field of an existing record, so the push owns
+// the block and the account and nothing else.
+func (h *Handler) upsert(ctx context.Context, current *v1alpha1.Person, c v1alpha1.PersonSCIM) (*v1alpha1.Person, error) {
+	account := v1alpha1.Account{System: "oidc", ID: h.signIn(c.ExternalID)}
+	if current != nil && current.Spec.SCIM != nil && *current.Spec.SCIM == c && slices.Contains(current.Spec.Accounts, account) {
+		return current, nil
+	}
+	spec := map[string]any{"scim": c, "accounts": []v1alpha1.Account{account}}
+	p := &v1alpha1.Person{}
+	p.Namespace = h.Namespace
+	// A record that the push made keeps owning its user, which an apply without it would take out. A record made by hand
+	// keeps its own.
+	user := h.UserPrefix + c.ExternalID
+	p.Name = people.NameFor(user)
+	if current == nil || string(current.Spec.User) == user {
+		spec["user"] = user
+	} else {
+		p.Name = current.Name
+	}
+	data, err := json.Marshal(map[string]any{"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Person",
+		"metadata": map[string]string{"name": p.Name, "namespace": p.Namespace}, "spec": spec})
+	if err != nil {
+		return nil, err
+	}
+	err = h.Kube.Patch(ctx, p, ctrlclient.RawPatch(types.ApplyPatchType, data), ctrlclient.FieldOwner(Owner), ctrlclient.ForceOwnership)
+	if apierrors.IsInvalid(err) {
+		return nil, invalid("the API server refused the person: %s", err)
+	}
+	return p, err
+}

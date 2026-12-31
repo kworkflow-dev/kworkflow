@@ -338,6 +338,16 @@ that the person needs in Slack goes into the record. In an install whose policie
 email addresses, the record changes the person's name to its `user`.
 [A sign-in and its record](auth.md#a-sign-in-and-its-record) has the rules.
 
+## Let Pocket ID push people
+
+Signing in needs no record, and a record that an operator makes by hand has to be kept in step with
+Pocket ID. Pocket ID can push its people into `Person` records over SCIM instead, so that a person who
+is added, disabled or deleted there is added, refused or removed here with no operator. Each pushed record has the
+`user` `https://id.example.com#<subject>` and the one sign-in that the token gives, so the person is
+the person of their record from the first sign-in. This is why the chart needs `usernameClaim: sub`.
+[Take people from an identity provider](operations.md#take-people-from-an-identity-provider) has the steps,
+and the setting `ALLOW_OWN_ACCOUNT_EDIT=false` that Pocket ID needs before you turn it on.
+
 ## Sign out
 
 To sign out, open

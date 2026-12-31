@@ -207,7 +207,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			want: [][]string{
 				{"slack event", "slack.outcome=ignored", "slack.reason=not_a_persons_message", "slack.message=1.1"},
 				{"slack event", "slack.outcome=ignored", "slack.reason=not_a_message"},
-				{"slack event", "slack.reason=not_served"},
+				{"slack event", "slack.outcome=accepted", "slack.channel=C9"},
 			},
 		},
 		"Slack doesn't name the bot": {

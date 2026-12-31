@@ -905,7 +905,7 @@ func TestTheBridgeSendsAnEventAgain(t *testing.T) {
 		{"a server that starts again", "C1", []int{down, down, ok}, 3, 0},
 		{"a refusal", "C1", []int{no, ok}, 1, no},
 		{"direct messages", "D1", []int{ok}, 1, 0},
-		{"a channel that nobody configured", "C2", nil, 0, 0},
+		{"a channel that nobody configured, which the server decides on", "C2", []int{ok}, 1, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			calls := 0

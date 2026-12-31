@@ -405,6 +405,24 @@ certificate's DER by its fixed 12-byte prefix. */}}
     secretName: {{ .Values.payloadEncryption.keysSecret }}
 {{- end }}
 
+{{/* "true" when an identity provider pushes people, and empty otherwise. It refuses a configuration
+in which the admission policy would hold the server to another user name than the sign-in gives. */}}
+{{- define "kworkflow.scim" -}}
+{{- $scim := (.Values.people).scim | default dict -}}
+{{- if $scim.tokensSecret -}}
+{{- if not .Values.server.oidc.issuer }}{{ fail "people.scim.tokensSecret needs server.oidc.issuer, because a pushed person signs in with it" }}{{ end -}}
+{{- if ne .Values.server.oidc.usernameClaim "sub" }}{{ fail "people.scim.tokensSecret needs server.oidc.usernameClaim: sub, because a pushed person's user is the username prefix and the subject" }}{{ end -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($scim.source | default ""))) (gt (len $scim.source) 63) (has $scim.source (list "system" "kworkflow" "machine")) }}{{ fail "people.scim.source must be a short lower case name other than system, kworkflow and machine" }}{{ end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/* The prefix of a pushed person's user, which the server resolves from server.oidc.usernamePrefix for the sub claim. */}}
+{{- define "kworkflow.scimUserPrefix" -}}
+{{- $p := .Values.server.oidc.usernamePrefix -}}
+{{- if eq $p "-" -}}{{- else if eq $p "" -}}{{ .Values.server.oidc.issuer }}#{{- else -}}{{ $p }}{{- end -}}
+{{- end }}
+
 {{/* A users and groups list as the flags take it: users=a,b,groups=x. */}}
 {{- define "kworkflow.people" -}}
 {{- $parts := list }}

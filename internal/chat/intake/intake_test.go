@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
@@ -282,6 +285,16 @@ func TestWhereARunShows(t *testing.T) {
 	r.rights = []string{"fake/direct"}
 	_, at = ask("good", run)
 	require.Empty(t, at, "a bridge for direct messages only")
+
+	homed := r.place
+	homed.Channel, homed.Thread, homed.Home = "H"+r.place.Channel, "H"+r.place.Channel, chat.Home{Channel: r.place.Channel, Message: "100.0"}
+	shows(run+"-homed", homed)
+	r.rights = []string{"fake/" + r.place.Channel}
+	_, at = ask("good", run+"-homed")
+	require.Equal(t, homed, at, "the grant for the home serves the channel's thread")
+	r.rights = []string{"fake/direct"}
+	_, at = ask("good", run+"-homed")
+	require.Empty(t, at, "a bridge without the grant for the home")
 }
 
 // TestAThreadGetsWhatHappensInIt sends the events that start nothing to a thread that has a workflow, and to
@@ -359,7 +372,7 @@ func TestOtherPeoplesMessagesWriteNothing(t *testing.T) {
 
 // TestWhatABridgeMayNotSay has no Temporal behind the server, so a request that gets past the checks panics.
 func TestWhatABridgeMayNotSay(t *testing.T) {
-	r := newRoom(t, thread.Threads{})
+	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
 	r.rights = append(r.rights, "other/C1")
 	mention := r.written(alice, "100.0", true)
 	marshal := func(v any) string {
@@ -375,8 +388,8 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 		code                    int
 	}{
 		{"no token", "", EventsPath, marshal(mention), http.StatusUnauthorized},
-		{"another channel", "good", EventsPath, event(func(e *chat.Event) { e.Place = elsewhere }), http.StatusForbidden},
-		{"another service", "good", EventsPath, event(func(e *chat.Event) { e.Place.Service = "other" }), http.StatusForbidden},
+		{"another channel", "good", EventsPath, event(func(e *chat.Event) { e.Place = elsewhere }), http.StatusOK},
+		{"another service", "good", EventsPath, event(func(e *chat.Event) { e.Place.Service = "other" }), http.StatusOK},
 		{"a direct message to a bridge that takes none", "good", EventsPath, event(func(e *chat.Event) { e.Place, e.Direct = elsewhere, true }), http.StatusForbidden},
 		{"another chat's accounts", "good", EventsPath, event(func(e *chat.Event) { e.Place.Service, e.Place.Channel = "other", "C1" }), http.StatusForbidden},
 		{"a message ID that floods the log", "good", EventsPath, event(func(e *chat.Event) { e.Message.ID = strings.Repeat("flood", 1000) }), http.StatusBadRequest},
@@ -653,10 +666,11 @@ func TestARefusedMessageNeverReachesTheAgent(t *testing.T) {
 
 // TestAGrantForDirectMessagesIsForThose has a bridge that serves no channel.
 func TestAGrantForDirectMessagesIsForThose(t *testing.T) {
-	r := newRoom(t, thread.Threads{})
+	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
 	r.rights = []string{"fake/direct", "chataccounts/fake"}
-	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
-	require.Equal(t, http.StatusForbidden, code)
+	code, out := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, Outcome{Reason: "not_our_channel"}, out)
 }
 
 func TestABridgeThatCallsTooOften(t *testing.T) {
@@ -759,7 +773,7 @@ func (r *room) lines() (out []struct{ Level, Bridge, Outcome, Reason, Channel st
 
 // TestAFloodOfRefusedEventsHidesNothing of what the bridge does, whatever a ServiceAccount without grants sends.
 func TestAFloodOfRefusedEventsHidesNothing(t *testing.T) {
-	r := newRoom(t, thread.Threads{})
+	r := newRoom(t, thread.Threads{Client: temporalOnly{}})
 	body, err := json.Marshal(change(r.written(alice, "100.0", true), func(e *chat.Event) { e.Place.Channel = strings.Repeat("C", 900) }))
 	require.NoError(t, err)
 	for range 500 {
@@ -817,8 +831,9 @@ func TestNoMessageTextInTheLog(t *testing.T) {
 	_, out := r.send(EventsPath, r.written(alice, "100.0", true))
 	require.True(t, out.Stored)
 	r.rights = nil
-	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
-	require.Equal(t, http.StatusForbidden, code)
+	code, out := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "not_our_channel", out.Reason)
 	log := r.log.String()
 	require.Equal(t, 2, strings.Count(log, `"msg":"chat event"`), log)
 	require.NotContains(t, log, secret)
@@ -875,4 +890,148 @@ func TestNobodyScansWithoutAGrant(t *testing.T) {
 	r.rights = nil
 	code, _ := r.post("good", MissedPath, `{"service":"fake","workspace":"T1","channels":["C1"]}`)
 	require.Equal(t, http.StatusForbidden, code)
+}
+
+// own is a channel that the bridge has no grant for, with the whole channel's thread running under the home of home.
+func (r *room) own(t *testing.T, threads thread.Threads, name string, home chat.Home) chat.Place {
+	t.Helper()
+	whole := chat.Place{Service: "fake", Workspace: r.place.Workspace, Channel: name + r.place.Channel}
+	whole.Thread, whole.Home = whole.Channel, home
+	e := chat.Event{Kind: chat.Written, Place: whole, Message: chat.Message{ID: "1.0", At: time.Now().UTC(), Person: &alice, Text: "hi"}}
+	require.NoError(t, threads.Deliver(t.Context(), e))
+	require.True(t, has(t, threads.Client, whole.ThreadID()))
+	at := whole
+	at.Thread, at.Home = "200.0", chat.Home{}
+	return at
+}
+
+// TestAChannelOfAHomeIsServedByTheGrantForItsHome has the server read a channel that no grant names from the home
+// in the memo of its whole thread: whoever may report for the home may for the channel, and the thread that an event
+// starts has the home, too.
+func TestAChannelOfAHomeIsServedByTheGrantForItsHome(t *testing.T) {
+	r, _, threads := serve(t)
+	home := chat.Home{Channel: r.place.Channel, Message: "100.0"}
+	at := r.own(t, threads, "A", home)
+	mention := change(r.written(alice, "200.0", true), func(e *chat.Event) { e.Place = at })
+
+	code, out := r.send(EventsPath, mention)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, Outcome{Stored: true}, out)
+	require.True(t, has(t, threads.Client, at.ThreadID()))
+	got, err := threads.Home(t.Context(), at)
+	require.NoError(t, err)
+	require.Equal(t, home, got)
+	d, err := threads.Client.DescribeWorkflow(t.Context(), at.ThreadID(), "")
+	require.NoError(t, err)
+	var memo chat.Place
+	require.NoError(t, d.GetMemoValue("thread", &memo))
+	require.Equal(t, home, memo.Home)
+
+	r.rights = []string{"chataccounts/fake"}
+	other := r.own(t, threads, "B", home)
+	code, out = r.send(EventsPath, change(mention, func(e *chat.Event) { e.Place, e.Message.ID = other, "201.0" }))
+	require.Equal(t, http.StatusOK, code, "a bridge without the grant for the home has the rights of a bridge that doesn't know the channel")
+	require.Equal(t, Outcome{Reason: "not_our_channel"}, out)
+	other.Thread = "201.0"
+	require.False(t, has(t, threads.Client, other.ThreadID()))
+}
+
+// TestABridgeCantNameAHome sends events to channels with a Home that the bridge made up, to a channel with no
+// workflow and to another bridge's channel. The first is nobody's, the second belongs to a home that the bridge may not
+// report for. Neither starts a thread.
+func TestABridgeCantNameAHome(t *testing.T) {
+	r, _, threads := serve(t)
+	mine := chat.Home{Channel: r.place.Channel, Message: "100.0"}
+	theirs := r.own(t, threads, "T", chat.Home{Channel: "Z" + r.place.Channel, Message: "100.0"})
+	nobodys := theirs
+	nobodys.Channel, nobodys.Thread = "N"+r.place.Channel, "300.0"
+	for name, at := range map[string]chat.Place{"another bridge's channel": theirs, "a channel with no thread": nobodys} {
+		t.Run(name, func(t *testing.T) {
+			at.Home = mine
+			e := change(r.written(alice, at.Thread, true), func(e *chat.Event) { e.Place = at })
+			code, out := r.send(EventsPath, e)
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, Outcome{Reason: "not_our_channel"}, out)
+			at.Home = chat.Home{}
+			require.False(t, has(t, threads.Client, at.ThreadID()))
+		})
+	}
+	code, _ := r.send(EventsPath, change(r.written(alice, "100.0", true), func(e *chat.Event) { e.Place, e.Direct = theirs, true }))
+	require.Equal(t, http.StatusForbidden, code, "a direct message has no home")
+}
+
+// TestAChannelHearsAfterItsThreadStartedAgain has an event start the whole channel's thread anew after the old one
+// ended. No bridge says the home, and the new thread has it from the old one's memo.
+func TestAChannelHearsAfterItsThreadStartedAgain(t *testing.T) {
+	r, _, threads := serve(t)
+	home := chat.Home{Channel: r.place.Channel, Message: "100.0"}
+	at := r.own(t, threads, "A", home)
+	whole := at.WholeChannel()
+	require.NoError(t, threads.Client.TerminateWorkflow(t.Context(), whole.ThreadID(), "", "the test ends it"))
+
+	code, out := r.send(EventsPath, change(r.written(alice, "200.0", true), func(e *chat.Event) { e.Place = whole }))
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, Outcome{Stored: true}, out)
+	got, err := threads.Home(t.Context(), whole)
+	require.NoError(t, err)
+	require.Equal(t, home, got, "the new execution has the memo of the old one")
+}
+
+// TestMissedMessagesOfAChannelOfAHome has the threads of a channel that the bridge doesn't name look, because the
+// bridge serves its home, and no others.
+func TestMissedMessagesOfAChannelOfAHome(t *testing.T) {
+	r, _, threads := serve(t)
+	r.place.Workspace = "T" + r.place.Channel
+	r.rights = []string{"fake/" + r.place.Channel, "chataccounts/fake"}
+	r.own(t, threads, "A", chat.Home{Channel: r.place.Channel, Message: "100.0"})
+	r.own(t, threads, "B", chat.Home{Channel: "Z" + r.place.Channel, Message: "100.0"})
+	body := `{"service":"fake","workspace":"` + r.place.Workspace + `","channels":["` + r.place.Channel + `"]}`
+	in := strings.TrimSuffix(chat.Place{Service: "fake", Workspace: r.place.Workspace}.ThreadID(), "/")
+	require.Eventually(t, func() bool {
+		found, err := engine.Executions(t.Context(), threads.Client, "WorkflowId STARTS_WITH "+engine.Quote(in))
+		return err == nil && len(found) == 2
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "Temporal lists a thread late")
+	code, _ := r.post("good", MissedPath, body)
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, r.log.String(), `"threads":1`)
+}
+
+// TestATemporalErrorIsNoVerdict has the server answer 503 for an event of a channel that no grant names while Temporal
+// fails, so that the bridge sends the event again. It never says that the channel isn't the bridge's then.
+func TestATemporalErrorIsNoVerdict(t *testing.T) {
+	r := newRoom(t, thread.Threads{Client: temporalOnly{err: errors.New("temporal is down")}})
+	for _, mention := range []bool{true, false} {
+		code, _ := r.send(EventsPath, change(r.written(alice, "100.0", mention), func(e *chat.Event) { e.Place.Channel = "CUNLISTED" }))
+		require.Equal(t, http.StatusServiceUnavailable, code)
+	}
+}
+
+// TestAHomeIsOnTheSpan has the span of an event in a channel of a home name the home, and the span of one in a channel
+// with its own grant name none.
+func TestAHomeIsOnTheSpan(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	r, _, threads := serve(t)
+	home := chat.Home{Channel: r.place.Channel, Message: "100.0"}
+	at := r.own(t, threads, "A", home)
+	_, out := r.send(EventsPath, change(r.written(alice, "200.0", true), func(e *chat.Event) { e.Place = at }))
+	require.True(t, out.Stored)
+	_, out = r.send(EventsPath, r.written(alice, "100.0", true))
+	require.True(t, out.Stored)
+	var homes []string
+	for _, s := range rec.Ended() {
+		if s.Name() != "chat event" {
+			continue
+		}
+		h := ""
+		for _, a := range s.Attributes() {
+			if a.Key == "chat.home" {
+				h = a.Value.AsString()
+			}
+		}
+		homes = append(homes, h)
+	}
+	require.Equal(t, []string{home.Channel, ""}, homes)
 }

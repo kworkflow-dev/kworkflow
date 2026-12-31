@@ -20,11 +20,13 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // TestASuspendedPersonIsRefusedThroughTheBinary starts the server binary against an API server
 // that holds a suspended Person for bob. His static token gets 403. An admin lifts the
-// suspension, and the same token gets past the check with no restart. GET /v1/admitted says
+// suspension, and the same token gets past the check with no restart. Dana, whose record says that an identity
+// provider made her inactive, is refused the same way. GET /v1/admitted says
 // the same, with the header that tells his 403 from that of carol, who has no record and may
 // not act for alice.
 func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
@@ -34,11 +36,13 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	bob := &v1alpha1.Person{Namespace: testNS, Name: "bob", Spec: v1alpha1.PersonSpec{User: "bob", Suspended: true}}
-	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, bob)
+	dana := &v1alpha1.Person{Namespace: testNS, Name: "dana", Spec: v1alpha1.PersonSpec{User: "dana",
+		SCIM: &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "1", Inactive: v1alpha1.InactiveDisabled}}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, bob, dana)
 
 	dir := t.TempDir()
 	tokensFile := filepath.Join(dir, "tokens.json")
-	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bob": {"user": "bob"}, "e2e-carol": {"user": "carol"}}`), 0o600); err != nil {
+	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bob": {"user": "bob"}, "e2e-dana": {"user": "dana"}, "e2e-carol": {"user": "carol"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-server.log"),
@@ -82,6 +86,7 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 		reason                   string
 	}{
 		{"bob, who is suspended", "e2e-bob", "", http.StatusForbidden, inbox.PersonRefused},
+		{"dana, who the identity provider made inactive", "e2e-dana", "", http.StatusForbidden, inbox.PersonRefused},
 		{"carol, who has no record", "e2e-carol", "", http.StatusOK, ""},
 		{"carol for alice, for whom she may not act", "e2e-carol", "alice", http.StatusForbidden, ""},
 	} {
@@ -202,5 +207,113 @@ func TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount(t *testing.T) {
 	waitFor(t, 30*time.Second, "an account that two records list to be nobody's", func() bool {
 		status, reason, _ := admitted("e2e-bridge", "slack:T0123/U0456", "alice")
 		return status == http.StatusForbidden && reason == inbox.PersonRefused
+	})
+}
+
+// TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary starts the server binary with SCIM against an
+// API server that holds jan's record, which has only a Slack account and was handed over to the push. Pocket
+// ID's requests make pia's record, and add jan's sign-in to his, with no second record for either. Each then
+// signs in with an ID token whose subject is the pushed ID. The SCIM token opens nothing but /scim/v2/, and an
+// inbox token doesn't open that. A DELETE refuses pia, and a push with her active brings her back.
+func TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), dial(t).OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	jan := &v1alpha1.Person{Namespace: testNS, Name: "jan", Spec: v1alpha1.PersonSpec{User: "jan", Groups: []v1alpha1.PrincipalName{"dev"},
+		Accounts: []v1alpha1.Account{{System: v1alpha1.AccountSlack, ID: "T0123/U0456"}}, SCIM: &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "j1"}}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, jan)
+
+	issuer, sign := testutil.OIDCIssuer(t)
+	dir := t.TempDir()
+	inboxTokens, scimTokens := filepath.Join(dir, "tokens.json"), filepath.Join(dir, "scim-tokens")
+	const scimToken = "e2e-scim-token-0123456789abcdef0123456789"
+	for file, content := range map[string]string{inboxTokens: `{"e2e-admin": {"user": "admin"}}`, scimTokens: scimToken + "\n"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-scim-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", inboxTokens, "--event-namespaces", testNS, "--oidc-issuer", issuer,
+			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub", "--scim-tokens", scimTokens, "--scim-source", "pocket-id"}}
+	server.start()
+	t.Cleanup(server.crash)
+	base := "http://" + server.addr("http")
+	call := func(method, path, token, body string) (int, string, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/scim+json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, resp.Header.Get(httpx.ReasonHeader), out
+	}
+	push := func(method, path, id, active string) map[string]any {
+		body := `{"externalId":"` + id + `","schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"` + id + `","active":` + active + `,"emails":[{"value":"` + id + `@example.com","type":"work","primary":true}]}`
+		status, _, out := call(method, path, scimToken, body)
+		if status/100 != 2 {
+			t.Fatalf("%s %s: status %d: %v", method, path, status, out)
+		}
+		return out
+	}
+	waitFor(t, 30*time.Second, "the server to answer a push", func() bool {
+		status, _, _ := call("GET", "/scim/v2/Users", scimToken, "")
+		return status == http.StatusOK
+	})
+	push("POST", "/scim/v2/Users", "j1", "true")
+	pia := push("POST", "/scim/v2/Users", "p1", "true")["id"].(string)
+
+	var people v1alpha1.PersonList
+	if err := kube.List(t.Context(), &people, ctrlclient.InNamespace(testNS)); err != nil || len(people.Items) != 2 {
+		t.Fatalf("the push made %d records, want 2 (jan's, and pia's): %v", len(people.Items), err)
+	}
+	signedIn := func(subject string) (int, string, string) {
+		token := sign(map[string]any{"sub": subject})
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/v1/admitted", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var who inbox.Admitted
+		_ = json.NewDecoder(resp.Body).Decode(&who)
+		return resp.StatusCode, resp.Header.Get(httpx.ReasonHeader), who.User
+	}
+	waitFor(t, 30*time.Second, "pia to sign in with no operator", func() bool {
+		status, _, user := signedIn("p1")
+		return status == http.StatusOK && user == issuer+"#p1"
+	})
+	waitFor(t, 30*time.Second, "jan to sign in as his own record", func() bool {
+		status, _, user := signedIn("j1")
+		return status == http.StatusOK && user == "jan"
+	})
+
+	if status, _, _ := call("GET", "/v1/tasks", scimToken, ""); status != http.StatusUnauthorized && status != http.StatusForbidden {
+		t.Fatalf("the SCIM token at the inbox: status %d, want a refusal", status)
+	}
+	if status, _, _ := call("GET", "/scim/v2/Users", "e2e-admin", ""); status != http.StatusUnauthorized {
+		t.Fatalf("an inbox token at /scim/v2/: status %d, want 401", status)
+	}
+
+	push("DELETE", "/scim/v2/Users/"+pia, "p1", "true")
+	waitFor(t, 30*time.Second, "pia to be refused once removed", func() bool {
+		status, reason, _ := signedIn("p1")
+		return status == http.StatusForbidden && reason == inbox.PersonRefused
+	})
+	push("PUT", "/scim/v2/Users/"+pia, "p1", "true")
+	waitFor(t, 30*time.Second, "pia to be let in again", func() bool {
+		status, _, _ := signedIn("p1")
+		return status == http.StatusOK
 	})
 }

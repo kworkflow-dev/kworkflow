@@ -1354,6 +1354,107 @@ digest in its AgentTemplate, and only new sessions use the new one. Serving the 
 the authoring server instead, so its version always matches the compiler, is on the
 [roadmap](../ROADMAP.md).
 
+## Take people from an identity provider
+
+With `people.scim.tokensSecret` set, an identity provider pushes people into `Person` records over SCIM.
+A person that the provider disables or deletes is refused in the inbox, in Slack and for every
+other way in, and a new person signs in with no operator. [Who may push people](auth.md#who-may-push-people)
+says what a token reaches. This runbook uses Pocket ID, which sends `GET`, `POST`, `PUT` and `DELETE`
+of users and nothing else. The server answers an empty list where Pocket ID asks for groups, and a SCIM error for
+anything else, because it takes no groups yet.
+
+**What you need.** The chart needs `server.oidc.issuer`, `server.oidc.clientID` and
+`server.oidc.usernameClaim: sub`, as [sign-in](sign-in.md#the-chart) sets up, and refuses SCIM with
+any other claim. Kubernetes 1.30 or later, for the admission policy. The server runs with two copies,
+and either one answers a push.
+
+**In Pocket ID, before anybody else has an account:** set `ALLOW_OWN_ACCOUNT_EDIT=false`. Pocket ID
+pushes an address that nobody verified as active unless `EMAIL_VERIFICATION=required`, so the address in a
+record is as good as whoever may type it. An address is no right in this release, and the pushed address
+is only stored.
+
+**Switch it on, in this order:**
+
+1. Roll out the release that has SCIM, with SCIM still off, and wait until every server is new. An older
+   server doesn't know `inactive` and would let a disabled person in. Apply the CRDs first, because Helm
+   doesn't upgrade them.
+2. Hand over each record made by hand. A push never lists, changes or removes one, so a person whose record
+   you leave alone isn't removed here when you remove them at the provider. For each person, find their
+   ID at the provider. It is the part after `#` of their `oidc` account, or the user ID that Pocket ID shows.
+   Add it to the record, in `people.records` or with `kubectl`:
+
+   ```yaml
+   people:
+     records:
+       - user: carol
+         groups: [dev]
+         accounts:
+           - {system: slack, id: T0123/U0456}
+         scim: {source: pocket-id, externalID: <Pocket ID's ID of carol>}
+   ```
+
+   Do this before the first push. A push for somebody whose record lists their sign-in, or that has the
+   user that a push would give, gets `409`, and the log says which two records collide. Delete the
+   duplicate that a push made if one exists. Helm's client-side apply replaces `accounts` as a list and
+   drops the sign-in. For an active person the list then gives an address that isn't primary, so the next
+   sync writes them again and puts the sign-in back.
+3. Make the Secret, with one token a line, and set the values:
+
+   ```shell
+   kubectl -n kworkflow create secret generic scim-tokens --from-literal=tokens="$(openssl rand -hex 32)"
+   ```
+
+   ```yaml
+   people:
+     scim:
+       tokensSecret: scim-tokens
+       source: pocket-id
+   ```
+
+   To rotate, add a second line to the Secret, change the token at the provider, then take the first line
+   out. The server picks the change up at the next request.
+4. In Pocket ID, open the client, then SCIM. Enter the endpoint
+   `http://<release>-server.<namespace>.svc.cluster.local:8080/scim/v2` and the token, turn on
+   provisioning and press "Sync now". Inside a cluster Pocket ID reaches the Service directly and needs no
+   Ingress. For a provider outside the cluster, route `/scim/v2/` to the server and past the sign-in proxy.
+   Turn "Sync groups" off until the server serves groups, or each sync that has a group ends as failed.
+   Check the client's "Who can sign in" first: only those people are pushed, and a client limited to groups
+   with none ticked pushes nobody, which removes everybody here.
+5. Look: `kubectl get people` shows each person with their source.
+
+**What a push does.** Pocket ID syncs five minutes after a change, every hour, and when you press "Sync
+now". A person who is disabled, deleted or no longer allowed on the client gets `inactive: Disabled` or
+`Removed`. They come back with the next push that has them active. An empty push that removes everybody is
+obeyed. One sync is one request log line per call, and the count `kw_scim_requests_total`.
+
+**How an administrator gets back in.** An administrator that a push removed signs in again after you clear
+`inactive` on their record, until the next push puts it back:
+
+```shell
+kubectl -n kworkflow patch person <name> --type merge -p '{"spec":{"scim":{"inactive":null}}}'
+```
+
+To keep somebody in through a push, give them a record made by hand that the push doesn't own, with a
+static token or a Slack account. To hold somebody out for good, set `suspended: true`, which no push lifts.
+
+**What goes wrong.**
+
+| You see | Why |
+|---|---|
+| `401` in Pocket ID | The token isn't a line of the Secret, or a line is under 32 characters |
+| The pod doesn't start | The Secret has no `tokens` key. The volume mounts only that key |
+| `503` in Pocket ID | The server can't read the tokens file. The log line is `read the scim tokens file` |
+| `400` for one active person at each sync | Their record lists another issuer's `oidc` account. Correct the record. Turning them off still works |
+| `409` for one person | A record made by hand has their sign-in, their user or their ID. Hand it over, step 2 |
+| `403` "at most 10000 people" | The source holds 10,000 people. Delete records of people who left |
+| `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |
+| The sync fails on groups | The server takes no groups yet. Users are synced before groups |
+| A person is removed at the provider and can still act | Their record was made by hand, or the push stopped. See the metric |
+| A server logs `the API server refused a pushed person` | The policy or the CRD refused a write, and the log says why. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
+
+A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
+its name. Delete it to free the name. The next push of that person then makes it again.
+
 ## Upgrading
 
 A new worker replays an open run's history before it continues the run. When a release changes
@@ -1398,6 +1499,10 @@ The first release after 0.29.1 changes what a `parallel` or `forEach` with `onFa
 does when it times out. The old code failed the run, and the new code goes on. If you upgrade
 in the few milliseconds in which an old worker closes such a run, the run stays `Running` with
 `[TMPRL1100]` until you terminate it or roll the worker back.
+
+The release that gives a chat place a home makes the Slack bridge send the server the events of channels that its
+config doesn't name. Upgrade the server before the bridge. An old server answers 403 to each of those events, and the
+bridge logs an ERROR line for each.
 
 The first release after 0.31.0 adds `discussWith`. An older worker ignores the field. If it
 opens such an approval while the upgrade is under way, and a message then reaches the run, the
@@ -1892,6 +1997,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
 | `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. The server counts both, and the controller counts `people`. |
 | `kw_people_confirmed_timestamp_seconds` | gauge | none | When the server's copy of the [Person records](auth.md#how-old-the-servers-copy-may-be) last had every change, in Unix time. The server compares it with the API server every 30 seconds, so it's normally up to a minute old, and at 5 minutes the inbox answers 503 to everyone. Only the server has it. |
+| `kw_scim_requests_total` | counter | `resource`, `method`, `outcome` | Requests to `/scim/v2/`. `resource` is `users`, `groups` or `other`, and `method` an HTTP method or `other`. `outcome` is `ok`, `unauthorized`, `invalid`, `conflict`, `not_found`, `limit`, `unsupported`, `no_tokens` (the tokens file can't be read) or `unavailable`. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
@@ -1921,7 +2027,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, `socket` for a Socket Mode connection that was lost, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `denied` (Slack refuses the call until someone [changes the app, a token or the channel](#slack-alerts)), `refused` (Slack answered with another error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered, or the answer was cut off) or `other`. For `socket` it is `ping_timeout`, `closed` or `connection`. The call's span has the code of an `other`. |
 | `kw_slack_inbox_calls_total` | counter | `acting_for`, `outcome`, `error` | The bridge's calls to the inbox, each try counted. `acting_for` is `reader` when the bridge reads runs as a channel's reader, `person` when it acts for someone in Slack, and `bridge` when it [hands over an event](auth.md#what-the-slack-bridge-may-tell-the-server). `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
 | `kw_slack_gave_up_total` | counter | `kind` | What the bridge stopped trying to do in Slack. [Slack alerts](#slack-alerts) lists the kinds. The bridge exports each at 0 from its start, and logs `gave up` at ERROR with the kind and the cause. |
-| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `too_many_strangers`, `person_refused` when the person's [record](auth.md#what-a-suspension-stops) refuses them, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it didn't take, and then one a second. |
+| `kw_chat_events_total` | counter | `kind`, `outcome`, `reason` | What the Slack bridge [told the server](auth.md#what-the-slack-bridge-may-tell-the-server), each try counted. `kind` is `message`, `edited`, `deleted`, `clicked` or `unknown`. `outcome` is `stored` (Temporal has it), `ignored`, `refused`, `failed` or `canceled` (the bridge hung up first). `reason` is empty for `stored` and `canceled`. For `ignored` it is `not_for_the_bot`, `not_our_thread`, `not_our_channel` (no grant names the channel, and no home gives it to the bridge; each costs one look at Temporal, and the server logs the first 10 of them for each bridge and then one a second), `too_many_strangers`, `person_refused` when the person's [record](auth.md#what-a-suspension-stops) refuses them, or `too_large` when it doesn't mention the bot. For `refused` it is `caller`, `forbidden`, `invalid`, `too_large` or `too_many`. For `failed` it is `unavailable`, or `full` when the thread is too far behind to take more. The server logs each one as `chat event`, with its place and no text. For each bridge and reason it logs the first 10 that it refused or failed to take, and then one a second. It limits `not_our_channel` the same way, and logs every other event that it took. |
 | `kw_inbox_chat_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check which channels a bridge may speak for. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. |
 | `kw_chat_served_total` | counter | `call`, `outcome`, `reason` | [The worker's calls](auth.md#who-may-call-the-slack-bridge) that the Slack bridge answered. `outcome` is `done`, `refused`, `later` (it didn't happen, and can be tried again) or `uncertain` (Slack or the inbox gave no clear answer). `reason` is `caller` for a caller that isn't the worker. Each call has a span `chat serve <call>`. The bridge logs a call that Slack or the inbox refused or failed, and the username of a ServiceAccount that isn't the worker's. A caller without a good token shows only in the span and this counter. |
 | `kw_tool_calls_total` | counter | `namespace`, `server`, `tool`, `outcome`, `type` | Calls that the [tools process](#call-an-mcp-tool-without-a-model) answered. `outcome` is `ok`, `error` (the tool said no), `not_sent` or `unsure`. `type` is the answer's, and empty for `ok` and `error`. `ToolNotOpen` shows a mistake in `tools.servers` or in the `RemoteMCPServer`. The labels hold only names that `tools.servers` lists, so a refused caller has none of the first three. |
@@ -2718,7 +2824,7 @@ The bridge's spans are:
 - `slack.outcome` on an event, a click or a command is `accepted`, `ignored`, `refused`,
   `unmapped` (kworkflow doesn't know the person's Slack account), `unconfirmed` (the inbox failed before it
   confirmed) or `failed`. The last two have error status. `slack.reason` says why the bridge did nothing, such as
-  `not_a_message`, `not_a_persons_message`, `not_served`, `too_large`, `not_a_button`, `no_action_in_button`, `usage`,
+  `not_a_message`, `not_a_persons_message`, `not_served` (a direct message that no agent takes), `shared_channel` (a shared channel that the config doesn't name), `not_our_channel` (the bridge sent no event of a channel that the server called nobody's in the last 5 seconds), `too_large`, `not_a_button`, `no_action_in_button`, `usage`,
   `invalid_input`, `already_open` or `already_stopping`. For an event or a click that the server took but didn't
   store, `slack.reason` is the server's reason, such as `not_for_the_bot`.
 - The thread in Temporal decides what a message gets, so the bridge's span says only that the server took it. Why
@@ -3535,6 +3641,8 @@ generates the table from the code. After you change a flag, run
 | `--people-namespace` | `PEOPLE_NAMESPACE` |  | controller, server | Namespace of the Person records. The chart sets the release namespace. The process stops when the API server doesn't serve the Person kind |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
+| `--scim-source` | `SCIM_SOURCE` | `scim` | server | Name of the identity provider that pushes, the scim.source of each Person it writes |
+| `--scim-tokens` | `SCIM_TOKENS_FILE` |  | server | File of bearer tokens, one a line, that an identity provider pushes people to /scim/v2/ with. Needs --oidc-issuer and --oidc-username-claim sub. Empty serves no SCIM |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
 | `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp-. Set it for Socket Mode, and leave out --slack-signing-secret |
 | `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |

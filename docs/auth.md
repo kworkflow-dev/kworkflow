@@ -444,6 +444,55 @@ spec:
   suspended: false
 ```
 
+An optional `scim` block says that an identity provider owns the person's record. An identity
+provider pushes people over SCIM when `people.scim.tokensSecret` is set, as
+[Take people from an identity provider](operations.md#take-people-from-an-identity-provider)
+says. An operator hands a record made by hand to the push by writing its `source` and `externalID`:
+
+```yaml
+spec:
+  user: carol
+  scim: {source: pocket-id, externalID: a1b2c3}   # the provider's ID of the person
+```
+
+The push owns this block and one account, and nothing else in the record. It writes the whole block
+with a merge patch that fails if somebody else wrote the record since the server read it, and sets
+`inactive` to `Disabled` when the provider says `active: false` and `Removed` when it deletes the person.
+The block is what the push says, so a field that an administrator also wrote is cleared when the push
+doesn't send it (`TestThePushClearsWhatSomebodyElseAlsoOwns`). Either refuses the
+person wherever `suspended` does. The two are separate switches and either one refuses, so a push can't
+lift a suspension. A later push with `active: true` clears `inactive`. The push never touches `suspended`,
+groups, other accounts, or a record of another source or of none (`TestThePushLeavesWhatItDoesNotOwn`).
+The push keeps a removed person's record and drops the address that it wrote.
+
+`source` and `externalID` can't change. The API server also refuses `scim: null` and a write that would
+remove the block, so neither turns an inactive person back on. An operator may add the block to a record
+that has none. To take the block out, delete the record. A later server-side apply that holds only `source` and
+`externalID` keeps the `inactive` that the push wrote (`TestAPushedInactiveSurvivesAGitOpsApply`).
+The columns `Source` and `Inactive` of `kubectl get people` show them. Write the key as `inactive`.
+`off` is a boolean in YAML 1.1, so Helm values turn `off: Disabled` into the key `false`, and the
+chart refuses it. Roll out all servers before you add `scim` to a record, because an older server
+doesn't know `inactive` and lets the person in.
+
+A new pushed record has the `user` that the sign-in gives, the username prefix and the provider's
+ID, which is the token's `sub`, and one account, the sign-in `<issuer>#<externalID>`. So a
+pushed person signs in with no operator, and the chart refuses SCIM with any `usernameClaim` but `sub`.
+The record's name is the one that its user gives, as for every record.
+
+A push that lets somebody in, and would make a second record for them, gets `409`, because nobody could sign in with
+either of two records that list one sign-in. That is so when another record lists the person's sign-in,
+has the user that a push would give, or holds the same `source` and `externalID`. The log line names
+both records, and the metric `kw_scim_requests_total` counts it with `outcome="conflict"`
+(`TestAPushForSomebodyWithARecordIsRefused`). Records made by hand stay out of the push's reach: a push
+never lists, changes or removes one. So with SCIM on, hand every person over, or removing them at the
+provider does nothing here. A push that takes access away, `active: false` or a delete, never gets `409` or
+`400` for the sign-in (`TestTakingAccessAwayAlwaysWorks`), and it needs no `userName` (`TestADisabledPersonWithoutAUserNameIsAccepted`). While an active person's record lacks their `oidc`
+account, the list gives their address as not primary, or an empty one, so the provider's next sync
+writes the person again and the sign-in comes back. The list's `active` always says what `inactive` says,
+so a disable still arrives (`TestAMissingSignInShowsInTheList`, `TestAPersonWhoseSignInIsMissingIsStillTurnedOff`).
+An active person whose record lists another issuer's sign-in gets `400` at each sync until an operator
+corrects the record.
+
 Nobody acts in Slack without a record that lists their Slack account. To sign in to the inbox a
 person needs none, because the ID token or the static token gives their name and groups. What a
 record adds depends on how the person comes in:
@@ -514,10 +563,14 @@ broken in these cases:
   can still have them.
 - A second record has the same user.
 
-When two records list the same account, both get the condition `Conflict`, and the account
-stands for neither person. Each of the two still comes in by name, or by an account that
-only their record lists. Tests:
-`TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest), `TestLookupByUser`.
+A record that is inactive through `scim.inactive` counts as suspended wherever this page says
+suspended or broken, and the log says why (`TestLookupByUser`).
+
+When two records list the same account, or hold the same `scim.source` and `scim.externalID`, both get
+the condition `Conflict`. An account then stands for neither person. A scim identity is read by
+nothing but the push, which refuses to write for it. Each of the two people still comes in by name, or
+by an account that only their record lists, unless the record is inactive. Tests: `TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest),
+`TestLookupByUser`, `TestTwoRecordsWithOneScimIdentityConflict`.
 
 An account in a system that the server doesn't know refuses nobody, so the server locks nobody out while an
 upgrade adds a system. A run that the person starts remembers that account like any other.
@@ -697,7 +750,7 @@ Tests: `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRecheck
 
 #### What a suspension stops
 
-A suspended or broken record refuses the person at each of these entrances. Test:
+A suspended, inactive or broken record refuses the person at each of these entrances. Test:
 `TestASuspendedPersonIsRefusedAtEveryEntrance`.
 
 | Entrance | Who is looked up | Where |
@@ -1451,6 +1504,23 @@ starts new ones.
 | A person's grant is removed | They may send and read for up to 10 seconds more. With tenancy on, a lost namespace read counts for up to a minute | Kept answers expire. A turn that already waits still runs |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | As for [messages to a run](#who-may-send-a-run-a-message) |
 
+### Who may push people
+
+`/scim/v2/` on the server takes a bearer token from the file that `people.scim.tokensSecret` mounts. The
+file holds one token a line, each at least 32 characters, and the server reads it at every request. It
+compares each line in constant time. Only these tokens open `/scim/v2/`, and they open nothing else:
+no inbox, event or bridge token opens it, and no route but `/scim/v2/` looks at the file
+(`TestTheTokens`). A wrong token gets `401` before the server reads a body or asks the API server.
+
+Whoever holds a token can turn pushed people off, make new ones up to 10,000 of the source, and
+connect nothing else. It can't change a record made by hand, `suspended`, groups, or an account but
+the person's sign-in. The server's own account is held to that by an admission policy, so a server that
+somebody took over is held to the same writes (`TestTheAdmissionPolicyHoldsTheServerToAPush`). The policy
+also refuses `ownerReferences` and `finalizers`, which would let the garbage collector delete a record.
+The server may create and patch Person objects with SCIM on, and never delete one. Keep the path off the public
+host: inside a cluster Pocket ID calls the Service directly. The people who may edit their own address
+at the provider matter too, as the [runbook](operations.md#take-people-from-an-identity-provider) says.
+
 ### Who may call the Slack bridge
 
 Temporal keeps the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
@@ -1511,6 +1581,16 @@ SubjectAccessReviews whose answers it keeps for 10 seconds:
   `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set. The bridge says itself
   whether a message is direct, and the server can't check that. So a bridge with `slack/direct` can speak
   for every channel. Grant it only to a bridge that you would let do so.
+  A channel without a grant of its own may belong to a channel that has one: the server reads that home from the
+  memo of the channel's own thread workflow, and never from the event, so a bridge can't name one
+  (`TestABridgeCantNameAHome`). Where the server finds no home for a channel, or the bridge has no grant for it, it
+  answers 200 with the reason `not_our_channel`. That is no 403, which means that the bridge has no rights, and the
+  bridge doesn't count it as a lost event. A direct message without a grant still gets 403. A Temporal error in that
+  look is a 503, so the bridge sends the event again (`TestATemporalErrorIsNoVerdict`). The bridge itself turns
+  `not_our_channel` for a channel in its config into the 403 of before, which shows a grant that nobody gave.
+  Temporal deletes an ended workflow after the namespace's retention. The server then no longer knows the home of a
+  channel whose whole-channel thread is gone, and answers `not_our_channel`, though a thread in that channel may
+  still run. The look for missed messages reads the home from that thread's own memo and still asks it.
 - **The person.** The bridge states which account wrote or clicked, and needs `impersonate` on
   `chataccounts` for that. The server names [the person whose record lists it](#a-slack-account-and-its-record),
   whatever the bridge says. For anyone else it names nobody, and the
@@ -1531,7 +1611,7 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 |---|---|---|
 | A message or an edit that mentions the bot, or a direct message | Stored | Starts one |
 | A click that starts or cancels a proposed run, or passes a message on | Stored | Starts one |
-| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal | Ignored |
+| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal, unless the bridge has no grant for the channel, which costs one look at the whole channel's thread (see above) | Ignored |
 | A reply, an edit or a deletion with no mention | Stored | Ignored, after one read of Temporal |
 | A click that answers a task or stops a run, which the bridge has taken to the inbox already | Stored | Ignored, after one read of Temporal |
 

@@ -24,9 +24,14 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "kw:", err)
+		report(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// report leaves out what a terminal acts on, because an error can quote a server.
+func report(w io.Writer, err error) {
+	fmt.Fprintln(w, "kw:", oneLine(clean(err.Error())))
 }
 
 func start(ctx context.Context, args []string, getenv func(string) string, stderr io.Writer) error {
@@ -35,6 +40,12 @@ func start(ctx context.Context, args []string, getenv func(string) string, stder
 		return err
 	}
 	if client.signIn != nil {
+		in, out, err := tea.OpenTTY()
+		if err != nil {
+			return fmt.Errorf("kw needs a terminal: %w", err)
+		}
+		in.Close()
+		out.Close()
 		if err := client.signIn.start(ctx, stderr); err != nil {
 			return err
 		}
@@ -67,8 +78,16 @@ func configure(args []string, getenv func(string) string, stderr io.Writer) (*in
 	if *interval < minInterval {
 		return nil, 0, fmt.Errorf("-refresh must be at least %s", minInterval)
 	}
-	dir := filepath.Join(getenv("HOME"), ".config", "kworkflow")
 	token := strings.TrimSpace(getenv("KWORKFLOW_TOKEN"))
+	if token == "" && *file == "" {
+		switch {
+		case getenv("HOME") == "":
+			return nil, 0, errors.New("set HOME, which says where kw keeps your token or sign-in, or use -token-file")
+		case *issuer == "" && *clientID != "":
+			return nil, 0, errors.New("name the OIDC provider, with -oidc-issuer or KWORKFLOW_OIDC_ISSUER")
+		}
+	}
+	dir := filepath.Join(getenv("HOME"), ".config", "kworkflow")
 	var signIn *signIn
 	var err error
 	switch {

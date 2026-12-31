@@ -203,6 +203,8 @@ func TestConfigure(t *testing.T) {
 		"a file beats the sign-in":   {args: []string{"-server", "https://inbox", "-oidc-issuer", "https://idp", "-token-file", saved}, token: "saved"},
 		"a sign-in without a client": {args: []string{"-server", "https://inbox", "-oidc-issuer", "https://idp"}, err: "-oidc-client-id"},
 		"a sign-in over http":        {args: []string{"-server", "https://inbox", "-oidc-issuer", "http://idp", "-oidc-client-id", "kw"}, err: "must be an https URL"},
+		"no HOME":                    {args: []string{"-server", "https://inbox", "-oidc-issuer", "https://idp", "-oidc-client-id", "kw"}, env: map[string]string{"HOME": "-"}, err: "set HOME"},
+		"a client without a sign-in": {args: []string{"-server", "https://inbox", "-oidc-client-id", "kw"}, err: "-oidc-issuer"},
 		"no server":                  {err: "say where the inbox is"},
 		"http":                       {args: []string{"-server", "http://inbox"}, err: "-allow-http"},
 		"http that is allowed":       {args: []string{"-server", "http://inbox", "-allow-http"}, token: "saved"},
@@ -216,6 +218,9 @@ func TestConfigure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, _, err := configure(c.args, func(k string) string {
 				if k == "HOME" {
+					if c.env[k] == "-" {
+						return ""
+					}
 					return home
 				}
 				return c.env[k]

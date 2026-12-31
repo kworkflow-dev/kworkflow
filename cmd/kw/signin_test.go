@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,23 +28,34 @@ type fakeProvider struct {
 	*httptest.Server
 	key *rsa.PrivateKey
 
-	mu      sync.Mutex
-	codes   int
-	pending int    // how often the token endpoint still says that the person hasn't entered the code
-	refuse  string // the error for a device code
-	lasts   time.Duration
-	refresh int // the number of the refresh token that works, or 0
-	renewed int
-	scope   string
+	mu        sync.Mutex
+	codes     int
+	pending   int    // how often the token endpoint still says that the person hasn't entered the code
+	refuse    string // the error for a device code
+	lasts     time.Duration
+	refresh   int // the number of the refresh token that works, or 0
+	renewed   int
+	scope     string
+	codeLasts int                                               // in seconds
+	noID      bool                                              // answers a renewal without an ID token
+	broken    func(w http.ResponseWriter, r *http.Request) bool // answers instead, when it returns true
+	extra     map[string]any                                    // in the discovery document
 }
 
 func newFakeProvider(t *testing.T) *fakeProvider {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	p := &fakeProvider{key: key, lasts: time.Hour}
+	p := &fakeProvider{key: key, lasts: time.Hour, codeLasts: 60}
 	mux := http.NewServeMux()
-	p.Server = httptest.NewServer(mux)
+	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		broken := p.broken
+		p.mu.Unlock()
+		if broken == nil || !broken(w, r) {
+			mux.ServeHTTP(w, r)
+		}
+	}))
 	t.Cleanup(p.Close)
 	answer := func(w http.ResponseWriter, status int, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -50,10 +63,12 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusOK, map[string]any{
+		doc := map[string]any{
 			"issuer": p.URL, "jwks_uri": p.URL + "/keys", "token_endpoint": p.URL + "/token", "device_authorization_endpoint": p.URL + "/code",
 			"id_token_signing_alg_values_supported": []string{"RS256"}, "scopes_supported": []string{"openid", "groups", "offline_access"},
-		})
+		}
+		maps.Copy(doc, p.extra)
+		answer(w, http.StatusOK, doc)
 	})
 	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k", Algorithm: "RS256"}}})
@@ -63,7 +78,7 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		defer p.mu.Unlock()
 		p.codes++
 		p.scope = r.PostFormValue("scope")
-		answer(w, http.StatusOK, map[string]any{"device_code": "device", "user_code": "ABCD\x1b[2J-EFGH", "verification_uri": p.URL + "/device", "expires_in": 60, "interval": 1})
+		answer(w, http.StatusOK, map[string]any{"device_code": "device", "user_code": "ABCD\x1b[2J\n-EFGH", "verification_uri": p.URL + "/device", "expires_in": p.codeLasts, "interval": 1})
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
@@ -89,7 +104,11 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 			return
 		}
 		p.refresh++
-		answer(w, http.StatusOK, map[string]any{"access_token": "access", "token_type": "bearer", "refresh_token": fmt.Sprint("refresh-", p.refresh), "id_token": p.idToken(t)})
+		tokens := map[string]any{"access_token": "access", "token_type": "bearer", "refresh_token": fmt.Sprint("refresh-", p.refresh), "id_token": p.idToken(t)}
+		if p.noID && r.PostFormValue("grant_type") == "refresh_token" {
+			delete(tokens, "id_token")
+		}
+		answer(w, http.StatusOK, tokens)
 	})
 	return p
 }
@@ -128,7 +147,7 @@ func TestSignInWithACode(t *testing.T) {
 	s := p.signIn(t, path)
 	require.NoError(t, s.start(t.Context(), &out))
 	require.Contains(t, out.String(), p.URL+"/device\n")
-	require.Contains(t, out.String(), "  ABCD[2J-EFGH\n")
+	require.Contains(t, out.String(), "  ABCD[2J -EFGH\n")
 	require.Equal(t, "openid groups offline_access", p.scope)
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -192,16 +211,20 @@ func TestASignInThatEnded(t *testing.T) {
 
 	require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
 	require.Equal(t, 2, p.codes)
+	_, err = s.token(t.Context()) // The other kw signed in for this one too.
+	require.NoError(t, err)
 
 	for name, saved := range map[string]string{
 		"half written":       `{"issuer":"`,
-		"another client's":   `{"issuer":"` + p.URL + `","clientID":"other","refreshToken":"refresh-1"}`,
-		"another provider's": `{"issuer":"https://idp.example.com","clientID":"kw","refreshToken":"refresh-1"}`,
+		"another client's":   `{"issuer":"` + p.URL + `","clientID":"other","refreshToken":"%s"}`,
+		"another provider's": `{"issuer":"https://idp.example.com","clientID":"kw","refreshToken":"%s"}`,
 	} {
+		saved = strings.ReplaceAll(saved, "%s", fmt.Sprint("refresh-", p.refresh))
 		require.NoError(t, os.WriteFile(path, []byte(saved), 0o600))
-		before := p.codes
+		codes, renewed := p.codes, p.renewed
 		require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard), name)
-		require.Equal(t, before+1, p.codes, name)
+		require.Equal(t, codes+1, p.codes, name)
+		require.Equal(t, renewed, p.renewed, "%s: used the refresh token", name)
 	}
 }
 
@@ -216,7 +239,7 @@ func TestAProviderOutageKeepsTheSignIn(t *testing.T) {
 	p.Close()
 	_, err = s.token(t.Context())
 	require.ErrorContains(t, err, "renew your sign-in: ")
-	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "reach the OIDC provider: ")
+	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "reach the OIDC provider. ")
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
@@ -224,7 +247,7 @@ func TestAProviderOutageKeepsTheSignIn(t *testing.T) {
 
 func TestACodeThatNobodyEnters(t *testing.T) {
 	p := newFakeProvider(t)
-	for refuse, want := range map[string]string{"expired_token": "nobody entered the code in time", "access_denied": "sign in: "} {
+	for refuse, want := range map[string]string{"expired_token": "nobody entered the code in time", "access_denied": "refused the sign-in", "invalid_client": "sign in: "} {
 		p.set(func() { p.refuse = refuse })
 		require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), want)
 	}
@@ -237,4 +260,125 @@ func TestOthersCantReadTheSignIn(t *testing.T) {
 	require.NoError(t, os.Chmod(path, 0o640))
 	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "other users can read")
 	require.Zero(t, p.codes)
+}
+
+func TestARenewalThatNeverWorksAsksForACode(t *testing.T) {
+	for name, change := range map[string]func(*fakeProvider){
+		"no ID token": func(p *fakeProvider) { p.noID = true },
+		"another refusal": func(p *fakeProvider) {
+			p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.PostFormValue("grant_type") != "refresh_token" {
+					return false
+				}
+				http.Error(w, `{"error":"unauthorized_client"}`, http.StatusBadRequest)
+				return true
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newFakeProvider(t)
+			path := filepath.Join(t.TempDir(), "sign-in.json")
+			require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+			p.set(func() { change(p) })
+			require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+			require.Equal(t, 2, p.codes)
+		})
+	}
+}
+
+func TestAPollThatFailsIsTriedAgain(t *testing.T) {
+	p := newFakeProvider(t)
+	polls := 0
+	p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/token" {
+			return false
+		}
+		polls++
+		switch polls {
+		case 1:
+			time.Sleep(100 * time.Millisecond) // longer than the client waits
+		case 2:
+			http.Error(w, "busy", http.StatusBadGateway)
+		}
+		return polls <= 2
+	}
+	s := p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json"))
+	s.http.Timeout = 50 * time.Millisecond
+	require.NoError(t, s.start(t.Context(), io.Discard))
+	require.Equal(t, 3, polls)
+}
+
+func TestTheRefreshTokenGoesOnlyToTheProvider(t *testing.T) {
+	stranger := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a stranger got a request") }))
+	t.Cleanup(stranger.Close)
+	p := newFakeProvider(t)
+	path := filepath.Join(t.TempDir(), "sign-in.json")
+	require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+	p.set(func() {
+		p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/token" {
+				http.Redirect(w, r, stranger.URL, http.StatusTemporaryRedirect)
+			}
+			return r.URL.Path == "/token"
+		}
+	})
+	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "sent a redirect")
+
+	for _, endpoint := range []string{"token_endpoint", "device_authorization_endpoint"} {
+		p := newFakeProvider(t)
+		p.extra = map[string]any{endpoint: "http://idp.example.com/x"}
+		require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "isn't https")
+	}
+}
+
+func TestAProviderThatListsNoScopes(t *testing.T) {
+	p := newFakeProvider(t)
+	p.extra = map[string]any{"scopes_supported": nil}
+	require.NoError(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard))
+	require.Equal(t, "openid profile email groups offline_access", p.scope)
+}
+
+func TestAnIDTokenThatLooksExpired(t *testing.T) {
+	p := newFakeProvider(t)
+	p.lasts = -time.Minute
+	require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), "check this machine's clock")
+}
+
+func TestAnErrorIsSafeToPrint(t *testing.T) {
+	p := newFakeProvider(t)
+	for _, path := range []string{"/.well-known/openid-configuration", "/code", "/token"} {
+		p.set(func() {
+			p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == path {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error":"no","error_description":"a\u001b[2J\nb"}`+"\x1b[2J\n")
+				}
+				return r.URL.Path == path
+			}
+		})
+		err := p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard)
+		require.ErrorContains(t, err, "\x1b", path)
+		var out bytes.Buffer
+		report(&out, err)
+		require.NotContains(t, out.String(), "\x1b", path)
+		require.Equal(t, 1, strings.Count(out.String(), "\n"), path)
+	}
+}
+
+func TestAProviderThatStopsAnsweringIsNotAnIdlePerson(t *testing.T) {
+	p := newFakeProvider(t)
+	p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/token" {
+			http.Error(w, "down for maintenance", http.StatusServiceUnavailable)
+		}
+		return r.URL.Path == "/token"
+	}
+	p.codeLasts = 2
+	require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), "down for maintenance")
+}
+
+func TestACodeThatEnds(t *testing.T) {
+	p := newFakeProvider(t)
+	p.codeLasts, p.pending = 2, 10
+	require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), "nobody entered the code in time")
 }

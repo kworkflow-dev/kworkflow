@@ -330,10 +330,30 @@ client can act as each person who signs in to it.
 that the provider's discovery document doesn't list. The provider must send a refresh token, or `kw`
 asks for a new code each time that its ID token expires.
 
-Anybody can ask a public client for a code. If they get a person to enter it, they are signed in as
-that person. Tell people to enter only a code that their own `kw` shows.
-
 We tried this with Pocket ID 3.5.0.
+
+### The address for `kw`
+
+`kw` can't pass the login proxy, which puts `/v1/tasks` and `/v1/runs` behind the browser's session.
+Give it an address that leads to the server's Service without the proxy:
+
+- Inside the cluster, that is the Service. It has no TLS, so `kw` needs `-allow-http` there.
+- From outside, that is a second host name with `https` that sends only `/v1/tasks` and `/v1/runs` to
+  the Service. The server checks the ID token on each request itself.
+
+### End somebody's sign-in
+
+Anybody can ask a public client for a code. If they get a person to enter it, they get that person's
+refresh token. They then stay signed in as the person for as long as the provider renews it, which can
+be months. Tell people to enter only a code that their own `kw` shows.
+
+To end such a sign-in, or one on a lost device:
+
+1. Remove the access of `kw`'s client for that person at the provider. In Pocket ID, the person does
+   this in their own list of apps. No refresh token of that sign-in works after that.
+2. An ID token that was already issued works until it expires, which is an hour with Pocket ID. To
+   stop it at once, [suspend the record that lists the person's sign-in](auth.md#a-sign-in-and-its-record).
+   That keeps the person out everywhere, so take it back after the hour.
 
 ## Be the person of your record
 

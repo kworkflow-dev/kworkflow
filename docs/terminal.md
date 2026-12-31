@@ -34,11 +34,18 @@ and a code. Open the page on any device, such as your phone, sign in and enter t
 goes on by itself.
 
 Enter only a code that your own `kw` shows you now. Somebody who gets you to enter theirs is signed in
-as you.
+as you, and stays signed in for as long as the provider renews it. If that happened, remove `kw`'s
+access at the provider at once and tell whoever runs kworkflow.
+[End somebody's sign-in](sign-in.md#end-somebodys-sign-in) says what they can do.
 
 `kw` saves the sign-in in `~/.config/kworkflow/sign-in.json` and renews it while you use it. You need
 a new code when the provider ends the sign-in, for example because you didn't use `kw` for a long
-time. If that happens while `kw` runs, it says so and sends nothing. Quit and start it again.
+time. If that happens while `kw` runs, it says so and sends nothing. Sign in with `kw` in another
+terminal as the same user, and the first one goes on with what you typed. You can also copy your text,
+quit and start `kw` again.
+
+`kw` asks the provider for a new ID token each time that it starts, so it can't start while the
+provider is down.
 
 To sign out, delete that file and remove `kw`'s access at the provider. An ID token that `kw` already
 has works until it expires.
@@ -66,6 +73,7 @@ kw -server https://inbox.example.com
 
 `KWORKFLOW_SERVER` sets the same address. Use the address of the inbox itself. A login proxy
 redirects `kw` to a page that it can't use, and `kw` says so.
+[The address for `kw`](sign-in.md#the-address-for-kw) says what to use behind one.
 
 `kw` refuses an `http` address that isn't on your machine, because it would send your token
 unencrypted. Set `-allow-http` only on a network that you trust, such as inside the cluster, where

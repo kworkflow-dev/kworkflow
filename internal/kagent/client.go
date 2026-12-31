@@ -500,7 +500,7 @@ type ToolUse struct {
 }
 
 // shownInputs are the inputs that say what a call is about, the best first (TestWorkLeavesOutInputsAndResults).
-var shownInputs = []string{"command", "file_path", "path", "pattern", "query", "url"}
+var shownInputs = []string{"command", "file_path", "pattern", "query", "path", "url"}
 
 // Work is what the agent did in the task, in its order. It leaves out reasoning, results and other inputs.
 func (t *Task) Work() []Work {

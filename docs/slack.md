@@ -842,7 +842,7 @@ as the agent goes on. The last words of a turn are the step's answer, often JSON
 |---|---|
 | The words the agent wrote between tool calls, from a part of its answer that has no kind | Its reasoning, however kagent marks it, and any part of a kind that kworkflow doesn't know, which may hold a result |
 | The name of each tool, and whether the call failed | A result, also of a call that failed, and any text in a part that holds a call or a result |
-| One input of a call: its `command`, `file_path`, `path`, `pattern`, `query` or `url`, the first that it has, cut to 150 characters | Any other input, such as the content of a file |
+| One input of a call: its `command`, `file_path`, `pattern`, `query`, `path` or `url`, the first that it has, cut to 150 characters | Any other input, such as the content of a file |
 
 A call whose answer is only an error without a failure mark, as one that waits for a person's approval answers, shows
 as running until the agent ends (`TestWorkLeavesOutInputsAndResults`).
@@ -897,8 +897,8 @@ heartbeat: IDs, numbers and times, never the agent's words. The history has no e
   agents that end together all show their last stretch at once (`TestEachAgentHasItsOwnPace`,
   `TestAThreadShowsFewAgents`, `TestAgentsThatEndTogetherShowAll`). The minute counts from the newest message of that
   agent, also after a restart (`TestThePaceHoldsOverRestarts`).
-- A thread shows the first five agents of a step, and looks for an agent that began later once a minute
-  (`TestAnAgentThatBeginsLaterShows`). A message that more than five of them share is not built.
+- A thread shows the first five agents of a step, and looks for an agent that began later at each look
+  in the first minute and once a minute after that (`TestTwoAgentsThatBeginTogetherShow`, `TestAnAgentThatBeginsLaterShows`). A message that more than five of them share is not built.
 - The newest message of an agent changes at most every 10 seconds, so five agents change up to 30 messages a minute, and open up to 5 more. A change
   that Slack limits waits for as long as Slack says, and the next one has all of it (`TestARateLimitIsHonoured`).
 - A message has at most 2,000 characters of the agent's words and the latest 20 tool calls. Of 200 calls with no words between, the

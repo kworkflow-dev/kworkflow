@@ -541,7 +541,7 @@ type Conversation struct {
 	// Detail says how much of an agent's work the run's Slack thread shows. short, the default, shows
 	// none of it: the first message counts the agent's tool calls and says when the latest was. full
 	// also posts what the agent writes between tool calls, and for each tool call its name, whether
-	// it failed, and one line of one input (command, file_path, path, pattern, query or url) that is
+	// it failed, and one line of one input (command, file_path, pattern, query, path or url) that is
 	// cut to 150 characters. Never a result, reasoning or another input. The same people read the
 	// run's thread, so with full they read the commands that an agent runs. kworkflow hides secrets
 	// of known shapes, such as tokens, keys, passwords in a URL and Authorization headers, in the

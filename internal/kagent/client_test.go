@@ -745,6 +745,7 @@ func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 		artifact(`{"text":"UNKNOWN KIND","metadata":{"kagent.dev/a2a/part-type":"function_result"}}`, `{"text":"TOOL OUTPUT","metadata":{"kagent.dev/a2a/part-type":"tool_output"}}`),
 		artifact(`{"text":"STRING THOUGHT","metadata":{"kagent.dev/a2a/thought":"true"}}`, `{"text":"NUMBER THOUGHT","metadata":{"kagent.dev/a2a/thought":1}}`, `{"text":"  Not a thought.  ","metadata":{"kagent.dev/a2a/thought":false}}`),
 		artifact(call("d", "Bash", `{"command":"rm -rf build"}`)),
+		artifact(call("g", "Grep", `{"path":"internal","pattern":"TODO"}`), call("h", "Glob", `{"path":"src","pattern":"*.go"}`)),
 		artifact(`{"text":"SECRET RESULT AS TEXT","metadata":{"kagent.dev/a2a/part-type":"function_response"},"data":{"id":"c","response":{"isError":false}}}`),
 		artifact(`{"data":{"id":"d","response":{"error":"This tool call requires confirmation."}},"metadata":{"kagent.dev/a2a/part-type":"function_response"}}`),
 		artifact(response("a", false), response("b", true)),
@@ -760,6 +761,8 @@ func TestWorkLeavesOutInputsAndResults(t *testing.T) {
 		{Call: &ToolUse{ID: "c", Name: "Task", Done: true}},
 		{Text: "Not a thought."},
 		{Call: &ToolUse{ID: "d", Name: "Bash", Input: "rm -rf build"}},
+		{Call: &ToolUse{ID: "g", Name: "Grep", Input: "TODO"}},
+		{Call: &ToolUse{ID: "h", Name: "Glob", Input: "*.go"}},
 		{Text: "Then."},
 	}
 	if got := task.Work(); !reflect.DeepEqual(got, want) {

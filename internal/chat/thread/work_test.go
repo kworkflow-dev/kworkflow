@@ -58,6 +58,8 @@ type agent struct {
 	// step is the step of the tasks, and ids are their IDs, or just t1.
 	step string
 	ids  []string
+	// agents are the names of the agents of ids, or just a.
+	agents []string
 }
 
 func (a *agent) add(state string, items ...item) {
@@ -75,8 +77,12 @@ func (a *agent) tasks(context.Context, string) (string, []engine.AgentTask, erro
 	if len(ids) == 0 {
 		ids = []string{"t1"}
 	}
-	for _, id := range ids {
-		out = append(out, engine.AgentTask{ID: id, Began: time.Now().Add(-time.Hour)})
+	for i, id := range ids {
+		agent := "a"
+		if i < len(a.agents) {
+			agent = a.agents[i]
+		}
+		out = append(out, engine.AgentTask{Namespace: "ns", Agent: agent, ID: id, Began: time.Now().Add(-time.Hour)})
 	}
 	return cmp.Or(a.step, "implement"), out, nil
 }
@@ -191,7 +197,7 @@ func TestWorkMessagesShowWhatAnAgentDoes(t *testing.T) {
 	b.look()
 	require.Len(t, b.works(), 1)
 	first := b.works()[0]
-	require.Equal(t, "work/t1/0", first.Key)
+	require.Equal(t, "work/ns/a/t1/0", first.Key)
 	require.Equal(t, []chat.Tool{{Name: "Read", Input: "internal/engine/mailbox.go", Mark: chat.Did}, {Name: "Bash", Input: "go test ./...", Mark: chat.Working}}, toolsOf(first))
 	require.Equal(t, "I'll start with the mailbox.", wordsOf(first))
 	require.True(t, first.Post.Parts[1].Quote, "the agent's words are a quote")
@@ -204,11 +210,11 @@ func TestWorkMessagesShowWhatAnAgentDoes(t *testing.T) {
 	require.Len(t, b.works(), 2)
 	b.agent.add(taskDone, result("c3", false), says(`{"the":"answer, not shown"}`))
 	b.drive(nil)
-	require.Equal(t, map[string]int{"t1": 5}, b.st.shown())
+	require.Equal(t, map[string]int{"ns/a/t1": 5}, b.st.shown())
 	all := b.works()
 	require.Len(t, all, 2)
 	require.Equal(t, chat.Failed, toolsOf(all[0])[1].Mark)
-	require.Equal(t, "work/t1/3", all[1].Key)
+	require.Equal(t, "work/ns/a/t1/3", all[1].Key)
 	require.Equal(t, "The test fails. Now the fix.", wordsOf(all[1]))
 	require.Equal(t, chat.Did, toolsOf(all[1])[0].Mark)
 	require.Empty(t, all[1].Post.Parts[0].Line, "the next message of one turn names nothing")
@@ -307,7 +313,7 @@ func TestAWorkerThatDiesBetweenAPostAndItsAnswer(t *testing.T) {
 	for _, m := range b.works() {
 		keys[m.Key]++
 	}
-	require.Equal(t, 1, keys["work/t1/0"], "the post of the first try is the only one")
+	require.Equal(t, 1, keys["work/ns/a/t1/0"], "the post of the first try is the only one")
 }
 
 // TestALostAnswerPostsOnce has the answer to a post get lost while the looks go on, and then the state that they hand on
@@ -416,7 +422,7 @@ func TestEachAgentHasItsOwnPace(t *testing.T) {
 		task, _, _ := workKeyOf(m.Key)
 		counts[task]++
 	}
-	require.Equal(t, map[string]int{"t1": 3, "t2": 3, "t3": 3}, counts)
+	require.Equal(t, map[string]int{"ns/a/t1": 3, "ns/a/t2": 3, "ns/a/t3": 3}, counts)
 }
 
 // TestARateLimitIsHonoured has the chat service limit a post and then a change, which the look after the wait does.
@@ -603,7 +609,34 @@ func TestAnAgentThatBeginsLaterShows(t *testing.T) {
 	for _, m := range b.works() {
 		keys = append(keys, m.Key)
 	}
-	require.Equal(t, []string{"work/t1/0", "work/t2/0"}, keys)
+	require.Equal(t, []string{"work/ns/a/t1/0", "work/ns/a/t2/0"}, keys)
+}
+
+// TestTwoAgentsThatBeginTogetherShow has the second of two agents get its task a moment after the first, within the
+// first minute, so that a look finds one task and the next the other.
+func TestTwoAgentsThatBeginTogetherShow(t *testing.T) {
+	b := newBench(t)
+	b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
+	b.look()
+	b.agent.ids = []string{"t1", "t2"}
+	b.look()
+	b.look()
+	keys := []string{}
+	for _, m := range b.works() {
+		keys = append(keys, m.Key)
+	}
+	require.Equal(t, []string{"work/ns/a/t1/0", "work/ns/a/t2/0"}, keys)
+}
+
+// TestTwoAgentsWithTheSameTaskID has two agents whose tasks have one ID, as two kagent servers number them. Both show.
+func TestTwoAgentsWithTheSameTaskID(t *testing.T) {
+	b := newBench(t)
+	b.agent.ids, b.agent.agents = []string{"task-0", "task-0"}, []string{"reviewer", "writer"}
+	b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
+	b.look()
+	b.look()
+	require.Len(t, b.works(), 2)
+	require.Len(t, b.st.shown(), 2)
 }
 
 // TestAPostMasksOnlyWhatItShows has an agent write 20 MB in a turn. Masking all of it would take seconds, and no post

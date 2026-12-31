@@ -33,3 +33,15 @@ metadata:
 spec:
   user: bob
   suspended: true
+---
+# Dana is refused like Bob, because her scim block says that her identity provider made her
+# inactive. Nothing in kworkflow writes the block yet, so an administrator writes it by hand.
+# Take out `inactive` to let her in again. To take out the whole block, delete the record.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: dana
+  namespace: kworkflow
+spec:
+  user: dana
+  scim: {source: pocket-id, externalID: a1b2c3, inactive: Disabled}

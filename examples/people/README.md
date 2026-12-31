@@ -1,6 +1,6 @@
 # People
 
-Three `Person` records. A record says who a person is: the name that Workflows and
+Four `Person` records. A record says who a person is: the name that Workflows and
 policies use, groups, and accounts in Slack, in GitHub and at an identity provider. Nobody acts
 in Slack without a record that lists their Slack account. To sign in to the web inbox a person needs none. [`docs/auth.md`](../../docs/auth.md#people-and-their-records)
 has the rules.
@@ -13,10 +13,14 @@ has the rules.
   without a record, and `suspended: true` here would refuse her.
 - **Bob** is suspended. The inbox refuses him at every sign-in, with a static token, and when the
   Slack bridge acts for him.
+- **Dana** is refused the same way, through `scim.inactive`, which says that an identity provider
+  made her inactive. Nothing in kworkflow serves SCIM yet, so no push writes the block, and an
+  administrator writes it here by hand. Take out `inactive` to let her in again. To
+  take out the whole `scim` block, delete the record.
 
 ## Files
 
-1. `people.yaml`. The three records.
+1. `people.yaml`. The four records.
 
 ## Fill in
 
@@ -40,5 +44,5 @@ The chart's `people.records` value creates the same records and computes each na
 kubectl -n kworkflow get people
 ```
 
-The `Suspended` column shows who is refused. A record with the condition `NameMismatch` or
+The `Suspended` and `Inactive` columns show who is refused. A record with the condition `NameMismatch` or
 `Conflict` has a mistake that `kubectl describe` explains.

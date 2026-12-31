@@ -21,6 +21,12 @@ spec:
     - jsonPath: .spec.suspended
       name: Suspended
       type: boolean
+    - jsonPath: .spec.scim.source
+      name: Source
+      type: string
+    - jsonPath: .spec.scim.inactive
+      name: Inactive
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -111,6 +117,69 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              scim:
+                description: |-
+                  SCIM is what an identity provider pushed about the person. A push writes this block and
+                  nothing else in the record. A record made by hand has none, and an operator may add the
+                  block to such a record, with source and externalID, to hand it to a push. Once there, the
+                  block can't be taken out, and source and externalID can't change. Delete the record instead.
+                properties:
+                  displayName:
+                    description: DisplayName is the name that the provider shows for
+                      the person.
+                    maxLength: 256
+                    type: string
+                  email:
+                    description: Email is the person's address at the provider.
+                    maxLength: 320
+                    type: string
+                  externalID:
+                    description: ExternalID is the provider's ID of the person. It
+                      can't change.
+                    maxLength: 256
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: externalID can't change. Delete the Person and create
+                        another
+                      rule: self == oldSelf
+                  familyName:
+                    description: FamilyName is the person's family name at the provider.
+                    maxLength: 256
+                    type: string
+                  givenName:
+                    description: GivenName is the person's given name at the provider.
+                    maxLength: 256
+                    type: string
+                  inactive:
+                    description: |-
+                      Inactive refuses the person where suspended does, and a push can't lift suspended. Without it
+                      the provider has the person active. Disabled means the provider disabled them, and Removed
+                      that it removed them.
+                    enum:
+                    - Disabled
+                    - Removed
+                    type: string
+                  source:
+                    description: |-
+                      Source names the provider, as the token that pushes for it does. It is a short name,
+                      not system, kworkflow or machine, and it can't change.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: source can't change. Delete the Person and create another
+                      rule: self == oldSelf
+                    - message: source can't be system, kworkflow or machine
+                      rule: '!(self in [''system'', ''kworkflow'', ''machine''])'
+                  userName:
+                    description: UserName is the person's user name at the provider.
+                    maxLength: 256
+                    type: string
+                required:
+                - externalID
+                - source
+                type: object
               suspended:
                 description: |-
                   Suspended refuses the person at every sign-in, with a static token, and for every bridge
@@ -136,6 +205,10 @@ spec:
             required:
             - user
             type: object
+            x-kubernetes-validations:
+            - message: scim can't be taken out of a record. Delete the Person to take
+                it back
+              rule: '!has(oldSelf.scim) || has(self.scim)'
           status:
             description: PersonStatus reports what the server found wrong with the
               record.
@@ -143,7 +216,7 @@ spec:
               conditions:
                 description: |-
                   Conditions holds NameMismatch, True when the object's name isn't the one its user gives,
-                  and Conflict, True when another Person lists one of its accounts.
+                  and Conflict, True when another Person lists one of its accounts or has its scim source and externalID.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

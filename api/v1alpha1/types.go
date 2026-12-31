@@ -1251,6 +1251,7 @@ type Account struct {
 }
 
 // PersonSpec says who a person is.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.scim) || has(self.scim)",message="scim can't be taken out of a record. Delete the Person to take it back"
 type PersonSpec struct {
 	// User is the person's name, as Workflows, policies and the audit log use it. It can't
 	// change. The server matches it exactly, with no case folding, and it can't start or end
@@ -1280,12 +1281,72 @@ type PersonSpec struct {
 	// that acts for them.
 	// +optional
 	Suspended bool `json:"suspended,omitempty"`
+	// SCIM is what an identity provider pushed about the person. A push writes this block and
+	// nothing else in the record. A record made by hand has none, and an operator may add the
+	// block to such a record, with source and externalID, to hand it to a push. Once there, the
+	// block can't be taken out, and source and externalID can't change. Delete the record instead.
+	// +optional
+	SCIM *PersonSCIM `json:"scim,omitempty"`
+}
+
+// PersonInactive says why an identity provider made a person inactive.
+// +kubebuilder:validation:Enum=Disabled;Removed
+type PersonInactive string
+
+const (
+	// InactiveDisabled means the provider disabled the person.
+	InactiveDisabled PersonInactive = "Disabled"
+	// InactiveRemoved means the provider removed the person.
+	InactiveRemoved PersonInactive = "Removed"
+)
+
+// PersonSCIM is what one identity provider said of a person.
+type PersonSCIM struct {
+	// Source names the provider, as the token that pushes for it does. It is a short name,
+	// not system, kworkflow or machine, and it can't change.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="source can't change. Delete the Person and create another"
+	// +kubebuilder:validation:XValidation:rule="!(self in ['system', 'kworkflow', 'machine'])",message="source can't be system, kworkflow or machine"
+	// +required
+	Source string `json:"source"`
+	// ExternalID is the provider's ID of the person. It can't change.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="externalID can't change. Delete the Person and create another"
+	// +required
+	ExternalID string `json:"externalID"`
+	// Inactive refuses the person where suspended does, and a push can't lift suspended. Without it
+	// the provider has the person active. Disabled means the provider disabled them, and Removed
+	// that it removed them.
+	// +optional
+	Inactive PersonInactive `json:"inactive,omitempty"`
+	// Email is the person's address at the provider.
+	// +kubebuilder:validation:MaxLength=320
+	// +optional
+	Email string `json:"email,omitempty"`
+	// UserName is the person's user name at the provider.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	UserName string `json:"userName,omitempty"`
+	// DisplayName is the name that the provider shows for the person.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// GivenName is the person's given name at the provider.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	GivenName string `json:"givenName,omitempty"`
+	// FamilyName is the person's family name at the provider.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	FamilyName string `json:"familyName,omitempty"`
 }
 
 // PersonStatus reports what the server found wrong with the record.
 type PersonStatus struct {
 	// Conditions holds NameMismatch, True when the object's name isn't the one its user gives,
-	// and Conflict, True when another Person lists one of its accounts.
+	// and Conflict, True when another Person lists one of its accounts or has its scim source and externalID.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -1297,6 +1358,8 @@ type PersonStatus struct {
 // +kubebuilder:resource:path=people
 // +kubebuilder:printcolumn:name="User",type=string,JSONPath=`.spec.user`
 // +kubebuilder:printcolumn:name="Suspended",type=boolean,JSONPath=`.spec.suspended`
+// +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.scim.source`
+// +kubebuilder:printcolumn:name="Inactive",type=string,JSONPath=`.spec.scim.inactive`
 // +kubebuilder:validation:XValidation:rule="self.spec.user.size() <= 253 && self.spec.user.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$') ? self.metadata.name == self.spec.user : self.metadata.name.matches('^u-[0-9a-f]{32}$')",message="metadata.name must be spec.user when that is a valid object name, and u- plus the first 32 hex digits of its SHA-256 otherwise. https://github.com/kworkflow-dev/kworkflow/blob/main/docs/auth.md#people-and-their-records shows how to compute it"
 
 // Person is the record of one person: their name, groups and accounts in other systems.

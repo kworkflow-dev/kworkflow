@@ -1,12 +1,22 @@
 {{- range (.Values.people | default dict).records }}
 {{- $user := required "each people.records entry needs a user" .user }}
 {{- /* Helm's client-side apply, which Helm 3 uses, has the API server drop a field that the kind lacks. */ -}}
-{{- range $field, $_ := omit . "user" "groups" "accounts" "suspended" }}
-{{- fail (printf "people.records: %s has the field %s, and a Person has only user, groups, accounts and suspended" $user $field) }}
+{{- range $field, $_ := omit . "user" "groups" "accounts" "suspended" "scim" }}
+{{- fail (printf "people.records: %s has the field %s, and a Person has only user, groups, accounts, suspended and scim" $user $field) }}
 {{- end }}
 {{- range $field, $value := . }}
 {{- if kindIs "invalid" $value }}
 {{- fail (printf "people.records: %s has no value for %s. Leave the field out or give it one" $user $field) }}
+{{- end }}
+{{- end }}
+{{- with .scim }}
+{{- range $field, $_ := omit . "source" "externalID" "inactive" "email" "userName" "displayName" "givenName" "familyName" }}
+{{- fail (printf "people.records: the scim of %s has the field %s, and a Person's scim has only source, externalID, inactive, email, userName, displayName, givenName and familyName" $user $field) }}
+{{- end }}
+{{- range $field, $value := . }}
+{{- if kindIs "invalid" $value }}
+{{- fail (printf "people.records: the scim of %s has no value for %s. Leave the field out or give it one" $user $field) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $name := $user }}

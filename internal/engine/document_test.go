@@ -29,7 +29,7 @@ const planText = "${{ steps.plan.output.data.?plan.orValue('') }}"
 // document. text is the document's template.
 func documented(text string, rounds int) ir.Definition {
 	plan := agentStep("plan", "Plan it.")
-	plan.Document = &ir.Document{Name: "Plan", Text: text}
+	plan.Document = &ir.Document{Name: "Plan", Text: text, Read: true}
 	code := agentStep("code", "Code ${{ steps.plan.document.version }}: ${{ steps.plan.document.text }}")
 	return graph("plan",
 		stage(plan, rounds, when(fmt.Sprintf("steps.plan.visits < %d", rounds), "plan"), to("code")),
@@ -93,7 +93,7 @@ func TestAnApprovalShowsTheDocumentItDiscusses(t *testing.T) {
 			g := watchGates(env)
 			g.answer(time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
 			def := planned(10)
-			def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText}
+			def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
 			def.Stages[1].Approval.Body = tt.body
 			_, err := run(t, env, def, nil)
 			require.NoError(t, err)
@@ -108,7 +108,7 @@ func TestAnApprovalOfAnotherStageKeepsItsBody(t *testing.T) {
 	g.answer(time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
 	def := planned(10)
 	def.MessagesTo = []string{"code"}
-	def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText}
+	def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
 	def.Stages[1].Approval.Body = "Why."
 	_, err := run(t, env, def, nil)
 	require.NoError(t, err)
@@ -150,7 +150,7 @@ func TestAnApprovalOfAFullHistoryStillShowsTheDocument(t *testing.T) {
 	g := watchGates(env)
 	g.answer(time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
 	def := planned(10)
-	def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText}
+	def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
 	_, err := run(t, env, def, nil)
 	require.NoError(t, err)
 	require.Equal(t, "Step one.", g.opened[gateID(1)].Body)
@@ -165,7 +165,7 @@ func TestAnApprovalInAFanOutKeepsItsBody(t *testing.T) {
 		return &engine.Decision{Approved: true, Responder: "alice"}, nil
 	})
 	plan := agentStep("plan", "Plan it.")
-	plan.Document = &ir.Document{Name: "Plan", Text: planText}
+	plan.Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
 	def := graph("plan",
 		stage(plan, 1, to("each")),
 		stage(forEachStep(2, false, named("ask", approvalStep(false))), 1, to(ir.End)),
@@ -192,7 +192,7 @@ func TestADocumentIgnoresASkippedVisit(t *testing.T) {
 func TestAReportReadsTheVersionOfItsOwnVisit(t *testing.T) {
 	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"plan": "A"}`)} }))
 	step := reporting(agentStep("plan", "Plan it."), "version ${{ steps.plan.document.version }}")
-	step.Document = &ir.Document{Name: "Plan", Text: planText}
+	step.Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
 	_, err := run(t, env, definition(step), nil)
 	require.NoError(t, err)
 	require.Equal(t, "version 1", queryStatus(t, env).Steps[0].Report)
@@ -265,7 +265,7 @@ func TestAnAnswerAtThePlanApprovalIsNotThePlan(t *testing.T) {
 func TestAResultReadsADocumentOfAStepThatNeverRan(t *testing.T) {
 	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: failed}} }))
 	plan := agentStep("plan", "Plan it.")
-	plan.Document = &ir.Document{Name: "Plan", Text: planText}
+	plan.Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
 	def := definition(agentStep("first", "Fail."), plan)
 	def.Result = &ir.Result{Text: "version ${{ steps.plan.document.version }}: '${{ steps.plan.document.text }}'"}
 	_, err := run(t, env, def, nil)

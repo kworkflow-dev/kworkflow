@@ -3,10 +3,8 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -114,35 +112,20 @@ func (r *runner) document(ctx workflow.Context, step ir.Step) {
 }
 
 // addDocuments gives each step with a document in steps the number of its latest version, which is 0 before the first,
-// and its text, which is "" before the first, when a template of the Workflow reads a document's text. Each
-// activity's input holds these in the history.
+// and its text, which is "" before the first, when a template reads the document in a way that may need it (the
+// compiler decides: ir.Document.Read). Each activity's input holds these in the history.
 func (r *runner) addDocuments(steps map[string]any) {
 	for _, step := range r.in.Definition.AllSteps() {
 		if m, ok := steps[step.Name].(map[string]any); ok && step.Document != nil {
 			v := r.docs.latest(step.Name)
 			doc := map[string]any{"version": v.Number}
-			if r.readsDocuments() {
+			if step.Document.Read {
 				doc["text"] = v.Text
 			}
 			m["document"] = doc
 		}
 	}
 }
-
-// readsDocuments says whether any template of the Workflow reads steps.<name>.document, for a step that has a
-// document. It over-counts a read of the number, and never misses a read of the text, because the compiler lets an
-// expression read a step only as steps.<name> (TestADocumentsTextIsInTheHistoryOnlyWhenARunReadsIt).
-func (r *runner) readsDocuments() bool {
-	if r.docRead == 0 {
-		r.docRead = -1
-		if raw, err := json.Marshal(r.in.Definition); err != nil || documentRead.Match(raw) {
-			r.docRead = 1
-		}
-	}
-	return r.docRead == 1
-}
-
-var documentRead = regexp.MustCompile(`steps\s*\.\s*[^.\s]+\s*\.\s*\??\s*document`)
 
 // documentBody is what an approval says of the document that it discusses: the text in place of a missing body, or
 // the body and a line that names the version. With no version yet, a missing body says so.

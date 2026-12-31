@@ -204,6 +204,9 @@ const (
 type Document struct {
 	Name string
 	Text string
+	// Read says that a template reads the document in a way that may need its text, so the run keeps the text in the
+	// input of every activity.
+	Read bool `json:",omitempty"`
 }
 
 // Step is one compiled step. Kind names the one body that is set. The bodies added after

@@ -84,3 +84,18 @@ func (l *lowerer) documentText(d *v1alpha1.Document, seen map[string]bool) error
 	}
 	return checkTemplate("document.text", d.Text, l.hide(expr.StepScope(seen)))
 }
+
+// markDocumentReads says in each document whether a template reads it beyond the status, the output and the visits of
+// its step. A read that the compiler can't tell from one that needs the text counts as one.
+func (l *lowerer) markDocumentReads(def *ir.Definition) {
+	for i := range def.Steps {
+		if d := def.Steps[i].Document; d != nil {
+			d.Read = l.documentReads[def.Steps[i].Name]
+		}
+	}
+	for i := range def.Stages {
+		if d := def.Stages[i].Document; d != nil {
+			d.Read = l.documentReads[def.Stages[i].Name]
+		}
+	}
+}

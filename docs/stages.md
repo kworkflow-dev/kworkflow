@@ -341,7 +341,7 @@ plan:
   goes on. The worker logs `a report, a document's text or a part of the result is left out` with a `field` that
   ends in `document.text`. Test: `TestADocumentCountsAVersionWhenItsWordsChange`.
 - A document's `text` can read its own document as it was before this visit, text and version. The example
-  uses the version to take a plan in prose only while there is none, and a text can append to itself up to the cut.
+  uses the version to take a plan in prose only while there is none, and a text can append to itself. What comes after the cut is lost, while the version goes on.
 - Ask for the plan in a field of JSON. A planner that answers in prose, with a `text` of `steps.plan.output.text`,
   makes a version with every answer.
 - Read the text people approved as `steps.plan.document.text`, and its number as `steps.plan.document.version`.

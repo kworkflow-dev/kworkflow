@@ -481,8 +481,6 @@ type runner struct {
 	declined  bool
 	// docs are the versions of the documents that steps made.
 	docs documentLog
-	// docRead is 1 when a template reads a document, -1 when none does, and 0 before readsDocuments knows.
-	docRead int
 	// ended lists the calls that ended.
 	ended    []CallEnd
 	messages queue

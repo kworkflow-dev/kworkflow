@@ -3261,7 +3261,7 @@ Deployment recreates its pods, and each new pod reads the ring at start. This ha
 tried against the Worker Controller.
 
 ```sh
-kubectl -n kworkflow delete pod -l app.kubernetes.io/name=kworkflow,app.kubernetes.io/component=worker
+kubectl -n kworkflow delete pod -l app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component=worker
 ```
 
 Without the chart, give every process that talks to Temporal the same directory:
@@ -3299,7 +3299,7 @@ takes two restarts:
 
    ```shell
    old=$(kubectl -n kworkflow get pods --field-selector=status.phase=Running \
-     -l 'app.kubernetes.io/name=kworkflow,app.kubernetes.io/component!=temporal' -o name)
+     -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal' -o name)
    kubectl -n kworkflow rollout restart deployment \
      -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal'
    echo "$old" | xargs -r kubectl -n kworkflow wait --for=delete --timeout=10m
@@ -3311,9 +3311,7 @@ takes two restarts:
    Temporal, which keeps runs only in memory. The block works in bash and zsh, and with no pods it waits
    for nothing. It lists only Running pods, because a Failed or Evicted pod stays until
    someone deletes it. With a versioned worker, delete the worker pods after `rollout
-   restart` and before `wait`. The chart's pods have no release label, so with a second
-   release in the namespace, `get pods` also lists that release's pods, and `wait` times
-   out on them ([#166](https://github.com/kworkflow-dev/kworkflow/issues/166)).
+   restart` and before `wait`.
 2. Set `current` to the new key ID and restart again.
 3. Keep the old key for the longest a run stays open plus the namespace's retention, and
    as long for objects in the external storage bucket. After that, nothing written with it

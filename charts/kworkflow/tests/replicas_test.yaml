@@ -59,7 +59,7 @@ tests:
         documentSelector: {path: kind, value: WorkerDeployment}
       - equal:
           path: spec.selector.matchLabels
-          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: worker}
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: worker}
         documentSelector: {path: kind, value: PodDisruptionBudget, matchMany: true, skipEmptyTemplates: true}
 
   - it: refuses a fraction

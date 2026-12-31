@@ -36,12 +36,12 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "kworkflow.selectorLabels" "authoring-gitops" | nindent 8 }}
+        {{- include "kworkflow.podLabels" (dict "root" $ "name" "authoring-gitops") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}-authoring-gitops
       automountServiceAccountToken: false
       {{- include "kworkflow.podFields" . | nindent 6 }}
-      {{- include "kworkflow.spread" "authoring-gitops" | nindent 6 }}
+      {{- include "kworkflow.spread" (dict "root" $ "name" "authoring-gitops") | nindent 6 }}
       containers:
         - name: authoring
           {{- include "kworkflow.container" (dict "root" $ "name" "authoring" "args" "authoring-gitops") | nindent 10 }}

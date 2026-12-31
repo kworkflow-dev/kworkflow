@@ -87,12 +87,12 @@ tests:
           path: spec
           value:
             podSelector:
-              matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: tools}
+              matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: tools}
             policyTypes: [Ingress, Egress]
             ingress:
               - from:
                   - podSelector:
-                      matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: worker}
+                      matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: worker}
                 ports: [{port: http}]
               - ports: [{port: metrics}]
             egress:

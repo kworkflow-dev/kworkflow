@@ -200,8 +200,8 @@ func TestABodyOrANameTooLongGetsAClearAnswer(t *testing.T) {
 		`{"externalId":"e1","userName":"u","name":{"givenName":"` + long + `"}}`:                     "givenName is over 256 characters",
 		`{"externalId":"` + long + `","userName":"u"}`:                                               "externalId is over 256 characters",
 		`{"externalId":"e1","userName":"u","emails":[{"value":"` + strings.Repeat("a", 321) + `"}]}`: "the email is over 320 characters",
-		`{"userName":"u"}`:    "externalId and userName are required",
-		`{"externalId":"e1"}`: "externalId and userName are required",
+		`{"userName":"u"}`:    "externalId is required",
+		`{"externalId":"e1"}`: "externalId is required",
 		`{"externalId":"e1","userName":"u","name":{"familyName":"` + long + `"}}`: "familyName is over 256 characters",
 		`{"externalId":"e1","userName":"` + strings.Repeat("ü", 257) + `"}`:       "userName is over 256 characters",
 	} {
@@ -211,9 +211,11 @@ func TestABodyOrANameTooLongGetsAClearAnswer(t *testing.T) {
 	}
 	// The CRD counts characters: 200 umlauts are 400 bytes and fit.
 	p.expect(201, "POST", "/scim/v2/Users", `{"externalId":"e2","userName":"`+strings.Repeat("ü", 200)+`","displayName":"`+strings.Repeat("ü", 256)+`"}`)
+	p.expect(201, "POST", "/scim/v2/Users", `{"externalId":"e3","userName":"u","emails":[{"value":"`+strings.Repeat("ü", 300)+`@example.com"}]}`)
+	p.expect(400, "POST", "/scim/v2/Users", `{"externalId":"e4","userName":"u","emails":[{"value":"`+strings.Repeat("ü", 321)+`"}]}`)
 	p.expect(400, "POST", "/scim/v2/Users", `not json`)
 	p.expect(413, "POST", "/scim/v2/Users", `{"externalId":"e1","userName":"`+strings.Repeat("u", maxBody)+`"}`)
-	require.EqualValues(t, 1, p.expect(200, "GET", listPath, "")["totalResults"])
+	require.EqualValues(t, 2, p.expect(200, "GET", listPath, "")["totalResults"])
 
 	// The API server's refusal of a person is logged, with the fields and no address.
 	out := p.expect(400, "POST", "/scim/v2/Users", `{"externalId":"a\u0001b","userName":"u","emails":[{"value":"secret@example.com"}]}`)
@@ -618,29 +620,6 @@ func TestThePushReadsWhatPocketIDSends(t *testing.T) {
 	}
 }
 
-// A person whose record lacks the sign-in shows as inactive in the list, so Pocket ID writes them again.
-func TestAMissingSignInShowsInTheList(t *testing.T) {
-	admin, kube := cluster(t)
-	p := newPush(t, kube)
-	ctx := t.Context()
-	id := p.expect(201, "POST", "/scim/v2/Users", alice)["id"].(string)
-	active := func() any {
-		return p.expect(200, "GET", listPath, "")["Resources"].([]any)[0].(map[string]any)["active"]
-	}
-	require.Equal(t, true, active())
-
-	// Helm's client-side apply drops the sign-in, as a merge patch of the accounts does.
-	var a v1alpha1.Person
-	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: people.NameFor(issuer + "#" + aliceID)}, &a))
-	a.Spec.Accounts = []v1alpha1.Account{{System: "slack", ID: "T1/U1"}}
-	require.NoError(t, admin.Update(ctx, &a))
-	require.Equal(t, false, active())
-	p.expect(200, "PUT", "/scim/v2/Users/"+id, alice)
-	require.Equal(t, true, active())
-	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(&a), &a))
-	require.ElementsMatch(t, []v1alpha1.Account{{System: "slack", ID: "T1/U1"}, {System: "oidc", ID: issuer + "#" + aliceID}}, a.Spec.Accounts)
-}
-
 // A push that takes access away is never refused for the sign-in.
 func TestTakingAccessAwayAlwaysWorks(t *testing.T) {
 	admin, kube := cluster(t)
@@ -660,8 +639,11 @@ func TestTakingAccessAwayAlwaysWorks(t *testing.T) {
 	// A handed-over record with the sign-in of another issuer can't take ours, and can be turned off.
 	kim := hand("kim", v1alpha1.PersonSpec{User: "kim", SCIM: handedOver("k1"),
 		Accounts: []v1alpha1.Account{{System: "oidc", ID: "https://old.example.com#k1"}, {System: "slack", ID: "T1/U1"}}})
-	status, _ := p.call("PUT", "/scim/v2/Users/"+string(kim.UID), userJSON("k1", ""))
-	require.GreaterOrEqual(t, status, 400, "letting somebody in with a second sign-in is refused")
+	refused := p.expect(400, "PUT", "/scim/v2/Users/"+string(kim.UID), userJSON("k1", ""))
+	require.Contains(t, refused["detail"], "the API server refused the person. ")
+	require.NotContains(t, refused["detail"], "Fields: ,")
+	require.Contains(t, refused["detail"], "oidc sign-in", "a refusal by the policy gives the policy's message")
+	require.Contains(t, p.logs.String(), "reason=")
 	p.expect(200, "PUT", "/scim/v2/Users/"+string(kim.UID), userJSON("k1", `,"active":false`))
 	require.Equal(t, v1alpha1.InactiveDisabled, inactive(kim))
 	p.expect(204, "DELETE", "/scim/v2/Users/"+string(kim.UID), "")

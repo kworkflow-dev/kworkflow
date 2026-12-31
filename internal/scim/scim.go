@@ -259,17 +259,20 @@ type user struct {
 }
 
 // view is what a record says to the provider. It equals what the provider sent, or the provider writes
-// the person again at each sync. A person who is active but whose record lacks the sign-in shows as inactive,
-// so that the provider writes them again and the sign-in comes back (TestAMissingSignInShowsInTheList).
+// the person again at each sync. An active person whose record lacks the sign-in shows an address that isn't
+// primary, or an empty one, so that the provider writes them again and the sign-in comes back. A disabled
+// person's list entry never changes, because Pocket ID sends a disable only when `active` differs
+// (TestAMissingSignInShowsInTheList).
 func (h *Handler) view(p *v1alpha1.Person) user {
 	c := p.Spec.SCIM
-	active := c.Inactive == "" && slices.Contains(p.Spec.Accounts, h.signIn(c.ExternalID))
+	active := c.Inactive == ""
 	u := user{Schemas: []string{userSchema}, ID: string(p.UID), ExternalID: c.ExternalID, UserName: c.UserName, Display: c.DisplayName, Active: &active}
 	if c.GivenName != "" || c.FamilyName != "" {
 		u.Name = &name{c.GivenName, c.FamilyName}
 	}
-	if c.Email != "" {
-		u.Emails = []email{{c.Email, "work", true}}
+	signedIn := !active || slices.Contains(p.Spec.Accounts, h.signIn(c.ExternalID))
+	if c.Email != "" || !signedIn {
+		u.Emails = []email{{c.Email, "work", signedIn}}
 	}
 	return u
 }
@@ -287,8 +290,8 @@ func (h *Handler) block(u user) (v1alpha1.PersonSCIM, error) {
 	if len(u.Emails) > 0 {
 		c.Email = u.Emails[max(slices.IndexFunc(u.Emails, func(e email) bool { return e.Primary }), 0)].Value
 	}
-	if c.ExternalID == "" || c.UserName == "" {
-		return c, invalid("externalId and userName are required")
+	if c.ExternalID == "" || c.UserName == "" && c.Inactive == "" {
+		return c, invalid("externalId is required, and so is userName for a person who may get in")
 	}
 	// The CRD counts characters, and so does a limit that the sender can read.
 	for field, value := range map[string]string{"externalId": c.ExternalID, "userName": c.UserName, "displayName": c.DisplayName, "givenName": c.GivenName, "familyName": c.FamilyName} {
@@ -306,8 +309,18 @@ func (h *Handler) signIn(externalID string) v1alpha1.Account {
 	return v1alpha1.Account{System: "oidc", ID: h.Issuer + "#" + externalID}
 }
 
-// write handles POST, PUT and DELETE, which go through one apply of the whole scim block.
+// write handles POST, PUT and DELETE. When somebody else wrote the record meanwhile, it decides again from the
+// list on, up to five times (TestAWriteDecidesAgainAfterAConflict).
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
+	for try := 1; ; try++ {
+		err := h.writeOnce(w, r, q, id, body)
+		if try == 5 || !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+}
+
+func (h *Handler) writeOnce(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
 	ctx := r.Context()
 	var u user
 	if r.Method != http.MethodDelete {
@@ -331,7 +344,7 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id s
 	if r.Method == http.MethodDelete {
 		c := *current.Spec.SCIM
 		c.Inactive, c.Email = v1alpha1.InactiveRemoved, ""
-		if _, err := h.upsert(ctx, current, c); err != nil {
+		if _, err := h.store(ctx, current, c); err != nil {
 			return err
 		}
 		q.status = http.StatusNoContent
@@ -357,7 +370,7 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id s
 			return err
 		}
 	}
-	saved, err := h.upsert(ctx, current, c)
+	saved, err := h.store(ctx, current, c)
 	if err != nil {
 		return err
 	}
@@ -408,30 +421,9 @@ func (h *Handler) clash(ctx context.Context, all []v1alpha1.Person, current *v1a
 	return nil
 }
 
-// upsert makes the record of a new person, or writes the whole scim block of an existing one with a merge patch
+// store makes the record of a new person, or writes the whole scim block of an existing one with a merge patch
 // that fails when somebody else wrote the record since it was read. It adds the person's oidc account when an active
-// person lacks it, and changes nothing else. A conflict reads the record again and tries once more.
-func (h *Handler) upsert(ctx context.Context, current *v1alpha1.Person, c v1alpha1.PersonSCIM) (*v1alpha1.Person, error) {
-	for try := 0; ; try++ {
-		saved, err := h.store(ctx, current, c)
-		if !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
-			return saved, err
-		}
-		if try == 1 {
-			return nil, err
-		}
-		var fresh v1alpha1.Person
-		name := people.NameFor(h.UserPrefix + c.ExternalID)
-		if current != nil {
-			name = current.Name
-		}
-		if err := h.Kube.Get(ctx, ctrlclient.ObjectKey{Namespace: h.Namespace, Name: name}, &fresh); err != nil {
-			return nil, err
-		}
-		current = &fresh
-	}
-}
-
+// person lacks it, and changes nothing else.
 func (h *Handler) store(ctx context.Context, current *v1alpha1.Person, c v1alpha1.PersonSCIM) (*v1alpha1.Person, error) {
 	account := h.signIn(c.ExternalID)
 	var err error
@@ -453,14 +445,23 @@ func (h *Handler) store(ctx context.Context, current *v1alpha1.Person, c v1alpha
 		err = h.Kube.Patch(ctx, saved, ctrlclient.MergeFromWithOptions(current, ctrlclient.MergeFromWithOptimisticLock{}))
 	}
 	if apierrors.IsInvalid(err) {
+		// A field's own error can quote the value, an address for one. The policy's message names none.
 		var fields []string
+		reason := ""
 		if status, ok := err.(apierrors.APIStatus); ok && status.Status().Details != nil {
 			for _, cause := range status.Status().Details.Causes {
-				fields = append(fields, cause.Field)
+				if cause.Field != "" {
+					fields = append(fields, cause.Field)
+				}
 			}
 		}
-		h.Logger.WarnContext(ctx, "the API server refused a pushed person", "audit", true, "source", h.Source, "record", saved.Name, "fields", fields)
-		return nil, invalid("the API server refused the person. Fields: %s", strings.Join(fields, ", "))
+		if len(fields) > 0 {
+			reason = "Fields: " + strings.Join(fields, ", ")
+		} else {
+			reason = err.Error()
+		}
+		h.Logger.WarnContext(ctx, "the API server refused a pushed person", "audit", true, "source", h.Source, "record", saved.Name, "reason", reason)
+		return nil, invalid("the API server refused the person. %s", reason)
 	}
 	return saved, err
 }

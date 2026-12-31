@@ -1396,8 +1396,8 @@ is only stored.
    Do this before the first push. A push for somebody whose record lists their sign-in, or that has the
    user that a push would give, gets `409`, and the log says which two records collide. Delete the
    duplicate that a push made if one exists. Helm's client-side apply replaces `accounts` as a list and
-   drops the sign-in. The list then shows that person as inactive, and the next sync writes them again
-   and puts the sign-in back.
+   drops the sign-in. For an active person the list then gives an address that isn't primary, so the next
+   sync writes them again and puts the sign-in back.
 3. Make the Secret, with one token a line, and set the values:
 
    ```shell
@@ -1442,7 +1442,9 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | You see | Why |
 |---|---|
 | `401` in Pocket ID | The token isn't a line of the Secret, or a line is under 32 characters |
-| `503` in Pocket ID, and the pod doesn't start | The Secret has no `tokens` key. The volume mounts only that key, so the pod never starts. A file that can't be read gives `503` and a log line `read the scim tokens file` |
+| The pod doesn't start | The Secret has no `tokens` key. The volume mounts only that key |
+| `503` in Pocket ID | The server can't read the tokens file. The log line is `read the scim tokens file` |
+| `400` for one active person at each sync | Their record lists another issuer's `oidc` account. Correct the record. Turning them off still works |
 | `409` for one person | A record made by hand has their sign-in, their user or their ID. Hand it over, step 2 |
 | `403` "at most 10000 people" | The source holds 10,000 people. Delete records of people who left |
 | `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |

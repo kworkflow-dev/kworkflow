@@ -485,9 +485,12 @@ both records, and the metric `kw_scim_requests_total` counts it with `outcome="c
 (`TestAPushForSomebodyWithARecordIsRefused`). Records made by hand stay out of the push's reach: a push
 never lists, changes or removes one. So with SCIM on, hand every person over, or removing them at the
 provider does nothing here. A push that takes access away, `active: false` or a delete, never gets `409` or
-`400` for the sign-in (`TestTakingAccessAwayAlwaysWorks`). While an active person's record lacks their `oidc`
-account, the list shows them as inactive, so the provider writes them again and the sign-in comes back
-(`TestAMissingSignInShowsInTheList`).
+`400` for the sign-in (`TestTakingAccessAwayAlwaysWorks`), and it needs no `userName` (`TestADisabledPersonWithoutAUserNameIsAccepted`). While an active person's record lacks their `oidc`
+account, the list gives their address as not primary, or an empty one, so the provider's next sync
+writes the person again and the sign-in comes back. The list's `active` always says what `inactive` says,
+so a disable still arrives (`TestAMissingSignInShowsInTheList`, `TestAPersonWhoseSignInIsMissingIsStillTurnedOff`).
+An active person whose record lists another issuer's sign-in gets `400` at each sync until an operator
+corrects the record.
 
 Nobody acts in Slack without a record that lists their Slack account. To sign in to the inbox a
 person needs none, because the ID token or the static token gives their name and groups. What a

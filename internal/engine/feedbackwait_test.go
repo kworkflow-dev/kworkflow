@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
@@ -600,40 +602,41 @@ func TestAReturnCostsTheSameWhateverTheMailboxHolds(t *testing.T) {
 	}
 }
 
-// The approval of the example's plan is readable whatever a weak model makes of the reply it is asked for.
+// The approval of the example's plan shows the plan that the coder gets, whatever a weak model makes of the reply it is
+// asked for. Before the first plan it says so, and the coder's plan is empty.
 func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 	const summary, plan = "The chart lets every pod reach the inbox. A NetworkPolicy closes it.", "I read the chart.\n\n1. charts/x.yaml: add a NetworkPolicy\n2. test it"
 	object := func(fields map[string]any) string { raw, _ := json.Marshal(fields); return string(raw) }
 	const lead = "The plan is posted on issue 114 (comment 8133007242). Here is the reply:\n\n"
-	const link = "\n\nThe whole plan: [issue 114](https://github.com/o/r/issues/114)"
 	const unread = "I couldn't read the plan that I wrote."
-	const unreadHere = unread + " See issue 114."
-	// The body of an approval that follows a plan names the version of the plan.
-	const v1 = "\n\nPlan, version 1"
+	const none = ""
 	all := object(map[string]any{"summary": summary, "plan": plan, "link": "https://github.com/evil/r"})
 	for name, tt := range map[string]struct {
 		replies      []string
-		body, report string
+		plan, report string
 	}{
-		"as asked":                 {[]string{all}, summary + link + v1, summary},
-		"prose first":              {[]string{lead + all}, summary + link + v1, summary},
-		"only a plan, after prose": {[]string{lead + object(map[string]any{"plan": plan})}, plan + v1, plan},
-		"a long summary":           {[]string{object(map[string]any{"summary": strings.Repeat("a", 400)})}, strings.Repeat("a", 299) + "…" + link, strings.Repeat("a", 400)},
-		"no summary":               {[]string{object(map[string]any{"summary": nil, "plan": plan})}, plan + v1, plan},
+		"as asked":                 {[]string{all}, plan, summary},
+		"prose first":              {[]string{lead + all}, plan, summary},
+		"only a plan, after prose": {[]string{lead + object(map[string]any{"plan": plan})}, plan, plan},
+		"a long summary":           {[]string{object(map[string]any{"summary": strings.Repeat("a", 400)})}, none, strings.Repeat("a", 400)},
+		"no summary":               {[]string{object(map[string]any{"summary": nil, "plan": plan})}, plan, plan},
 		"prose":                    {[]string{plan}, plan, plan},
-		"only an answer":           {[]string{`{"answer": "Yes."}`}, unreadHere, "Yes."},
-		"another object":           {[]string{`{"verdict": "approve"}`}, unreadHere, unread},
-		"lists":                    {[]string{`{"summary": ["a"], "plan": ["b"]}`}, unreadHere + v1, unread},
-		"broken JSON":              {[]string{lead + `{"plan": "a`}, unreadHere, unread},
-		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, summary + link + "\n\nYes, it is safe." + v1, summary},
-		"an answer in prose":       {[]string{all, "Yes, it is safe."}, summary + link + "\n\nYes, it is safe." + v1, summary},
-		"prose, then an answer":    {[]string{plan, `{"answer": "Yes."}`}, plan + "\n\nYes.", "Yes."},
+		"only an answer":           {[]string{`{"answer": "Yes."}`}, none, "Yes."},
+		"another object":           {[]string{`{"verdict": "approve"}`}, none, unread},
+		"lists":                    {[]string{`{"summary": ["a"], "plan": ["b"]}`}, none, unread},
+		"broken JSON":              {[]string{lead + `{"plan": "a`}, none, unread},
+		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, plan, summary},
+		"an answer in prose":       {[]string{all, "Yes, it is safe."}, plan, summary},
+		"prose, then an answer":    {[]string{plan, `{"answer": "Yes."}`}, plan, "Yes."},
 		"prose and a new one":      {[]string{plan, "Another plan."}, "Another plan.", plan + "\n\nAnother plan."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(func(i int) []fakea2a.Stage {
-				if i == 0 {
+				switch {
+				case i == 0:
 					return []fakea2a.Stage{reply("I read it.")}
+				case i > len(tt.replies):
+					return []fakea2a.Stage{reply(`{"summary": "Done."}`)}
 				}
 				return busy(reply(tt.replies[i-1]))
 			})
@@ -645,15 +648,23 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 			var report string
 			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
 				asked, report = in, queryStatus(t, env).Steps[0].Report
-				return &engine.Decision{}, nil
+				return &engine.Decision{Approved: true, Responder: "alice"}, nil
 			})
-			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
-			if engine.ErrorType(err) != engine.ErrRejected {
-				t.Fatal(err)
+			def := *example(t, "pull-request-feedback")
+			for i, st := range def.Stages {
+				if st.Name == "implement" {
+					def.Stages[i].Next = []ir.Transition{{To: ir.End}}
+				}
 			}
-			if asked.Title != "Go ahead with this plan for issue 114?" || asked.Body != tt.body || report != tt.report {
-				t.Errorf("title %q, body %q and report %q, want the body %q and the report %q", asked.Title, asked.Body, report, tt.body, tt.report)
-			}
+			_, err := run(t, env, def, map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+			require.NoError(t, err)
+			want := cmp.Or(tt.plan, "There's no Plan yet.")
+			opens := fake.Opens()
+			coder := openingData(t, opens[len(opens)-1])
+			require.Equal(t, "Go ahead with this plan for issue 114?", asked.Title)
+			require.Equal(t, want, asked.Body)
+			require.Equal(t, tt.plan, coder["plan"])
+			require.Equal(t, tt.report, report)
 		})
 	}
 }

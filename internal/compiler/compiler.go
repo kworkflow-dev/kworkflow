@@ -105,7 +105,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 				seen[inner.Name] = true
 			}
 		}
-		if err := errors.Join(err, l.report(s.Report, seen), l.documentText(s.Document, seen)); err != nil {
+		if err := errors.Join(err, l.report(s.Report, seen), l.documentText(s.Name, s.Document, seen)); err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 	}

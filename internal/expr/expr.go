@@ -1157,7 +1157,7 @@ func (s Scope) checkResultField(step, field string) error {
 		if s.Documents[step] {
 			return nil
 		}
-		return fmt.Errorf("steps.%s.document: the step has no document", step)
+		return fmt.Errorf("steps.%s.document is not available here: the step has no document, or this is the text of its own", step)
 	}
 	return fmt.Errorf("steps.%s has no field %s (only status, output and, on a stage, visits)", step, field)
 }

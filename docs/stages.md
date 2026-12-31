@@ -344,12 +344,13 @@ plan:
   makes a version with every answer.
 - Read the text people approved as `steps.plan.document.text`, and its number as `steps.plan.document.version`.
   Both are empty and 0 before the first version. Don't read `output.data` for it, because that can differ from the
-  version in its spaces, and `output.text` also holds answers.
+  version in its spaces and in the cut at 64 KiB, and `output.text` also holds answers. For the same reason, leave the
+  approval's `body` out and let it show the document.
 - The `name` is one line of 1 to 40 characters, and unique in the Workflow. Only a top-level agent step or an agent
   stage has a document, and a Workflow has at most 8. A stage in `conversation.messagesTo` that has one needs a
   `report`, because that is how people read what the agent answers.
-- An approval has the document of the stage that gets its messages. With no `body`, the approval shows the text. With a
-  `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`. A
+- An approval has the document of the stage that gets its messages. With no `body`, the approval shows the text, or
+  "There's no Plan yet." before the first version. With a `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`. A
   message still closes the approval, as [below](#send-messages-to-one-agent) says.
 - A version keeps up to 64 KiB. A longer text ends with a line that says it was cut, and a version counts as new
   when anything after the cut differs. A run keeps the text of the last 20 versions of a document, and of 1 MiB in

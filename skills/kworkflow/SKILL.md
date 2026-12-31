@@ -647,14 +647,15 @@ Each rule prevents a failure that the schema alone does not catch.
 23. **Give a plan that people approve a `document`.** Add `document: {name: Plan, text: ${{ steps.plan.output.data.?plan.orValue('') }}}`
     to the agent stage that makes it, and ask the agent for the plan in a JSON field. The run counts a version when
     the words of `text` change, not the spaces or line breaks, and a `text` that is empty or fails keeps the last
-    version. Read what people approved as `steps.plan.document.text`, never from `output.data`, which can differ in
-    whitespace, nor from `output.text`, which also holds answers. A `text` of `output.text` makes a version for each
-    answer in prose. An approval that discusses the stage, one that comes after it in `conversation.messagesTo`, shows
-    the text as its `body` when it has none, and adds "Plan, version 2" to a `body`. Only a top-level agent step or stage
-    has a document, with a name of one line of at most 40 characters that no other document has, up to 8 in a Workflow.
-    A stage in `messagesTo` that has one needs a `report`. A version keeps 64 KiB, and a run keeps the text of a
-    document's last 20 versions and of 1 MiB in all. Leave out secrets, because approvals show the text and Temporal
-    stores it.
+    version. A text of `output.text` makes a version for each answer in prose. Read what people approved as
+    `steps.plan.document.text`, never from `output.data` or `output.text`, which can differ from it in whitespace and
+    in the cut at 64 KiB, and which also hold answers. Leave out the `body` of the approval whose messages go to that
+    stage, which is the approval after it in `conversation.messagesTo`. It then shows the text, or "There's no Plan yet."
+    before the first version. With a `body`, "Plan, version 2" follows it. Only a top-level agent step or stage has a
+    document. Its name is one line of at most 40 characters that no other document has, and a Workflow has up to 8. A
+    stage in `messagesTo` that has one needs a `report`. A document's `text` can't read the document itself. A version
+    keeps 64 KiB, and a run keeps the text of a document's last 20 versions and of 1 MiB in all. Leave out secrets,
+    because approvals show the text and Temporal stores it.
 
 ## Schedules
 

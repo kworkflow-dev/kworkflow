@@ -82,12 +82,11 @@ func (l documentLog) add(step string, v documentVersion) bool {
 	return true
 }
 
-// documentOf is the discussed stage's document and its latest version, if the stage has one that has a text.
+// documentOf is the discussed stage's document and its latest version, which is number 0 before the first.
 func (r *runner) documentOf(stage string) (ir.Document, documentVersion, bool) {
 	for _, st := range r.in.Definition.Stages {
 		if st.Name == stage && st.Document != nil {
-			v := r.docs.latest(stage)
-			return *st.Document, v, v.Number > 0
+			return *st.Document, r.docs.latest(stage), true
 		}
 	}
 	return ir.Document{}, documentVersion{}, false
@@ -99,7 +98,8 @@ func (r *runner) document(ctx workflow.Context, step ir.Step) {
 	if step.Document == nil {
 		return
 	}
-	out, ok := r.publicResult(ctx, "step "+step.Name+": document.text", publicInput{Template: step.Document.Text, Document: true, Vars: r.vars(r.top)})
+	last := r.docs.latest(step.Name)
+	out, ok := r.publicResult(ctx, "step "+step.Name+": document.text", publicInput{Template: step.Document.Text, Document: true, Last: last.Hash, Vars: r.vars(r.top)})
 	if !ok || out.Text == "" {
 		return
 	}
@@ -122,11 +122,15 @@ func (r *runner) addDocuments(steps map[string]any) {
 }
 
 // documentBody is what an approval says of the document that it discusses: the text in place of a missing body, or
-// the body and a line that names the version.
+// the body and a line that names the version. With no version yet, a missing body says so.
 func (r *runner) documentBody(body string) string {
 	doc, v, ok := r.documentOf(r.receiver)
 	switch {
 	case !ok:
+		return body
+	case v.Number == 0 && body == "":
+		return fmt.Sprintf("There's no %s yet.", doc.Name)
+	case v.Number == 0:
 		return body
 	case body == "":
 		return v.Text

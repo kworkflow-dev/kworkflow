@@ -6,11 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
@@ -137,4 +139,58 @@ func TestADocumentsNewVersionIsInTheRunsTrace(t *testing.T) {
 		"a document got a new version kworkflow.step=plan kworkflow.document.version=2",
 		"a text failed to evaluate and is left out kworkflow.field=step plan: document.text",
 	}, events)
+}
+
+func TestAnApprovalOfAFullHistoryStillShowsTheDocument(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"plan": "Step one."}`)} }))
+	env.SetCurrentHistorySize(25<<20 + 1)
+	g := watchGates(env)
+	g.answer(time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
+	def := planned(10)
+	def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText}
+	_, err := run(t, env, def, nil)
+	require.NoError(t, err)
+	require.Equal(t, "Step one.", g.opened[gateID(1)].Body)
+	require.Empty(t, g.opened[gateID(1)].DiscussWith, "a message can't close it, as before")
+}
+
+func TestAnApprovalInAFanOutKeepsItsBody(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"plan": "Step one."}`)} }))
+	var bodies []string
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+		bodies = append(bodies, in.Body)
+		return &engine.Decision{Approved: true, Responder: "alice"}, nil
+	})
+	plan := agentStep("plan", "Plan it.")
+	plan.Document = &ir.Document{Name: "Plan", Text: planText}
+	def := graph("plan",
+		stage(plan, 1, to("each")),
+		stage(forEachStep(2, false, named("ask", approvalStep(false))), 1, to(ir.End)),
+	)
+	def.MessagesTo = []string{"plan"}
+	input := prs(2)
+	input["v"] = "1"
+	_, err := run(t, env, def, input)
+	require.NoError(t, err)
+	require.Equal(t, []string{"", ""}, bodies)
+}
+
+func TestADocumentIgnoresASkippedVisit(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"plan": "A"}`)} }))
+	def := documented("The plan after visit ${{ steps.plan.visits }}", 3)
+	def.Stages[0].If = "steps.plan.visits < 2"
+	def.Result = &ir.Result{Text: "version ${{ steps.plan.document.version }}"}
+	res, err := run(t, env, def, nil)
+	require.NoError(t, err)
+	require.Equal(t, 3, res.Steps["plan"].Visits)
+	require.Equal(t, "version 1", queryStatus(t, env).Result.Text)
+}
+
+func TestAReportReadsTheVersionOfItsOwnVisit(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"plan": "A"}`)} }))
+	step := reporting(agentStep("plan", "Plan it."), "version ${{ steps.plan.document.version }}")
+	step.Document = &ir.Document{Name: "Plan", Text: planText}
+	_, err := run(t, env, definition(step), nil)
+	require.NoError(t, err)
+	require.Equal(t, "version 1", queryStatus(t, env).Steps[0].Report)
 }

@@ -18,14 +18,13 @@ flowchart LR
   result only when it ends, and `plan` ends with the whole plan. It costs one more turn of `planner`. `plan` goes on
   in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails or takes over 10
   minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
-- **A short question.** The approval's `title` asks, and its `body` shows two sentences that `planner` wrote for
-  people, with a link to the issue, where `planner` posts the whole plan. The Workflow builds that link itself. A
-  weak model can leave out the summary, and then the body shows the plan, or what `planner` said in prose, or
-  that it had no plan. A `planner` that posts no comment leaves the plan only in the run. `TestWhatTheApproverOfAPlanReads` has the replies.
 - **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
-  change, and the approval's `body` ends with "Plan, version 1". `coder` gets `steps.plan.document.text`, the plan
-  that people approved. A reply with no plan, such as an answer, keeps the last version. The
-  [stage guide](../../docs/stages.md#keep-a-plan-as-a-document) has the rules.
+  change. Its text is the `plan` field of `planner`'s reply, or else its last reply in prose that isn't JSON, or
+  nothing. An answer in JSON keeps the last version. The approval has no `body`, so it shows that text, or "There's no
+  Plan yet." before the first version, and `coder` gets the same text from `steps.plan.document.text`. The thread's
+  short news of the plan is the `report`, a `summary` of two sentences. A `planner` that posts no comment leaves the
+  plan only in the run. The [stage guide](../../docs/stages.md#keep-a-plan-as-a-document) has the rules, and
+  `TestWhatTheApproverOfAPlanReads` the replies.
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
   `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait

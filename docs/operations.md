@@ -1740,6 +1740,10 @@ Another caller that acts for people with `Impersonate-User` needs a record for e
 that release acts from the records too. Its `--slack-config` has `people` again. A newer bridge pod that restarts
 during the rollback stops on that, until the older one replaces it.
 
+The first release with `document` adds a step field and `steps.<name>.document`. An older worker fails a run that
+reads it with `no such key: document`, and can't replay that run. Upgrade every worker before you apply a Workflow that
+has a `document`, and before you roll back, end each run of such a Workflow.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

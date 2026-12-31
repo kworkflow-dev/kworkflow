@@ -82,11 +82,14 @@ spec:
           the plan changes.
         # The planner has read the issue in this session. A visit for a message continues the same one.
         continueFrom: read
-      # The plan that people approve and that the coder reads. A version counts when its words change, and a
-      # reply that has no plan, such as an answer, keeps the last one.
+      # The plan that people approve and that the coder reads, and the approval's body. The plan field of the reply,
+      # else the last reply in prose that isn't JSON, else nothing. An answer in JSON keeps the last version.
       document:
         name: Plan
-        text: ${{ steps.plan.output.data.?plan.orValue('') }}
+        text: >-
+          ${{ cel.bind(d, steps.plan.output.data, type(d.?plan.orValue(0)) == string && d.plan != '' ? d.plan :
+          steps.plan.output.replies.filter(r, r.text != '' && r.data == {} &&
+          !r.text.matches('(^|\\n)\\s*[{]\\s*"')).map(r, r.text).last().orValue('')) }}
       # The first of these texts that the reply has, and never raw JSON. A reply to a message can have only an answer.
       report: >-
         ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),
@@ -100,21 +103,6 @@ spec:
       approval:
         policy: maintainers
         title: Go ahead with this plan for issue ${{ input.issue }}?
-        # The summary with a link to the issue, and the answer to a message. The summary is cut, so that the link
-        # shows in the thread. Without a summary it shows the plan, or what the planner wrote, but never raw JSON.
-        body: |-
-          ${{ cel.bind(d, steps.plan.output.data, type(d.?summary.orValue(0)) == string && d.summary != '' ?
-          (d.summary.size() > 300 ? d.summary.substring(0, 299) + '…' : d.summary) + '\n\nThe whole plan: ' +
-          '[issue ' + string(input.issue) + '](https://github.com/' + input.repo + '/issues/' + string(input.issue) + ')' :
-          type(d.?plan.orValue(0)) == string && d.plan != '' ? d.plan :
-          (steps.plan.output.replies.filter(r, r.text != '' && r.data == {} &&
-          !r.text.matches('(^|\\n)\\s*[{]\\s*"')).map(r, [r.text]).last().orValue(
-          ["I couldn't read the plan that I wrote. See issue " + string(input.issue) + '.']))[0]) }}
-
-          ${{ steps.plan.output.data == {} || steps.plan.output.replies.size() < 2 ? '' :
-          cel.bind(last, steps.plan.output.replies.last().value(),
-          last.data == {} ? last.text :
-          last.data.?answer.optMap(a, type(a) == string ? a : '').orValue('')) }}
       next:
         - to: implement
     implement:

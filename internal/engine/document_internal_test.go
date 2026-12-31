@@ -64,6 +64,17 @@ func TestADocumentKeepsItsLatestVersionsWithinTheLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("the cap of 20 leaves what 1 MiB allows, and no less", func(t *testing.T) {
+		l := documentLog{}
+		const size = 60 << 10
+		for i := range 30 {
+			add(l, "plan", strings.Repeat(string(rune('a'+i)), size))
+		}
+		if got, want := kept(l, "plan"), keptBytes/size; got != want {
+			t.Errorf("%d versions keep their text, want %d", got, want)
+		}
+	})
+
 	t.Run("an old document's only version keeps its text", func(t *testing.T) {
 		l := documentLog{}
 		add(l, "one", strings.Repeat("o", maxDocumentText))
@@ -99,5 +110,12 @@ func TestALongDocumentEndsWhereTheRunCutsIt(t *testing.T) {
 	}
 	if cut != other || hash == otherHash {
 		t.Error("two texts that differ only after the cut should have the same text and a different hash")
+	}
+}
+
+func TestADocumentLosesInvisibleCharactersAndTrailingSpaces(t *testing.T) {
+	got, _ := documentText("a\u0090b  \r\n\n\n\nc\u202e")
+	if want := "a b\n\nc"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
 	}
 }

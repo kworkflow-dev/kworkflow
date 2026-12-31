@@ -42,6 +42,9 @@ type publicInput struct {
 	Markdown bool
 	// Document makes the text a document's version, which keeps its lines and holds up to maxDocumentText bytes.
 	Document bool
+	// Last is the hash of the document's latest version. A text with that hash comes back without its text, so
+	// that history doesn't store it again.
+	Last string
 	// Limit is how many characters one line may have, or 0 for maxReport.
 	Limit int
 	Vars  map[string]any
@@ -71,6 +74,9 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 		text, err = address(text)
 	case in.Document:
 		text, hash = documentText(text)
+		if hash == in.Last {
+			text = ""
+		}
 	case in.Markdown:
 		text = markdown(text)
 	default:

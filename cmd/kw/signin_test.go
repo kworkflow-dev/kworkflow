@@ -274,7 +274,7 @@ func TestARenewalThatNeverWorksAsksForACode(t *testing.T) {
 	for name, change := range map[string]func(*fakeProvider){
 		"no ID token":                       func(p *fakeProvider) { p.noID = true },
 		"status 400":                        refuse(http.StatusBadRequest, "unauthorized_client"),
-		"status 401":                        refuse(http.StatusUnauthorized, "invalid_client"),
+		"status 401":                        refuse(http.StatusUnauthorized, "unauthorized_client"),
 		"invalid_grant with another status": refuse(http.StatusForbidden, "invalid_grant"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -420,6 +420,12 @@ func TestAKilledSaveLeavesNoHalfWrittenSignIn(t *testing.T) {
 	b, err := io.ReadAll(old)
 	require.NoError(t, err)
 	require.Equal(t, "refresh-1", string(b)) // A save writes nothing into the file that it replaces.
+	b, err = os.ReadFile(s.path)
+	require.NoError(t, err)
+	require.Equal(t, "refresh-3", string(b))
+	info, err := os.Stat(s.path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
 func TestAFailedRenewalDoesntShowTheRefreshToken(t *testing.T) {
@@ -435,7 +441,27 @@ func TestAFailedRenewalDoesntShowTheRefreshToken(t *testing.T) {
 		}
 	})
 	err := p.signIn(t, dir).start(t.Context(), io.Discard)
-	require.EqualError(t, err, "renew your sign-in: the OIDC provider answered with status 500")
+	require.EqualError(t, err, "renew your sign-in: the OIDC provider answered with status 500. Try again later")
+}
+
+func TestARefusedClientIsNotAnEndedSignIn(t *testing.T) {
+	p := newFakeProvider(t)
+	dir := t.TempDir()
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	p.set(func() {
+		p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/token" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
+			}
+			return r.URL.Path == "/token"
+		}
+	})
+	require.ErrorContains(t, p.signIn(t, dir).start(t.Context(), io.Discard), "refuses kw's client")
+	p.set(func() { p.broken = nil })
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	require.Equal(t, 1, p.codes)
 }
 
 func TestAProviderWithoutRefreshTokens(t *testing.T) {

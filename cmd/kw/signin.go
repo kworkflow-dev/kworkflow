@@ -174,11 +174,14 @@ func (s *signIn) token(ctx context.Context) (string, error) {
 	ctx = oidc.ClientContext(ctx, s.http)
 	token, err := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
 	if refused, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
-		if refusedForGood(refused) {
+		switch {
+		case refused.ErrorCode == "invalid_client":
+			return "", errors.New("the OIDC provider refuses kw's client. Ask who runs kworkflow to check that client")
+		case refusedForGood(refused):
 			return "", errSignedOut
 		}
 		// The rest of the answer can repeat the refresh token.
-		return "", fmt.Errorf("renew your sign-in: the OIDC provider answered with status %d", refused.Response.StatusCode)
+		return "", fmt.Errorf("renew your sign-in: the OIDC provider answered with status %d. Try again later", refused.Response.StatusCode)
 	}
 	if err != nil {
 		return "", fmt.Errorf("renew your sign-in: %w", err)

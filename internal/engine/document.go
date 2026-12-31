@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +15,8 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -80,6 +85,115 @@ func (l documentLog) add(step string, v documentVersion) bool {
 		v.Text = ""
 	}
 	return true
+}
+
+// RunDocument is one document of a run. The run's status has only its latest version, and DocumentsQuery also has
+// the texts that the run still keeps, oldest first.
+type RunDocument struct {
+	Step    string    `json:"step"`
+	Name    string    `json:"name"`
+	Version int       `json:"version"`
+	At      time.Time `json:"at"`
+	// Versions are only in DocumentsQuery's answer.
+	Versions []DocumentText `json:"versions,omitempty"`
+}
+
+// DocumentText is the text of one version of a document.
+type DocumentText struct {
+	Version int       `json:"version"`
+	At      time.Time `json:"at"`
+	Text    string    `json:"text"`
+}
+
+// DocumentsQuery answers with the RunDocuments of a run, each with the texts it still keeps.
+const DocumentsQuery = "kw-documents"
+
+// documentList lists the run's documents that have a version, in the order of its steps.
+func (r *runner) documentList(texts bool) []RunDocument {
+	var out []RunDocument
+	for _, step := range r.in.Definition.AllSteps() {
+		versions := r.docs[step.Name]
+		if step.Document == nil || len(versions) == 0 {
+			continue
+		}
+		last := versions[len(versions)-1]
+		d := RunDocument{Step: step.Name, Name: step.Document.Name, Version: last.Number, At: last.At}
+		for _, v := range versions {
+			if texts && v.Text != "" {
+				d.Versions = append(d.Versions, DocumentText{Version: v.Number, At: v.At, Text: v.Text})
+			}
+		}
+		out = append(out, d)
+	}
+	if texts {
+		fitAnswer(out)
+	}
+	return out
+}
+
+// MaxDocumentsAnswer is how many bytes of JSON DocumentsQuery's answer holds at most. Temporal refuses a payload over
+// 2 MiB, and the JSON of a text can be several times longer than the text, and encryption adds to it
+// (TestTheDocumentsAnswerFitsTemporalsLimitForTextThatEscapesBadly).
+const MaxDocumentsAnswer = 1 << 20
+
+// fitAnswer drops the texts of the oldest versions of docs until the answer fits MaxDocumentsAnswer, and never the
+// latest version of a document, so an answer can still be over when the latest versions alone are.
+func fitAnswer(docs []RunDocument) {
+	type ref struct {
+		doc, version int
+		at           time.Time
+	}
+	var old []ref
+	size := 0
+	for i, d := range docs {
+		for j, v := range d.Versions {
+			b, _ := json.Marshal(v)
+			size += len(b) + 1
+			if j < len(d.Versions)-1 {
+				old = append(old, ref{i, j, v.At})
+			}
+		}
+	}
+	slices.SortStableFunc(old, func(a, b ref) int { return a.at.Compare(b.at) })
+	drop := map[[2]int]bool{}
+	for _, o := range old {
+		if size <= MaxDocumentsAnswer {
+			break
+		}
+		b, _ := json.Marshal(docs[o.doc].Versions[o.version])
+		size -= len(b) + 1
+		drop[[2]int{o.doc, o.version}] = true
+	}
+	for i := range docs {
+		var kept []DocumentText
+		for j, v := range docs[i].Versions {
+			if !drop[[2]int{i, j}] {
+				kept = append(kept, v)
+			}
+		}
+		docs[i].Versions = kept
+	}
+}
+
+// ReadDocuments reads the documents of the run with workflow ID id and the texts it keeps. A closed run whose worker
+// can't replay it has none. It returns a *serviceerror.NotFound when no run has that ID.
+func ReadDocuments(ctx context.Context, c RunClient, id string) ([]RunDocument, error) {
+	d, err := c.DescribeWorkflow(ctx, id, "")
+	if err != nil {
+		return nil, err
+	}
+	if d.WorkflowType.Name != RunWorkflowName {
+		return nil, serviceerror.NewNotFound("no run " + id)
+	}
+	var docs []RunDocument
+	q, err := c.QueryWorkflow(ctx, id, d.WorkflowExecution.RunID, DocumentsQuery)
+	if err == nil {
+		err = q.Get(&docs)
+	}
+	if _, refused := errors.AsType[*serviceerror.QueryFailed](err); err != nil && (!refused || d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) {
+		return nil, err
+	}
+	return docs, nil
 }
 
 // documentOf is the discussed stage's document and its latest version, which is number 0 before the first.

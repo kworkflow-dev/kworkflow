@@ -568,6 +568,9 @@ func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
 	if err := r.setStatusQuery(ctx); err != nil {
 		return nil, err
 	}
+	if err := workflow.SetQueryHandler(ctx, DocumentsQuery, func() ([]RunDocument, error) { return r.documentList(true), nil }); err != nil {
+		return nil, err
+	}
 	if err := r.setMessageHandlers(ctx); err != nil {
 		return nil, err
 	}
@@ -1339,6 +1342,9 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	if sc == r.top {
 		task.DiscussWith = r.messagesTo(step.Name)
 		task.Body = r.documentBody(task.Body)
+		if doc, v, ok := r.documentOf(r.receiver); ok && v.Number > 0 {
+			task.Document = &TaskDocument{Step: r.receiver, Name: doc.Name, Version: v.Number}
+		}
 	}
 	// The task's input and its memo have the title and the body.
 	size := 2 * r.stored(len(task.Title)+len(task.Body))

@@ -412,6 +412,8 @@ type TaskInput struct {
 	// DiscussWith is the agent stage that answers a message sent while the task is open, or
 	// "" when a message leaves the task open.
 	DiscussWith string `json:",omitempty"`
+	// Document is the document that Body shows, or nil.
+	Document *TaskDocument `json:",omitempty"`
 }
 
 // Response is a human's submission, with identity set by the inbox after authentication.

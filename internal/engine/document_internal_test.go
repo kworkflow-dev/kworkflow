@@ -150,3 +150,26 @@ func TestAnUnchangedDocumentTextComesBackEmpty(t *testing.T) {
 		t.Errorf("other words came back as %q, %v, want the text", other.Text, err)
 	}
 }
+
+func TestTheDocumentsAnswerDropsTheOldestTextsOfAllDocumentsAndKeepsEachLatest(t *testing.T) {
+	text := strings.Repeat("a", 300<<10)
+	at := time.Unix(0, 0)
+	version := func(n, seconds int) DocumentText {
+		return DocumentText{Version: n, At: at.Add(time.Duration(seconds) * time.Second), Text: text}
+	}
+	// Document B's latest version is older than A's first, and its first is the oldest of all.
+	docs := []RunDocument{
+		{Step: "a", Versions: []DocumentText{version(1, 2), version(2, 3), version(3, 4)}},
+		{Step: "b", Versions: []DocumentText{version(1, 0), version(2, 1)}},
+	}
+	fitAnswer(docs)
+	numbers := func(d RunDocument) (out []int) {
+		for _, v := range d.Versions {
+			out = append(out, v.Version)
+		}
+		return out
+	}
+	if a, b := numbers(docs[0]), numbers(docs[1]); fmt.Sprint(a, b) != "[2 3] [2]" {
+		t.Errorf("versions left: a %v, b %v, want [2 3] and [2]", a, b)
+	}
+}

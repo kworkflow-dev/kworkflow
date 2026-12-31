@@ -692,3 +692,76 @@ func TestAClickAfterAMessageOnTheDevServer(t *testing.T) {
 	require.Equal(t, http.StatusConflict, w2.Code)
 	require.Contains(t, w2.Body.String(), errNoTask.Error())
 }
+
+// TestRunDocumentsAreForWhoeverMayReadTheRun reads a run's plan three ways on the dev server: its list, the
+// approval that shows it and the texts. The texts are for whoever may read the run's namespace, and for nobody else.
+func TestRunDocumentsAreForWhoeverMayReadTheRun(t *testing.T) {
+	agent := fakea2a.New(func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "Step one.\nStep two."}}
+	})
+	t.Cleanup(agent.Close)
+	r := newCallRig(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL}}, parsed(t, "team-a", "planned", `
+allowedStarters: {users: [alice]}
+humanPolicies: {team: {users: [alice]}}
+conversation: {messagesTo: [plan], allowedSenders: {starter: true}}
+start: plan
+stages:
+  plan:
+    agent: {agentRef: {name: planner}, message: Plan it.}
+    report: ${{ steps.plan.output.text }}
+    document:
+      name: Plan
+      text: ${{ steps.plan.output.text }}
+    next:
+      - to: approve
+  approve:
+    approval:
+      policy: team
+      title: Go ahead with this plan?
+    next:
+      - to: end
+`), parsed(t, "team-a", "plain", `
+allowedStarters: {users: [alice]}
+steps: [{name: work, agent: {agentRef: {name: planner}, message: Work.}}]
+`))
+	id := r.start(t, "team-a", "planned", `{}`)
+	task := r.asks(t, id, "alice-token")
+	require.Equal(t, &engine.TaskDocument{Step: "plan", Name: "Plan", Version: 1}, task.Document)
+
+	path := "/v1/runs/" + strings.TrimPrefix(id, "run/")
+	w := call(r.mux, http.MethodGet, path, "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	var run RunDetail
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &run))
+	require.Len(t, run.Documents, 1)
+	require.Equal(t, [3]any{"plan", "Plan", 1}, [3]any{run.Documents[0].Step, run.Documents[0].Name, run.Documents[0].Version})
+	require.Empty(t, run.Documents[0].Versions, "the list has no texts")
+
+	w = call(r.mux, http.MethodGet, path+"/documents", "eve-token", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	var got struct{ Documents []engine.RunDocument }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.Len(t, got.Documents, 1)
+	require.Equal(t, []engine.DocumentText{{Version: 1, At: got.Documents[0].At, Text: "Step one.\nStep two."}}, got.Documents[0].Versions)
+
+	plain := r.start(t, "team-a", "plain", `{}`)
+	w = call(r.mux, http.MethodGet, "/v1/runs/"+strings.TrimPrefix(plain, "run/")+"/documents", "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	require.JSONEq(t, `{"documents": []}`, w.Body.String(), "a run without a document has an empty list")
+
+	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, path+"/documents", "carol-token", "").Code, "carol can't read team-a")
+	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, "/v1/runs/team-a/nobody/1/documents", "alice-token", "").Code)
+	require.Equal(t, http.StatusUnauthorized, call(r.mux, http.MethodGet, path+"/documents", "nobody", "").Code)
+	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, path+"/s/plan/documents", "alice-token", "").Code, "a step isn't a run")
+	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, "/v1/runs/"+strings.TrimPrefix(task.ID, "run/")+"/documents", "alice-token", "").Code, "an approval's workflow isn't a run")
+
+	w = call(r.mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task.ID))
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	require.NoError(t, r.result(id, new(any)))
+	w = call(r.mux, http.MethodGet, path+"/documents", "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code, "a closed run answers as an open one does")
+	var closed struct{ Documents []engine.RunDocument }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &closed))
+	require.Len(t, closed.Documents, 1)
+	require.Equal(t, "Step one.\nStep two.", closed.Documents[0].Versions[0].Text)
+}

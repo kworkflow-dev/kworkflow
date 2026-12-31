@@ -28,6 +28,8 @@ const (
 	// cut to maxExcerpt, which is about half the screen of a phone.
 	maxReport  = 500
 	maxExcerpt = 350
+	// maxAnswer is the same for a report on the answer to a message, which people read as a message of its own.
+	maxAnswer = 3000
 	// maxTurn is how many characters a waitEvent's asks may have, about three lines on a phone.
 	maxTurn = 120
 	// maxAddress is the longest address of a result's link.
@@ -50,6 +52,8 @@ type publicInput struct {
 	Vars  map[string]any
 	// Reply stands in for a text that fails or comes out empty, if it is prose.
 	Reply string
+	// Answer lets a Markdown text have maxAnswer characters, for the report of a visit that answers a message.
+	Answer bool `json:",omitempty"`
 }
 
 // publicText is what a template gave or the reply that stood in for it, and why the template failed. The reason can
@@ -78,7 +82,7 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 			text = ""
 		}
 	case in.Markdown:
-		text = markdown(text)
+		text = markdown(text, in.Answer)
 	default:
 		text = oneLine(text, cmp.Or(in.Limit, maxReport))
 	}
@@ -87,13 +91,18 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 		text, failed = "", err.Error()
 	}
 	if text == "" {
-		text = markdown(prose(in.Reply))
+		text = markdown(prose(in.Reply), in.Answer)
 	}
 	return publicText{Text: text, Failed: failed, Hash: hash}, nil
 }
 
 // markdown is text as the report of a step.
-func markdown(text string) string { return Excerpt(cleaned(text), maxReport, maxExcerpt) }
+func markdown(text string, answer bool) string {
+	if answer {
+		return Excerpt(cleaned(text), maxAnswer, maxAnswer)
+	}
+	return Excerpt(cleaned(text), maxReport, maxExcerpt)
+}
 
 var (
 	// openJSON matches how an object or a list of JSON or Python begins, also one that is broken. A Go template, a
@@ -322,12 +331,13 @@ func (r *runner) waitTexts(ctx workflow.Context, sc *scope, step ir.Step, value 
 	return asks, now
 }
 
-// report evaluates what a top-level step says came out of it, from its result in r.top. reply is publicInput.Reply.
-func (r *runner) report(ctx workflow.Context, step ir.Step, reply string) string {
+// report evaluates what a top-level step says came out of it, from its result in r.top, and says whether that worked.
+// reply is publicInput.Reply.
+func (r *runner) report(ctx workflow.Context, step ir.Step, reply string) (string, bool) {
 	if step.Report == "" {
-		return ""
+		return "", true
 	}
-	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Vars: r.vars(r.top), Reply: reply})
+	return r.publicText(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Markdown: true, Answer: r.answering, Vars: r.vars(r.top), Reply: reply})
 }
 
 // setAbout evaluates what the run is about when ended is a step that the text reads, or has one inside, that

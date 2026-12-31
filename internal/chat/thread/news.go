@@ -86,7 +86,7 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 			case well && (earlier || s.Asks != ""):
 				// What the step asks says enough (TestAWaitThatAsksAgain), or what came out of it.
 			case well && waited(run, s.Back.From):
-				add(s.Since, isOn(&s), line{raw("Something came in for "), strong(named(run.Descriptions, s.Back.From)), raw(", so I'm working on "), name, raw(" again.")}, "")
+				add(s.Since, isOn(&s), words("I'm working on what came in."), "")
 			default:
 				add(s.Since, isOn(&s), dotted(append(because(run, *s.Back), raw(" I've gone back to "), name)), "")
 			}
@@ -125,7 +125,10 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		all = append(all, *on)
 	}
 	for _, m := range run.MessageReports {
-		add(&m.At, fmt.Sprintf("message/%d", m.Number), line{raw("My answer from "), strong(named(run.Descriptions, m.Step)), raw(":")}, m.Report)
+		// What I read ends in one post, once the approval asks again.
+		if reads(run) == "" {
+			report(&m.At, messageKey(m), m.Step, 0, true, m.Report)
+		}
 	}
 	for _, a := range run.AgentAnswers {
 		// The count can still grow while the step runs.
@@ -254,14 +257,30 @@ func repeats(run inbox.RunDetail, s engine.StepState) bool {
 	})
 }
 
+// saysAgain says that m is what its step reported before anybody wrote. An agent that gives its whole reply again
+// has no answer in it (TestAnAnswerThatSaysNothingNew).
+func saysAgain(run inbox.RunDetail, m engine.MessageReport) bool {
+	return len(m.Report) >= minRepeat && slices.ContainsFunc(slices.Concat(run.Earlier, run.Steps), func(s engine.StepState) bool {
+		return s.Name == m.Step && s.Report == m.Report && (s.Back == nil || s.Back.Status != engine.StatusReplied)
+	})
+}
+
+func messageKey(m engine.MessageReport) string { return fmt.Sprintf("message/%d", m.Number) }
+
 // titleSays are the keys of the reports that the title or the body of task has.
 func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
 	title := strings.Join(strings.Fields(task.Title+"\n"+engine.Excerpt(task.Body, maxBody, maxStart)), " ")
 	var out []string
-	for _, s := range run.Steps {
-		if len(s.Report) >= minRepeat && strings.Contains(title, strings.Join(strings.Fields(strings.TrimSuffix(s.Report, "…")), " ")) {
-			out = append(out, cameOut(s.Visit()))
+	has := func(report, key string) {
+		if len(report) >= minRepeat && strings.Contains(title, strings.Join(strings.Fields(strings.TrimSuffix(report, "…")), " ")) {
+			out = append(out, key)
 		}
+	}
+	for _, s := range run.Steps {
+		has(s.Report, cameOut(s.Visit()))
+	}
+	for _, m := range run.MessageReports {
+		has(m.Report, messageKey(m))
 	}
 	return out
 }

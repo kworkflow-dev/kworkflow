@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/workflow"
+
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -33,8 +35,7 @@ const (
 	// late follows the name of somebody whose message waits.
 	late      = ", I can't take your message right now. I'll keep trying, so you don't need to send it again."
 	lateClick = ", I can't do that right now. I'll keep trying, so you don't need to press it again."
-	// askAgain follows what became of a reply that closed an approval.
-	askAgain = " I'll look at that and ask for the decision again."
+	onIt      = " I'm on it."
 	// editedAfter and editedBefore follow a person's name.
 	editedAfter  = ", this is about your message from before you changed it."
 	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
@@ -44,6 +45,13 @@ const (
 	replyRemoved = "The message I replied to was deleted, so I removed my reply."
 	lostTrack    = "So many messages waited here that I lost track of some, and I can't read this thread to find them. Send again what I haven't answered."
 	answerCut    = "The rest of my answer is too long to show here."
+
+	// What becomes of an approval's post that a message ended. changedPlan starts the post of a new version.
+	readingFirst = "I'm reading a message about this first."
+	askingAgain  = "A message came first, so I'm asking again."
+	cameFirst    = "This is over, because a message came first."
+	wasVersion   = "This was version %d."
+	changedPlan  = "I changed the %s. This is version %d."
 
 	// maxAnswered bounds the messages that one post answers.
 	maxAnswered = 100
@@ -120,6 +128,8 @@ func (r *Reply) wrote(text string) {
 // Answer is a post that answers one Reply, with all that it takes to change it.
 type Answer struct {
 	Reply
+	// Also are the later messages that the same answer is for.
+	Also []Reply `json:",omitempty"`
 	// Message is the post's, once it is there.
 	Message string `json:",omitempty"`
 	// Words are the agent's, or "" for a post in which Said follows Fate. Agent says that they were an
@@ -228,11 +238,7 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	later := "I'll read " + yours(waiting) + " later, if I get to " + it + "."
 	var had, next, over line
 	if read > 0 {
-		said := "Got " + yours(read) + "."
-		if run.AsksAgain() {
-			said += askAgain
-		}
-		had = words(said)
+		had = words("Got " + yours(read) + ".")
 	}
 	switch {
 	case waits == engine.FateNoAgent && run.Close != nil:
@@ -240,10 +246,7 @@ func became(run inbox.RunDetail, replies []Reply) line {
 	case waits == engine.FateNoAgent:
 		next = words("I'm stopping, so I won't read " + yours(waiting) + ".")
 	case waits == engine.FateDiscussed:
-		next = words("Got " + yours(waiting) + "." + askAgain)
-		if step.Kind != ir.KindApproval {
-			next = line{raw("Got " + yours(waiting) + ". I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(" with " + it + ".")}
-		}
+		next = line{raw("Got " + yours(waiting) + ". I'll go back to "), strong(named(run.Descriptions, step.MessagesTo)), raw(" with " + it + ".")}
 	case waits == engine.FateStepEnd:
 		next = line{raw("I'll read " + yours(waiting) + " when "), strong(named(run.Descriptions, step.Name)), raw(" is done.")}
 	case waits == engine.FateUsedUp:
@@ -269,8 +272,15 @@ func (r Reply) forAgent(run inbox.RunDetail) bool {
 	return run.Agent != "" && r.Number > 0 && !r.Discussed
 }
 
-// unanswered says that run's agent should have answered r and didn't.
+// unanswered says that an agent should have answered r and didn't. For a message that ended an approval or a wait, that
+// is so while it waits again, or when the run ended the agent's visit (TestAQuestionThatNobodyAnswers).
 func (r Reply) unanswered(run inbox.RunDetail) bool {
+	if r.Discussed {
+		return run.Waits(r.Number) || !slices.ContainsFunc(run.MessageReports, func(m engine.MessageReport) bool { return m.Number >= r.Number }) &&
+			stepOf(run.Steps, func(s engine.StepState) bool {
+				return s.Back != nil && s.Back.Status == engine.StatusReplied && s.Status != engine.StatusSucceeded
+			}) != nil
+	}
 	return r.forAgent(run) && r.words == "" && !r.quiet
 }
 
@@ -278,7 +288,8 @@ func (r Reply) unanswered(run inbox.RunDetail) bool {
 func missed(run inbox.RunDetail, replies []Reply) line {
 	n := 0
 	for _, r := range replies {
-		if r.unanswered(run) {
+		// Of one that ended an approval and waits again, the thread says that nobody will read it.
+		if r.unanswered(run) && (!r.Discussed || !run.Waits(r.Number)) {
 			n++
 		}
 	}
@@ -341,8 +352,21 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	return a
 }
 
-func (a Answer) quoted() chat.Part {
-	return chat.Part{Line: line{person(a.Person), raw(": " + a.Quote)}, Small: true}
+func (r Reply) quoted() chat.Part {
+	return chat.Part{Line: line{person(r.Person), raw(`: "` + r.Lead + `"`)}, Small: true}
+}
+
+func (a Answer) all() []Reply { return slices.Concat([]Reply{a.Reply}, a.Also) }
+
+func (a Answer) changed() bool {
+	return slices.ContainsFunc(a.all(), func(r Reply) bool { return r.Did != "" })
+}
+
+// forget takes the words out of an answer whose messages are all deleted, because they can repeat those.
+func (a *Answer) forget() {
+	if !slices.ContainsFunc(a.all(), func(r Reply) bool { return r.Did != deleted }) {
+		a.Words = ""
+	}
 }
 
 // post is a as it reads after what its writer did to the message. It says what became of the message before the
@@ -352,16 +376,30 @@ func (a Answer) quoted() chat.Part {
 func (a Answer) post(run string) chat.Post {
 	p := chat.Post{Key: heardKey + a.ID, Run: run, Answers: []string{a.ID}}
 	if a.Discussed {
-		if a.Quote != "" && a.Did == "" {
-			p.Parts = append(p.Parts, a.quoted())
+		p.Answers = nil
+		var late []chat.Part
+		for _, r := range a.all() {
+			p.Answers = append(p.Answers, r.ID)
+			switch {
+			case r.Did == edited:
+				late = append(late, chat.Part{Line: line{person(r.Person), raw(editedLate)}})
+			case r.Did == deleted:
+				late = append(late, chat.Part{Line: line{person(r.Person), raw(deletedLate)}})
+			case a.Quote != "":
+				p.Parts = append(p.Parts, r.quoted())
+			}
 		}
-		p.Parts = append(p.Parts, chat.Part{Line: a.Fate})
-		switch a.Did {
-		case edited:
-			p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(editedLate)}})
-		case deleted:
-			p.Parts = append(p.Parts, chat.Part{Line: line{person(a.Person), raw(deletedLate)}})
+		switch {
+		case a.Words != "":
+			p.Kind = engine.KindAgent
+			p.Parts = append(p.Parts, chat.Part{Markdown: a.Words, Quote: true})
+		case len(a.Said) == 0:
+			p.Parts = append(p.Parts, chat.Part{Line: a.Fate})
 		}
+		if len(a.Said) > 0 {
+			p.Parts = append(p.Parts, chat.Part{Line: a.Said})
+		}
+		p.Parts = append(p.Parts, late...)
 		return p
 	}
 	gone := a.Did == deleted && (a.Agent || a.Quote != "")
@@ -386,4 +424,111 @@ func (a Answer) post(run string) chat.Post {
 		p.Parts = append(p.Parts, chat.Part{Line: a.Said})
 	}
 	return p
+}
+
+// reads is the approval whose message an agent answers now, or "". The run says it only for one with a document.
+func reads(run inbox.RunDetail) string {
+	switch {
+	case run.Close != nil || run.Stopping:
+	case run.Reading != "":
+		return run.Reading
+	case run.AsksAgain():
+		return run.Current().Back.From
+	}
+	return ""
+}
+
+// asked is the open task of the approval that run is at, and at says whether it is at one that the thread can show.
+func asked(run inbox.RunDetail) (item *inbox.TaskItem, at bool) {
+	now := run.Current()
+	if now == nil || now.Kind != ir.KindApproval || run.Elsewhere {
+		return nil, false
+	}
+	if i := slices.IndexFunc(run.Tasks, func(item inbox.TaskItem) bool { return item.Step == now.Name }); i >= 0 {
+		return &run.Tasks[i], true
+	}
+	return nil, true
+}
+
+// answerRead tells what became of replies, which ended an approval or came while I read one. changed says that the
+// approval's post tells of a new version. A message that needs no post gets an Answer too, so that its writer hears
+// when a change to it comes too late (TestAChangeAfterTheAgentGotTheReply).
+func (t *thread) answerRead(ctx workflow.Context, run inbox.RunDetail, replies []Reply, changed bool) {
+	var posts, silent []Answer
+	several := slices.ContainsFunc(replies, func(r Reply) bool { return r.Person != replies[0].Person })
+	answer := func(some []Reply, words string, said line) Answer {
+		a := Answer{Reply: some[0], Also: slices.Clone(some[1:]), Words: words, Agent: words != "", Said: said, Fate: became(run, some)}
+		if several || t.Wrote.After(some[len(some)-1].At) {
+			a.Quote = `"` + a.Lead + `"`
+		}
+		a.forget()
+		return a
+	}
+	waits := func(r Reply) bool { return run.Waits(r.Number) }
+	read := slices.DeleteFunc(slices.Clone(replies), waits)
+	waiting := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool { return !waits(r) })
+	for _, m := range run.MessageReports {
+		n := 0
+		for n < len(read) && read[n].Number <= m.Number {
+			n++
+		}
+		switch {
+		case n == 0:
+			continue
+		case saysAgain(run, m):
+			t.Told[messageKey(m)] = true
+			continue
+		case t.Told[messageKey(m)]:
+			silent = append(silent, answer(read[:n], "", nil))
+		default:
+			posts, t.Told[messageKey(m)] = append(posts, answer(read[:n], m.Report, nil)), true
+		}
+		read = read[n:]
+	}
+	item, _ := asked(run)
+	same := item != nil && reopened(run, *item)
+	name, here := "", raw("You can decide here.")
+	if same {
+		name = "The " + strings.ToLower(item.Document.Name)
+		if i := t.task(item.ID); i >= 0 && t.Tasks[i].Message != "" {
+			here.Link = &chat.Link{Place: t.in.Place, Message: t.Tasks[i].Message}
+		}
+	}
+	if len(posts) > 0 && same {
+		posts[len(posts)-1].Said = line{raw(name + " is the same. "), here}
+	}
+	switch {
+	case len(read) == 0:
+	case changed || len(posts)+len(silent) > 0:
+		silent = append(silent, answer(read, "", nil))
+	case same:
+		posts = append(posts, answer(read, "", line{raw("I read your message. " + name + " stays as it is. "), here}))
+	default:
+		posts = append(posts, answer(read, "", nil))
+	}
+	if len(waiting) > 0 {
+		a := answer(waiting, "", nil)
+		if item != nil {
+			a.Said = words("I couldn't answer your message yet. ")
+			if same {
+				a.Said = append(a.Said, raw(name+" stays as it is. "))
+			}
+			a.Said = append(a.Said, raw("Write to me and I'll try again."))
+		}
+		posts = append(posts, a)
+	}
+	t.Answers = slices.Concat(t.Answers, silent, posts)
+	for _, a := range posts {
+		t.queueAnswer(ctx, a)
+	}
+}
+
+func (t *thread) queueAnswer(ctx workflow.Context, a Answer) {
+	p := post{Post: a.post(t.Run)}
+	for _, r := range a.all() {
+		if !slices.Contains(p.writers, r.Person) {
+			p.writers = append(p.writers, r.Person)
+		}
+	}
+	t.queue(ctx, p, a.Cause)
 }

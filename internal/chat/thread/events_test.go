@@ -99,7 +99,7 @@ func waitingBack() (waiting inbox.RunDetail, back func(since *time.Time) inbox.R
 	}
 }
 
-const goneBack = "Something came in for {b:Wait for the tests}, so I'm working on {b:Write the fix} again."
+const goneBack = "I'm working on what came in."
 
 // TestOnePostSaysWhyTheRunWentBack for each order in which the thread hears of the event and of the step. An event
 // that its post has no room for, or that the run doesn't claim, leaves it to the step.

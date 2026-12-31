@@ -757,7 +757,7 @@ func whatPeopleDoInSlackIsNotLost(t *testing.T, p *wholePath) {
 		require.Contains(t, fmt.Sprint(p.agent.Opens()[opens+1]), "is it safe?")
 		require.Equal(t, fmt.Sprintf("ctx-%d", opens), p.agent.Opens()[opens+1]["contextId"], "the planner goes on in its session")
 		p.soon("what the thread says of it", func() bool {
-			return len(in("Got your message. I'll look at that and ask for the decision again.")) == 1
+			return len(in("I'm reading a message about this first.")) == 1
 		})
 		require.NotContains(t, fmt.Sprint(in("message")), "Send my message")
 		p.again(m, "again-"+m.envelope, 1)

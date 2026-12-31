@@ -3,9 +3,11 @@ package thread
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -40,14 +42,19 @@ type Task struct {
 	Cause string       `json:",omitempty"`
 	// Missed is when a read of the run first left the task out without saying how it ended.
 	Missed time.Time `json:",omitzero"`
+	// Document is the version that the task shows.
+	Document *engine.TaskDocument `json:",omitempty"`
+	// Open is the post as it asks. Paused says that it has no buttons while I read a message about it.
+	Open   chat.Post
+	Paused bool `json:",omitempty"`
 }
 
 // taskPost shows a task with a button for each answer it takes from one click: Approve and Reject, or
 // one question's choices. Any other task says to answer in the inbox. body is the part that says what
-// the task asks.
-func taskPost(run inbox.RunDetail, task inbox.TaskItem) (p post, body []chat.Part) {
+// the task asks. Both start with lead.
+func taskPost(run inbox.RunDetail, task inbox.TaskItem, lead []chat.Part) (p post, body []chat.Part) {
 	p = post{Key: taskKey + task.ID, Kind: engine.KindDecision, says: titleSays(run, task)}
-	body = append(body, chat.Part{Line: line{strong(cmp.Or(task.Title, task.Step))}})
+	body = append(slices.Clone(lead), chat.Part{Line: line{strong(cmp.Or(task.Title, task.Step))}})
 	for _, q := range task.Questions {
 		body = append(body, chat.Part{Line: words(q.Question)})
 	}
@@ -106,10 +113,35 @@ func decisionOn(run inbox.RunDetail, task string) *engine.TaskDecision {
 	return nil
 }
 
-// howItEnded is the note on a task that run says is over.
-func howItEnded(task string, run inbox.RunDetail) string {
-	d := decisionOn(run, task)
+// newVersion is what starts the post of item when it shows a later version of a document than told has, and the keys
+// that the post then has: that version, and the last answer to a message, which says what changed. An answer that is
+// too long for that gets a post of its own.
+func (t *thread) newVersion(run inbox.RunDetail, item inbox.TaskItem) (lead []chat.Part, says []string) {
+	d := item.Document
+	if d == nil {
+		return nil, nil
+	}
+	says = []string{fmt.Sprintf("version/%s/%d", d.Step, d.Version)}
+	if d.Version < 2 || t.Told[says[0]] {
+		return nil, says
+	}
+	lead = []chat.Part{{Line: words(fmt.Sprintf(changedPlan, strings.ToLower(d.Name), d.Version))}}
+	if last := len(run.MessageReports) - 1; last >= 0 {
+		m := run.MessageReports[last]
+		if !t.Told[messageKey(m)] && !m.At.Before(t.Began) && !saysAgain(run, m) && utf8.RuneCountInString(m.Report) <= maxKept {
+			lead, says = append(lead, chat.Part{Markdown: m.Report, Quote: true}), append(says, messageKey(m))
+		}
+	}
+	return lead, says
+}
+
+// howItEnded is the note on t, which run says is over.
+func (t Task) howItEnded(run inbox.RunDetail) string {
+	d := decisionOn(run, t.ID)
 	switch {
+	case d != nil && d.Outcome == engine.OutcomeReplied && run.Close != nil && !t.Paused:
+		// It opened again since.
+		return endedWithRun
 	case d == nil && run.Close != nil:
 		return endedWithRun
 	case d == nil:
@@ -117,7 +149,13 @@ func howItEnded(task string, run inbox.RunDetail) string {
 	case d.Outcome == engine.OutcomeTimedOut:
 		return "Nobody answered in time."
 	case d.Outcome == engine.OutcomeReplied:
-		return "A message sent me back to work on this."
+		if doc := t.Document; doc != nil && slices.ContainsFunc(run.Documents, func(now engine.RunDocument) bool { return now.Step == doc.Step && now.Version > doc.Version }) {
+			return fmt.Sprintf(wasVersion, doc.Version)
+		}
+		if item, _ := asked(run); item != nil && item.Step == d.Step {
+			return askingAgain
+		}
+		return cameFirst
 	}
 	verb := "Rejected"
 	if d.Outcome == engine.OutcomeApproved {
@@ -152,4 +190,18 @@ func (t Task) title() string { return firstLine(strings.TrimLeft(t.Title, "# \n"
 // apart says how t ended in a message of its own.
 func (t Task) apart() post {
 	return post{Key: answerKey + t.ID, Kind: engine.KindDecision, Parts: []chat.Part{{Line: words(t.title())}, {Line: t.Note}}}
+}
+
+// reopened says that item, the open task of an approval, is one that a message ended. It asks for the same text.
+func reopened(run inbox.RunDetail, item inbox.TaskItem) bool {
+	d := decisionOn(run, item.ID)
+	return item.Document != nil && d != nil && d.Outcome == engine.OutcomeReplied
+}
+
+// held is the post of t while I read a message about it, with the note in place of its buttons.
+func (t Task) held() chat.Post {
+	p := t.Open
+	p.Parts = slices.DeleteFunc(slices.Clone(p.Parts), func(part chat.Part) bool { return typed(part.Line) == discussHint })
+	p.Buttons, p.Note = nil, words(readingFirst)
+	return p
 }

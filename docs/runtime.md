@@ -1632,7 +1632,8 @@ body of the 202 then also has `turn`, the number of the agent's turn:
 - `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
   [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
   while the run is open. A turn has a minute from when the message arrived.
-- `discussed` is true when the message ends an open approval or wait. The agent
+- `discussed` is true when the message ends an open approval or wait, or comes while an agent answers one that ended an
+  approval. The agent
   [of `messagesTo`](stages.md#send-messages-to-one-agent) then gets the message, so there is
   no `turn`. If a decision or an event came first, that agent gets it before the next stage that isn't
   listed. Test: `TestARunsAgentAnswersAMessage`.
@@ -1745,8 +1746,9 @@ is an object with the changed keys.
   the agent said back, and not its first reply again. When the report comes out empty or fails, the
   thread shows the [prose in the reply](stages.md#report-what-came-out) instead. The thread shows nothing for a
   turn that fails. It shows no report that says the same of a blank reply, such as "Pull request 45" or "The coder left
-  no summary.", because those words answer nobody. A step without a `report`, or one that `conversation.checklist`
-  leaves out, shows no reply either. Tests: `TestTheReportOnAReplyToAMessage`, `TestAnUnlistedStepsAnswerStaysOut`.
+  no summary.", because those words answer nobody. A step without a `report` shows no reply either. One that
+  `conversation.checklist` leaves out does, because a person asked. Tests: `TestTheReportOnAReplyToAMessage`,
+  `TestAnUnlistedStepsAnswerShows`.
 - **A visit that a message caused.** Its report is on the agent's first reply in that visit alone, and prose
   stands in for a report that comes out empty or fails there too. When the agent fails or sends a blank reply, the
   engine evaluates the report on an empty reply, so the thread shows what the report says of one. No reply stands in for

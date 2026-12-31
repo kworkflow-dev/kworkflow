@@ -125,7 +125,7 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	case run.Close != nil || run.Stopping:
 		return chat.RunMessaged{Outcome: chat.Refused, Reason: chat.Over}
 	default:
-		f.discussed[call.Message] = run.Current().EndsOnMessage()
+		f.discussed[call.Message] = run.Current().EndsOnMessage() || run.AsksAgain()
 		run.Messages++
 		run.Waiting = append(slices.Clone(run.Waiting), run.Messages)
 		f.runs[call.Run] = run

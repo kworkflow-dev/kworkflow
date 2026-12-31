@@ -302,6 +302,8 @@ type StepResult struct {
 	// said is the agent's own reply in a visit that a message caused, or nil in any other. Output also has the replies
 	// from before.
 	said *AgentStepResult
+	// answers is the number of the last message that said is for, or 0 when that has its MessageReport or needs none.
+	answers int
 	// asked is the approval visit that this result ends, for the visit that follows a message to use again.
 	asked *askedVisit
 }

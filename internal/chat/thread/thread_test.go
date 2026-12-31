@@ -248,8 +248,7 @@ func TestTheThreadOfAnIssueToPRRun(t *testing.T) {
 		ir.Result{Text: "Read the pull request and merge it on GitHub.", Links: pullRequest, Quote: "implement"})
 	want := []string{
 		"> " + planned,
-		"{b:Shall I go ahead?}\n~ <@UALICE> approved.",
-		"✓ Approved. I'm on to the next step: {b:Write the fix}.",
+		"{b:Shall I go ahead?}\n~ <@UALICE> approved. I'm on it.",
 		"> " + fixed + "\nI'm on to the next step: {b:Wait for the new commit}. I'll wait up to 3 hours.",
 		"> " + passed + "\nI'm on to the next step: {b:Review the fix}.",
 		"> Nothing to change.",
@@ -351,11 +350,12 @@ func TestADecisionWithABody(t *testing.T) {
 			w.then(func() {
 				require.Equal(t, []string{"{b:Go ahead with this plan?}\n" + tt.shown + "\n~ Or reply here with a question or a change." + tt.warned + "\n[Approve]\n[Reject]"}, w.shown(), "and no news of the plan")
 				w.click(w.post(taskKey+task.ID), alice, "Approve")
+				asking.Decisions = []engine.TaskDecision{{Task: task.ID, Step: "approve_plan", Outcome: engine.OutcomeApproved, Bridged: true}}
 				w.show(moves(asking, "approve_plan", "", "implement"))
 			})
 			w.then(w.close)
 			w.lives()
-			require.Equal(t, "{b:Go ahead with this plan?}\n> "+tt.kept+"\n~ <@UALICE> approved.", w.shown()[0])
+			require.Equal(t, "{b:Go ahead with this plan?}\n> "+tt.kept+"\n~ <@UALICE> approved. I'm on it.", w.shown()[0])
 		})
 	}
 }
@@ -369,8 +369,7 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		approved := moves(asking, "approve_plan", "", "implement")
 		approved.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved}}
 		require.Equal(t, []string{
-			"{b:" + planned + "\n\nShall I go ahead?}\n~ Approved in the inbox.",
-			"✓ Approved. I'm on to the next step: {b:Write the fix}.",
+			"{b:" + planned + "\n\nShall I go ahead?}\n~ Approved in the inbox. I'm on it.",
 		}, follow(t, planning, asking, approved))
 	})
 	t.Run("the agent told a person", func(t *testing.T) {
@@ -378,7 +377,7 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		told := fixing
 		told.MessageReports = []engine.MessageReport{{Step: "implement", Number: 1, At: *clock(9, 1), Report: fixed}}
 		require.Equal(t, []string{
-			"My answer from {b:Write the fix}:\n> " + fixed,
+			"> " + fixed,
 		}, follow(t, fixing, told, moves(told, "implement", fixed, "review")))
 	})
 	t.Run("a stage runs again on its own after the run came back", func(t *testing.T) {
@@ -424,7 +423,7 @@ func TestAThreadThatOpensLate(t *testing.T) {
 	})
 	w.then(w.close)
 	w.lives()
-	require.Equal(t, []string{"{b:Shall I go ahead?}\n~ Approved in the inbox.", "✓ Approved. I'm on to the next step: {b:Write the fix}.", "✓ I'm done."}, w.shown())
+	require.Equal(t, []string{"{b:Shall I go ahead?}\n~ Approved in the inbox. I'm on it.", "✓ I'm done."}, w.shown())
 	require.Contains(t, w.first(), "✓ Write a plan")
 }
 

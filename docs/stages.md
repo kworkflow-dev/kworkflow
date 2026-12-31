@@ -278,7 +278,7 @@ review:
   gets no such message.
 - A report can be Markdown, and keeps its line breaks. One of up to 500 characters shows in full. A longer
   one is cut to 350 characters or fewer, at the end of a paragraph, a sentence, a line or a word, and where
-  it can not inside code. An address too long to keep whole shows as code, because a link that lost its end
+  it can not inside code. The report of a visit that answers a message may have 3,000 characters. An address too long to keep whole shows as code, because a link that lost its end
   leads somewhere else. Test: `TestALongReportEndsWell`.
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply. Say in the prompt that it
   is for people who don't know the code, and ask for the details in another field.
@@ -819,8 +819,8 @@ the coder starts. What a message does depends on the stage that runs:
 - **An agent that fails.** When the agent fails on such a visit or says nothing, its result stays as it was,
   except for an empty reply at the end of `output.replies`. So `replies.last()` names no commit, because the
   agent may have pushed one before it failed. Its `next` picks the way on. The message waits for the next listed
-  stage to start, and the thread says "I couldn't answer your message. I'll try again in the next step that
-  takes messages." Tests: `TestAMessageKeepsTheCodersResult`,
+  stage to start. At an approval, the thread says "I couldn't answer your message yet." and
+  [asks for it again](slack.md#an-agent-that-answers). Tests: `TestAMessageKeepsTheCodersResult`,
   `TestAFailedAnswerAtADecisionKeepsThePlan`, `TestAnAnswerAfterASkipKeepsTheResult`.
   When a decision or another agent caused the visit, a failure ends the run as usual, also when the agent still
   owes an answer. Test: `TestAFailedRoundAfterAFailedAnswerEndsTheRun`.

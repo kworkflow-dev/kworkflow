@@ -98,8 +98,9 @@ func TestTheReportAfterAMessage(t *testing.T) {
 	}
 }
 
-func TestAnUnlistedStepsAnswerStaysOut(t *testing.T) {
-	for listed, want := range map[string]int{"a": 1, "b": 0} {
+// Whoever wrote reads the answer, whether or not the checklist has the step.
+func TestAnUnlistedStepsAnswerShows(t *testing.T) {
+	for _, listed := range []string{"a", "b"} {
 		fake := fakea2a.New(nil)
 		env := newEnv(t, fake)
 		fake.Plan = func(i int) []fakea2a.Stage {
@@ -112,7 +113,7 @@ func TestAnUnlistedStepsAnswerStaysOut(t *testing.T) {
 		def.Checklist = []string{listed}
 		_, err := run(t, env, def, nil)
 		require.NoError(t, err)
-		require.Len(t, queryStatus(t, env).MessageReports, want, "the checklist has %s", listed)
+		require.Len(t, queryStatus(t, env).MessageReports, 1, "the checklist has %s", listed)
 	}
 }
 
@@ -177,18 +178,18 @@ func TestTheReportOfAVisitThatAMessageCaused(t *testing.T) {
 		replies []string
 		want    []string
 	}{
-		"prose":                           {false, 1, []string{first, "Yes."}, []string{"I closed the inbox.", "Yes."}},
-		"prose after prose":               {false, 1, []string{"I closed the inbox.", "Yes."}, []string{"I closed the inbox.", "Yes."}},
-		"JSON":                            {false, 1, []string{first, `{"summary": "Yes."}`}, []string{"I closed the inbox.", "Yes."}},
+		"prose":                           {false, 1, []string{first, "Yes."}, []string{"message: Yes.", "I closed the inbox.", "Yes."}},
+		"prose after prose":               {false, 1, []string{"I closed the inbox.", "Yes."}, []string{"message: Yes.", "I closed the inbox.", "Yes."}},
+		"JSON":                            {false, 1, []string{first, `{"summary": "Yes."}`}, []string{"message: Yes.", "I closed the inbox.", "Yes."}},
 		"JSON without the key":            {false, 1, []string{first, `{"sha": "c2"}`}, []string{"I closed the inbox.", "I can't sum it up."}},
 		"broken JSON":                     {false, 1, []string{first, `{"summary": "Yes.`}, []string{"I closed the inbox.", "I can't sum it up."}},
-		"two in a row":                    {false, 2, []string{first, "Yes.", "I renamed it."}, []string{"I closed the inbox.", "Yes.", "I renamed it."}},
-		"the same again":                  {false, 2, []string{first, "Yes.", "Yes."}, []string{"I closed the inbox.", "Yes.", "Yes."}},
+		"two in a row":                    {false, 2, []string{first, "Yes.", "I renamed it."}, []string{"message: Yes.", "message: I renamed it.", "I closed the inbox.", "Yes.", "I renamed it."}},
+		"the same again":                  {false, 2, []string{first, "Yes.", "Yes."}, []string{"message: Yes.", "message: Yes.", "I closed the inbox.", "Yes.", "Yes."}},
 		"empty":                           {false, 1, []string{first, ""}, []string{"I closed the inbox.", "I can't sum it up."}},
 		"no message":                      {false, 0, []string{first}, []string{"I closed the inbox."}},
 		"a message in the first round":    {true, 0, []string{first, "Yes."}, []string{"message: Yes.", "I closed the inbox."}},
-		"an empty answer in that round":   {true, 0, []string{first, "", "Yes."}, []string{"I closed the inbox.", "Yes."}},
-		"a message there and at the wait": {true, 1, []string{first, "Yes.", "I renamed it."}, []string{"message: Yes.", "I closed the inbox.", "I renamed it."}},
+		"an empty answer in that round":   {true, 0, []string{first, "", "Yes."}, []string{"message: Yes.", "I closed the inbox.", "Yes."}},
+		"a message there and at the wait": {true, 1, []string{first, "Yes.", "I renamed it."}, []string{"message: Yes.", "message: I renamed it.", "I closed the inbox.", "I renamed it."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(nil)
@@ -259,7 +260,7 @@ func TestOnlyProseStandsInForAReport(t *testing.T) {
 		"a call in a sentence":                  {answer, "The call is `run(['a', 'b'])` now.", "The call is `run(['a', 'b'])` now."},
 		"a list in a sentence":                  {answer, `The label is ["bug"] now.`, `The label is ["bug"] now.`},
 		"Go in a fence":                         {answer, "I added this:\n\n```go\nfunc a() {\n\treturn\n}\n```", "I added this:\n\n```go\nfunc a() {\n\treturn\n}\n```"},
-		"a long answer":                         {answer, long, strings.TrimSpace(strings.Repeat("It is safe. ", 28)) + " …"},
+		"a long answer":                         {answer, long, strings.TrimSpace(long)},
 		"a tag and a link":                      {answer, "[WIP] I pushed [a draft]", "[WIP] I pushed [a draft]"},
 		"a link to a quoted title":              {answer, `["Fix it" is open](https://a.example/)`, `["Fix it" is open](https://a.example/)`},
 		"a placeholder":                         {answer, "{name} is the run's name now.", "{name} is the run's name now."},

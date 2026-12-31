@@ -87,13 +87,13 @@ func TestALateClickNamesWhoDecided(t *testing.T) {
 		w.show(approved)
 	})
 	w.then(func() {
-		require.Contains(t, w.shown(), "{b:Shall I go ahead?}\n~ Approved.")
+		require.Contains(t, w.shown(), "{b:Shall I go ahead?}\n~ Approved. I'm on it.")
 		w.deliver(first)
 	})
 	w.then(func() { w.deliver(first); w.deliver(again) })
 	w.then(w.close)
 	out := w.lives()
-	require.Contains(t, w.shown(), "{b:Shall I go ahead?}\n~ <@UALICE> approved.")
+	require.Contains(t, w.shown(), "{b:Shall I go ahead?}\n~ <@UALICE> approved. I'm on it.")
 	require.Empty(t, append(w.told(alice), w.told(bob)...))
 	require.Len(t, out.Decided, 1)
 }

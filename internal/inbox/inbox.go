@@ -933,8 +933,8 @@ type runsCursorQuery struct {
 // ClosedBefore is the 24-hour cutoff of the first page, reused verbatim on every page of
 // the chain (TestListRunsKeepsTheFirstPagesCutoff), and Queries holds one state per
 // query, four per group of up to maxPrefixes namespaces. It holds no seen run IDs: the
-// cursor goes in the web address, and a list of IDs would grow past proxy limits. The
-// caller dedupes by ID instead.
+// page dedupes by ID instead. At about 1,000 characters for each group of up to
+// maxPrefixes namespaces, it is one page's state in the web address, not a list of runs.
 type runsCursor struct {
 	V            int               `json:"v"`
 	ClosedBefore string            `json:"closedBefore"`
@@ -951,10 +951,16 @@ func encodeRunsCursor(c runsCursor) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+// maxCursorAge bounds how old a cursor's cutoff may be. A caller who writes any date
+// into closedBefore would list runs finished more than 24 hours ago, so a cutoff
+// more than 25 hours old is a 400 (TestListRunsRefusesAnOldCursor); the extra hour
+// leaves time to page through the list.
+const maxCursorAge = 25 * time.Hour
+
 // decodeRunsCursor reads a ?cursor= value and checks it against the number of
 // queries this call builds, four per group. A bad value, or one for a different
 // number of queries, is a 400.
-func decodeRunsCursor(value string, want int) (runsCursor, error) {
+func decodeRunsCursor(value string, want int, now time.Time) (runsCursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {
 		return runsCursor{}, errBadCursor
@@ -963,7 +969,8 @@ func decodeRunsCursor(value string, want int) (runsCursor, error) {
 	if err := json.Unmarshal(raw, &c); err != nil || c.V != 1 {
 		return runsCursor{}, errBadCursor
 	}
-	if _, err := time.Parse(time.RFC3339Nano, c.ClosedBefore); err != nil {
+	before, err := time.Parse(time.RFC3339Nano, c.ClosedBefore)
+	if err != nil || now.Sub(before) > maxCursorAge {
 		return runsCursor{}, errBadCursor
 	}
 	if len(c.Queries) != want {
@@ -999,10 +1006,11 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 			filters = append(filters, " AND ("+strings.Join(group, " OR ")+")")
 		}
 	}
-	closed := b.now().Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
+	now := b.now()
+	closed := now.Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
 	states := make([]runsCursorQuery, 4*len(filters))
 	if values, ok := r.URL.Query()["cursor"]; ok {
-		cursor, err := decodeRunsCursor(values[0], len(states))
+		cursor, err := decodeRunsCursor(values[0], len(states), now)
 		if err != nil {
 			return err
 		}

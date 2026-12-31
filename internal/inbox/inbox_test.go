@@ -1190,6 +1190,25 @@ func TestListRunsRefusesABadCursor(t *testing.T) {
 	}
 }
 
+// A cursor whose cutoff is more than 25 hours old is a 400, so a caller can't write
+// any date into closedBefore and list runs finished more than 24 hours ago. A cutoff
+// from within the hour past the first page's is still fine.
+func TestListRunsRefusesAnOldCursor(t *testing.T) {
+	cursor := func(age time.Duration) string {
+		c, err := encodeRunsCursor(runsCursor{V: 1, ClosedBefore: time.Now().Add(-age).UTC().Format(time.RFC3339Nano),
+			Queries: []runsCursorQuery{{Done: true}, {Done: true}, {Done: true}, {Done: true}}})
+		require.NoError(t, err)
+		return c
+	}
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{execution("run/team-a/t/one")}}
+	if w := call(newMux(f), http.MethodGet, "/v1/runs?cursor="+cursor(26*time.Hour), "alice-token", ""); w.Code != http.StatusBadRequest {
+		t.Errorf("26-hour-old cutoff: status = %d, want 400", w.Code)
+	}
+	if w := call(newMux(f), http.MethodGet, "/v1/runs?cursor="+cursor(24*time.Hour+30*time.Minute), "alice-token", ""); w.Code != http.StatusOK {
+		t.Errorf("24.5-hour-old cutoff: status = %d, want 200", w.Code)
+	}
+}
+
 // The finished-runs query of a later page uses the first page's 24-hour cutoff, even
 // after the clock moves on.
 func TestListRunsKeepsTheFirstPagesCutoff(t *testing.T) {
@@ -1218,7 +1237,7 @@ func TestListRunsKeepsTheFirstPagesCutoff(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, closedFirst)
-	now = now.Add(2 * time.Hour)
+	now = now.Add(30 * time.Minute)
 	require.Equal(t, http.StatusOK, call(mux, http.MethodGet, "/v1/runs?cursor="+first.Next, "alice-token", "").Code)
 	var closedAgain string
 	for _, q := range f.queries[before:] {

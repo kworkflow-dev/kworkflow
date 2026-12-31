@@ -207,57 +207,37 @@ async function refresh() {
   } catch (e) { $('error').textContent = e.message; }
 }
 
-// pagesShown counts the pages the list shows, nextCursor carries the server's cursor for
-// the next one, and shownRuns holds the IDs already shown, so a page or a refresh that
-// overlaps one already shown adds nothing twice.
-let pagesShown = 1, nextCursor = '', shownRuns = new Set();
+// pagesShown counts the pages the list shows. Show more opens one more and refreshRuns
+// re-fetches from page 1 through all of them, deduped by ID and sorted newest first, so
+// a page is sorted against the rest and opened pages survive polling. The button stays
+// disabled until the answer is there, so a double click counts once.
+let pagesShown = 1;
 
 function runRow(r) {
   return el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.parent ? `${r.id}, called by ${r.parent}` : r.id }));
 }
 
-function showRunsCut() {
-  $('runs-cut').textContent = nextCursor ? 'More runs exist than this list shows.' : '';
-  $('runs-more').hidden = !nextCursor;
-}
-
-async function fetchRunsPage(cursor) {
-  return api('/v1/runs' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
-}
-
 async function refreshRuns() {
+  $('runs-more').disabled = true;
   try {
     const all = [], seen = new Set();
     let cursor = '', fetched = 0;
     while (fetched < pagesShown && (fetched === 0 || cursor)) {
-      const page = await fetchRunsPage(cursor);
+      const page = await api('/v1/runs' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
       for (const r of page.runs) if (!seen.has(r.id)) { seen.add(r.id); all.push(r); }
       cursor = page.next || '';
       fetched++;
     }
     pagesShown = fetched;
-    nextCursor = cursor;
-    shownRuns = seen;
+    all.sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
     $('runs').replaceChildren(...all.map(runRow));
-    showRunsCut();
+    $('runs-cut').textContent = cursor ? 'More runs exist than this list shows.' : '';
+    $('runs-more').hidden = !cursor;
     $('runs-error').textContent = '';
   } catch (e) { $('runs-error').textContent = e.message; }
+  finally { $('runs-more').disabled = false; }
 }
-
-async function showMoreRuns() {
-  if (!nextCursor) return;
-  try {
-    const page = await fetchRunsPage(nextCursor);
-    const fresh = [];
-    for (const r of page.runs) if (!shownRuns.has(r.id)) { shownRuns.add(r.id); fresh.push(r); }
-    pagesShown++;
-    nextCursor = page.next || '';
-    $('runs').append(...fresh.map(runRow));
-    showRunsCut();
-    $('runs-error').textContent = '';
-  } catch (e) { $('runs-error').textContent = e.message; }
-}
-$('runs-more').onclick = showMoreRuns;
+$('runs-more').onclick = () => { if (!$('runs-more').disabled) { pagesShown++; refreshRuns(); } };
 
 async function signIn() {
   try { await api('/v1/tasks'); } catch (e) {

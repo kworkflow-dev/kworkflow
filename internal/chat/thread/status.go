@@ -25,6 +25,7 @@ const (
 
 	statusReply    = "is working on a reply..."
 	statusStarting = "is starting..."
+	statusReading  = "is reading your message..."
 	statusWorking  = "is working: "
 )
 
@@ -49,6 +50,9 @@ func (t *thread) atWork() (text, cause string) {
 		return r.Turn > 0 && (!seen || !ended(&turn))
 	}); i >= 0 {
 		return statusReply, t.Owed[i].Cause
+	}
+	if reads(*t.run) != "" {
+		return statusReading, t.cause
 	}
 	step := t.run.Current()
 	switch {

@@ -589,11 +589,19 @@ func (t *thread) changed(ctx workflow.Context, q Queued) string {
 			r.Did = did
 		}
 	}
-	if a := t.answer(id); a != nil {
-		a.wrote(q.Message.Text)
-		if a.Did = did; did == deleted {
-			a.Words = ""
+	for i := range t.Answers {
+		a := &t.Answers[i]
+		if a.ID == id {
+			a.wrote(q.Message.Text)
+			a.Did = did
 		}
+		for j := range a.Also {
+			if r := &a.Also[j]; r.ID == id {
+				r.wrote(q.Message.Text)
+				r.Did = did
+			}
+		}
+		a.forget()
 	}
 	return "taken"
 }

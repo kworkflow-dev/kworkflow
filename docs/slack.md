@@ -197,10 +197,9 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 |---|---|
 | "I'll read your message when I finish what I'm doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). The writer can [interrupt it](#interrupt-an-agent) |
 | "I'll read your message later, if I get to it." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. With `conversation.messagesTo`, only the agents it names take it. The run can end before another agent starts |
-| "I couldn't answer your message. I'll try again later, if I get to it." | The message [sent the run back](stages.md#send-messages-to-one-agent), and the agent failed or said nothing. The run goes on with the agent's earlier result, so an approval opens again as it was |
-| "Got your message." | An agent has got the message since. "I'll look at that and ask for the decision again." follows when the message [closed an approval](stages.md#send-messages-to-one-agent) (`TestAReplyGoesToTheAgentOfTheDecision`) |
-| "Got your message. I'll look at that and ask for the decision again." | An approval is open, and the message closes it, because the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent). The line has no first part |
-| "Got your message. I'll go back to *Write the fix* with it." | The same for a `waitEvent` step. The line has no first part |
+| "I couldn't answer your message. I'll try again later, if I get to it." | The message [sent the run back](stages.md#send-messages-to-one-agent) from a step that isn't an approval, and the agent failed or said nothing |
+| "Got your message." | An agent has got the message since |
+| "Got your message. I'll go back to *Write the fix* with it." | A `waitEvent` step is open, and the message ends it, because the Workflow sets [`conversation.messagesTo`](stages.md#send-messages-to-one-agent). The line has no first part |
 | "I'll read your message when *Review the fix* is done." | A step runs that takes no messages |
 | "I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
 | "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
@@ -403,7 +402,8 @@ two states of the run (`TestARunsTurnsShareNoSession`).
 answer that." and then where the run is. It gets one answer, never both
 (`TestWhatBecomesOfAMessageComesFirst`). A turn fails when the agent asks a person something,
 because nobody would see the question. When the run ends or someone stops it first, the thread's line
-about that says how many messages got no answer. The line on the end counts a message once, as in
+about that says how many messages got no answer. Messages that ended an approval count too
+(`TestAQuestionThatNobodyAnswers`). The line on the end counts a message once, as in
 "2 messages still waited for me, and I didn't get to answer 1 of them."
 (`TestTheLastLineCountsAMessageOnce`). The thread drops an answer that comes later, because it
 could say that the run goes on (`TestAnAnswerAfterAStop`). A worker that restarts waits for the same turn
@@ -411,7 +411,8 @@ could say that the run goes on (`TestAnAnswerAfterAStop`). A worker that restart
 
 **At an approval or a wait of a run with [`conversation.messagesTo`](stages.md#send-messages-to-one-agent)**, the
 agent of the listed stage that worked last gets the reply, and the run's agent doesn't answer it too. The
-reply ends the approval or the wait, and the thread says so at once:
+reply ends the approval or the wait. At a wait, the thread says "Got your message. I'll go back to *Write the fix* with
+it." At an approval, the agent's answer is the next message:
 
 ```text
 kworkflow  Go ahead with this plan for issue 12?
@@ -420,12 +421,38 @@ kworkflow  Go ahead with this plan for issue 12?
            [Approve] [Reject]
            Or reply here with a question or a change.
 @alice     Does the plan touch the API?
-kworkflow  Got your message. I'll look at that and ask for the decision again.
+           (kworkflow is reading your message...)
+kworkflow  | No, it changes only the login page.
+           The plan is the same. You can decide here.
 ```
 
-A question and a request for changes go the same way, because no model reads the reply to tell them
-apart. The answer shows in the body of the next approval, if the Workflow puts it there. A Workflow
-without `conversation.agent` does the same.
+A question and a request for changes go the same way, because no model reads the reply to tell them apart.
+
+While the agent reads, the approval's post says "I'm reading a message about this first." in place of its buttons, and
+Slack's status line says "is reading your message...". The answer is a message of its own with the step's
+[`report`](stages.md#report-what-came-out), cut to 3,000 characters. It quotes the reply when somebody else wrote after
+it. Two replies that the agent read in one turn have one answer, which quotes both when two people wrote them. A step
+that `conversation.checklist` leaves out shows its answer too, because a person asked (`TestAnUnlistedStepsAnswerShows`).
+What comes next depends on whether the approval shows a [document](stages.md#keep-a-plan-as-a-document):
+
+- The document and the approval's text are the same. The buttons come back, and the answer ends with "The plan is the
+  same. You can decide here.", which links to the approval's post. "Plan" is the document's name.
+- The document changed. The old post says "This was version 1." The new one says "I changed the plan. This is version
+  2." and then has the last answer, the text and the buttons. An answer of over 500 characters comes before it instead.
+- Only the approval's title or body changed, or it shows no document. The old post says "A message came first, so I'm
+  asking again.", and the new one follows the answer. An answer that the new post has in its title or body shows only
+  there.
+- The agent answered nothing, or gave the report it had before anybody wrote. The thread says "I read your message. The
+  plan stays as it is. You can decide here.", unless it answers another reply of the same turn.
+- The agent failed. The thread says "I couldn't answer your message yet. The plan stays as it is. Write to me and I'll try
+  again." Without a document, it leaves out the plan. The agent gets this message with your next one, and one answer is
+  for both (`TestAMessageAfterAFailedAnswer`). If no agent takes it before the run ends, the last line counts it.
+
+Tests: `TestSceneAQuestionAboutAPlan`, `TestSceneAChangeToAPlan`, `TestSceneTwoPeopleWriteWhileIRead`,
+`TestSceneTheAnswerFails`, `TestOneAnswerForTwoMessages`, `TestAnAnswerThatChangesOnlyTheTitle` and
+`TestAnApprovalWithoutADocument`.
+
+A Workflow without `conversation.agent` does the same.
 
 Mention the bot when your reply names a colleague. The run doesn't get "Yes, @bob agreed", and the approval stays
 open. It gets "@kworkflow Yes, @bob agreed". Do the same when an agent's message ends with a question and you answer
@@ -433,12 +460,12 @@ it in the thread.
 
 | What happens | What becomes of the reply |
 |---|---|
-| Several quick replies | Each goes to that agent, in order, and gets its own line. They close one approval |
-| A reply while that agent already works | It's a [message while an agent works](runtime.md#a-message-while-an-agent-works). The run's agent answers it, and the working agent gets it when it finishes its turn |
-| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The line changes to "I'll read your message later, if I get to it.", or to "Got your message." once an agent has it |
-| You change the reply right after you sent it | If the run hasn't taken it yet, the run gets the new text. Otherwise, the line adds "you changed your message after I took it, so the change doesn't count. Send the new text as a new message." |
-| You delete the reply right after you sent it | If the run hasn't taken it yet, the run doesn't get it. Otherwise, the line adds "you deleted your message after I took it, so it still counts." |
-| The agent there fails or says nothing | The run asks for the decision again, with the work as it was. The line changes to "I couldn't answer your message. I'll try again later, if I get to it." |
+| Several quick replies | Each goes to that agent, in order. They close one approval |
+| A reply while that agent reads one about an approval | The same agent answers it when it finishes its turn. The run's agent doesn't (`TestAMessageAfterOneThatClosedTheApproval`) |
+| A reply just as someone presses Approve | The run takes whichever comes first. If the decision wins, it stands, and the next agent gets the reply. The thread says "I'll read your message later, if I get to it.", or "Got your message." once an agent has it |
+| You change the reply | If the run hasn't taken it yet, the run gets the new text. Otherwise, the thread adds "you changed your message after I took it, so the change doesn't count. Send the new text as a new message." |
+| You delete the reply | If the run hasn't taken it yet, the run doesn't get it. Otherwise, its quote and its answer go, and the thread adds "you deleted your message after I took it, so it still counts." What a new version's post says of it stays (`TestAChangeAfterTheAnswer`) |
+| The agent of a wait fails or says nothing | The line changes to "I couldn't answer your message. I'll try again later, if I get to it." once the run is past that agent |
 | A reply once the run's history has [no room to go back](stages.md#send-messages-to-one-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
 | A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
 
@@ -594,9 +621,7 @@ one. Here is the thread of a run in which nothing goes wrong, under its first me
 | I'll replace the fixed sleep with a wait for the server.
 
 Shall I go ahead?
-@alice approved.
-
-✅ Approved. I'm on to the next step: Write the fix.
+@alice approved. I'm on it.
 
 | The test now waits for the server to answer, and no longer sleeps for a fixed time.
 I'm on to the next step: Wait for the tests. I'll wait up to 3 hours.
@@ -637,16 +662,16 @@ before the thread has read the run, the message also has what came out of the ro
   (`TestAWaitThatBeginsToAsk`).
 - **A wait that asked in vain**, when the run goes on after its `timeout`: "Nothing came in time for *Wait for the
   review*, and I went on." Test: `TestAWaitThatAskedInVain`.
-- **What a decision set off**: "Approved. I'm on to the next step: *Write the fix*." When the run
-  goes on after a no, the line says "The answer to *Approve the plan* was no." or "Nobody answered
-  *Approve the plan*."
+- **What a decision set off**: when an agent goes on at once, the note on the approval's post says so, as in "@alice
+  approved. I'm on it.", and no other line does (`TestWhenImOnIt`). When a wait or a `parallel` comes next, or the thread
+  has no post for the approval, a line says "Approved. I'm on to the next step: *Wait for the tests*." When the run goes
+  on after a no, it says "The answer to *Approve the plan* was no." or "Nobody answered *Approve the plan*."
 - **A step back.** The line names the step the run came from and says what the run knows of it:
   "The answer to *Approve the plan* was no, so I've gone back to *Write a plan*." The
   others are "*Review the fix* failed, so", "*Review the fix* ran out of time, so", "1 of 2 failed
   in *Check each file*, so" and "Nobody answered *Approve the plan*, so". After a step that
   ended well, the line says only "After *Review the fix*,", because the run doesn't know
-  what the Workflow's `next` made of the result. After a `waitEvent` step it says "Something came in for *Wait for the
-  tests*, so I'm working on *Write the fix* again." The line never names a `waitEvent` step that gave
+  what the Workflow's `next` made of the result. After a `waitEvent` step it says "I'm working on what came in." The line never names a `waitEvent` step that gave
   up with `onTimeout: continue`, because its author planned for that, unless the step has a `report` or `asks`
   (`TestAWaitThatGivesUpIsNoReasonToGoBack`, `TestAWaitThatGaveUpAndReports`). It names a step that the checklist leaves out only
   when that step didn't end well. A reply in the thread that sends a run back
@@ -655,9 +680,9 @@ before the thread has read the run, the message also has what came out of the ro
 - **A failure that the run goes on from**, such as "*Review the fix* failed." or "2 of 5 failed in
   *Check each file*."
 - **What a working agent said back.** When a person writes while an agent works, and the agent has read
-  the message, the thread shows the step's report on that reply:
-  "My answer from *Write the fix*:", and then the report as a quote. A step without a `report` shows none, and neither does one that
-  `conversation.checklist` leaves out, a blank reply, or a report that
+  the message, the thread shows the step's report on that reply as a quote. That includes a message from the inbox or
+  from `kw`, and a step that `conversation.checklist` leaves out. A step without a `report` shows none, and neither does
+  a blank reply or a report that
   [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). The inbox API has it in `messageReports`. When the next agent to start
   takes the message instead, that step's own report has its answer.
   Deleting the message doesn't remove the post. Test: `TestWhatTheThreadSaysOnce`.
@@ -768,7 +793,10 @@ One of these lines replaces a task's buttons (`TestHowATaskEnds`):
 | "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
-| "A message sent me back to work on this." | Someone replied in the thread, or sent the run a message another way, while an approval was open in a run with `conversation.messagesTo`. The line promises no answer, because the agent can fail or the run can end first |
+| "I'm reading a message about this first." | Someone replied in the thread, or sent the run a message another way, in a run with `conversation.messagesTo`. The buttons come back, or the line changes to one of the next three. When Slack refuses that change, the post stays as it is (`TestAPostThatCannotBeHeld`) |
+| "This was version 1." | A message ended the approval, and its document has a later version now |
+| "A message came first, so I'm asking again." | A message ended the approval, and a new post asks again |
+| "This is over, because a message came first." | A message ended the approval, and the run stopped or went on without asking again |
 | "This is over, so it can't be answered any more." | The run closed before anyone answered, or the run doesn't say how the task ended. It lists its latest 20 approvals |
 | "This can't be answered here any more. It may have been answered in the inbox." | Two reads of the run in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader. The buttons stay while the inbox has the task in the run's `closing` or can't read the run (`TestHowATaskEnds`, `TestATaskThatAReadLeavesOut`) |
 

@@ -692,9 +692,9 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			}
 			if sr.Status != StatusSkipped {
 				if sr.said != nil {
-					r.row(step.Name).Report = r.reportOn(ctx, sc, step, sr.Output, *sr.said)
+					r.row(step.Name).Report = r.answer(ctx, sc, step, sr.Output, *sr.said, sr.answers)
 				} else {
-					r.row(step.Name).Report = r.report(ctx, step, "")
+					r.row(step.Name).Report, _ = r.report(ctx, step, "")
 				}
 				r.setAbout(ctx, &step)
 			}
@@ -1019,7 +1019,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			}
 			res, left, err = r.turn(ctx, id, &input)
 		}
-		output := agentOutput(res)
+		output, answers := agentOutput(res), 0
 		var said *AgentStepResult
 		if err == nil && had != nil {
 			output, said, err = had, &res, r.adds(had, res)
@@ -1035,6 +1035,14 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 				// (TestABlankFirstReplyLeavesTheMessagesForTheNextAgent).
 				r.returnMessages(input.Data)
 			} else if takes && sc == r.top {
+				if taken, _ := input.Data[ir.MessagesKey].([]QueuedMessage); had != nil && len(taken) > 0 {
+					answers = taken[len(taken)-1].number
+				}
+				if answers > 0 && len(r.messages.queued) > 0 {
+					// The turns that follow change the step's result.
+					r.answer(ctx, sc, step, output, res, answers)
+					answers = 0
+				}
 				input.ContextID, input.Tenant, input.DeadlineAt, input.Asked = res.ContextID, res.Tenant, deadline, res.Asked
 				stopped = r.messageTurns(ctx, sc, step, id, input, output)
 			}
@@ -1049,7 +1057,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if stopped != nil {
 				return StepResult{Output: output}, stopped
 			}
-			return StepResult{Status: StatusSucceeded, Output: output, said: said}, nil
+			return StepResult{Status: StatusSucceeded, Output: output, said: said, answers: answers}, nil
 		}
 		if !r.stopping() {
 			r.returnMessages(input.Data)
@@ -1173,32 +1181,34 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			}
 			break
 		}
-		if report := r.answer(ctx, sc, step, output, res); report != "" {
-			r.changed(true)
-			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: taken[len(taken)-1].number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
-		}
+		r.answer(ctx, sc, step, output, res, taken[len(taken)-1].number)
 	}
 	return nil
 }
 
-// answer is step's report on res alone, for the people whose messages res replies to. It is "" when
-// conversation.checklist leaves the step out, and when the report says the same of a blank reply, so
-// it isn't about what the agent said (TestTheReportOnAReplyToAMessage).
-func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
-	if r.row(step.Name).Unlisted {
-		return ""
+// answer is step's report on res alone. When res replies to messages, up to the one with number, it is a MessageReport
+// for the people who wrote them, also of a step that conversation.checklist leaves out. A report that says the same of
+// a blank reply isn't about what the agent said, so it is none (TestTheReportOnAReplyToAMessage).
+func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult, number int) string {
+	out, ok := r.reportOn(ctx, sc, step, output, res)
+	if number == 0 || out == "" {
+		return out
 	}
-	out := r.reportOn(ctx, sc, step, output, res)
-	if res.Text = ""; out == "" || out == r.reportOn(ctx, sc, step, output, res) {
-		return ""
+	if ok {
+		res.Text = ""
+		if blank, _ := r.reportOn(ctx, sc, step, output, res); blank == out {
+			return out
+		}
 	}
+	r.changed(true)
+	r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: out}, maxMessageReports)
 	return out
 }
 
 // reportOn is step's report as if res were its agent's only reply, which stands in for a report with nothing to say.
 // Nothing stands in for the report of a step that conversation.checklist leaves out
-// (TestTheAPIShowsNoReplyOfAnUnlistedStep). output is the step's whole result.
-func (r *runner) reportOn(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
+// (TestTheAPIShowsNoReplyOfAnUnlistedStep). output is the step's whole result, and ok says that the report evaluated.
+func (r *runner) reportOn(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) (text string, ok bool) {
 	whole := sc.steps[step.Name]
 	defer func() { sc.steps[step.Name] = whole }()
 	alone := maps.Clone(output)

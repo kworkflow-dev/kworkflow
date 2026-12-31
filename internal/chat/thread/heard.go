@@ -347,7 +347,7 @@ func (t *thread) shorten(room int) {
 	}
 	for _, tasks := range [][]Task{t.Tasks, t.Decided} {
 		for i := range over(tasks, room) {
-			tasks[i].Body = []chat.Part{{Line: words(tasks[i].title())}}
+			tasks[i].Body, tasks[i].Open = []chat.Part{{Line: words(tasks[i].title())}}, chat.Post{}
 		}
 	}
 	cut = over(t.Changes, room)

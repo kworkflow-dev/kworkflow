@@ -389,8 +389,8 @@ func TestAStopDuringAnAnswerCancelsTheStep(t *testing.T) {
 	}
 }
 
-// While the planner answers a message that closed the approval, one more message goes to the planner too. Only the
-// first receipt says that the planner answers.
+// While the planner answers a message that closed the approval, one more message goes to the planner too. Both
+// receipts say that the planner answers.
 func TestAMessageAfterOneThatClosedTheApproval(t *testing.T) {
 	fake := fakea2a.New(nil)
 	env := newEnv(t, fake)
@@ -415,7 +415,7 @@ func TestAMessageAfterOneThatClosedTheApproval(t *testing.T) {
 	if _, err := run(t, env, planned(5), map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	if want := [2]engine.MessageReceipt{{Number: 1, Discussed: true}, {Number: 2}}; receipts != want {
+	if want := [2]engine.MessageReceipt{{Number: 1, Discussed: true}, {Number: 2, Discussed: true}}; receipts != want {
 		t.Errorf("receipts = %+v, want %+v", receipts, want)
 	}
 	wantOpenings(t, fake, "", "ctx-0 add a test", "ctx-0 and the docs")
@@ -878,5 +878,90 @@ func TestCancellingADiscussedRunIsNotAReply(t *testing.T) {
 	env.OnActivity(a.Audit, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	if _, err := run(t, env, planned(10), map[string]any{}); err == nil || !strings.Contains(err.Error(), "canceled") {
 		t.Errorf("the run ended with %v, want canceled", err)
+	}
+}
+
+// The first answer of a visit that a message caused is a MessageReport too, of the message that it had.
+func TestTheFirstAnswerOfAVisitIsAMessageReport(t *testing.T) {
+	def := planned(10)
+	def.Stages[0].Step = reporting(def.Stages[0].Step, "${{ steps.plan.output.text }}")
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		return []fakea2a.Stage{reply([]string{"plan", strings.Repeat("It is safe. ", 100), "second", "done"}[i])}
+	})
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+	send(env, 2*time.Hour, engine.Message{From: "bob", Text: "and now?"})
+	g.answer(10*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, m := range queryStatus(t, env).MessageReports {
+		got = append(got, m.Number)
+		if m.Number == 1 && len(m.Report) <= 500 {
+			t.Errorf("the report of message 1 has %d characters, want its answer of 1,200", len(m.Report))
+		}
+	}
+	if !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("reports of messages %v, want [1 2]", got)
+	}
+}
+
+// The message that comes while the planner answers has its own turn, so the first answer is recorded before that.
+func TestEachAnswerOfAVisitIsAMessageReport(t *testing.T) {
+	def := planned(10)
+	def.Stages[0].Step = reporting(def.Stages[0].Step, "${{ steps.plan.output.text }}")
+	fake := fakea2a.New(nil)
+	env := newEnv(t, fake)
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i == 1 {
+			send(env, 2*time.Second, engine.Message{From: "bob", Text: "and quick?"})
+		}
+		return busy(reply([]string{"plan", "It is safe.", "It is quick.", "done"}[i]))
+	}
+	g := watchGates(env)
+	send(env, time.Hour, engine.Message{From: "alice", Text: "is it safe?"})
+	g.answer(10*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range queryStatus(t, env).MessageReports {
+		got = append(got, fmt.Sprint(m.Number, " ", m.Report))
+	}
+	if want := []string{"1 It is safe.", "2 It is quick."}; !slices.Equal(got, want) {
+		t.Errorf("reports %q, want %q", got, want)
+	}
+}
+
+// The planner fails to answer, and the approval asks again. The next message gives it both, and one answer is for both.
+func TestAMessageAfterAFailedAnswer(t *testing.T) {
+	def := planned(10)
+	def.Stages[0].Step = reporting(def.Stages[0].Step, "${{ steps.plan.output.text }}")
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: "TASK_STATE_FAILED"}}
+		}
+		return []fakea2a.Stage{reply([]string{"plan", "", "Both are safe.", "done"}[i])}
+	})
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	send(env, time.Hour, engine.Message{From: "bob", Text: "is it safe?"})
+	waiting := statusAt(t, env, 90*time.Minute)
+	send(env, 2*time.Hour, engine.Message{From: "bob", Text: "and on Friday?"})
+	g.answer(10*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(waiting.Waiting, []int{1}) || waiting.Current().Name != "ok" {
+		t.Errorf("messages %v wait at %s, want [1] at the approval", waiting.Waiting, waiting.Current().Name)
+	}
+	if got := openings(t, fake); !strings.HasSuffix(got[2], "is it safe?,and on Friday?") {
+		t.Errorf("the planner got %q, want both messages", got[2])
+	}
+	reports := queryStatus(t, env).MessageReports
+	if len(reports) != 1 || reports[0].Number != 2 || reports[0].Report != "Both are safe." {
+		t.Errorf("reports %+v, want one for message 2", reports)
 	}
 }

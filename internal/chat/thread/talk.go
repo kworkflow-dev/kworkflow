@@ -233,7 +233,7 @@ func (t *thread) sayTalk(ctx workflow.Context) {
 		if t.Told[taskKey+item.ID] || !a.asks(item.ID) {
 			continue
 		}
-		p, body := taskPost(inbox.RunDetail{}, item)
+		p, body := taskPost(inbox.RunDetail{}, item, nil)
 		p.Parts = append(p.Parts, chat.Part{Line: line{raw("Only "), person(a.Person), raw(" can answer this.")}, Small: true})
 		p.writers = []string{a.Person}
 		t.Tasks = append(t.Tasks, Task{ID: item.ID, Title: cmp.Or(item.Title, item.Step), Body: body, Turn: a.Turn})

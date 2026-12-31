@@ -94,9 +94,10 @@ type MessageReceipt struct {
 	// Number counts the messages the run has accepted, this one included. RunStatus's Waiting has
 	// it while the message waits for an agent step.
 	Number int `json:"number"`
-	// Discussed says that the message ends the open approval or wait, and that the agent of a MessagesTo stage
-	// answers it. A decision that came first stands (TestAMessageRacesADecision), and the message goes on after
-	// it. An event that came first waits for the wait's next visit (TestAMessageAndItsEventInOneTask).
+	// Discussed says that the agent of a MessagesTo stage answers the message, because it ends the open approval or
+	// wait, or because it came while that agent answers one that ended an approval. A decision that came first
+	// stands (TestAMessageRacesADecision), and the message goes on after it. An event that came first waits for the
+	// wait's next visit (TestAMessageAndItsEventInOneTask).
 	Discussed bool `json:"discussed,omitempty"`
 }
 
@@ -136,11 +137,13 @@ const (
 // AsksAgain says that an agent works for a message that sent the run back from an approval, which asks
 // for its decision again after that.
 func (v RunView) AsksAgain() bool {
-	now := v.Current()
-	return now != nil && now.Back != nil && now.Back.Status == StatusReplied && !v.Stopping && v.Close == nil &&
-		slices.ContainsFunc(v.Steps, func(from StepState) bool {
-			return from.Name == now.Back.From && from.Kind == ir.KindApproval && from.Times > 0
-		})
+	return !v.Stopping && v.Close == nil && asksAgain(v.Current(), v.Steps)
+}
+
+func asksAgain(now *StepState, steps []StepState) bool {
+	return now != nil && now.Back != nil && now.Back.Status == StatusReplied && slices.ContainsFunc(steps, func(from StepState) bool {
+		return from.Name == now.Back.From && from.Kind == ir.KindApproval && from.Times > 0
+	})
 }
 
 // Fate is what becomes of the message that has number in the run.
@@ -237,7 +240,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			queued.number = r.messages.accepted
 			r.messages.queued = append(r.messages.queued, queued)
 			r.changed(true)
-			return MessageReceipt{Number: r.messages.accepted, Discussed: r.now.EndsOnMessage()}, nil
+			return MessageReceipt{Number: r.messages.accepted, Discussed: r.now.EndsOnMessage() || asksAgain(r.now, r.rows)}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
 			if err := checkMessage(vctx, m); err != nil {

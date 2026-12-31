@@ -58,7 +58,7 @@ func TestWhichQuestionsGetButtons(t *testing.T) {
 		return task
 	}
 	labels := func(task inbox.TaskItem) (out []string) {
-		p, _ := taskPost(inbox.RunDetail{ID: stubRun}, task)
+		p, _ := taskPost(inbox.RunDetail{ID: stubRun}, task, nil)
 		for _, b := range p.Buttons {
 			out = append(out, b.Label)
 		}

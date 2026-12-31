@@ -272,7 +272,8 @@ func (t *thread) changeNext(ctx workflow.Context) {
 	case out.Outcome == chat.Refused && out.Reason == chat.Gone:
 		t.Shown[call.Message] = gone
 	case isTask && (why != "" || s.Refused >= maxRefused):
-		if j := t.task(id); j >= 0 {
+		// A post that only lost its buttons for a while stays as it is (TestAPostThatCannotBeHeld).
+		if j := t.task(id); j >= 0 && len(t.Tasks[j].Note) > 0 {
 			t.queue(ctx, t.Tasks[j].apart(), cause)
 		}
 	case why != "":
@@ -282,10 +283,8 @@ func (t *thread) changeNext(ctx workflow.Context) {
 		return
 	}
 	t.Changes = slices.Delete(t.Changes, i, i+1)
-	if isTask {
-		if j := t.task(id); j >= 0 && t.Tasks[j].By == "" {
-			t.Decided = append(t.Decided, t.Tasks[j])
-		}
+	if j := t.task(id); isTask && j >= 0 && len(t.Tasks[j].Note) > 0 {
+		t.Decided = append(t.Decided, t.Tasks[j])
 		t.Tasks = slices.DeleteFunc(t.Tasks, func(task Task) bool { return task.ID == id })
 	}
 }

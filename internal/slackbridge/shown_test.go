@@ -183,10 +183,10 @@ next: [{to: feedback}]
 	for id := range 8 {
 		send("pull_request_review_comment", githubSaid("created", "comment", 20+id, "alice", map[string]any{"pull_request_review_id": 50, "body": strings.Repeat("<&*", 700)}))
 	}
-	p.soon("the review", func() bool { return len(posts("pull/7#20")) == 1 })
-	review := p.in(first.TS, "pull/7#20")
-	require.Len(t, review, 1, "one message")
-	require.Contains(t, drawn(review[0].Blocks.BlockSet), "6 more: https://github.example/o/r/pull/7#22>.", "the others that do not fit, with a link to the first")
+	p.soon("the review, with a link to the first comment that doesn't fit", func() bool {
+		return strings.Contains(strings.Join(posts("pull/7#20"), ""), "6 more: https://github.example/o/r/pull/7#22>.")
+	})
+	require.Len(t, posts("pull/7#20"), 1, "one message")
 
 	p.ready.Store(true)
 	p.soon("the report", func() bool { return len(posts("The budget test fails.")) > 0 })

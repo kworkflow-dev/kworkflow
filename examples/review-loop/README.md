@@ -55,7 +55,7 @@ the address of a failed CI run. `approve` has none, because a reason
 typed in the inbox is private. A maintainer who writes in the thread while `coder` or `reviewer` works
 sees there what the agent said back, because the thread shows the `report` on that reply.
 `conversation.detail: full` also posts, as the agents work, what they write between tool calls and a line for each
-tool call: its name, whether it failed and one line of its command, file or search. kworkflow hides tokens, keys and
+tool call: its name, whether it failed and one line of its command, file, search or URL. kworkflow hides tokens, keys and
 passwords of known shapes there, and can't hide a secret that looks like any other word, so use it only where
 everyone in the thread may read what the agents run. Leave it out, or write `short`, for a thread with a count of tool
 calls and nothing more.

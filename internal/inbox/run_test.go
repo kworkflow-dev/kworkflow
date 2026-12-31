@@ -633,6 +633,16 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 		agents = append(agents, task.Agent)
 	}
 	require.ElementsMatch(t, []string{"one", "two"}, agents, "the tasks that a thread reads, through the engine")
+	alone := def
+	alone.Steps = agent("one")
+	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "2"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: alone})
+	require.NoError(t, err)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		work, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "2"))
+		assert.NoError(c, err)
+		assert.Equal(c, "one", work.Step)
+		assert.False(c, work.Parts)
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 	down.Store(true)
 	reads("one agent can't be reached", nil)
 	down.Store(false)

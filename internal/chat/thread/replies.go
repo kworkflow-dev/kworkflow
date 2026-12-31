@@ -144,6 +144,11 @@ type Answer struct {
 	Final bool `json:",omitempty"`
 }
 
+const (
+	mayNotWrite = "I can't take messages from you here. Ask an operator if you need to write to me."
+	noAccess    = "I couldn't take your message: this is long over, or you don't have access to it."
+)
+
 // messageRefusal says why a run didn't get a message. Everyone in the thread reads it, so it names no
 // account.
 func messageRefusal(r chat.Result) string {
@@ -151,10 +156,6 @@ func messageRefusal(r chat.Result) string {
 		return "I don't know whether I got your message. If nothing comes of it, send it again."
 	}
 	switch r.Reason {
-	case chat.Forbidden:
-		return "I can't take messages from you here."
-	case chat.Gone:
-		return "I couldn't take your message: this is long over, or you don't have access to it."
 	case chat.Full:
 		return "too many messages are waiting, so I didn't take yours. Send it again later."
 	case chat.TooLarge:

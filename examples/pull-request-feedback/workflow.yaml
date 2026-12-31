@@ -82,22 +82,27 @@ spec:
           the plan changes.
         # The planner has read the issue in this session. A visit for a message continues the same one.
         continueFrom: read
-      # The plan that people approve and that the coder reads, and the approval's body. The plan field of the reply,
-      # else the last reply in prose that isn't JSON, else nothing. An answer in JSON keeps the last version.
+      # The plan that people approve and that the coder reads, and the approval's body: the plan field of the reply, else
+      # the reply itself when it is prose that holds no JSON, else nothing. Only the first reply of a visit can be the
+      # plan, so an answer in prose to a question keeps the plan that people read. An answer in JSON keeps it too.
       document:
         name: Plan
         text: >-
           ${{ cel.bind(d, steps.plan.output.data, type(d.?plan.orValue(0)) == string && d.plan != '' ? d.plan :
-          steps.plan.output.replies.filter(r, r.text != '' && r.data == {} &&
-          !r.text.matches('(^|\\n)\\s*[{]\\s*"')).map(r, r.text).last().orValue('')) }}
+          steps.plan.output.replies.first().optMap(r, r.data == {} && !r.text.matches('[{]\\s*"') ? r.text : '').orValue('')) }}
       # The first of these texts that the reply has, and never raw JSON. A reply to a message can have only an answer.
       report: >-
         ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),
         d.?plan.orValue('')].filter(t, type(t) == string && t != '') +
         [d == {} && !steps.plan.output.text.matches('(^|\\n)\\s*[{]\\s*"') ? steps.plan.output.text :
         "I couldn't read the plan that I wrote."])[0]) }}
+      # With no plan the stage runs again, three times at most (TestWhatTheApproverOfAPlanReads), and then the run says
+      # that it tried as often as it may.
+      maxVisits: 3
       next:
-        - to: approvePlan
+        - when: steps.plan.document.version > 0
+          to: approvePlan
+        - to: plan
     approvePlan:
       description: Approve the plan
       approval:

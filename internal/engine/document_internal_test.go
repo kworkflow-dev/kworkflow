@@ -64,16 +64,27 @@ func TestADocumentKeepsItsLatestVersionsWithinTheLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("the cap of 20 leaves what 1 MiB allows, and no less", func(t *testing.T) {
-		l := documentLog{}
-		const size = 60 << 10
-		for i := range 30 {
-			add(l, "plan", strings.Repeat(string(rune('a'+i)), size))
-		}
-		if got, want := kept(l, "plan"), keptBytes/size; got != want {
-			t.Errorf("%d versions keep their text, want %d", got, want)
-		}
-	})
+	for _, size := range []int{60 << 10, 50 << 10} {
+		t.Run(fmt.Sprint("the cap of 20 leaves what 1 MiB allows, and no less, with ", size>>10, " KiB"), func(t *testing.T) {
+			l := documentLog{}
+			for i := range 30 {
+				add(l, "plan", strings.Repeat(string(rune('a'+i)), size))
+			}
+			if got, want := kept(l, "plan"), min(keptBytes/size, keptVersions); got != want {
+				t.Errorf("%d versions keep their text, want %d", got, want)
+			}
+			if got := len(l["plan"]) * size; got < keptBytes {
+				t.Fatalf("the test's texts total %d bytes, too few to reach the cap", got)
+			}
+			total := 0
+			for _, v := range l["plan"] {
+				total += len(v.Text)
+			}
+			if total > keptBytes {
+				t.Errorf("%d bytes kept, want at most %d", total, keptBytes)
+			}
+		})
+	}
 
 	t.Run("an old document's only version keeps its text", func(t *testing.T) {
 		l := documentLog{}
@@ -117,5 +128,25 @@ func TestADocumentLosesInvisibleCharactersAndTrailingSpaces(t *testing.T) {
 	got, _ := documentText("a\u0090b  \r\n\n\n\nc\u202e")
 	if want := "a b\n\nc"; got != want {
 		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+func TestAnUnchangedDocumentTextComesBackEmpty(t *testing.T) {
+	in := publicInput{Template: "A  plan.\n", Document: true}
+	first, err := evalPublic(t.Context(), in)
+	if err != nil || first.Text != "A  plan." {
+		t.Fatalf("got %q, %v, want the text", first.Text, err)
+	}
+	in.Last = first.Hash
+	if again, err := evalPublic(t.Context(), in); err != nil || again.Text != "" {
+		t.Errorf("the same text again came back as %q, %v, want none", again.Text, err)
+	}
+	in.Template = "A plan.\n\n"
+	if again, err := evalPublic(t.Context(), in); err != nil || again.Text != "" {
+		t.Errorf("the same words in other spaces came back as %q, %v, want none", again.Text, err)
+	}
+	in.Template = "Another plan."
+	if other, err := evalPublic(t.Context(), in); err != nil || other.Text != "Another plan." {
+		t.Errorf("other words came back as %q, %v, want the text", other.Text, err)
 	}
 }

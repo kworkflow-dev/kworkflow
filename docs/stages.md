@@ -353,8 +353,9 @@ plan:
   "There's no Plan yet." before the first version. With a `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`. A
   message still closes the approval, as [below](#send-messages-to-one-agent) says.
 - A version keeps up to 64 KiB. A longer text ends with a line that says it was cut, and a version counts as new
-  when anything after the cut differs. A run keeps the text of the last 20 versions of a document, and of 1 MiB in
-  all. Older versions keep their number and lose their text. Tests: `TestADocumentKeepsItsLatestVersionsWithinTheLimits`,
+  when anything after the cut differs. The run keeps in memory the text of the last 20 versions of a document, and of
+  1 MiB in all, and an expression can read only these. Older versions keep their number and lose their text there, but
+  the run's history in Temporal still holds every version. Tests: `TestADocumentKeepsItsLatestVersionsWithinTheLimits`,
   `TestALongDocumentEndsWhereTheRunCutsIt`.
 - Approvals show the text and Temporal stores it, so never put a secret in it.
 

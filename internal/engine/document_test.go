@@ -18,6 +18,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 const planText = "${{ steps.plan.output.data.?plan.orValue('') }}"
@@ -193,4 +194,75 @@ func TestAReportReadsTheVersionOfItsOwnVisit(t *testing.T) {
 	_, err := run(t, env, definition(step), nil)
 	require.NoError(t, err)
 	require.Equal(t, "version 1", queryStatus(t, env).Steps[0].Report)
+}
+
+// A question at the open approval of the example's plan is answered by the planner, and the answer must not become the
+// plan. The approval that follows shows the plan again.
+func TestAnAnswerAtThePlanApprovalIsNotThePlan(t *testing.T) {
+	const plan = "Step 1. Add the policy."
+	all := `{"summary": "A policy.", "plan": "` + plan + `"}`
+	for name, tt := range map[string]struct{ answer, said string }{
+		"in JSON":                  {`{"answer": "Yes, it is safe."}`, "Yes, it is safe."},
+		"in prose":                 {"Yes, it is safe.", "Yes, it is safe."},
+		"in JSON, with a new plan": {`{"answer": "Yes.", "plan": "Step 1. Add the policy, and test it."}`, "Yes."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				return []fakea2a.Stage{reply([]string{`{"summary": "An issue."}`, all, tt.answer}[min(i, 2)])}
+			})
+			env := newEnv(t, fake)
+			send(env, time.Minute, engine.Message{From: "alice", Text: "is it safe?"})
+			g := watchGates(env)
+			for visit := range 2 {
+				id := fmt.Sprintf("%s/s/approvePlan/v%d/h", testTask.ID, visit+1)
+				env.RegisterDelayedCallback(func() {
+					g.mu.Lock()
+					task := g.runs[id]
+					g.mu.Unlock()
+					_ = env.UpdateWorkflowByID(task.ID, engine.RespondUpdate, task.ID, capture{&outcome{}}, inboxkey.Sign(task, engine.Response{Responder: "alice", Approved: true}))
+				}, time.Duration(visit+2)*time.Hour)
+			}
+			def := *example(t, "pull-request-feedback")
+			for i, st := range def.Stages {
+				if st.Name == "implement" {
+					def.Stages[i].Next = []ir.Transition{{To: ir.End}}
+				}
+			}
+			_, err := run(t, env, def, map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
+			require.NoError(t, err)
+			var bodies []string
+			for _, in := range g.opened {
+				bodies = append(bodies, in.Body)
+			}
+			want := plan
+			if strings.Contains(tt.answer, "test it") {
+				want = "Step 1. Add the policy, and test it."
+			}
+			require.NotEmpty(t, bodies)
+			for _, b := range bodies {
+				require.Contains(t, []string{plan, want}, b)
+			}
+			opens := fake.Opens()
+			require.Equal(t, want, openingData(t, opens[len(opens)-1])["plan"])
+			st := queryStatus(t, env)
+			var said string
+			for _, r := range append(st.Earlier, st.Steps...) {
+				if r.Visit() == "plan/2" {
+					said = r.Report
+				}
+			}
+			require.Equal(t, tt.said, said, "the report of the visit that answered is what the thread shows")
+		})
+	}
+}
+
+func TestAResultReadsADocumentOfAStepThatNeverRan(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: failed}} }))
+	plan := agentStep("plan", "Plan it.")
+	plan.Document = &ir.Document{Name: "Plan", Text: planText}
+	def := definition(agentStep("first", "Fail."), plan)
+	def.Result = &ir.Result{Text: "version ${{ steps.plan.document.version }}: '${{ steps.plan.document.text }}'"}
+	_, err := run(t, env, def, nil)
+	require.Error(t, err)
+	require.Equal(t, "version 0: ''", queryStatus(t, env).Result.Text)
 }

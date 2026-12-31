@@ -404,7 +404,7 @@ type Document struct {
 	// succeeds, and counts a new version when the words differ from the last version's, whatever the
 	// spaces and line breaks. An empty text, or one that fails to evaluate, keeps the last version,
 	// and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line
-	// that says so. It keeps the text of the last 20 versions of a document, and of 1 MiB in all.
+	// that says so. Temporal's history holds every version, and expressions read the latest.
 	// Read the latest as steps.<name>.document.text and its number as steps.<name>.document.version,
 	// which are empty and 0 before the first version. An approval can show the text and Temporal
 	// stores it, so leave out secrets.

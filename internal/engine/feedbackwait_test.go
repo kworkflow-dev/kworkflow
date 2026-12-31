@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -603,7 +602,7 @@ func TestAReturnCostsTheSameWhateverTheMailboxHolds(t *testing.T) {
 }
 
 // The approval of the example's plan shows the plan that the coder gets, whatever a weak model makes of the reply it is
-// asked for. Before the first plan it says so, and the coder's plan is empty.
+// asked for. With no plan the run asks the planner again, and stops after three tries.
 func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 	const summary, plan = "The chart lets every pod reach the inbox. A NetworkPolicy closes it.", "I read the chart.\n\n1. charts/x.yaml: add a NetworkPolicy\n2. test it"
 	object := func(fields map[string]any) string { raw, _ := json.Marshal(fields); return string(raw) }
@@ -628,7 +627,8 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, plan, summary},
 		"an answer in prose":       {[]string{all, "Yes, it is safe."}, plan, summary},
 		"prose, then an answer":    {[]string{plan, `{"answer": "Yes."}`}, plan, "Yes."},
-		"prose and a new one":      {[]string{plan, "Another plan."}, "Another plan.", plan + "\n\nAnother plan."},
+		"prose and a new one":      {[]string{plan, "Another plan."}, plan, plan + "\n\nAnother plan."},
+		"broken JSON in prose":     {[]string{`Here it is: {"summary": "s", "plan": "Step 1`}, none, unread},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(func(i int) []fakea2a.Stage {
@@ -657,12 +657,17 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 				}
 			}
 			_, err := run(t, env, def, map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
-			require.NoError(t, err)
-			want := cmp.Or(tt.plan, "There's no Plan yet.")
 			opens := fake.Opens()
+			if tt.plan == none {
+				require.Equal(t, engine.ErrMaxVisits, engine.ErrorType(err))
+				require.Empty(t, asked.Title)
+				require.Len(t, opens, 1+3, "the reading and three tries at a plan")
+				return
+			}
+			require.NoError(t, err)
 			coder := openingData(t, opens[len(opens)-1])
 			require.Equal(t, "Go ahead with this plan for issue 114?", asked.Title)
-			require.Equal(t, want, asked.Body)
+			require.Equal(t, tt.plan, asked.Body)
 			require.Equal(t, tt.plan, coder["plan"])
 			require.Equal(t, tt.report, report)
 		})
@@ -685,7 +690,12 @@ func TestWhatTheThreadSaysOfTheIssue(t *testing.T) {
 		"broken lines":   {"Here it is:\n{\n  \"summary\": \"a", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(tt.reply)} }))
+			env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage {
+				if i == 0 {
+					return []fakea2a.Stage{reply(tt.reply)}
+				}
+				return []fakea2a.Stage{reply(`{"plan": "A plan."}`)}
+			}))
 			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{}, nil)
 			_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
 			if engine.ErrorType(err) != engine.ErrRejected {
@@ -711,7 +721,12 @@ func TestWhatTheThreadSaysOfTheFix(t *testing.T) {
 		"Done:\n{\n  \"details\": \"a":                      unread,
 		strings.Repeat("I changed one more file. ", 30):     strings.TrimSpace(strings.Repeat("I changed one more file. ", 13)) + " …",
 	} {
-		env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(reply1)} }))
+		env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage {
+			if i == 1 {
+				return []fakea2a.Stage{reply(`{"plan": "A plan."}`)}
+			}
+			return []fakea2a.Stage{reply(reply1)}
+		}))
 		env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{Approved: true}, nil)
 		newMailbox(env)
 		_, err := run(t, env, *example(t, "pull-request-feedback"), map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})

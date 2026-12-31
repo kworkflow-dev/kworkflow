@@ -188,15 +188,21 @@ func TestConfigure(t *testing.T) {
 	require.NoError(t, os.Chmod(open, 0o640))
 	require.NoError(t, os.WriteFile(empty, nil, 0o600))
 	for name, c := range map[string]struct {
-		args  []string
-		env   map[string]string
-		token string
-		err   string
+		args    []string
+		env     map[string]string
+		token   string
+		signsIn bool
+		err     string
 	}{
 		"the saved token":            {args: []string{"-server", "https://inbox"}, token: "saved"},
 		"the server from the env":    {env: map[string]string{"KWORKFLOW_SERVER": "https://inbox"}, token: "saved"},
 		"the token from the env":     {args: []string{"-server", "https://inbox"}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "env"},
 		"a file beats the env":       {args: []string{"-server", "https://inbox", "-token-file", saved}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "saved"},
+		"a sign-in":                  {args: []string{"-server", "https://inbox"}, env: map[string]string{"KWORKFLOW_OIDC_ISSUER": "https://idp", "KWORKFLOW_OIDC_CLIENT_ID": "kw"}, signsIn: true},
+		"a token beats the sign-in":  {args: []string{"-server", "https://inbox", "-oidc-issuer", "https://idp"}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "env"},
+		"a file beats the sign-in":   {args: []string{"-server", "https://inbox", "-oidc-issuer", "https://idp", "-token-file", saved}, token: "saved"},
+		"a sign-in without a client": {args: []string{"-server", "https://inbox", "-oidc-issuer", "https://idp"}, err: "-oidc-client-id"},
+		"a sign-in over http":        {args: []string{"-server", "https://inbox", "-oidc-issuer", "http://idp", "-oidc-client-id", "kw"}, err: "must be an https URL"},
 		"no server":                  {err: "say where the inbox is"},
 		"http":                       {args: []string{"-server", "http://inbox"}, err: "-allow-http"},
 		"http that is allowed":       {args: []string{"-server", "http://inbox", "-allow-http"}, token: "saved"},
@@ -220,6 +226,7 @@ func TestConfigure(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, c.token, client.token)
+			require.Equal(t, c.signsIn, client.signIn != nil)
 		})
 	}
 }

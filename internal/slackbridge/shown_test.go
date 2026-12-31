@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,6 +99,15 @@ func githubSaid(action, field string, id int, who string, fields map[string]any)
 // thread in Slack. The wait is the example's.
 func TestAReviewShowsInTheRunsThread(t *testing.T) {
 	p := newWholePath(t)
+	server := p.server
+	var reads sync.RWMutex
+	p.server = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/runs/") {
+			reads.RLock()
+			defer reads.RUnlock()
+		}
+		server.ServeHTTP(w, r)
+	})
 	defer p.serve()()
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
@@ -179,10 +189,19 @@ next: [{to: feedback}]
 	require.NotContains(t, body[0].Text, "<!channel>")
 	require.NotContains(t, posts("deleted")[0], "Gone soon.")
 
-	// A review of long comments is one message, with the number of those that don't fit and a link to the first.
+	// A review of long comments is one message, with the number of those that don't fit and a link to the first. The
+	// thread reads the run once it has them all, because comments that come after a read and don't fit are a message
+	// of their own (TestAnEventThatDoesNotFitIsAMessageOfItsOwn).
+	reads.Lock()
 	for id := range 8 {
 		send("pull_request_review_comment", githubSaid("created", "comment", 20+id, "alice", map[string]any{"pull_request_review_id": 50, "body": strings.Repeat("<&*", 700)}))
 	}
+	p.soon("the run to have the review", func() bool {
+		v, err := p.client.QueryWorkflow(t.Context(), run.GetID(), "", engine.StatusQuery)
+		var status engine.RunStatus
+		return err == nil && v.Get(&status) == nil && len(status.Shown[len(status.Shown)-1].Events) == 8
+	})
+	reads.Unlock()
 	p.soon("the review, with a link to the first comment that doesn't fit", func() bool {
 		return strings.Contains(strings.Join(posts("pull/7#20"), ""), "6 more: https://github.example/o/r/pull/7#22>.")
 	})

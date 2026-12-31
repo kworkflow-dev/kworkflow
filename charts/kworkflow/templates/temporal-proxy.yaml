@@ -49,7 +49,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
 spec:
   selector:
-    {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 4 }}
+    {{- include "kworkflow.podLabels" (dict "root" $ "name" "temporal-proxy") | nindent 4 }}
   ports:
     - name: grpc
       port: 7233
@@ -70,13 +70,13 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 8 }}
+        {{- include "kworkflow.podLabels" (dict "root" $ "name" "temporal-proxy") | nindent 8 }}
       annotations:
         checksum/config: {{ toJson $config | sha256sum }}
     spec:
       serviceAccountName: {{ $name }}
       {{- include "kworkflow.podFields" . | nindent 6 }}
-      {{- include "kworkflow.spread" "temporal-proxy" | nindent 6 }}
+      {{- include "kworkflow.spread" (dict "root" $ "name" "temporal-proxy") | nindent 6 }}
       containers:
         - name: envoy
           image: {{ $proxy.image }}

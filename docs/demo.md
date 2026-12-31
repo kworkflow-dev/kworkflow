@@ -96,7 +96,7 @@ bash test/e2e/send-github-check-suite.sh <owner/repo> <head sha> http://localhos
 At any point while the run waits, delete the worker pod:
 
 ```sh
-kubectl -n kworkflow delete pod -l app.kubernetes.io/component=worker
+kubectl -n kworkflow delete pod -l app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component=worker
 ```
 
 The Deployment replaces the pod, and the run continues from where it was. It opens no

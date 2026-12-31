@@ -94,11 +94,11 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "kworkflow.selectorLabels" "controller" | nindent 8 }}
+        {{- include "kworkflow.podLabels" (dict "root" $ "name" "controller") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}-controller
       {{- include "kworkflow.podFields" . | nindent 6 }}
-      {{- include "kworkflow.spread" "controller" | nindent 6 }}
+      {{- include "kworkflow.spread" (dict "root" $ "name" "controller") | nindent 6 }}
       containers:
         - name: controller
           {{- include "kworkflow.container" (dict "root" $ "name" "controller") | nindent 10 }}

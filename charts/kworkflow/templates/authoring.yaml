@@ -140,7 +140,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "kworkflow.selectorLabels" "authoring" | nindent 8 }}
+        {{- include "kworkflow.podLabels" (dict "root" $ "name" "authoring") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}-authoring
       {{- include "kworkflow.podFields" . | nindent 6 }}

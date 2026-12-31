@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "kworkflow.selectorLabels" "temporal" | nindent 8 }}
+        {{- include "kworkflow.podLabels" (dict "root" $ "name" "temporal") | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       {{- include "kworkflow.podFields" . | nindent 6 }}
@@ -74,7 +74,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
 spec:
   selector:
-    {{- include "kworkflow.selectorLabels" "temporal" | nindent 4 }}
+    {{- include "kworkflow.podLabels" (dict "root" $ "name" "temporal") | nindent 4 }}
   ports:
     - name: grpc
       port: 7233
@@ -91,7 +91,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      {{- include "kworkflow.selectorLabels" "temporal" | nindent 6 }}
+      {{- include "kworkflow.podLabels" (dict "root" $ "name" "temporal") | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -103,6 +103,9 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values: [server, worker, controller, authoring, authoring-gitops]
+              - key: app.kubernetes.io/instance
+                operator: In
+                values: [{{ .Release.Name }}]
       ports:
         - port: 7233
 ---

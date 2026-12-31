@@ -80,7 +80,7 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		defer p.mu.Unlock()
 		p.codes++
 		p.scope = r.PostFormValue("scope")
-		answer(w, http.StatusOK, map[string]any{"device_code": "device", "user_code": "ABCD\x1b[2J\n-EFGH", "verification_uri": p.URL + "/device", "expires_in": p.codeLasts, "interval": 1})
+		answer(w, http.StatusOK, map[string]any{"device_code": "device", "user_code": "ABCD\x1b[2J\n-EFGH", "verification_uri": p.URL + "/device\x1b[2J\n", "expires_in": p.codeLasts, "interval": 1})
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
@@ -153,7 +153,7 @@ func TestSignInWithACode(t *testing.T) {
 	var out bytes.Buffer
 	s := p.signIn(t, dir)
 	require.NoError(t, s.start(t.Context(), &out))
-	require.Contains(t, out.String(), p.URL+"/device\n")
+	require.Contains(t, out.String(), "  "+p.URL+"/device[2J\n")
 	require.Contains(t, out.String(), "  ABCD[2J -EFGH\n")
 	require.Equal(t, "openid groups offline_access", p.scope)
 	info, err := os.Stat(s.path)
@@ -258,17 +258,24 @@ func TestOthersCantReadTheSignIn(t *testing.T) {
 }
 
 func TestARenewalThatNeverWorksAsksForACode(t *testing.T) {
-	for name, change := range map[string]func(*fakeProvider){
-		"no ID token": func(p *fakeProvider) { p.noID = true },
-		"another refusal": func(p *fakeProvider) {
+	refuse := func(status int, code string) func(*fakeProvider) {
+		return func(p *fakeProvider) {
 			p.broken = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.PostFormValue("grant_type") != "refresh_token" {
 					return false
 				}
-				http.Error(w, `{"error":"unauthorized_client"}`, http.StatusBadRequest)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"error":%q}`, code)
 				return true
 			}
-		},
+		}
+	}
+	for name, change := range map[string]func(*fakeProvider){
+		"no ID token":                       func(p *fakeProvider) { p.noID = true },
+		"status 400":                        refuse(http.StatusBadRequest, "unauthorized_client"),
+		"status 401":                        refuse(http.StatusUnauthorized, "invalid_client"),
+		"invalid_grant with another status": refuse(http.StatusForbidden, "invalid_grant"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newFakeProvider(t)
@@ -283,24 +290,26 @@ func TestARenewalThatNeverWorksAsksForACode(t *testing.T) {
 
 func TestAPollThatFailsIsTriedAgain(t *testing.T) {
 	p := newFakeProvider(t)
-	polls := 0
+	p.codeLasts = 0 // The provider doesn't say.
+	var polls []time.Time
 	p.broken = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path != "/token" {
 			return false
 		}
-		polls++
-		switch polls {
+		polls = append(polls, time.Now())
+		switch len(polls) {
 		case 1:
 			time.Sleep(100 * time.Millisecond) // longer than the client waits
 		case 2:
 			http.Error(w, "busy", http.StatusBadGateway)
 		}
-		return polls <= 2
+		return len(polls) <= 2
 	}
 	s := p.signIn(t, t.TempDir())
 	s.http.Timeout = 50 * time.Millisecond
 	require.NoError(t, s.start(t.Context(), io.Discard))
-	require.Equal(t, 3, polls)
+	require.Len(t, polls, 3)
+	require.GreaterOrEqual(t, polls[2].Sub(polls[1]), 3*time.Second) // The first wait was 1 s, and each failure doubles it.
 }
 
 func TestTheRefreshTokenGoesOnlyToTheProvider(t *testing.T) {
@@ -394,16 +403,39 @@ func TestEachProviderAndClientHasItsOwnSignIn(t *testing.T) {
 	require.Equal(t, 1, p.codes)
 }
 
-func TestAKilledSaveKeepsTheSignIn(t *testing.T) {
+func TestAKilledSaveLeavesNoHalfWrittenSignIn(t *testing.T) {
 	p := newFakeProvider(t)
 	dir := t.TempDir()
 	s := p.signIn(t, dir)
 	require.NoError(t, s.start(t.Context(), io.Discard))
 	require.NoError(t, os.WriteFile(s.path+".new", []byte("a longer token that isn't whole"), 0o600))
+	require.NoError(t, os.Chmod(s.path+".new", 0o644))
+	old, err := os.Open(s.path)
+	require.NoError(t, err)
+	defer old.Close()
 	for range 2 {
 		require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
 	}
 	require.Equal(t, 1, p.codes)
+	b, err := io.ReadAll(old)
+	require.NoError(t, err)
+	require.Equal(t, "refresh-1", string(b)) // A save writes nothing into the file that it replaces.
+}
+
+func TestAFailedRenewalDoesntShowTheRefreshToken(t *testing.T) {
+	p := newFakeProvider(t)
+	dir := t.TempDir()
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	p.set(func() {
+		p.broken = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/token" {
+				http.Error(w, "can't use "+r.PostFormValue("refresh_token"), http.StatusInternalServerError)
+			}
+			return r.URL.Path == "/token"
+		}
+	})
+	err := p.signIn(t, dir).start(t.Context(), io.Discard)
+	require.EqualError(t, err, "renew your sign-in: the OIDC provider answered with status 500")
 }
 
 func TestAProviderWithoutRefreshTokens(t *testing.T) {

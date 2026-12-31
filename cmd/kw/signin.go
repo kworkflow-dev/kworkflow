@@ -173,8 +173,12 @@ func (s *signIn) token(ctx context.Context) (string, error) {
 	}
 	ctx = oidc.ClientContext(ctx, s.http)
 	token, err := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
-	if refused, ok := errors.AsType[*oauth2.RetrieveError](err); ok && refusedForGood(refused) {
-		return "", errSignedOut
+	if refused, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+		if refusedForGood(refused) {
+			return "", errSignedOut
+		}
+		// The rest of the answer can repeat the refresh token.
+		return "", fmt.Errorf("renew your sign-in: the OIDC provider answered with status %d", refused.Response.StatusCode)
 	}
 	if err != nil {
 		return "", fmt.Errorf("renew your sign-in: %w", err)
@@ -240,10 +244,14 @@ func (s *signIn) saved() (string, error) {
 	return string(b), nil
 }
 
-// save replaces the file in one step, so a kw that is killed leaves the old sign-in or the new one.
+// save replaces the file in one step, so a kw that is killed leaves no half-written one. The provider may
+// already have ended the refresh token in the file by then, and the person signs in again.
 func (s *signIn) save(token *oauth2.Token) error {
 	next := s.path + ".new"
-	err := os.WriteFile(next, []byte(token.RefreshToken), 0o600)
+	err := os.Remove(next) // WriteFile would keep the mode of one that a killed kw left.
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		err = os.WriteFile(next, []byte(token.RefreshToken), 0o600)
+	}
 	if err == nil {
 		err = os.Rename(next, s.path)
 	}

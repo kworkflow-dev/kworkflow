@@ -20,8 +20,10 @@ func TestTheServerAcceptsEachClientOfItsFlag(t *testing.T) {
 	flags := flag.NewFlagSet("server", flag.ContinueOnError)
 	f.register(flags)
 	require.NoError(t, flags.Parse([]string{"--oidc-issuer", issuer, "--oidc-client-id", "inbox, kw"}))
-	o, err := f.oidc(t.Context(), nil, slog.New(slog.DiscardHandler))
+	accounts := map[string]string{"githubID": "github_id"}
+	o, err := f.oidc(t.Context(), accounts, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
+	require.Equal(t, accounts, o.AccountClaims)
 	b := &inbox.Inbox{OIDC: o, Logger: slog.New(slog.DiscardHandler)}
 	for client, ok := range map[string]bool{"inbox": true, "kw": true, "other": false, "inbox, kw": false} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)

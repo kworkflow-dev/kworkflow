@@ -47,10 +47,10 @@ you typed. You can also copy your text, quit and start `kw` again.
 `kw` asks the provider for a new ID token each time that it starts, so it can't start while the
 provider is down.
 
-To sign out, delete that file and remove `kw`'s access at the provider. An ID token that `kw` already
-has works until it expires.
+To sign out, delete the `sign-in-…` files there and remove `kw`'s access at the provider. An ID token
+that `kw` already has works until it expires.
 
-This needs Linux, macOS or another Unix system.
+This needs Linux, macOS or another Unix system, and a terminal to run in.
 
 ### With a token
 

@@ -328,7 +328,7 @@ client can act as each person who signs in to it.
 
 `kw` asks for the scopes `openid`, `profile`, `email`, `groups` and `offline_access`, without those
 that the provider's discovery document doesn't list. The provider must send a refresh token, or `kw`
-asks for a new code each time that its ID token expires.
+refuses the sign-in.
 
 We tried this with Pocket ID 3.5.0.
 

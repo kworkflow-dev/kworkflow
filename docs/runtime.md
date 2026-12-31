@@ -1617,6 +1617,9 @@ body of the 202 then also has `turn`, the number of the agent's turn:
   [of `messagesTo`](stages.md#send-messages-to-one-agent) then gets the message, so there is
   no `turn`. If a decision or an event came first, that agent gets it before the next stage that isn't
   listed. Test: `TestARunsAgentAnswersAMessage`.
+- A click that comes after a message ended the approval doesn't count. `POST /v1/tasks/respond` answers 409 with
+  `Your click didn't count, because I'm reading a message about this first. You can decide once I've answered.`,
+  also after the task has closed. Test: `TestAClickAfterAMessageClosedTheTask`.
 - Without `turn` and `discussed`, no agent answers: the Workflow names none, or there is no such
   Agent. The run has the message all the same.
 - A bridge can add the `context` and the `place` that a conversation's message takes.

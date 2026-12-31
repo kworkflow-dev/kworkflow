@@ -907,3 +907,31 @@ func TestAuditHasNoScheduleToCloseOfItsOwn(t *testing.T) {
 		t.Errorf("Audit may wait %s for a worker, want the workflow's %s", got, lifetime)
 	}
 }
+
+// An update that passed validation in the task of another decision gets that decision's refusal, and a click
+// that wasn't first never counts. This is the handler alone, because the SDK runs a handler right after its
+// validator, so no dev server run reaches it (TestAClickInTheTaskOfAMessageIsRefused).
+func TestASecondAnswerFromTheSamePersonCountsOnce(t *testing.T) {
+	now := time.Now()
+	for name, tt := range map[string]struct {
+		before  *engine.Decision
+		by      string
+		refusal string
+	}{
+		"no decision yet": {nil, "alice", ""},
+		"the same person": {&engine.Decision{Responder: "alice", Approved: true}, "alice", ""},
+		"someone else":    {&engine.Decision{Responder: "bob", Approved: true}, "alice", "already decided by bob"},
+		"a message":       {&engine.Decision{Responder: "alice", Replied: true}, "alice", engine.MessageFirst},
+		"a deadline":      {&engine.Decision{TimedOut: true}, "alice", "the deadline passed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, err := engine.Settle(&tt.before, engine.Response{Responder: tt.by, Approved: true}, now)
+			if tt.refusal == "" && (err != nil || d == nil || d.Responder != tt.by) {
+				t.Errorf("got %+v, %v, want alice's decision", d, err)
+			}
+			if tt.refusal != "" && (d != nil || err == nil || !strings.Contains(err.Error(), tt.refusal)) {
+				t.Errorf("got %+v, %v, want the refusal %q", d, err, tt.refusal)
+			}
+		})
+	}
+}

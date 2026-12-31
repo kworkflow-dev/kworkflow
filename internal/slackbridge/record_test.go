@@ -129,3 +129,9 @@ func TestARefusedPersonReadsTheSameEverywhere(t *testing.T) {
 		require.Equal(t, personRefusedNote, words(refused), name)
 	}
 }
+
+// A click that lost to a message is told why, in the inbox's own sentence.
+func TestAClickThatLostToAMessageIsToldWhy(t *testing.T) {
+	lost := &inboxError{status: http.StatusConflict, message: engine.MessageFirst}
+	require.Equal(t, engine.MessageFirst, refusal("I couldn't take your answer", lost))
+}

@@ -306,33 +306,15 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 	}
 	err := workflow.SetUpdateHandlerWithOptions(ctx, RespondUpdate,
 		func(ctx workflow.Context, r Response) (*Decision, error) {
-			// A concurrent update can pass validation before this one applies. The first
-			// handler to run wins, and the others see its decision rather than replacing it.
-			if decision == nil {
-				decision = &Decision{
-					Responder: r.Responder,
-					Via:       r.Via,
-					Approved:  r.Approved,
-					Answers:   r.Answers,
-					Reason:    r.Reason,
-					DecidedAt: workflow.Now(ctx),
-				}
-			}
-			return decision, nil
+			return settle(&decision, r, workflow.Now(ctx))
 		},
 		workflow.UpdateHandlerOptions{Validator: func(ctx workflow.Context, r Response) error {
 			// First, so a sender without the inbox's key learns nothing about the task.
 			if !keys.Verify(workflow.GetInfo(ctx).WorkflowExecution, r) {
 				return rejection(ErrUnsigned, "the response does not carry the inbox's signature")
 			}
-			if decision != nil && decision.TimedOut {
-				return rejection(ErrAlreadyDecided, "the deadline passed")
-			}
-			if decision != nil && decision.Replied {
-				return rejection(ErrAlreadyDecided, "%s replied, so this went back to the agent", decision.Responder)
-			}
 			if decision != nil {
-				return rejection(ErrAlreadyDecided, "already decided by %s", decision.Responder)
+				return refusalAfter(*decision)
 			}
 			// Temporal can deliver a response in the same workflow task as the deadline timer,
 			// so the inbox's receipt time decides, not the time the worker handles it.
@@ -392,6 +374,34 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 		return nil, err
 	}
 	return decision, nil
+}
+
+// settle makes r the decision unless there is one. A concurrent update can pass validation before this one
+// applies, and the first to run wins. A response after a decision that isn't its own is refused, and the
+// same person's answer again gets their decision (TestASecondAnswerFromTheSamePersonCountsOnce).
+func settle(decision **Decision, r Response, now time.Time) (*Decision, error) {
+	if *decision == nil {
+		*decision = &Decision{Responder: r.Responder, Via: r.Via, Approved: r.Approved, Answers: r.Answers, Reason: r.Reason, DecidedAt: now}
+	}
+	if d := **decision; d.Replied || d.TimedOut || d.Responder != r.Responder {
+		return nil, refusalAfter(d)
+	}
+	return *decision, nil
+}
+
+// MessageFirst is what a click is told when a message ended its task first. The inbox says it for a task
+// that has closed (TestAClickAfterAMessageClosedTheTask in internal/inbox).
+const MessageFirst = "Your click didn't count, because I'm reading a message about this first. You can decide once I've answered."
+
+// refusalAfter is why a response can't count after d.
+func refusalAfter(d Decision) error {
+	switch {
+	case d.TimedOut:
+		return rejection(ErrAlreadyDecided, "the deadline passed")
+	case d.Replied:
+		return rejection(ErrAlreadyDecided, "%s", MessageFirst)
+	}
+	return rejection(ErrAlreadyDecided, "already decided by %s", d.Responder)
 }
 
 // auditAfterCancel bounds how long a cancelled task waits for its audit line, so an audit

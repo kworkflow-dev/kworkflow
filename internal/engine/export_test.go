@@ -49,3 +49,5 @@ func ShareCalls(size, events, n int) (maxInput, maxOutput int, refused error) {
 }
 
 var KnownFailure = knownFailure
+
+var Settle = settle

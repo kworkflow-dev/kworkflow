@@ -211,6 +211,7 @@ type temporalAPI interface {
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
 	CancelWorkflowWithOptions(ctx context.Context, options client.CancelWorkflowOptions) error
 	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
+	GetWorkflow(ctx context.Context, workflowID, runID string) client.WorkflowRun
 }
 
 // Inbox serves the task API and UI.
@@ -834,6 +835,9 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	if err == nil {
 		err = handle.Get(r.Context(), &decision)
 	}
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone && task != nil && b.endedOnMessage(r.Context(), req.ID, task.WorkflowExecution.RunID) {
+		return httpx.Error(http.StatusConflict, engine.MessageFirst)
+	}
 	if err != nil {
 		se := classify(err)
 		if se.Status >= 500 {
@@ -843,6 +847,12 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	}
 	httpx.WriteJSON(w, http.StatusOK, decision)
 	return nil
+}
+
+// endedOnMessage says that the task's run closed because a message ended it. A task that can't be read isn't one.
+func (b *Inbox) endedOnMessage(ctx context.Context, id, runID string) bool {
+	var d engine.Decision
+	return b.Temporal.GetWorkflow(ctx, id, runID).Get(ctx, &d) == nil && d.Replied
 }
 
 var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))

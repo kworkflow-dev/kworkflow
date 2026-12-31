@@ -122,6 +122,7 @@ type Approvals interface {
 	TerminateWorkflow(ctx context.Context, workflowID, runID, reason string, details ...any) error
 	UpdateWorkflow(ctx context.Context, options temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error)
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
+	GetWorkflow(ctx context.Context, workflowID, runID string) temporalclient.WorkflowRun
 }
 
 // AutoApprove lands a workflow change live with no approval. The admission policy's lists of

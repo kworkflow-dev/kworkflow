@@ -487,6 +487,21 @@ func (h fakeHandle) Get(_ context.Context, ptr any) error {
 	return nil
 }
 
+// fakeRun is a closed task's run, whose result is the fake's decision.
+type fakeRun struct {
+	client.WorkflowRun
+	f *fakeTemporal
+}
+
+func (r fakeRun) Get(_ context.Context, ptr any) error {
+	*ptr.(*engine.Decision) = r.f.decision
+	return nil
+}
+
+func (f *fakeTemporal) GetWorkflow(context.Context, string, string) client.WorkflowRun {
+	return fakeRun{f: f}
+}
+
 func (f *fakeTemporal) UpdateWorkflow(_ context.Context, o client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error) {
 	f.calls++
 	f.updates = append(f.updates, o)
@@ -1174,4 +1189,25 @@ func TestThePageSignsInWithAProxyAndWithAToken(t *testing.T) {
 	}
 	out, err := exec.CommandContext(t.Context(), node, "testdata/page.test.js", "ui.html").CombinedOutput()
 	require.NoError(t, err, string(out))
+}
+
+// The task closed when a message ended it, so the click that comes after is told why, with the status that
+// kw reads. A task that closed in any other way keeps the old words.
+func TestAClickAfterAMessageClosedTheTask(t *testing.T) {
+	gone := serviceerror.NewNotFound("workflow execution already completed")
+	for name, tt := range map[string]struct {
+		decision engine.Decision
+		want     string
+	}{
+		"a message":  {engine.Decision{Responder: "bob", Replied: true}, engine.MessageFirst},
+		"a decision": {engine.Decision{Responder: "bob", Approved: true}, errNoTask.Error()},
+		"a deadline": {engine.Decision{TimedOut: true}, errNoTask.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := call(newMux(&fakeTemporal{updateErr: gone, decision: tt.decision}), http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true}`)
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), tt.want) {
+				t.Errorf("the click got %d, %s, want 409 with %q", w.Code, w.Body, tt.want)
+			}
+		})
+	}
 }

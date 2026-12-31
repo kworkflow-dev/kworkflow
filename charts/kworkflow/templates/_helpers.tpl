@@ -19,6 +19,14 @@ app.kubernetes.io/name: kworkflow
 app.kubernetes.io/component: {{ . }}
 {{- end }}
 
+{{/* The labels of a process's pods, including the release instance so two releases in one
+namespace don't select each other's pods. Takes (dict "root" $ "name" <component>). */}}
+{{- define "kworkflow.podLabels" -}}
+app.kubernetes.io/name: kworkflow
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+app.kubernetes.io/component: {{ .name }}
+{{- end }}
+
 {{/* A process's ServiceAccount. Takes (dict "root" $ "name" <process>). */}}
 {{- define "kworkflow.serviceAccount" -}}
 apiVersion: v1
@@ -43,7 +51,7 @@ metadata:
     {{- include "kworkflow.labels" .root | nindent 4 }}
 spec:
   selector:
-    {{- include "kworkflow.selectorLabels" .name | nindent 4 }}
+    {{- include "kworkflow.podLabels" (dict "root" .root "name" .name) | nindent 4 }}
   ports:
     - name: http
       port: 8080
@@ -94,13 +102,13 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      {{- include "kworkflow.selectorLabels" .name | nindent 6 }}
+      {{- include "kworkflow.podLabels" (dict "root" .root "name" .name) | nindent 6 }}
   policyTypes: [Ingress{{ if .egress }}, Egress{{ end }}]
   ingress:
     - from:
         - podSelector:
             matchLabels:
-              {{- include "kworkflow.selectorLabels" "worker" | nindent 14 }}
+              {{- include "kworkflow.podLabels" (dict "root" .root "name" "worker") | nindent 14 }}
       ports:
         - port: http
     # Prometheus can run in any namespace.
@@ -141,7 +149,7 @@ Takes (dict "root" $ "replicas" <value>). */}}
 {{- end }}
 
 {{/* Prefers another node for each pod of a process. Requiring one would leave a pod Pending on a cluster
-with one node. Takes the process name. */}}
+with one node. Takes (dict "root" $ "name" <process>). */}}
 {{- define "kworkflow.spread" -}}
 affinity:
   podAntiAffinity:
@@ -151,7 +159,7 @@ affinity:
           topologyKey: kubernetes.io/hostname
           labelSelector:
             matchLabels:
-              {{- include "kworkflow.selectorLabels" . | nindent 14 }}
+              {{- include "kworkflow.podLabels" (dict "root" .root "name" .name) | nindent 14 }}
 {{- end }}
 
 {{/* Keeps one pod of a process up while nodes drain. With one replica it would block the drain, so
@@ -171,7 +179,7 @@ spec:
   unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
-      {{- include "kworkflow.selectorLabels" .name | nindent 6 }}
+      {{- include "kworkflow.podLabels" (dict "root" .root "name" .name) | nindent 6 }}
 {{- end }}
 {{- end }}
 

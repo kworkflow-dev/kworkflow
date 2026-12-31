@@ -11,6 +11,7 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: kworkflow
+      app.kubernetes.io/instance: {{ .Release.Name }}
   podMetricsEndpoints:
     - port: metrics
       interval: 30s

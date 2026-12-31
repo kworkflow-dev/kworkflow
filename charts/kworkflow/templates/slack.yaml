@@ -166,7 +166,7 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
 spec:
   selector:
-    {{- include "kworkflow.selectorLabels" "slack" | nindent 4 }}
+    {{- include "kworkflow.podLabels" (dict "root" $ "name" "slack") | nindent 4 }}
   ports:
     - name: http
       port: 80
@@ -183,7 +183,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      {{- include "kworkflow.selectorLabels" "slack" | nindent 6 }}
+      {{- include "kworkflow.podLabels" (dict "root" $ "name" "slack") | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
     - ports:
@@ -212,7 +212,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "kworkflow.selectorLabels" "slack" | nindent 8 }}
+        {{- include "kworkflow.podLabels" (dict "root" $ "name" "slack") | nindent 8 }}
       annotations:
         # The bridge reads its config at start.
         checksum/config: {{ $config | sha256sum }}
@@ -220,7 +220,7 @@ spec:
       serviceAccountName: {{ .Release.Name }}-slack
       automountServiceAccountToken: true
       {{- include "kworkflow.podFields" . | nindent 6 }}
-      {{- include "kworkflow.spread" "slack" | nindent 6 }}
+      {{- include "kworkflow.spread" (dict "root" $ "name" "slack") | nindent 6 }}
       containers:
         - name: slack
           {{- include "kworkflow.container" (dict "root" $ "name" "slack") | nindent 10 }}

@@ -1,0 +1,22 @@
+suite: podmonitor
+templates:
+  - templates/podmonitor.yaml
+release:
+  name: kw
+  namespace: kworkflow
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: selects only this release's pods
+    set:
+      podMonitor.enabled: true
+    documentSelector:
+      path: kind
+      value: PodMonitor
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw}

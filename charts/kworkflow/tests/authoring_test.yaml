@@ -36,6 +36,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: AGENT_TOKENS_FILE, value: /etc/agent-tokens/tokens.json}
 
+  - it: carries the release instance on its pods, but not on its Deployment selector
+    set:
+      authoring.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: authoring}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: authoring}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: authoring}
+        documentSelector: {path: kind, value: Service}
+
   - it: writes only to authoring.namespace when set
     set:
       authoring.enabled: true

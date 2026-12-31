@@ -1658,6 +1658,11 @@ The first release after 0.39.0-alpha.10 leaves a message in a run's thread alone
 that took such a message. Before the upgrade or a rollback, let each open `ChatThread_v1` workflow end, or terminate it
 with the command above. Open runs replay and go on.
 
+The first release after 0.39.0-alpha.13 tells a person whom the run refuses for their rights, or whom it can't show
+the run, [in a private note](slack.md#what-a-reply-gets-back), and no more in the thread. It can't replay an open
+thread that took such a message, and an older release can't replay its threads. Before the upgrade or a rollback, let each
+open `ChatThread_v1` workflow end, or terminate it with the command above. Open runs replay and go on.
+
 The same release shows an agent's prose for a report that fails or comes out empty on
 [a person's message](stages.md#report-what-came-out). Open runs replay after the upgrade. After a rollback, a run whose
 report failed on a reply in prose while the agent worked can't replay, so it stays `Running` with `[TMPRL1100]`. Roll forward again, or wait
@@ -1844,6 +1849,14 @@ during the rollback stops on that, until the older one replaces it.
 The first release with `document` adds a step field and `steps.<name>.document`. An older worker fails a run that
 reads it with `no such key: document`, and can't replay that run. Upgrade every worker before you apply a Workflow that
 has a `document`, and before you roll back, end each run of such a Workflow.
+
+The first release after 0.39.0-alpha.13 labels every pod with `app.kubernetes.io/instance` (the release name),
+and its Services, NetworkPolicies, PodDisruptionBudgets and PodMonitor select on that label. Every pod restarts
+once, because its pod template changes. Until the first new pod of a process is ready, its Service has no
+endpoints, so calls to it fail. The tools and Slack NetworkPolicies admit only worker pods with the new label,
+so calls from an old worker pod are blocked until that pod is replaced. With `worker.versioning.enabled`, pods
+of older worker versions stay without the label until the Worker Controller removes those versions. With
+`quickstart.enabled`, Temporal restarts and loses all runs, because it keeps them only in memory.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -3363,7 +3376,7 @@ Deployment recreates its pods, and each new pod reads the ring at start. This ha
 tried against the Worker Controller.
 
 ```sh
-kubectl -n kworkflow delete pod -l app.kubernetes.io/name=kworkflow,app.kubernetes.io/component=worker
+kubectl -n kworkflow delete pod -l app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component=worker
 ```
 
 Without the chart, give every process that talks to Temporal the same directory:
@@ -3401,7 +3414,7 @@ takes two restarts:
 
    ```shell
    old=$(kubectl -n kworkflow get pods --field-selector=status.phase=Running \
-     -l 'app.kubernetes.io/name=kworkflow,app.kubernetes.io/component!=temporal' -o name)
+     -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal' -o name)
    kubectl -n kworkflow rollout restart deployment \
      -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal'
    echo "$old" | xargs -r kubectl -n kworkflow wait --for=delete --timeout=10m
@@ -3413,9 +3426,7 @@ takes two restarts:
    Temporal, which keeps runs only in memory. The block works in bash and zsh, and with no pods it waits
    for nothing. It lists only Running pods, because a Failed or Evicted pod stays until
    someone deletes it. With a versioned worker, delete the worker pods after `rollout
-   restart` and before `wait`. The chart's pods have no release label, so with a second
-   release in the namespace, `get pods` also lists that release's pods, and `wait` times
-   out on them ([#166](https://github.com/kworkflow-dev/kworkflow/issues/166)).
+   restart` and before `wait`.
 2. Set `current` to the new key ID and restart again.
 3. Keep the old key for the longest a run stays open plus the namespace's retention, and
    as long for objects in the external storage bucket. After that, nothing written with it

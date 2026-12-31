@@ -73,6 +73,7 @@ const (
 	maxCards    = 50
 	maxUnplaced = 50
 	maxDecided  = 10
+	maxNotified = 100
 )
 
 // Input starts a thread's workflow.
@@ -141,6 +142,9 @@ type State struct {
 	Cards []Card `json:",omitempty"`
 	// Queued counts the posts that the thread queued and the messages that people wrote.
 	Queued int `json:",omitempty"`
+	// Refused are the people whom the thread told, newest last, that it takes no message from them. A message that the run
+	// takes from one removes them.
+	Refused []string `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.
 	Told map[string]bool `json:",omitempty"`
 	// Showed is the number of the last post about events that the thread took from the run. Messages has, for each post,
@@ -227,6 +231,8 @@ type thread struct {
 	// the post that the chat service may be getting now.
 	busy    int
 	posting string
+	// telling cancels the private note that is on its way to a person.
+	telling map[string]workflow.CancelFunc
 	// status says that the chat may show what an agent does, and sent counts the posts, each of which takes that away.
 	status, stale bool
 	sent          int
@@ -286,6 +292,9 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 }
 
 func (t *thread) fill() {
+	if t.telling == nil {
+		t.telling = map[string]workflow.CancelFunc{}
+	}
 	if t.Told == nil {
 		t.Told = map[string]bool{}
 	}

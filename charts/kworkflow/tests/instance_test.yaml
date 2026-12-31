@@ -1,0 +1,53 @@
+suite: release instance kw
+templates:
+  - templates/controller.yaml
+  - templates/server.yaml
+release:
+  name: kw
+  namespace: kworkflow
+tests:
+  - it: scopes its pods and mutable selectors by the release name kw
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: controller}
+        documentSelector:
+          path: $[?(@.kind == "Deployment")].metadata.name
+          value: kw-controller
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: server}
+        documentSelector: {path: kind, value: Service}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: controller}
+        documentSelector:
+          path: $[?(@.kind == "Deployment")].metadata.name
+          value: kw-controller
+---
+suite: release instance other
+templates:
+  - templates/controller.yaml
+  - templates/server.yaml
+release:
+  name: other
+  namespace: kworkflow
+tests:
+  - it: scopes its pods and mutable selectors by the release name other, not kw
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: other, app.kubernetes.io/component: controller}
+        documentSelector:
+          path: $[?(@.kind == "Deployment")].metadata.name
+          value: other-controller
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: other, app.kubernetes.io/component: server}
+        documentSelector: {path: kind, value: Service}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: controller}
+        documentSelector:
+          path: $[?(@.kind == "Deployment")].metadata.name
+          value: other-controller

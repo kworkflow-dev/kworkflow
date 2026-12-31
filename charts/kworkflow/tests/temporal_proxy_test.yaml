@@ -110,15 +110,30 @@ tests:
         documentSelector: {path: kind, value: PodDisruptionBudget}
       - equal:
           path: spec.selector.matchLabels
-          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: temporal-proxy}
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: temporal-proxy}
         documentSelector: {path: kind, value: PodDisruptionBudget}
       - equal:
           path: spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm
           value:
             topologyKey: kubernetes.io/hostname
             labelSelector:
-              matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: temporal-proxy}
+              matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: temporal-proxy}
         documentSelector: {path: kind, value: Deployment}
+
+  - it: carries the release instance on its pods and mutable selectors, but not on its Deployment selector
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: temporal-proxy}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: temporal-proxy}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: temporal-proxy}
+        documentSelector: {path: kind, value: Service}
 
   - it: runs one pod when the replicas value is missing
     set:

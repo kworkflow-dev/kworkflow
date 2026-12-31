@@ -280,7 +280,7 @@ func TestATaskThatChangedIsReadAgain(t *testing.T) {
 		s.press(keys...)
 		f.taskList.Tasks[0] = longTask(danger)
 		s.run(s.m.fetch())
-		require.Nil(t, s.m.answer, name)
+		s.press("esc")
 		require.Contains(t, s.text(), "| line 0", name)
 		s.press("a", "yes", "enter")
 		require.Nil(t, s.m.answer, name)
@@ -307,6 +307,7 @@ func TestATaskThatChangedIsReadAgain(t *testing.T) {
 	s.press("enter")
 	require.Empty(t, f.answers, "it changed since the last refresh")
 	require.Contains(t, s.text(), "Nothing was sent.")
+	s.press("esc")
 	require.Contains(t, s.text(), "| line 0")
 
 	f = anInbox()
@@ -317,6 +318,91 @@ func TestATaskThatChangedIsReadAgain(t *testing.T) {
 	s.press("enter")
 	require.Len(t, f.answers, 1, "it changed before the retry")
 	require.Contains(t, s.text(), "may have counted")
+}
+
+func TestATaskThatChangesTakesNoKeys(t *testing.T) {
+	f := anInbox()
+	s := newScreen(t, f)
+	s.press("a", "yes", "tab", "the ")
+	f.taskList.Tasks[0].Body = "Step three"
+	s.run(s.m.fetch())
+	require.Contains(t, s.text(), "The task changed: Ship 7?")
+	s.do(tea.PasteMsg{Content: "more"})
+	s.press("migration comes first", "tab", "enter", "q", "enter")
+	require.Empty(t, f.messages)
+	require.Empty(t, f.answers)
+	require.Contains(t, s.text(), "Nothing was sent.")
+	require.Equal(t, "the ", s.m.answer.text)
+	f.taskList.Tasks[0].Body = "Step one\nStep two"
+	s.press("yes", "enter")
+	require.Empty(t, f.answers, "not even when the old text is back")
+	f.taskList.Tasks[0].Body = "Step three"
+	s.press("esc", "r")
+	require.Contains(t, s.text(), "Step three")
+
+	f.taskList.Tasks[1].Questions = []question{{Question: "Why?"}, {Question: "How?"}}
+	s.press("r", "down", "a", "because", "enter")
+	f.taskList.Tasks[1].Body = "New"
+	s.run(s.m.fetch())
+	s.press("more", "enter", "enter")
+	require.Empty(t, f.answers)
+	s.press("esc")
+	require.Nil(t, s.m.answer)
+}
+
+func TestATaskThatComesBackUnchangedKeepsItsAnswer(t *testing.T) {
+	f := anInbox()
+	f.taskList.Tasks[0] = longTask("the end")
+	s := newScreen(t, f)
+	s.press(" ", " ", " ", "a", "yes", "tab", "fine")
+	back := f.taskList.Tasks[0]
+	back.CreatedAt = at(11)
+	f.taskList.Tasks = f.taskList.Tasks[1:]
+	s.run(s.m.fetch())
+	f.taskList.Tasks = append([]task{back}, f.taskList.Tasks...)
+	s.run(s.m.fetch())
+	s.press(" now", "enter")
+	require.Len(t, f.answers, 1)
+	require.Equal(t, "fine now", f.answers[0].Reason)
+}
+
+func TestAnAnsweredTaskThatOpensAgainTakesAnAnswer(t *testing.T) {
+	for name, reopen := range map[string]func(f *fakeInbox, s *screen){
+		"after it left the list": func(f *fakeInbox, s *screen) {
+			all := f.taskList.Tasks
+			f.taskList.Tasks = all[1:]
+			s.press("r")
+			f.taskList.Tasks = all
+		},
+		"between two refreshes": func(f *fakeInbox, _ *screen) { f.taskList.Tasks[0].CreatedAt = at(11) },
+	} {
+		f := anInbox()
+		s := newScreen(t, f)
+		s.press("a", " yes ", "enter")
+		require.Len(t, f.answers, 1, name)
+		require.Contains(t, s.text(), "Approved: Ship 7?", name)
+		require.NotContains(t, s.text(), "Step two", name)
+		reopen(f, s)
+		s.press("r")
+		require.NotContains(t, s.text(), "Answered", name)
+		s.press("a", "yes", "enter")
+		require.Len(t, f.answers, 2, name)
+	}
+}
+
+func TestALongChoiceSaysWhatIsCut(t *testing.T) {
+	f := anInbox()
+	long := text(strings.Repeat("words\n", 60))
+	f.taskList.Tasks[1].Questions = []question{{Question: "Which?", Choices: []choice{{"a", "short"}, {"b", long}, {"c", "last"}}}}
+	s := newScreen(t, f)
+	s.press("down", "a")
+	require.Contains(t, s.text(), "> [ ] 1. short")
+	require.Regexp(t, `… \d+ more lines below`, s.text())
+	s.press("down")
+	require.Regexp(t, `… \d+ more lines above`, s.text())
+	s.press("down")
+	require.Contains(t, s.text(), "> [ ] 3. last")
+	require.NotContains(t, s.text(), "more lines below")
 }
 
 func TestTheNextTaskOpensAtItsTop(t *testing.T) {

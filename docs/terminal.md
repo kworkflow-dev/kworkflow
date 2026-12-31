@@ -80,7 +80,7 @@ Up, Down and Space, and press Enter. A question without choices takes text. `kw`
 answers, and Enter sends them. Esc goes back one question, and from the first one to the list.
 
 An answer goes to the task that was on the screen when you pressed the key, even if the list changed
-since. When the task's text changed, `kw` sends nothing. When the inbox refuses the answer, for
+since. When the task's text changed, `kw` says so and sends nothing. When the inbox refuses the answer, for
 example because somebody else decided first, `kw` says why. When the inbox doesn't confirm it, press
 Enter to send it again. The same answer counts once.
 

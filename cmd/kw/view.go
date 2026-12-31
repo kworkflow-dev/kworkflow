@@ -234,7 +234,10 @@ func (m model) detailLines() []string {
 	case m.answer != nil:
 		m.answer.draw(p, m.layout().detail)
 	case m.tab == tabTasks:
-		if t := m.task(); t != nil {
+		if t := m.task(); t != nil && m.isDone(t) {
+			p.quote(0, text(oneLine(t.Title)))
+			p.add(0, youAnswered)
+		} else if t != nil {
 			t.draw(p)
 			p.gap()
 			if t.DiscussWith != "" {

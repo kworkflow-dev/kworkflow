@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -34,6 +35,7 @@ type answer struct {
 	err       error
 	maybe     bool // an earlier try may have counted
 	over      bool // the inbox takes no more answers to this task
+	changed   bool // the inbox has the task with another text now
 }
 
 // response is the body of an answer. The inbox counts the same body once.
@@ -70,7 +72,15 @@ const (
 
 func (m model) tooSmall() bool { return m.width < minWidth || m.height < minHeight }
 
-func same(a, b *task) bool { return reflect.DeepEqual(a, b) }
+// same is whether a and b say the same. A task that an agent's turn closed comes back with a new time.
+func same(a, b *task) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	x.CreatedAt, y.CreatedAt = time.Time{}, time.Time{}
+	return reflect.DeepEqual(x, y)
+}
 
 // isRead is whether every line of t was on the screen. Its ID alone doesn't say so, because a task can
 // come back with another text (TestATaskThatChangedIsReadAgain).
@@ -81,7 +91,7 @@ func (m model) isRead(t *task) bool {
 
 func (m model) isDone(t *task) bool {
 	done, ok := m.done[t.ID]
-	return ok && same(&done, t)
+	return ok && same(&done, t) && done.CreatedAt.Equal(t.CreatedAt)
 }
 
 // markRead notes which lines of the selected task are on the screen.
@@ -114,6 +124,8 @@ func (m model) pagesLeft() string {
 	return strconv.Itoa(n) + " pages"
 }
 
+const youAnswered = "You answered this. It leaves the list when the run goes on."
+
 // decide starts an answer to the selected task.
 func (m *model) decide(approved bool) {
 	t := m.task()
@@ -121,7 +133,7 @@ func (m *model) decide(approved bool) {
 	case t == nil:
 		m.notice = "Select a task first."
 	case m.isDone(t):
-		m.notice = "You answered this. It leaves the list when the run goes on."
+		m.notice = youAnswered
 	case t.Kind == "question" && approved:
 		m.scroll = 0
 		m.answer = &answer{task: *t, values: make([][]string, len(t.Questions))}
@@ -149,7 +161,7 @@ func (a *answer) question() *question {
 
 // takesText is whether the keys go to a line of text.
 func (a *answer) takesText() bool {
-	if a.sending || a.maybe || a.over {
+	if a.sending || a.maybe || a.over || a.changed {
 		return false
 	}
 	if q := a.question(); q != nil {
@@ -173,16 +185,17 @@ func (m model) answering(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.openRun(a.task.run())
 	case k == "esc" && a.maybe:
 		m.stopAnswering("Your answer may have counted. The run shows what happened.")
-	case k == "esc" && (a.at == 0 || a.over):
+	case k == "esc" && (a.at == 0 || a.over || a.changed):
 		m.stopAnswering("")
 	case k == "esc":
 		a.show(a.at - 1)
 		m.scroll = 0
-	case a.over:
+	case a.over || a.changed:
+		// The rest of what somebody types must not become keys for the lists (TestATaskThatChangesTakesNoKeys).
 	case k == "enter" && q != nil:
 		a.next()
 		m.scroll = 0
-	case k == "enter" && !a.isQuestion() && !strings.EqualFold(a.yes, "yes"):
+	case k == "enter" && !a.isQuestion() && !strings.EqualFold(strings.TrimSpace(a.yes), "yes"):
 		a.yes, a.reasoning = "", false
 		a.hint = "Type yes first."
 	case k == "enter":
@@ -293,12 +306,11 @@ func (t *task) changedIn(tasks []task) bool {
 	return i >= 0 && !same(&tasks[i], t)
 }
 
-func (m *model) dropChangedAnswer() {
-	if m.answer.maybe {
-		m.stopAnswering("The task changed. Your answer to it as it was before may have counted.")
-		return
-	}
-	m.stopAnswering("The task changed while you answered it. Nothing was sent. Read it again.")
+// taskChanged ends the answer. The screen stays until Esc.
+func (m *model) taskChanged() {
+	a := *m.answer
+	a.changed, a.sending, a.err, a.hint = true, false, nil, ""
+	m.answer, m.scroll = &a, 0
 }
 
 func (m model) wasAnswered(msg answered) (tea.Model, tea.Cmd) {
@@ -307,7 +319,7 @@ func (m model) wasAnswered(msg answered) (tea.Model, tea.Cmd) {
 	}
 	switch {
 	case msg.changed:
-		m.dropChangedAnswer()
+		m.taskChanged()
 	case msg.err != nil:
 		a := *m.answer
 		a.sending, a.err = false, msg.err
@@ -343,7 +355,7 @@ func (a *answer) footer() string {
 		return " Sending…"
 	case a.over && a.task.run() != "":
 		return " enter open the run   esc back"
-	case a.over:
+	case a.over || a.changed:
 		return " esc back"
 	case a.maybe:
 		return " enter send the same answer again   esc back"
@@ -360,6 +372,15 @@ func (a *answer) footer() string {
 // draw shows the step that the person is at, in height lines.
 func (a *answer) draw(p *page, height int) {
 	switch q := a.question(); {
+	case a.changed:
+		p.titled(0, "The task changed: ", text(oneLine(a.task.Title)))
+		p.gap()
+		if a.maybe {
+			p.add(0, "Your answer to it as it was before may have counted.")
+		} else {
+			p.add(0, "Nothing was sent.")
+		}
+		p.add(0, "Press Esc and read it again.")
 	case q != nil:
 		p.titled(0, fmt.Sprintf("Question %d of %d for: ", a.at+1, len(a.task.Questions)), text(oneLine(a.task.Title)))
 		p.gap()
@@ -380,9 +401,12 @@ func (a *answer) draw(p *page, height int) {
 				mark = "[x]"
 			}
 			if i == a.cursor {
-				cursor, at = ">", len(p.lines)
+				cursor = ">"
 			}
 			p.titled(0, fmt.Sprintf("%s %s %d. ", cursor, mark, i+1), c.shown)
+			if i == a.cursor {
+				at = len(p.lines) - 1
+			}
 		}
 		p.keep(height, at)
 	case a.isQuestion():
@@ -440,12 +464,23 @@ func (a *answer) drawError(p *page) {
 	p.gap()
 }
 
-// keep cuts the page to height lines that include line at, and says how many are above.
+// keep cuts the page to height lines that include line at, and says how many it cut.
 func (p *page) keep(height, at int) {
-	from := min(max(at-height+1, 0), max(len(p.lines)-height, 0))
-	p.lines = p.lines[from:min(from+height, len(p.lines))]
-	if from > 0 && height > 2 {
-		p.lines[0] = ansi.Truncate(fmt.Sprintf(" … %d more lines above. Esc shows the whole task.", from+1), p.width, "…")
+	n := len(p.lines)
+	from := max(min(at+2, n)-height, 0) // The line after at has room for a hint.
+	to := min(from+height, n)
+	p.lines = p.lines[from:to]
+	if height <= 2 {
+		return
+	}
+	hint := func(cut int, where string) string {
+		return ansi.Truncate(fmt.Sprintf(" … %d more lines %s. Esc shows the whole task.", cut, where), p.width, "…")
+	}
+	if to < n {
+		p.lines[height-1] = hint(n-to+1, "below")
+	}
+	if from > 0 {
+		p.lines[0] = hint(from+1, "above")
 	}
 }
 

@@ -144,6 +144,10 @@ function documentView(task) {
   return el('div', {}, ...name, box);
 }
 
+// typed holds the reason that somebody started to write, by task ID. An ID has one text, so a task that comes back
+// under its ID, as an approval does after the agent answered a message, has the reason that was written.
+const typed = new Map();
+
 function renderTask(task) {
   const form = el('form');
   const card = el('div', { className: 'card' },
@@ -160,7 +164,7 @@ function renderTask(task) {
   const send = async body => {
     // Apart from #error, which refresh clears.
     $('refused').textContent = '';
-    try { await api('/v1/tasks/respond', { method: 'POST', body: JSON.stringify({ id: task.id, ...body }) }); }
+    try { await api('/v1/tasks/respond', { method: 'POST', body: JSON.stringify({ id: task.id, ...body }) }); typed.delete(task.id); }
     catch (e) { $('refused').textContent = `${task.title}: ${e.message}`; }
     refresh();
   };
@@ -170,7 +174,7 @@ function renderTask(task) {
     form.append(el('button', { className: 'primary', textContent: 'Send answer', onclick: () => send({ answers: answers(task, form) }) }));
   } else {
     (task.tools || []).forEach(t => form.append(el('pre', { textContent: visible(t.name + shown(t.args ?? {})) })));
-    const reason = el('input', { type: 'text', placeholder: 'Reason (optional)', 'aria-label': 'Reason' });
+    const reason = el('input', { type: 'text', placeholder: 'Reason (optional)', 'aria-label': 'Reason', value: typed.get(task.id) ?? '', oninput: () => typed.set(task.id, reason.value) });
     form.append(reason,
       el('button', { className: 'primary', textContent: 'Approve', onclick: () => send({ approved: true, reason: reason.value }) }),
       el('button', { textContent: 'Reject', onclick: () => send({ approved: false, reason: reason.value }) }));

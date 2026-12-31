@@ -256,12 +256,17 @@ func (sc *scope) index() *int {
 // forEach and the index, so each item's children are distinct. In a graph run it ends with
 // the stage's visit, so a revisit starts new children (TestEachVisitHasItsOwnIDs).
 func (r *runner) childID(sc *scope, step string) string {
+	return r.childIDAt(sc, step, sc.visit)
+}
+
+// childIDAt is childID for a visit other than the scope's.
+func (r *runner) childIDAt(sc *scope, step string, visit int) string {
 	id := fmt.Sprintf("%s/s/%s", r.id, step)
 	if sc.item != nil {
 		id = fmt.Sprintf("%s/s/%s/%d/s/%s", r.id, sc.item.forEach, sc.item.index, step)
 	}
-	if sc.visit > 0 {
-		id += fmt.Sprintf("/v%d", sc.visit)
+	if visit > 0 {
+		id += fmt.Sprintf("/v%d", visit)
 	}
 	return id
 }

@@ -57,7 +57,10 @@ type gates struct {
 	mu  sync.Mutex
 	// opened holds each task's input, by its ID.
 	opened map[string]engine.TaskInput
-	runs   map[string]workflow.Execution
+	// started lists each task that started, in order, with the ID of one that opened again as often as it did.
+	started []string
+	inputs  []engine.TaskInput
+	runs    map[string]workflow.Execution
 }
 
 func watchGates(env *testsuite.TestWorkflowEnvironment) *gates {
@@ -70,6 +73,7 @@ func watchGates(env *testsuite.TestWorkflowEnvironment) *gates {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.opened[info.WorkflowExecution.ID], g.runs[info.WorkflowExecution.ID] = in, info.WorkflowExecution
+		g.started, g.inputs = append(g.started, info.WorkflowExecution.ID), append(g.inputs, in)
 	})
 	return g
 }

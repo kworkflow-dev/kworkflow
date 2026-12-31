@@ -97,8 +97,11 @@ const (
 )
 
 func decisionOn(run inbox.RunDetail, task string) *engine.TaskDecision {
-	if i := slices.IndexFunc(run.Decisions, func(d engine.TaskDecision) bool { return d.Task == task }); i >= 0 {
-		return &run.Decisions[i]
+	// A task that opened again for the same text has had more than one.
+	for i := len(run.Decisions) - 1; i >= 0; i-- {
+		if run.Decisions[i].Task == task {
+			return &run.Decisions[i]
+		}
 	}
 	return nil
 }

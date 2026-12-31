@@ -1196,8 +1196,6 @@ func TestThePageSignsInWithAProxyAndWithAToken(t *testing.T) {
 	require.NoError(t, err, string(out))
 }
 
-// The task closed when a message ended it, so the click that comes after is told why, with the status that
-// kw reads. A task that closed in any other way keeps the old words.
 // A click that finds its task closed is told a message came first only when a message did, only when the
 // person is assigned to the task, and from the run the click was for.
 func TestAClickAfterAMessageClosedTheTask(t *testing.T) {

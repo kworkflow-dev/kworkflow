@@ -302,6 +302,15 @@ type StepResult struct {
 	// said is the agent's own reply in a visit that a message caused, or nil in any other. Output also has the replies
 	// from before.
 	said *AgentStepResult
+	// asked is the approval visit that this result ends, for the visit that follows a message to use again.
+	asked *askedVisit
+}
+
+// askedVisit is an approval's visit: the visit number in its task's ID, and the text that its task showed.
+type askedVisit struct {
+	stage string
+	visit int
+	text  string
 }
 
 // StepEnd is how a step ended. The history has its output.

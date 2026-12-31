@@ -502,8 +502,11 @@ type runner struct {
 	backEnded bool
 	passed    map[string]bool
 	free      map[string]int
-	news      news
-	shows     *shows
+	// asked is the approval visit that a message ended, until the run reaches the approval again, and reopens is
+	// that visit during the one that reaches it (TestAMessageAtAnApprovalOpensItAgainForTheSameText).
+	asked, reopens *askedVisit
+	news           news
+	shows          *shows
 	waits
 }
 
@@ -1322,11 +1325,6 @@ func (r *runner) endsBy(sc *scope) time.Time {
 
 func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	policy := step.Approval.Policy
-	opts := workflow.ChildWorkflowOptions{
-		WorkflowID:          r.childID(sc, step.Name) + "/h",
-		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-		WaitForCancellation: true,
-	}
 	task := TaskInput{
 		Namespace: r.in.Definition.Namespace,
 		Workflow:  r.in.Definition.Name,
@@ -1345,6 +1343,18 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		if doc, v, ok := r.documentOf(r.receiver); ok && v.Number > 0 {
 			task.Document = &TaskDocument{Step: r.receiver, Name: doc.Name, Version: v.Number}
 		}
+	}
+	// A visit that a message's answer leads back to is the visit that the message ended, if its task says the same
+	// (TestAMessageAtAnApprovalOpensItAgainForTheSameText, TestAReplyThatChangesOnlyTheTitleOpensANewTask).
+	visit, text := sc.visit, taskText(task)
+	if again := r.reopens; again != nil && again.text == text {
+		visit, sc.visit = again.visit, again.visit
+		r.free[step.Name]--
+	}
+	opts := workflow.ChildWorkflowOptions{
+		WorkflowID:          r.childIDAt(sc, step.Name, visit) + "/h",
+		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		WaitForCancellation: true,
 	}
 	// The task's input and its memo have the title and the body.
 	size := 2 * r.stored(len(task.Title)+len(task.Body))
@@ -1373,7 +1383,23 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		}
 		status = StatusRejected
 	}
-	return StepResult{Status: status, Output: approvalOutput(d)}, nil
+	result := StepResult{Status: status, Output: approvalOutput(d)}
+	// Without a document the text can say the same while the work behind it changed, so the approval doesn't open again
+	// under its ID (TestWithoutADocumentAMessageOpensANewTask).
+	if task.Document != nil {
+		result.asked = &askedVisit{step.Name, visit, text}
+	}
+	return result, nil
+}
+
+// taskText is all that a person reads in a task. A task ID has one text.
+func taskText(t TaskInput) string {
+	doc := ""
+	if t.Document != nil {
+		doc = fmt.Sprintf("%s\x00%d", t.Document.Name, t.Document.Version)
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{t.Title, t.Body, doc, t.DiscussWith}, "\x00")))
+	return string(sum[:])
 }
 
 func approvalOutput(d Decision) map[string]any {

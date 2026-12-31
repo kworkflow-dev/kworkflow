@@ -3,8 +3,6 @@ package engine_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,8 +242,8 @@ func TestAnAnswerAtThePlanApprovalIsNotThePlan(t *testing.T) {
 			_, err := run(t, env, def, map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
 			require.NoError(t, err)
 			var bodies []string
-			for _, id := range slices.Sorted(maps.Keys(g.opened)) {
-				bodies = append(bodies, g.opened[id].Body)
+			for _, in := range g.inputs {
+				bodies = append(bodies, in.Body)
 			}
 			want := tt.plan
 			require.Equal(t, []string{plan, want}, bodies, "the approvals before and after the question")

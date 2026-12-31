@@ -4,7 +4,6 @@ package main
 
 import (
 	"io"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,12 +12,12 @@ import (
 
 func TestAnotherProgramKeepsTheSignIn(t *testing.T) {
 	p := newFakeProvider(t)
-	path := filepath.Join(t.TempDir(), "sign-in.json")
-	f, err := p.signIn(t, path).open(t.Context())
+	dir := t.TempDir()
+	f, err := p.signIn(t, dir).lock(t.Context())
 	require.NoError(t, err)
 	defer f.Close()
 	was := lockTimeout
 	lockTimeout = 50 * time.Millisecond
 	defer func() { lockTimeout = was }()
-	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "another kw holds")
+	require.ErrorContains(t, p.signIn(t, dir).start(t.Context(), io.Discard), "another kw holds")
 }

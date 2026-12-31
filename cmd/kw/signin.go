@@ -1,12 +1,12 @@
 package main
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +22,7 @@ import (
 // signIn gets the ID tokens of a person who signed in at an OIDC provider. The person enters a code in a
 // browser on any device, and kw keeps a refresh token to renew the ID token with.
 type signIn struct {
-	path     string // of the savedSignIn
+	path     string // of the refresh token
 	issuer   string
 	config   oauth2.Config
 	verifier *oidc.IDTokenVerifier
@@ -31,13 +31,6 @@ type signIn struct {
 	mu      sync.Mutex
 	idToken string
 	expiry  time.Time
-}
-
-// savedSignIn names the provider and the client, because another one can't use the refresh token.
-type savedSignIn struct {
-	Issuer       string `json:"issuer"`
-	ClientID     string `json:"clientID"`
-	RefreshToken string `json:"refreshToken"`
 }
 
 const (
@@ -49,7 +42,8 @@ const (
 
 var errSignedOut = errors.New("your sign-in ended. Sign in with kw in another terminal, and this one goes on. Or copy what you typed, quit, and start kw again")
 
-func newSignIn(issuer, clientID, path string) (*signIn, error) {
+// newSignIn keeps the refresh token in dir, in a file for this provider and client. Another one can't use it.
+func newSignIn(issuer, clientID, dir string) (*signIn, error) {
 	u, err := url.Parse(issuer)
 	if err != nil {
 		return nil, fmt.Errorf("read the OIDC provider's address: %w", err)
@@ -60,7 +54,8 @@ func newSignIn(issuer, clientID, path string) (*signIn, error) {
 	if clientID == "" {
 		return nil, errors.New("name kw's client at the OIDC provider, with -oidc-client-id or KWORKFLOW_OIDC_CLIENT_ID")
 	}
-	return &signIn{path: path, issuer: issuer, config: oauth2.Config{ClientID: clientID}, http: &http.Client{
+	name := sha256.Sum256([]byte(issuer + "\n" + clientID))
+	return &signIn{path: filepath.Join(dir, fmt.Sprintf("sign-in-%x", name[:8])), issuer: issuer, config: oauth2.Config{ClientID: clientID}, http: &http.Client{
 		Timeout: requestTimeout,
 		// A 307 would send the refresh token on to another address.
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -115,12 +110,15 @@ func (s *signIn) ask(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	f, err := s.open(ctx)
+	if token.RefreshToken == "" {
+		return errors.New("the OIDC provider gave kw no refresh token, so you would have to sign in again and again. Let kw's client have one, often with the scope offline_access, or use a token")
+	}
+	f, err := s.lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := s.save(f, token); err != nil {
+	if err := s.save(token); err != nil {
 		return err
 	}
 	return s.use(ctx, token)
@@ -161,24 +159,27 @@ func (s *signIn) token(ctx context.Context) (string, error) {
 	if time.Until(s.expiry) > renewBefore {
 		return s.idToken, nil
 	}
-	f, err := s.open(ctx)
+	f, err := s.lock(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	var saved savedSignIn
-	if json.NewDecoder(f).Decode(&saved) != nil || saved.RefreshToken == "" || saved.Issuer != s.issuer || saved.ClientID != s.config.ClientID {
+	refresh, err := s.saved()
+	if err != nil {
+		return "", err
+	}
+	if refresh == "" {
 		return "", errSignedOut
 	}
 	ctx = oidc.ClientContext(ctx, s.http)
-	token, err := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: saved.RefreshToken}).Token()
+	token, err := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
 	if refused, ok := errors.AsType[*oauth2.RetrieveError](err); ok && refusedForGood(refused) {
 		return "", errSignedOut
 	}
 	if err != nil {
 		return "", fmt.Errorf("renew your sign-in: %w", err)
 	}
-	if err := s.save(f, token); err != nil {
+	if err := s.save(token); err != nil {
 		return "", err
 	}
 	if idToken(token) == "" { // A provider may leave it out of a renewal.
@@ -201,35 +202,52 @@ func idToken(t *oauth2.Token) string {
 	return raw
 }
 
-// open opens the saved sign-in and locks it until it is closed. A provider can end a sign-in when two
-// programs use one refresh token, so each kw reads it, uses it and saves the next one under the lock
-// (TestTwoProgramsShareASignIn).
-func (s *signIn) open(ctx context.Context) (*os.File, error) {
+// lock keeps other programs from the saved sign-in until the file is closed. A provider can end a sign-in
+// when two programs use one refresh token, so each kw reads it, uses it and saves the next one under the
+// lock (TestTwoProgramsShareASignIn). The lock has a file of its own, because save replaces the other one.
+func (s *signIn) lock(ctx context.Context) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return nil, fmt.Errorf("make the folder for your sign-in: %w", err)
 	}
-	f, err := os.OpenFile(s.path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(s.path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("kw must be able to read and write your sign-in: %w", err)
+		return nil, fmt.Errorf("kw must be able to write in the folder of your sign-in: %w", err)
 	}
 	if err := lock(ctx, f); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := onlyMine(f); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-func (s *signIn) save(f *os.File, token *oauth2.Token) error {
-	b, err := json.Marshal(savedSignIn{Issuer: s.issuer, ClientID: s.config.ClientID, RefreshToken: token.RefreshToken})
-	if err != nil {
-		return err
+// saved returns the refresh token, or nothing before the first sign-in.
+func (s *signIn) saved() (string, error) {
+	f, err := os.Open(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	_, err = f.WriteAt(b, 0)
-	if err := cmp.Or(err, f.Truncate(int64(len(b)))); err != nil {
+	if err != nil {
+		return "", fmt.Errorf("read your sign-in: %w", err)
+	}
+	defer f.Close()
+	if err := onlyMine(f); err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", fmt.Errorf("read your sign-in: %w", err)
+	}
+	return string(b), nil
+}
+
+// save replaces the file in one step, so a kw that is killed leaves the old sign-in or the new one.
+func (s *signIn) save(token *oauth2.Token) error {
+	next := s.path + ".new"
+	err := os.WriteFile(next, []byte(token.RefreshToken), 0o600)
+	if err == nil {
+		err = os.Rename(next, s.path)
+	}
+	if err != nil {
 		return fmt.Errorf("save your sign-in: %w", err)
 	}
 	return nil

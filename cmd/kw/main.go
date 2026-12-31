@@ -92,7 +92,7 @@ func configure(args []string, getenv func(string) string, stderr io.Writer) (*in
 	var err error
 	switch {
 	case token == "" && *file == "" && *issuer != "":
-		signIn, err = newSignIn(*issuer, *clientID, filepath.Join(dir, "sign-in.json"))
+		signIn, err = newSignIn(*issuer, *clientID, dir)
 	case token == "" || *file != "":
 		token, err = readToken(cmp.Or(*file, filepath.Join(dir, "token")))
 	}

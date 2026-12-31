@@ -38,11 +38,11 @@ as you, and stays signed in for as long as the provider renews it. If that happe
 access at the provider at once and tell whoever runs kworkflow.
 [End somebody's sign-in](sign-in.md#end-somebodys-sign-in) says what they can do.
 
-`kw` saves the sign-in in `~/.config/kworkflow/sign-in.json` and renews it while you use it. You need
-a new code when the provider ends the sign-in, for example because you didn't use `kw` for a long
-time. If that happens while `kw` runs, it says so and sends nothing. Sign in with `kw` in another
-terminal as the same user, and the first one goes on with what you typed. You can also copy your text,
-quit and start `kw` again.
+`kw` saves the sign-in in `~/.config/kworkflow`, in a file `sign-in-…` for each provider and client,
+and renews it while you use it. You need a new code when the provider ends the sign-in, for example
+because you didn't use `kw` for a long time. If that happens while `kw` runs, it says so and sends
+nothing. Sign in with `kw` in another terminal as the same user, and the first one goes on with what
+you typed. You can also copy your text, quit and start `kw` again.
 
 `kw` asks the provider for a new ID token each time that it starts, so it can't start while the
 provider is down.

@@ -37,6 +37,8 @@ type fakeProvider struct {
 	renewed   int
 	scope     string
 	codeLasts int                                               // in seconds
+	noRefresh bool                                              // gives no refresh token
+	claims    map[string]any                                    // in the ID token, over the usual ones
 	noID      bool                                              // answers a renewal without an ID token
 	broken    func(w http.ResponseWriter, r *http.Request) bool // answers instead, when it returns true
 	extra     map[string]any                                    // in the discovery document
@@ -108,6 +110,9 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		if p.noID && r.PostFormValue("grant_type") == "refresh_token" {
 			delete(tokens, "id_token")
 		}
+		if p.noRefresh {
+			delete(tokens, "refresh_token")
+		}
 		answer(w, http.StatusOK, tokens)
 	})
 	return p
@@ -119,7 +124,9 @@ func (p *fakeProvider) idToken(t *testing.T) string {
 		t.Error(err)
 		return ""
 	}
-	raw, err := jwt.Signed(signer).Claims(map[string]any{"iss": p.URL, "aud": "kw", "sub": "alice", "exp": time.Now().Add(p.lasts).Unix(), "n": p.refresh}).Serialize()
+	claims := map[string]any{"iss": p.URL, "aud": "kw", "sub": "alice", "exp": time.Now().Add(p.lasts).Unix(), "n": p.refresh}
+	maps.Copy(claims, p.claims)
+	raw, err := jwt.Signed(signer).Claims(claims).Serialize()
 	if err != nil {
 		t.Error(err)
 	}
@@ -132,9 +139,9 @@ func (p *fakeProvider) set(change func()) {
 	change()
 }
 
-func (p *fakeProvider) signIn(t *testing.T, path string) *signIn {
+func (p *fakeProvider) signIn(t *testing.T, dir string) *signIn {
 	t.Helper()
-	s, err := newSignIn(p.URL, "kw", path)
+	s, err := newSignIn(p.URL, "kw", dir)
 	require.NoError(t, err)
 	return s
 }
@@ -142,14 +149,14 @@ func (p *fakeProvider) signIn(t *testing.T, path string) *signIn {
 func TestSignInWithACode(t *testing.T) {
 	p := newFakeProvider(t)
 	p.pending = 1
-	path := filepath.Join(t.TempDir(), "kworkflow", "sign-in.json")
+	dir := filepath.Join(t.TempDir(), "kworkflow")
 	var out bytes.Buffer
-	s := p.signIn(t, path)
+	s := p.signIn(t, dir)
 	require.NoError(t, s.start(t.Context(), &out))
 	require.Contains(t, out.String(), p.URL+"/device\n")
 	require.Contains(t, out.String(), "  ABCD[2J -EFGH\n")
 	require.Equal(t, "openid groups offline_access", p.scope)
-	info, err := os.Stat(path)
+	info, err := os.Stat(s.path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 
@@ -166,20 +173,20 @@ func TestSignInWithACode(t *testing.T) {
 	require.NotEqual(t, first, renewed)
 
 	out.Reset()
-	require.NoError(t, p.signIn(t, path).start(t.Context(), &out))
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), &out))
 	require.Empty(t, out.String())
 	require.Equal(t, 1, p.codes)
 }
 
 func TestTwoProgramsShareASignIn(t *testing.T) {
 	p := newFakeProvider(t)
-	path := filepath.Join(t.TempDir(), "sign-in.json")
-	require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+	dir := t.TempDir()
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
 	p.set(func() { p.lasts = renewBefore / 2 }) // Each request renews.
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			s := p.signIn(t, path)
+			s := p.signIn(t, dir)
 			if err := s.start(t.Context(), io.Discard); err != nil {
 				t.Error(err)
 				return
@@ -198,8 +205,8 @@ func TestTwoProgramsShareASignIn(t *testing.T) {
 
 func TestASignInThatEnded(t *testing.T) {
 	p := newFakeProvider(t)
-	path := filepath.Join(t.TempDir(), "sign-in.json")
-	s := p.signIn(t, path)
+	dir := t.TempDir()
+	s := p.signIn(t, dir)
 	require.NoError(t, s.start(t.Context(), io.Discard))
 	s.expiry = time.Time{}
 	p.set(func() { p.refresh = 0 })
@@ -209,38 +216,25 @@ func TestASignInThatEnded(t *testing.T) {
 	require.EqualError(t, err, errSignedOut.Error())
 	require.False(t, mayHaveArrived(err))
 
-	require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
 	require.Equal(t, 2, p.codes)
 	_, err = s.token(t.Context()) // The other kw signed in for this one too.
 	require.NoError(t, err)
-
-	for name, saved := range map[string]string{
-		"half written":       `{"issuer":"`,
-		"another client's":   `{"issuer":"` + p.URL + `","clientID":"other","refreshToken":"%s"}`,
-		"another provider's": `{"issuer":"https://idp.example.com","clientID":"kw","refreshToken":"%s"}`,
-	} {
-		saved = strings.ReplaceAll(saved, "%s", fmt.Sprint("refresh-", p.refresh))
-		require.NoError(t, os.WriteFile(path, []byte(saved), 0o600))
-		codes, renewed := p.codes, p.renewed
-		require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard), name)
-		require.Equal(t, codes+1, p.codes, name)
-		require.Equal(t, renewed, p.renewed, "%s: used the refresh token", name)
-	}
 }
 
 func TestAProviderOutageKeepsTheSignIn(t *testing.T) {
 	p := newFakeProvider(t)
-	path := filepath.Join(t.TempDir(), "sign-in.json")
-	s := p.signIn(t, path)
+	dir := t.TempDir()
+	s := p.signIn(t, dir)
 	require.NoError(t, s.start(t.Context(), io.Discard))
-	before, err := os.ReadFile(path)
+	before, err := os.ReadFile(s.path)
 	require.NoError(t, err)
 	s.expiry = time.Time{}
 	p.Close()
 	_, err = s.token(t.Context())
 	require.ErrorContains(t, err, "renew your sign-in: ")
-	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "reach the OIDC provider. ")
-	after, err := os.ReadFile(path)
+	require.ErrorContains(t, p.signIn(t, dir).start(t.Context(), io.Discard), "reach the OIDC provider. ")
+	after, err := os.ReadFile(s.path)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 }
@@ -249,16 +243,17 @@ func TestACodeThatNobodyEnters(t *testing.T) {
 	p := newFakeProvider(t)
 	for refuse, want := range map[string]string{"expired_token": "nobody entered the code in time", "access_denied": "refused the sign-in", "invalid_client": "sign in: "} {
 		p.set(func() { p.refuse = refuse })
-		require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), want)
+		require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), want)
 	}
 }
 
 func TestOthersCantReadTheSignIn(t *testing.T) {
 	p := newFakeProvider(t)
-	path := filepath.Join(t.TempDir(), "sign-in.json")
-	require.NoError(t, os.WriteFile(path, nil, 0o600))
-	require.NoError(t, os.Chmod(path, 0o640))
-	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "other users can read")
+	dir := t.TempDir()
+	s := p.signIn(t, dir)
+	require.NoError(t, os.WriteFile(s.path, nil, 0o600))
+	require.NoError(t, os.Chmod(s.path, 0o640))
+	require.ErrorContains(t, s.start(t.Context(), io.Discard), "other users can read")
 	require.Zero(t, p.codes)
 }
 
@@ -277,10 +272,10 @@ func TestARenewalThatNeverWorksAsksForACode(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newFakeProvider(t)
-			path := filepath.Join(t.TempDir(), "sign-in.json")
-			require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+			dir := t.TempDir()
+			require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
 			p.set(func() { change(p) })
-			require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+			require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
 			require.Equal(t, 2, p.codes)
 		})
 	}
@@ -302,7 +297,7 @@ func TestAPollThatFailsIsTriedAgain(t *testing.T) {
 		}
 		return polls <= 2
 	}
-	s := p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json"))
+	s := p.signIn(t, t.TempDir())
 	s.http.Timeout = 50 * time.Millisecond
 	require.NoError(t, s.start(t.Context(), io.Discard))
 	require.Equal(t, 3, polls)
@@ -312,8 +307,8 @@ func TestTheRefreshTokenGoesOnlyToTheProvider(t *testing.T) {
 	stranger := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a stranger got a request") }))
 	t.Cleanup(stranger.Close)
 	p := newFakeProvider(t)
-	path := filepath.Join(t.TempDir(), "sign-in.json")
-	require.NoError(t, p.signIn(t, path).start(t.Context(), io.Discard))
+	dir := t.TempDir()
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
 	p.set(func() {
 		p.broken = func(w http.ResponseWriter, r *http.Request) bool {
 			if r.URL.Path == "/token" {
@@ -322,26 +317,26 @@ func TestTheRefreshTokenGoesOnlyToTheProvider(t *testing.T) {
 			return r.URL.Path == "/token"
 		}
 	})
-	require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "sent a redirect")
+	require.ErrorContains(t, p.signIn(t, dir).start(t.Context(), io.Discard), "sent a redirect")
 
 	for _, endpoint := range []string{"token_endpoint", "device_authorization_endpoint"} {
 		p := newFakeProvider(t)
 		p.extra = map[string]any{endpoint: "http://idp.example.com/x"}
-		require.ErrorContains(t, p.signIn(t, path).start(t.Context(), io.Discard), "isn't https")
+		require.ErrorContains(t, p.signIn(t, dir).start(t.Context(), io.Discard), "isn't https")
 	}
 }
 
 func TestAProviderThatListsNoScopes(t *testing.T) {
 	p := newFakeProvider(t)
 	p.extra = map[string]any{"scopes_supported": nil}
-	require.NoError(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard))
+	require.NoError(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard))
 	require.Equal(t, "openid profile email groups offline_access", p.scope)
 }
 
 func TestAnIDTokenThatLooksExpired(t *testing.T) {
 	p := newFakeProvider(t)
 	p.lasts = -time.Minute
-	require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), "check this machine's clock")
+	require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), "check this machine's clock")
 }
 
 func TestAnErrorIsSafeToPrint(t *testing.T) {
@@ -356,7 +351,7 @@ func TestAnErrorIsSafeToPrint(t *testing.T) {
 				return r.URL.Path == path
 			}
 		})
-		err := p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard)
+		err := p.signIn(t, t.TempDir()).start(t.Context(), io.Discard)
 		require.ErrorContains(t, err, "\x1b", path)
 		var out bytes.Buffer
 		report(&out, err)
@@ -374,11 +369,53 @@ func TestAProviderThatStopsAnsweringIsNotAnIdlePerson(t *testing.T) {
 		return r.URL.Path == "/token"
 	}
 	p.codeLasts = 2
-	require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), "down for maintenance")
+	require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), "down for maintenance")
 }
 
 func TestACodeThatEnds(t *testing.T) {
 	p := newFakeProvider(t)
 	p.codeLasts, p.pending = 2, 10
-	require.ErrorContains(t, p.signIn(t, filepath.Join(t.TempDir(), "sign-in.json")).start(t.Context(), io.Discard), "nobody entered the code in time")
+	require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), "nobody entered the code in time")
+}
+
+func TestEachProviderAndClientHasItsOwnSignIn(t *testing.T) {
+	p := newFakeProvider(t)
+	dir := t.TempDir()
+	first := p.signIn(t, dir)
+	require.NoError(t, first.start(t.Context(), io.Discard))
+	for _, other := range [][2]string{{p.URL, "other"}, {"https://idp.example.com", "kw"}} {
+		s, err := newSignIn(other[0], other[1], dir)
+		require.NoError(t, err)
+		require.NotEqual(t, first.path, s.path)
+		_, err = s.token(t.Context())
+		require.ErrorIs(t, err, errSignedOut)
+	}
+	require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	require.Equal(t, 1, p.codes)
+}
+
+func TestAKilledSaveKeepsTheSignIn(t *testing.T) {
+	p := newFakeProvider(t)
+	dir := t.TempDir()
+	s := p.signIn(t, dir)
+	require.NoError(t, s.start(t.Context(), io.Discard))
+	require.NoError(t, os.WriteFile(s.path+".new", []byte("a longer token that isn't whole"), 0o600))
+	for range 2 {
+		require.NoError(t, p.signIn(t, dir).start(t.Context(), io.Discard))
+	}
+	require.Equal(t, 1, p.codes)
+}
+
+func TestAProviderWithoutRefreshTokens(t *testing.T) {
+	p := newFakeProvider(t)
+	p.noRefresh = true
+	require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), "gave kw no refresh token")
+}
+
+func TestAnIDTokenForSomethingElse(t *testing.T) {
+	for claim, want := range map[string]string{"aud": "expected audience", "iss": "issued by a different provider"} {
+		p := newFakeProvider(t)
+		p.claims = map[string]any{claim: "https://other.example.com"}
+		require.ErrorContains(t, p.signIn(t, t.TempDir()).start(t.Context(), io.Discard), want)
+	}
 }

@@ -275,6 +275,25 @@ _Appears in:_
 | `secretRef` _[SecretRef](#secretref)_ | SecretRef holds shared bearer tokens. The Secret's kworkflow.dev/event-sources<br />annotation must list this source. Without one, only Kubernetes identities may send. |  | Optional: \{\} <br /> |
 
 
+#### Document
+
+
+
+Document is the text that an agent step makes for people, such as a plan. The run counts a
+version each time the text changes, and an approval that discusses the step shows it.
+
+
+
+_Appears in:_
+- [Stage](#stage)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name says what the text is, such as "Plan". It is one line of at most 40 characters, and<br />unique in the Workflow. |  | MaxLength: 40 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Required: \{\} <br /> |
+| `text` _string_ | Text is a template for the document's text, such as $\{\{ steps.plan.output.data.?plan.orValue('') \}\}.<br />It reads what the step's report reads. The run evaluates it after each visit of the step that<br />succeeds, and counts a new version when the words differ from the last version's, whatever the<br />spaces and line breaks. An empty text, or one that fails to evaluate, keeps the last version,<br />and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line<br />that says so. Temporal's history holds every version, and expressions read the latest. The text may<br />read its own document as it was before the visit.<br />Read the latest as steps.<name>.document.text and its number as steps.<name>.document.version,<br />which are empty and 0 before the first version. An approval can show the text and Temporal<br />stores it, so leave out secrets. |  | Required: \{\} <br /> |
+
+
 #### EventSource
 
 
@@ -934,6 +953,7 @@ _Appears in:_
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
 | `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows<br />it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a<br />report fails to evaluate or comes out empty, the run goes on without it. But when the agent<br />answered a person's message, the prose in its reply shows in place of the report. So a<br />typo here can show the agent's words. To prevent that, set conversation.checklist and leave the<br />step out of it. Without a checklist, every step counts as listed. |  | Optional: \{\} <br /> |
+| `document` _[Document](#document)_ | Document is the text that the step makes for people. Only an agent step may have one, and a<br />Workflow at most 8. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 | `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
@@ -1007,6 +1027,7 @@ _Appears in:_
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
 | `report` _string_ | Report says what came out of the step, such as $\{\{ steps.review.output.data.verdict \}\}. May<br />contain $\{\{ \}\} expressions over input, run and steps, evaluated each time the step ends, except<br />when it was skipped or its failure ends the run. The report can be Markdown. The engine drops<br />invisible format characters, and cuts a report of over 500 characters to its first paragraphs<br />or sentences, 350 characters at most. The run's Slack thread shows<br />it in a message when the step ends, if conversation.checklist has the step. When<br />people send messages while the step's agent works, the thread also shows the report on each of<br />its replies to them alone, unless the reply is blank or changes nothing in the report. Everyone<br />who may read the run and everyone in its Slack channel sees it, and Temporal stores it. When a<br />report fails to evaluate or comes out empty, the run goes on without it. But when the agent<br />answered a person's message, the prose in its reply shows in place of the report. So a<br />typo here can show the agent's words. To prevent that, set conversation.checklist and leave the<br />step out of it. Without a checklist, every step counts as listed. |  | Optional: \{\} <br /> |
+| `document` _[Document](#document)_ | Document is the text that the step makes for people. Only an agent step may have one, and a<br />Workflow at most 8. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 

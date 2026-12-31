@@ -128,6 +128,43 @@ spec:
         items: "${{ input.prs }}"
         steps: [{name: a, agent: {agentRef: {name: a}, message: m}, workflow: {workflowRef: {name: child}}}]
 `, "set exactly one of agent, approval, waitEvent or workflow"},
+		{"a document of an approval", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {document: {name: Plan, text: x}, approval: {policy: p, title: t}, next: [{to: end}]}
+`, "document is only for an agent step"},
+		{"a document of an approval step", `
+kind: Workflow
+spec:
+  steps:
+    - name: a
+      document: {name: Plan, text: x}
+      approval: {policy: p, title: t}
+`, "document is only for an agent step"},
+		{"a document name of two lines", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {document: {name: "The\nplan", text: x}, agent: {agentRef: {name: a}, message: m}, next: [{to: end}]}
+`, "spec.stages.b.document.name: Invalid value"},
+		{"a document name over 40 characters", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {document: {name: ` + strings.Repeat("é", 41) + `, text: x}, agent: {agentRef: {name: a}, message: m}, next: [{to: end}]}
+`, "spec.stages.b.document.name: Too long: may not be more than 40"},
+		{"a document without text", `
+kind: Workflow
+spec:
+  steps:
+    - name: a
+      document: {name: Plan}
+      agent: {agentRef: {name: a}, message: m}
+`, "spec.steps[0].document.text: Required value"},
 		{"a description of two lines", `
 kind: Workflow
 spec:

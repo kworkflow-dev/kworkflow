@@ -183,6 +183,7 @@ Each place may read these variables:
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
 | `conversation.title` | `input`, `event` and `run`. No steps. |
 | A step's or a stage's `report` | The same as its other templates, plus its own output, and the steps inside it when it is a `parallel` |
+| An agent step's or stage's `document.text` | The same as its `report`, without the steps inside a `parallel` |
 | Workflow `output`, `conversation.about`, and `text` and `links[].url` in `conversation.result` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
 
 The variables hold these values:
@@ -195,6 +196,7 @@ The variables hold these values:
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `arrived` | Only in the `asks` and `now` of a top-level `waitEvent`: every event that came for the wait's key value, oldest first, each with `id`, `source`, `type`, `subject` and `data` |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for a stage that a message ended or kept from starting, see `conversation.messagesTo` under [Loops](#loops). A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
+| `steps.<name>.document` | On a step or stage that has a `document`: `text`, the latest version's text, and `version`, its number. They are `''` and `0` before the first. |
 | `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, then one for each time the agent answered messages, and a blank one at the end when messages got no answer. A step inside a `forEach` has no `replies`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `events`, every matching event that had arrived, in order, each with `id`, `source`, `type`, `subject` and `data`, and `event`, the first of them. A wait that was skipped, failed, timed out or ended on a message has an empty `events` and no `event`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, or another step that was skipped or failed: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
@@ -642,6 +644,18 @@ Each rule prevents a failure that the schema alone does not catch.
     - Everyone in the channel and everyone who may read the run sees these texts, and Temporal stores
       them. Leave out secrets and private data. One that fails to evaluate is left out, and the run
       goes on.
+23. **Give a plan that people approve a `document`.** Add `document: {name: Plan, text: ${{ steps.plan.output.data.?plan.orValue('') }}}`
+    to the agent stage that makes it, and ask the agent for the plan in a JSON field. The run counts a version when
+    the words of `text` change, not the spaces or line breaks, and a `text` that is empty or fails keeps the last
+    version. A text of `output.text` makes a version for each answer in prose. Read what people approved as
+    `steps.plan.document.text`, never from `output.data` or `output.text`, which can differ from it in whitespace and
+    in the cut at 64 KiB, and which also hold answers. Leave out the `body` of the approval whose messages go to that
+    stage, which is the approval after it in `conversation.messagesTo`. It then shows the text, or "There's no Plan yet."
+    before the first version. With a `body`, "Plan, version 2" follows it. Only a top-level agent step or stage has a
+    document. Its name is one line of at most 40 characters that no other document has, and a Workflow has up to 8. A
+    stage in `messagesTo` that has one needs a `report`. A document's `text` can read its own document as it was before this visit. A version
+    keeps 64 KiB, and an expression can read the latest version, and the text of at most 20 versions and 1 MiB in all. Leave out secrets,
+    because approvals show the text and Temporal stores it.
 
 ## Schedules
 

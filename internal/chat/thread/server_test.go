@@ -42,7 +42,7 @@ type service struct {
 	// retention is what the workers take for Temporal's.
 	retention time.Duration
 	// tasks, readTask and pace are those of the Activities that show an agent's work.
-	tasks    func(context.Context, string) (string, []engine.AgentTask, error)
+	tasks    func(context.Context, string) (engine.AgentWork, error)
 	readTask func(context.Context, engine.AgentTask) (*kagent.Task, error)
 	pace     Pace
 	// lost is how much longer the thread may take because a worker stopped or died.

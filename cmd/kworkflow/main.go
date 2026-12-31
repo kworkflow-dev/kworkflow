@@ -629,7 +629,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		if threads, err = chatThreads(ctx, logger, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
 			return err
 		}
-		threads.Tasks = func(ctx context.Context, run string) (string, []engine.AgentTask, error) {
+		threads.Tasks = func(ctx context.Context, run string) (engine.AgentWork, error) {
 			return engine.ReadAgentTasks(ctx, tc, run)
 		}
 		threads.ReadTask = activities.ReadTask

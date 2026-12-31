@@ -172,7 +172,7 @@ type State struct {
 	// Wrote is when a person last did.
 	Wrote time.Time `json:",omitzero"`
 
-	// Worked is how much of each agent task's work the thread has shown, by the task's ID (WorkCall.Shown).
+	// Worked is how much of each agent task's work the thread has shown, by the task's namespace, agent and ID (WorkCall.Shown).
 	Worked map[string]int `json:",omitempty"`
 
 	// Posts wait to go out in this order, and Changes each until its message shows it. Shown has the

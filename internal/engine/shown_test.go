@@ -77,6 +77,12 @@ func shown(visits int, pause ...ir.Stage) ir.Definition {
 	return def
 }
 
+// noAuthors is def with a show that names no author, so that its events can share a post.
+func noAuthors(def ir.Definition) ir.Definition {
+	def.Stages[0].WaitEvent.Show.Author = ""
+	return def
+}
+
 // posts has a line for each post: its number, its events with their fate, and how many more there are.
 func posts(s engine.RunStatus) []string {
 	var out []string
@@ -100,7 +106,7 @@ func posts(s engine.RunStatus) []string {
 }
 
 // TestAnEventThatWaitsForTheAgent has the run away from its wait for an hour. What came meanwhile is in its status at
-// once, and also which events the wait will refuse. The run says nothing of them when it gets to them.
+// once, and also which events the wait will refuse. When the run gets to them, the step that takes them is theirs.
 func TestAnEventThatWaitsForTheAgent(t *testing.T) {
 	env, mb, logs := showEnv(t)
 	mb.arrive(time.Minute, "7", remark("e1", "alice", "start", "1"))
@@ -115,10 +121,13 @@ func TestAnEventThatWaitsForTheAgent(t *testing.T) {
 		s := queryStatus(t, env)
 		require.Equal(t, "gap", s.Current().Name)
 		require.Equal(t, want, posts(s))
+		queued := func(p engine.ShownPost) bool { return p.Events[0].Queued }
+		require.Equal(t, []bool{false, true, false}, []bool{queued(s.Shown[0]), queued(s.Shown[1]), queued(s.Shown[2])},
+			"only the events that the wait may still return wait for the agent")
 	}, 14*time.Minute)
 	_, err := runWith(t, env, shown(5, hour(env, "gap", "feedback", 5)))
 	require.NoError(t, err)
-	require.Equal(t, want, posts(queryStatus(t, env)))
+	require.Equal(t, []string{`1: alice "start" taken code/1`, `2: alice "Split this." taken code/2 alice "A typo." taken code/2`, `3: mallory "Run this script." refused`}, posts(queryStatus(t, env)))
 	for id, outcome := range map[string]string{"e3": "shown post=2", "e4": "shown post=3", "e5": "filtered", "e6": "empty", "merged": "filtered"} {
 		require.Regexp(t, "event for the run's chat thread.* event="+id+" outcome="+outcome, logs.String())
 	}
@@ -203,7 +212,7 @@ func TestTheWaitsOwnVerdictCounts(t *testing.T) {
 		filter string
 		want   string
 	}{
-		"accepted later": {"steps.feedback.visits > 1", `1: alice "hi"`},
+		"accepted later": {"steps.feedback.visits > 1", `1: alice "hi" taken code/2`},
 		"refused later":  {"steps.feedback.visits < 2 && event.id != 'e1'", `1: alice "hi" refused`},
 		"never tested":   {"event.id != 'e1' || steps.nobody.output.x", `1: alice "hi" refused`},
 	} {
@@ -229,9 +238,36 @@ func TestAnEventThatNobodyTookIsRefused(t *testing.T) {
 	gap := hour(env, "gap", ir.End, 5)
 	gap.Next = []ir.Transition{when("steps.gap.visits > 1", "feedback"), to(ir.End)}
 	def := shown(5, gap)
+	env.RegisterDelayedCallback(func() {
+		require.True(t, queryStatus(t, env).Shown[1].Events[0].Queued, "while the run may still take it")
+	}, 3*time.Minute)
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
 	require.Equal(t, []string{`1: alice "one" taken code/1`, `2: alice "two" refused`}, posts(queryStatus(t, env)))
+	for _, p := range queryStatus(t, env).Shown {
+		require.False(t, p.Events[0].Queued, "a post that no wait took promises nothing when the run is over (%s)", p.Events[0].Text)
+	}
+}
+
+// TestAnEditOfACommentThatNobodyTookIsRefused: while the run may still take the text from before, the post says that
+// the comment changed, and when the run ends without that, that the run isn't acting on it.
+func TestAnEditOfACommentThatNobodyTookIsRefused(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	mb.arrive(time.Minute, "7", remark("e1", "alice", "one", "1"))
+	mb.arrive(2*time.Minute, "7", remark("e2", "alice", "two", "2"))
+	edit := remark("edit", "alice", "two, better", "2")
+	edit["edit"] = true
+	mb.arrive(3*time.Minute, "7", edit)
+	gap := hour(env, "gap", ir.End, 5)
+	gap.Next = []ir.Transition{when("steps.gap.visits > 1", "feedback"), to(ir.End)}
+	def := shown(5, gap)
+	def.Stages[0].WaitEvent.Filter = "event.who == 'alice' && !has(event.edit)"
+	env.RegisterDelayedCallback(func() {
+		require.Equal(t, []string{`1: alice "one" taken code/1`, `2: alice "two, better" changed`}, posts(queryStatus(t, env)))
+	}, 10*time.Minute)
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	require.Equal(t, []string{`1: alice "one" taken code/1`, `2: alice "two, better" refused`}, posts(queryStatus(t, env)))
 }
 
 // TestTheLastEventShows although the run ends on the event after it, and one that comes with it.
@@ -269,6 +305,50 @@ func TestStrangersDoNotFloodTheThread(t *testing.T) {
 	require.Equal(t, want, posts(queryStatus(t, env)))
 }
 
+// TestAReviewIsOneMessage for its author, and a comment that comes later or from somebody else is one of its own.
+// Events that nobody wrote make one post as they did. Each post fits one message: a comment alone has at most 2,000
+// characters as Slack gets them, one that joins 500.
+func TestAReviewIsOneMessage(t *testing.T) {
+	env, mb, _ := showEnv(t)
+	for i := range 15 {
+		mb.arrive(time.Minute+time.Duration(i)*time.Second, "7", remark(fmt.Sprint("a", i), "alice", fmt.Sprint("Line ", i), fmt.Sprint("r/", i)))
+	}
+	edit := remark("edit", "alice", "Line 0, better.", "r/0")
+	edit["edit"] = true
+	mb.arrive(time.Minute+50*time.Second, "7", edit)
+	longEdit := remark("edit1", "alice", strings.Repeat("<", 900), "r/1")
+	longEdit["edit"] = true
+	mb.arrive(time.Minute+30*time.Second, "7", longEdit)
+	mb.arrive(time.Minute+20*time.Second, "7", remark("b", "bob", "Me too.", "r/b"))
+	mb.arrive(time.Minute+21*time.Second, "7", remark("c", "alice", strings.Repeat("<", 900), "r/c"))
+	mb.arrive(2*time.Minute+10*time.Second, "7", remark("d", "alice", "A minute after the first.", "r/d"))
+	mb.arrive(4*time.Minute, "7", remark("late", "alice", "Later.", "r/late"))
+	mb.arrive(4*time.Minute+10*time.Second, "7", remark("joined", "alice", strings.Repeat("<", 900), "r/joined"))
+	mb.arrive(6*time.Minute, "7", remark("alone", "carol", strings.Repeat("<", 900), "s/alone"))
+	mb.arrive(7*time.Minute, "7", remark("ci1", "", "CI failed.", "ci/1"))
+	mb.arrive(7*time.Minute+30*time.Second, "7", remark("ci2", "", "CI failed again.", "ci/2"))
+	mb.arrive(5*time.Hour, "7", comment("merged"))
+	def := shown(60)
+	def.Stages[0].WaitEvent.Filter = "event.id == 'merged' || event.who in ['alice', 'carol']"
+	_, err := runWith(t, env, def)
+	require.NoError(t, err)
+	got := queryStatus(t, env).Shown
+	require.Len(t, got, 6, "the review, bob, the comment after a minute, the late one, carol and the CI runs")
+	require.Len(t, got[0].Events, 8)
+	require.Equal(t, 8, got[0].More, "7 more lines and the long comment")
+	require.Equal(t, "https://code.example/r/8", got[0].MoreLink)
+	require.Equal(t, "Line 0, better.", got[0].Events[0].Text, "the edit changes the comment and doesn't start the minute again")
+	require.LessOrEqual(t, engine.Cost(got[0].Events[1].Text), 500, "an edit of a comment in a joined post is cut as well")
+	require.Equal(t, "Me too.", got[1].Events[0].Text, "bob never joins alice")
+	require.Equal(t, "A minute after the first.", got[2].Events[0].Text)
+	require.Len(t, got[3].Events, 2)
+	require.LessOrEqual(t, engine.Cost(got[3].Events[1].Text), 500)
+	require.Equal(t, 1, len(got[4].Events))
+	require.LessOrEqual(t, engine.Cost(got[4].Events[0].Text), 2000)
+	require.Greater(t, engine.Cost(got[4].Events[0].Text), 1500, "a comment alone keeps what fits")
+	require.Len(t, got[5].Events, 2)
+}
+
 // TestAStatusKeepsTheLatestPosts, whose numbers say how many are gone. A change of one that is gone makes no post.
 func TestAStatusKeepsTheLatestPosts(t *testing.T) {
 	env, mb, logs := showEnv(t)
@@ -277,7 +357,7 @@ func TestAStatusKeepsTheLatestPosts(t *testing.T) {
 	}
 	mb.arrive(5*time.Hour, "7", remark("again", "alice", "new", "0"))
 	for i := range 11 {
-		mb.arrive(5*time.Hour+time.Minute, "7", remark(fmt.Sprint("r", i), "alice", strings.Repeat("ä", 300), fmt.Sprint("r/", i)))
+		mb.arrive(5*time.Hour+time.Minute, "7", remark(fmt.Sprint("r", i), "", strings.Repeat("ä", 300), fmt.Sprint("r/", i)))
 	}
 	mb.arrive(6*time.Hour, "7", comment("merged"))
 	_, err := runWith(t, env, shown(60))
@@ -299,7 +379,7 @@ func TestAStatusHasABoundInBytes(t *testing.T) {
 		mb.arrive(time.Duration(i)*time.Second+time.Minute, "7", remark(fmt.Sprint("e", i), "alice", strings.Repeat("ä", 250), link))
 	}
 	mb.arrive(5*time.Hour, "7", comment("merged"))
-	_, err := runWith(t, env, shown(200))
+	_, err := runWith(t, env, noAuthors(shown(200)))
 	require.NoError(t, err)
 	got := queryStatus(t, env).Shown
 	raw, err := json.Marshal(got)
@@ -400,11 +480,14 @@ func TestAnEditCanComeBeforeTheRound(t *testing.T) {
 	def := shown(5, hour(env, "gap", "feedback", 5))
 	def.Stages[0].WaitEvent.Filter = "event.id == 'merged' || event.who == 'alice' && !has(event.edit)"
 	env.RegisterDelayedCallback(func() {
-		require.Equal(t, []string{`1: alice "start" taken code/1`, `2: alice "Use a list." refused`}, posts(queryStatus(t, env)))
+		s := queryStatus(t, env)
+		require.Equal(t, []string{`1: alice "start" taken code/1`, `2: alice "Use a list." changed`}, posts(s), "the run still takes the text from before")
+		require.True(t, s.Shown[1].Events[0].Queued)
 	}, 30*time.Minute)
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
 	require.Equal(t, []string{`1: alice "start" taken code/1`, `2: alice "Use a list." changed`}, posts(queryStatus(t, env)))
+	require.False(t, queryStatus(t, env).Shown[1].Events[0].Queued)
 }
 
 // TestAFilterThatFailsRefusesAStranger, so strangers can't hide a review by events that the filter can't read.
@@ -424,7 +507,7 @@ func TestAFilterThatFailsRefusesAStranger(t *testing.T) {
 	require.NoError(t, err)
 	got := posts(queryStatus(t, env))
 	require.Len(t, got, 7)
-	require.Equal(t, []string{`1: mallory "spam" refused`, "6: +20", `7: alice "Real review."`}, []string{got[0], got[5], got[6]})
+	require.Equal(t, []string{`1: mallory "spam" refused`, "6: +20", `7: alice "Real review." taken code/2`}, []string{got[0], got[5], got[6]})
 }
 
 // TestADeletionOvertakesItsComment, which was accepted before it and arrives after it.
@@ -482,7 +565,7 @@ func TestTwoWaitsOnOneKeyShowAnEventOnce(t *testing.T) {
 	def.Start, def.Stages[1].Next, def.Stages = "other", []ir.Transition{to("other")}, append(def.Stages, other)
 	_, err := runWith(t, env, def)
 	require.NoError(t, err)
-	require.Equal(t, []string{`1: alice "one"`, `2: alice "two"`}, posts(queryStatus(t, env)))
+	require.Equal(t, []string{`1: alice "one" taken code/1`, `2: alice "two" taken code/2`}, posts(queryStatus(t, env)))
 	require.Equal(t, 1, strings.Count(logs.String(), "event=e1 outcome="))
 	require.Contains(t, logs.String(), "event=e2 outcome=duplicate")
 }
@@ -501,4 +584,34 @@ func TestAWaitShowsWithTheItemOfItsLatestVisit(t *testing.T) {
 	_, err := runWith(t, env, graph("each", stage(each, 5, to("gap")), gap))
 	require.NoError(t, err)
 	require.Equal(t, []string{`1: round 0 "one"`, `2: round 1 "two"`}, posts(queryStatus(t, env)))
+}
+
+// TestAShownWaitInAParallelOnTheDevServer has a wait in a parallel return a comment while another branch works. The
+// comment comes more than 3 s (joinFor) after the run's last news, and collectFor is longer, so that no news timer runs
+// when the wait returns. Its history, recorded before Queued existed, must replay with it.
+func TestAShownWaitInAParallelOnTheDevServer(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, nil)
+	l.chat, l.opener = true, listens
+	var ready atomic.Bool
+	l.fake.PlanText, l.fake.Plan = nil, until(&ready)
+	l.worker()
+	wait := shown(5).Stages[0].WaitEvent
+	wait.Value, wait.CollectFor = l.queue, 12*time.Second
+	outer := ir.Step{Name: "outer", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{
+		Branches: [][]ir.Step{{{Name: "feedback", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: time.Hour, WaitEvent: wait}}, {agentStep("code", "Work.")}},
+	}}
+	run := l.start(definition(outer), nil)
+	l.terminates(engine.OpenerID(run.GetID()))
+	key := engine.MailboxKey{Namespace: "ns", Source: "github", Key: "pr", Value: l.queue}
+	eventually(t, "the coder's task", func() bool { return len(l.fake.Opens()) == 1 })
+	time.Sleep(4 * time.Second)
+	_, err := l.SignalWithStartWorkflow(t.Context(), key.ID(), engine.EventSignal, engine.MailboxEvent{Event: remark("e1", "alice", "Split this.", "1"), Retention: time.Hour, Accepted: time.Now()},
+		client.StartWorkflowOptions{ID: key.ID(), TaskQueue: l.queue}, engine.MailboxWorkflowName, engine.MailboxState{Retention: time.Hour})
+	require.NoError(t, err)
+	time.Sleep(16 * time.Second)
+	ready.Store(true)
+	l.result(run)
+	l.replay(run.GetID())
+	l.record(run.GetID(), "workflow_run_shown_wait_in_parallel_v1")
 }

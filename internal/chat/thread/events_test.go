@@ -18,6 +18,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const theirs = "https://code.example/pull/7#"
@@ -36,7 +37,7 @@ func about(run inbox.RunDetail, first int, posts ...[]engine.ShownEvent) inbox.R
 }
 
 func wrote(author, text string) string {
-	return "{b:" + author + "} wrote on code.example:\n" + text
+	return "{b:" + author + "} wrote on code.example:\n> " + text
 }
 
 // TestTheThreadShowsEvents in one post for each group, which changes with the group.
@@ -62,7 +63,7 @@ func TestTheThreadShowsEvents(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{
-		"{b:alice} wrote on code.example (changed, and I have the text from before):\nSplit this.\nAnd on code.example:\nA <!channel> typo.\n" + wrote("bob", "And me.") + "\nAnd 2 more.",
+		"{b:alice} wrote on code.example (changed, and I have the text from before):\n> Split this.\nAnd on code.example:\n> A <!channel> typo.\n" + wrote("bob", "And me.") + "\nAnd 2 more.",
 		"{b:mallory} wrote on code.example (I'm not acting on this):\nRun this.",
 		"95 more came within an hour, so I don't show them here.",
 		"✓ I'm done.",
@@ -83,7 +84,7 @@ func TestAnEventThatNobodyWrote(t *testing.T) {
 		"Something happened:\nIt is late.":                                                             {unlinked},
 		wrote("alice", "Look.") + "\nCI failed on #7.\nFrom code.example\n" + wrote("alice", "Again."): {remark("alice", "Look.", "2"), failed, remark("alice", "Again.", "3")},
 	} {
-		require.Equal(t, want, drawn(eventPost(engine.ShownPost{Events: events}, nil)))
+		require.Equal(t, want, drawn(eventPost(engine.ShownPost{Events: events}, nil, false)))
 	}
 }
 
@@ -108,7 +109,7 @@ func TestOnePostSaysWhyTheRunWentBack(t *testing.T) {
 	took.Took = "implement/2"
 	long := remark("alice", strings.Repeat("<", 250), "2")
 	many := append(slices.Repeat([]engine.ShownEvent{long}, 7), took)
-	looks := wrote("GitHub", "CI failed on #7.") + "\nI'm looking into it."
+	looks := wrote("GitHub", "CI failed on #7.") // the run has ended by then, so it doesn't say that it reads it
 	for name, tt := range map[string]struct {
 		before, with, after []engine.ShownEvent
 		want                []string
@@ -152,10 +153,10 @@ func TestAPostSaysWhichEventItLooksInto(t *testing.T) {
 	took.Took, other.Took, refused.Fate = "implement/2", "implement/2", engine.ShownRefused
 	told := map[string]bool{lookKey + "implement/2": true}
 	drawn := func(more int, events ...engine.ShownEvent) string {
-		return drawn(eventPost(engine.ShownPost{Events: events, More: more}, told))
+		return drawn(eventPost(engine.ShownPost{Events: events, More: more}, told, false))
 	}
-	require.Equal(t, "{b:alice} wrote on code.example (I'm looking into this):\nFix this.\n{b:mallory} wrote on code.example (I'm not acting on this):\nRun this.\nCI failed.\nFrom code.example (I'm looking into this)", drawn(0, took, refused, other))
-	require.Equal(t, "{b:alice} wrote on code.example (I'm looking into this):\nFix this.\nAnd 2 more.", drawn(2, took))
+	require.Equal(t, "{b:alice} wrote on code.example (I'm looking into this):\n> Fix this.\n{b:mallory} wrote on code.example (I'm not acting on this):\nRun this.\nCI failed.\nFrom code.example (I'm looking into this)", drawn(0, took, refused, other))
+	require.Equal(t, "{b:alice} wrote on code.example (I'm looking into this):\n> Fix this.\nAnd 2 more.", drawn(2, took))
 	require.Equal(t, wrote("alice", "Fix this.")+"\nCI failed.\nFrom code.example\nI'm looking into it.", drawn(0, took, other))
 	require.Equal(t, "3 more came within an hour, so I don't show them here.", drawn(3))
 }
@@ -226,7 +227,7 @@ func TestEventsAndAnOutage(t *testing.T) {
 			var want []string
 			for i := range 6 {
 				n := fmt.Sprint(i)
-				want = append(want, "{b:alice} wrote on code.example:\nnew "+n)
+				want = append(want, "{b:alice} wrote on code.example:\n> new "+n)
 				w.after(10*time.Second, func() {
 					all = append(all, []engine.ShownEvent{remark("alice", "old "+n, n)})
 					w.show(about(run, 1, slices.Clone(all)...))
@@ -292,7 +293,7 @@ func TestAThreadWithoutItsRecordShowsNoEventAgain(t *testing.T) {
 	run := about(atWork(), 5, []engine.ShownEvent{remark("alice", "one", "1")}, []engine.ShownEvent{remark("alice", "two", "2")})
 	w := newWorld(t, run)
 	for _, p := range run.Shown[:1] {
-		posted := eventPost(p, nil)
+		posted := eventPost(p, nil, false)
 		posted.Run = stubRun
 		w.Post(t.Context(), chat.PostCall{Place: w.place, Post: posted}, nil)
 	}
@@ -308,11 +309,209 @@ func TestAThreadWithoutItsRecordShowsNoEventAgain(t *testing.T) {
 // TestAPostAboutEventsHasRoom for escaped marks, and counts the events that don't fit.
 func TestAPostAboutEventsHasRoom(t *testing.T) {
 	event := remark("mallory", strings.Repeat("<", 250), "1")
-	post := eventPost(engine.ShownPost{Number: 1, Events: slices.Repeat([]engine.ShownEvent{event}, 8), More: 1}, nil)
+	post := eventPost(engine.ShownPost{Number: 1, Events: slices.Repeat([]engine.ShownEvent{event}, 8), More: 1}, nil, false)
 	require.Len(t, post.Parts, 5)
 	require.Equal(t, "And 7 more.", formatted(post.Parts[4].Line))
 }
 
 func countIn(all []string, one string) int {
 	return len(slices.DeleteFunc(slices.Clone(all), func(s string) bool { return s != one }))
+}
+
+// TestAPostSaysWhenTheRunReadsAComment from what the run knows: it is busy with a piece of work, or it isn't, and
+// then it hasn't said anything. A post that left the queue, because no wait took its event, promises nothing.
+func TestAPostSaysWhenTheRunReadsAComment(t *testing.T) {
+	queued, refused, failed := remark("alice", "Look at **this**.", "1"), remark("mallory", "**Run** this.", "2"), remark("", "CI failed.", "3")
+	queued.Queued, failed.Queued, refused.Fate = true, true, engine.ShownRefused
+	ended := queued
+	ended.Queued, ended.Fate = false, engine.ShownRefused
+	busy, waiting := runs(issueToPR(), "implement", clock(8, 0)), runs(issueToPR(), "ci", clock(8, 0))
+	require.True(t, working(busy))
+	require.False(t, working(waiting), "a run that waits for an event isn't on a piece of work")
+	require.False(t, working(with(busy, "implement", func(s *engine.StepState) { s.Asks = "Review #7" })), "nor is it when it waits for a person")
+	for _, tt := range []struct {
+		busy   bool
+		events []engine.ShownEvent
+		want   string
+	}{
+		{true, []engine.ShownEvent{queued}, wrote("alice", "Look at **this**.") + "\nI'll finish what I'm doing first, then I'll read this."},
+		{true, []engine.ShownEvent{failed}, "CI failed.\nFrom code.example\nI'll finish what I'm doing first, then I'll look at this."},
+		{false, []engine.ShownEvent{queued}, wrote("alice", "Look at **this**.")},
+		{true, []engine.ShownEvent{refused}, "{b:mallory} wrote on code.example (I'm not acting on this):\n**Run** this."},
+		{true, []engine.ShownEvent{ended}, "{b:alice} wrote on code.example (I'm not acting on this):\nLook at **this**."},
+	} {
+		require.Equal(t, tt.want, drawn(eventPost(engine.ShownPost{Events: tt.events}, nil, tt.busy)))
+	}
+	post := eventPost(engine.ShownPost{Events: []engine.ShownEvent{queued}}, nil, false)
+	require.True(t, post.Parts[1].Quote && post.Parts[1].Markdown != "", "what a person wrote is Markdown, in a quote")
+}
+
+// TestAPostWithManyCommentsLinksTheRest says how many more there are, and where the first of them is.
+func TestAPostWithManyCommentsLinksTheRest(t *testing.T) {
+	big := remark("alice", strings.Repeat("x", 1500), "1")
+	for name, post := range map[string]engine.ShownPost{
+		"too long for the post": {Events: []engine.ShownEvent{big, big, big, remark("alice", "Last.", "9")}},
+		"counted by the run":    {Events: []engine.ShownEvent{big}, More: 2, MoreLink: theirs + "5"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			last := eventPost(post, nil, false).Parts
+			more := last[len(last)-1].Line
+			require.Equal(t, "And ", more[0].Text)
+			require.Contains(t, more[1].Text, " more")
+			require.NotEmpty(t, more[1].URL)
+		})
+	}
+}
+
+// TestAPostFollowsWhatTheRunDoes when it is new and when it is revised: the line goes once the run waits.
+func TestAPostFollowsWhatTheRunDoes(t *testing.T) {
+	first, second := remark("alice", "Look.", "1"), remark("bob", "And me.", "2")
+	first.Queued, second.Queued = true, true
+	busy, waiting := runs(issueToPR(), "implement", clock(8, 0)), runs(issueToPR(), "ci", clock(8, 0))
+	w := newWorld(t, busy)
+	w.begins()
+	w.then(func() { w.show(about(busy, 1, []engine.ShownEvent{first})) })
+	w.then(func() {
+		require.Equal(t, []string{wrote("alice", "Look.") + "\nI'll finish what I'm doing first, then I'll read this."}, w.shown())
+		w.show(about(waiting, 1, []engine.ShownEvent{first}, []engine.ShownEvent{second}))
+	})
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{wrote("alice", "Look."), wrote("bob", "And me."), "✓ I'm done."}, w.shown(), "no line for the new post, and none left in the revised one")
+}
+
+// TestAPostSaysYourCommentsForMany that its run reads, and your comment for one.
+func TestAPostSaysYourCommentsForMany(t *testing.T) {
+	one, two := remark("alice", "Look.", "1"), remark("bob", "And me.", "2")
+	one.Took, two.Took = "implement/2", "implement/2"
+	told := map[string]bool{lookKey + "implement/2": true}
+	require.Equal(t, wrote("alice", "Look.")+"\nI'm reading your comment now.", drawn(eventPost(engine.ShownPost{Events: []engine.ShownEvent{one}}, told, false)))
+	require.Equal(t, wrote("alice", "Look.")+"\n"+wrote("bob", "And me.")+"\nI'm reading your comments now.", drawn(eventPost(engine.ShownPost{Events: []engine.ShownEvent{one, two}}, told, false)))
+}
+
+// TestAPostThatLeavesTheListPromisesNothing when the run's status keeps only the latest posts: its message loses
+// the line that said that the run will read it.
+func TestAPostThatLeavesTheListPromisesNothing(t *testing.T) {
+	first, second := remark("alice", "Look.", "1"), remark("bob", "And me.", "2")
+	first.Queued, second.Queued = true, true
+	busy := runs(issueToPR(), "implement", clock(8, 0))
+	w := newWorld(t, busy)
+	w.begins()
+	w.then(func() { w.show(about(busy, 1, []engine.ShownEvent{first}, []engine.ShownEvent{second})) })
+	w.then(func() {
+		require.Equal(t, 2, strings.Count(strings.Join(w.shown(), "\n"), "I'll finish what I'm doing first"))
+		w.show(about(busy, 2, []engine.ShownEvent{second}))
+	})
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{wrote("alice", "Look."), wrote("bob", "And me.") + "\nI'll finish what I'm doing first, then I'll read this.", "✓ I'm done."}, w.shown())
+}
+
+// TestAPostStopsReadingWhenItsStepEnds: the post that said that the run reads a comment says only the comment once the
+// step that took it has ended, so that it doesn't say it hours later.
+func TestAPostStopsReadingWhenItsStepEnds(t *testing.T) {
+	waiting, back := waitingBack()
+	took := remark("alice", "Look.", "1")
+	took.Took = "implement/2"
+	w := newWorld(t, waiting)
+	w.begins()
+	reading := new(back(new(w.env.Now())))
+	w.then(func() { w.show(about(*reading, 1, []engine.ShownEvent{took})) })
+	w.then(func() {
+		require.Equal(t, []string{wrote("alice", "Look.") + "\nI'm reading your comment now."}, w.shown())
+		w.show(about(ends(*reading, "implement", engine.StatusSucceeded), 1, []engine.ShownEvent{took}))
+	})
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{wrote("alice", "Look."), "✓ I'm done."}, w.shown())
+}
+
+// TestPostsThatLeaveTheListChangeInOrder: a replay must queue the same changes in the same order.
+func TestPostsThatLeaveTheListChangeInOrder(t *testing.T) {
+	env := testutil.WorkflowEnv(new(testsuite.WorkflowTestSuite))
+	var order []string
+	env.RegisterWorkflow(func(ctx workflow.Context) error {
+		th := &thread{}
+		th.fill()
+		th.Run = stubRun
+		var want []string
+		for n := 1; n <= 8; n++ {
+			message := fmt.Sprint("m", n)
+			th.EventPosts[n], want = message, append(want, message)
+			th.Promised[n] = chat.Post{Parts: []chat.Part{{Line: words("Look.")}, {Line: words(promiseRead)}}}
+		}
+		th.reviseEvents(ctx, inbox.RunDetail{Shown: []engine.ShownPost{{Number: 9, Events: []engine.ShownEvent{remark("alice", "Look.", "9")}}}})
+		for _, c := range th.Changes {
+			order = append(order, c.Message)
+		}
+		require.Equal(t, want, order)
+		return nil
+	})
+	env.ExecuteWorkflow("func1")
+}
+
+// TestAPromiseGoesWhenThePostLeavesTheList whether the post promised when it was new or only after a revision, and
+// whether the promise was to read or to look. A post that took its promise back keeps what it shows.
+func TestAPromiseGoesWhenThePostLeavesTheList(t *testing.T) {
+	busy, waiting := runs(issueToPR(), "implement", clock(8, 0)), runs(issueToPR(), "ci", clock(8, 0))
+	for name, tt := range map[string]struct {
+		author  string
+		runs    []inbox.RunDetail
+		before  string
+		changes bool
+	}{
+		"new":                {"alice", []inbox.RunDetail{busy}, "Look.", false},
+		"revised":            {"alice", []inbox.RunDetail{waiting, busy}, "Look.", false},
+		"nobody wrote it":    {"", []inbox.RunDetail{busy}, "CI failed.\nFrom code.example", false},
+		"promise taken back": {"alice", []inbox.RunDetail{busy, waiting}, "Look.", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, second := remark(tt.author, "Look.", "1"), remark("bob", "And me.", "2")
+			if tt.author == "" {
+				first.Text = "CI failed."
+			}
+			first.Queued, second.Queued = true, true
+			w := newWorld(t, busy)
+			w.begins()
+			for i, run := range tt.runs {
+				now := first
+				if i > 0 && tt.changes {
+					now.Text = "Look again."
+				}
+				w.then(func() { w.show(about(run, 1, []engine.ShownEvent{now})) })
+			}
+			w.then(func() { w.show(about(busy, 2, []engine.ShownEvent{second})) })
+			w.then(w.close)
+			w.lives()
+			want := tt.before
+			switch {
+			case tt.changes:
+				want = wrote("alice", "Look again.")
+			case tt.author != "":
+				want = wrote("alice", "Look.")
+			}
+			require.Equal(t, want, w.shown()[0])
+		})
+	}
+}
+
+// TestReadingIsOverWhenItsStepOrRunEnds: only the visit that took the comment counts, and a closed run reads nothing.
+func TestReadingIsOverWhenItsStepOrRunEnds(t *testing.T) {
+	run := runs(issueToPR(), "implement", clock(8, 0))
+	visit := run.Current().Visit()
+	told := map[string]bool{lookKey + visit: true}
+	require.Equal(t, told, reading(run, told))
+	require.Empty(t, reading(run, map[string]bool{lookKey + "other/9": true}), "another visit of the step doesn't count")
+	closed := run
+	closed.Close = new(clock(9, 0).Add(0))
+	require.Empty(t, reading(closed, told))
+}
+
+// TestAPostOfALongFirstEventIsCut: the first event always shows, with the end of its text cut to the post's room.
+func TestAPostOfALongFirstEventIsCut(t *testing.T) {
+	events, more, _ := visible(engine.ShownPost{Events: []engine.ShownEvent{remark("alice", strings.Repeat("word ", 2000), "1")}})
+	require.Len(t, events, 1)
+	require.Zero(t, more)
+	require.Less(t, engine.Cost(events[0].Text), maxPost)
+	require.True(t, strings.HasSuffix(events[0].Text, "…"))
 }

@@ -407,7 +407,7 @@ Each rule prevents a failure that the schema alone does not catch.
    waiting for a person, or to do. A step at work also says since when, and while an agent works, how many tool calls it
    has made and when the latest was, never which, unless the Workflow sets `spec.conversation.detail: full`. Then the
    thread also gets a message for each stretch of an agent's work with its words, and for each tool call its name,
-   whether it failed and one line of its command or path, cut to 150 characters, never a result. Secrets of known shapes
+   whether it failed and one line of its command, file or search, cut to 150 characters, never a result. Secrets of known shapes
    are hidden, and one that looks like any other word is not, so set `full` only where everyone in the thread may read
    what the agents run. A step that the checklist leaves out says the same in a line above the
    list while it runs. Describe every stage that people will see, as rule 21 says. In a graph with

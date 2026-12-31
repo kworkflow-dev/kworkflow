@@ -60,6 +60,8 @@ type agent struct {
 	ids  []string
 	// agents are the names of the agents of ids, or just a.
 	agents []string
+	// parts says that the step is a parallel or a forEach.
+	parts bool
 }
 
 func (a *agent) add(state string, items ...item) {
@@ -69,7 +71,7 @@ func (a *agent) add(state string, items ...item) {
 }
 
 // tasks are the tasks of the agents at work, of the step that a is on.
-func (a *agent) tasks(context.Context, string) (string, []engine.AgentTask, error) {
+func (a *agent) tasks(context.Context, string) (engine.AgentWork, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []engine.AgentTask
@@ -84,7 +86,7 @@ func (a *agent) tasks(context.Context, string) (string, []engine.AgentTask, erro
 		}
 		out = append(out, engine.AgentTask{Namespace: "ns", Agent: agent, ID: id, Began: time.Now().Add(-time.Hour)})
 	}
-	return cmp.Or(a.step, "implement"), out, nil
+	return engine.AgentWork{Step: cmp.Or(a.step, "implement"), Parts: a.parts, Tasks: out}, nil
 }
 
 func (a *agent) read(ctx context.Context, _ engine.AgentTask) (*kagent.Task, error) {
@@ -557,9 +559,9 @@ func TestTheWorkKeepsUpWithTheAgent(t *testing.T) {
 func TestTheFirstPostComesAtOnce(t *testing.T) {
 	b := newBench(t)
 	tasks, n := b.a.Tasks, 0
-	b.a.Tasks = func(ctx context.Context, run string) (string, []engine.AgentTask, error) {
+	b.a.Tasks = func(ctx context.Context, run string) (engine.AgentWork, error) {
 		if n++; n == 1 {
-			return "implement", nil, nil
+			return engine.AgentWork{Step: "implement"}, nil
 		}
 		return tasks(ctx, run)
 	}
@@ -593,29 +595,70 @@ func TestANewShowWorkReadsTheThreadOnce(t *testing.T) {
 	require.Equal(t, reads, b.Calls("ReadThread"), "the first look read the thread, and no look after it")
 }
 
-// TestAnAgentThatBeginsLaterShows has a second agent begin while the first works.
+// TestAnAgentThatBeginsLaterShows has a second agent begin while the first works. A step with parts shows it at the next
+// look, and a step without parts at the next search, which is every newAgentsEvery looks.
 func TestAnAgentThatBeginsLaterShows(t *testing.T) {
+	for _, parts := range []bool{true, false} {
+		b := newBench(t)
+		b.agent.parts = parts
+		b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
+		for range 3 {
+			b.look()
+		}
+		b.agent.ids = []string{"t1", "t2"}
+		time.Sleep(b.a.Pace.Post)
+		b.look()
+		b.look()
+		require.Len(t, b.works(), map[bool]int{true: 2, false: 1}[parts], "parts %t", parts)
+		for range newAgentsEvery {
+			b.look()
+		}
+		require.Len(t, b.works(), 2, "parts %t", parts)
+	}
+}
+
+// TestTheLastLookSearchesOnce has the agent end and a second one begin before the look that would end the ShowWork.
+// That look finds the second, so it isn't the last.
+func TestTheLastLookSearchesOnce(t *testing.T) {
 	b := newBench(t)
-	b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
-	for range newAgentsEvery - 1 {
-		b.look()
-	}
+	b.agent.add(taskDone, says("Mine."), call("c1", "Read", "a"), result("c1", false))
+	b.look()
 	b.agent.ids = []string{"t1", "t2"}
-	time.Sleep(b.a.Pace.Post)
-	for range newAgentsEvery {
-		b.look()
+	_, done := b.look()
+	require.False(t, done)
+	require.Len(t, b.st.Tasks, 2)
+}
+
+// TestTheSearchForAgentsIsCheap counts the reads of a run's tasks over a minute of looks. A step with one agent makes
+// one while it has none and then one each newAgentsEvery looks, a step with parts one at each look while fewer than
+// maxAgents work, and none with maxAgents.
+func TestTheSearchForAgentsIsCheap(t *testing.T) {
+	for name, tt := range map[string]struct {
+		parts bool
+		ids   []string
+		want  int
+	}{
+		"one agent":  {false, []string{"t1"}, 1 + 1},
+		"parts, one": {true, []string{"t1"}, 1 + newAgentsEvery},
+		"five":       {true, []string{"t1", "t2", "t3", "t4", "t5"}, 1},
+	} {
+		b := newBench(t)
+		b.agent.parts, b.agent.ids = tt.parts, tt.ids
+		b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
+		tasks, n := b.a.Tasks, 0
+		b.a.Tasks = func(ctx context.Context, run string) (engine.AgentWork, error) { n++; return tasks(ctx, run) }
+		for range newAgentsEvery {
+			b.look()
+		}
+		require.Equal(t, tt.want, n, name)
 	}
-	keys := []string{}
-	for _, m := range b.works() {
-		keys = append(keys, m.Key)
-	}
-	require.Equal(t, []string{"work/ns/a/t1/0", "work/ns/a/t2/0"}, keys)
 }
 
 // TestTwoAgentsThatBeginTogetherShow has the second of two agents get its task a moment after the first, within the
 // first minute, so that a look finds one task and the next the other.
 func TestTwoAgentsThatBeginTogetherShow(t *testing.T) {
 	b := newBench(t)
+	b.agent.parts = true
 	b.agent.add(taskWorking, says("Mine."), call("c1", "Read", "a"))
 	b.look()
 	b.agent.ids = []string{"t1", "t2"}

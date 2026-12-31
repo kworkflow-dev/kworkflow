@@ -50,9 +50,9 @@ const (
 	// the thread is over.
 	lastLookFor = 8 * time.Second
 	lingerFor   = 2 * time.Minute
-	// newAgentsEvery is how many looks pass between two searches for an agent that began while others work. The first
-	// newAgentsEvery looks, a minute, search at each look, because agents that start together get their tasks a moment
-	// apart (TestTwoAgentsThatBeginTogetherShow).
+	// newAgentsEvery is how many looks pass between two searches for an agent that began while others work. A step
+	// with parts, which start agents later and a moment apart, searches at each look while fewer than maxAgents work
+	// (TestAnAgentThatBeginsLaterShows, TestTwoAgentsThatBeginTogetherShow).
 	newAgentsEvery = 12
 )
 
@@ -87,6 +87,8 @@ type workState struct {
 	Due time.Time
 	// Unread says that the posts of an earlier look may be missing here: it died, or an earlier ShowWork ended.
 	Unread bool
+	// Parts says that the step is a parallel or a forEach.
+	Parts bool
 }
 
 // taskWork is a task as its posts show it. The newest post is Message, with the work from number From to Until.
@@ -180,7 +182,7 @@ func (a *Activities) look(ctx context.Context, c Call[WorkCall], st *workState, 
 		}
 	}
 	wait = pace.Read
-	if st.active() == 0 || attempt <= newAgentsEvery || attempt%newAgentsEvery == 0 {
+	if st.active() < maxAgents && (st.active() == 0 || st.Parts || attempt%newAgentsEvery == 0) {
 		if added, err := w.more(ctx); err == nil && !added && st.active() == 0 {
 			return 0, true
 		}
@@ -196,15 +198,16 @@ func (a *Activities) look(ctx context.Context, c Call[WorkCall], st *workState, 
 
 // more adds the agents of the step that the state lacks, up to maxAgents at work, and says whether there are any.
 func (w *workShow) more(ctx context.Context) (added bool, err error) {
-	step, tasks, err := w.a.Tasks(ctx, w.c.Call.Run)
+	found, err := w.a.Tasks(ctx, w.c.Call.Run)
 	if err != nil {
 		w.warn("read the tasks of a run", "run", w.c.Call.Run, "error", err)
 		return false, err
 	}
-	if step != w.c.Call.Step {
+	if found.Step != w.c.Call.Step {
 		return false, nil
 	}
-	for _, task := range tasks {
+	w.st.Parts = found.Parts
+	for _, task := range found.Tasks {
 		if w.st.active() >= maxAgents || slices.ContainsFunc(w.st.Tasks, func(s *taskWork) bool { return taskRef(s.AgentTask) == taskRef(task) }) {
 			continue
 		}
@@ -292,11 +295,11 @@ func (w *workShow) recover(ctx context.Context) bool {
 	return true
 }
 
-// workKeyOf is the task and the first piece of work of a post with key.
 // taskRef names a task by its namespace, agent and ID, because a task's ID is only unique on its kagent server
 // (TestTwoAgentsWithTheSameTaskID).
 func taskRef(t engine.AgentTask) string { return t.Namespace + "/" + t.Agent + "/" + t.ID }
 
+// workKeyOf is the task and the first piece of work of a post with key.
 func workKeyOf(key string) (task string, from int, ok bool) {
 	rest, ok := strings.CutPrefix(key, workKey)
 	i := strings.LastIndex(rest, "/")

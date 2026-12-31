@@ -328,20 +328,28 @@ type AgentTask struct {
 	Began     time.Time `json:"began,omitzero"`
 }
 
-// ReadAgentTasks reads the name of the current step of the run with workflow ID run, and the tasks of its agents at work.
-func ReadAgentTasks(ctx context.Context, c RunClient, run string) (string, []AgentTask, error) {
+// AgentWork is the current step of a run when agents work on it: its name, whether it has parts, which are the
+// branches of a parallel or the items of a forEach, and the tasks of its agents.
+type AgentWork struct {
+	Step  string
+	Parts bool
+	Tasks []AgentTask
+}
+
+// ReadAgentTasks reads the current step of the run with workflow ID run, and the tasks of its agents at work.
+func ReadAgentTasks(ctx context.Context, c RunClient, run string) (AgentWork, error) {
 	v, err := ReadRun(ctx, c, run, time.Time{})
 	if err != nil {
-		return "", nil, err
+		return AgentWork{}, err
 	}
 	now := v.Current()
 	if now == nil || now.Agents == 0 {
-		return "", nil, nil
+		return AgentWork{}, nil
 	}
 	if err := ReadToolCalls(ctx, c, &v); err != nil || now.ToolCalls == nil {
-		return "", nil, err
+		return AgentWork{}, err
 	}
-	return now.Name, now.ToolCalls.Tasks, nil
+	return AgentWork{Step: now.Name, Parts: now.Of > 0, Tasks: now.ToolCalls.Tasks}, nil
 }
 
 // ReadTask reads the task t as AwaitTask does.

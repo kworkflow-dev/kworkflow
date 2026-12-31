@@ -624,11 +624,11 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
 	moved.Store(true)
 	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
-	step, tasks, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
+	work, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
 	require.NoError(t, err)
-	require.Equal(t, "both", step)
+	require.Equal(t, "both", work.Step)
 	var agents []string
-	for _, task := range tasks {
+	for _, task := range work.Tasks {
 		agents = append(agents, task.Agent)
 	}
 	require.ElementsMatch(t, []string{"one", "two"}, agents, "the tasks that a thread reads, through the engine")

@@ -1035,9 +1035,6 @@ type Scope struct {
 	Stages map[string]bool
 	// Documents are the steps that have a document, whose results also have document.
 	Documents map[string]bool
-	// OwnDocument is the step whose document text this is, which may read steps.<name>.document.version and
-	// not .text.
-	OwnDocument string
 	// Hidden maps a variable to the reason an expression here may not read it.
 	Hidden map[string]string
 }
@@ -1115,16 +1112,10 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 					err = scope.checkResultField(step, sel.FieldName())
 					return
 				}
-				if step, ok := stepOf(inner.Operand()); ok && inner.FieldName() == "document" && scope.Documents[step] {
-					switch {
-					case step == scope.OwnDocument && sel.FieldName() != "version":
-						err = fmt.Errorf("steps.%s.document.%s is not available here: this is the text of that document, and only version is", step, sel.FieldName())
-					case sel.FieldName() != "text" && sel.FieldName() != "version":
-						err = fmt.Errorf("steps.%s.document has no field %s (only text and version)", step, sel.FieldName())
-					}
-					if err != nil {
-						return
-					}
+				if step, ok := stepOf(inner.Operand()); ok && inner.FieldName() == "document" && scope.Documents[step] &&
+					sel.FieldName() != "text" && sel.FieldName() != "version" {
+					err = fmt.Errorf("steps.%s.document has no field %s (only text and version)", step, sel.FieldName())
+					return
 				}
 			}
 			if sel.Operand().Kind() != celast.IdentKind || sel.Operand().AsIdent() != "steps" {

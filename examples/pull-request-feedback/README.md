@@ -19,16 +19,18 @@ flowchart LR
   in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails or takes over 10
   minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
 - **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
-  change. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit
-  when it is prose with no `{"` in it and there is no version yet, or nothing. A later reply, an answer in JSON and a reply with broken JSON keep the
-  last version. Limit: a planner that writes its plan only in prose can't change it when the run goes back to `plan` or a person asks,
-  and people see the old plan, so ask for the `plan` field. With no version `plan` runs again, three times at most, and then the run fails with "I've tried Plan as
-  many times as I'm allowed", so nobody approves or codes on nothing. The approval has no `body`, so it shows the text,
-  and `coder` gets the same text from `steps.plan.document.text`. The thread's
-  short news of the plan is the `report`, a `summary` of two sentences. A `planner` that posts no comment leaves the
-  plan only in the run. The [stage guide](../../docs/stages.md#keep-a-plan-as-a-document) has the rules, and
-  `TestWhatTheApproverOfAPlanReads` and
-  `TestAnAnswerAtThePlanApprovalIsNotThePlan` the replies.
+  change. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit when it is prose with
+  no `{"` in it and there is no version yet, or nothing. A later reply, an answer in JSON and a reply with broken JSON
+  keep the last version. The approval has no `body`, so it shows the text, and `coder` gets the same text from
+  `steps.plan.document.text`. With no version `plan` runs again, three times at most, and then the thread says "I've
+  tried *Plan the fix* as many times as I'm allowed", so nobody approves or codes on nothing.
+  - The thread's news of the plan is the `report`. It shows all that `planner` said, answers included, and the
+    approval shows only the plan.
+  - Limits: a planner that writes its plan only in prose can't change it when the run goes back to `plan` or a person
+    asks, and people see the old plan, so ask for the `plan` field. A question asked before the first plan and answered
+    only in prose can show up as the plan. The person sees it at the approval and rejects it.
+  - The [stage guide](../../docs/stages.md#keep-a-plan-as-a-document) has the rules. `TestWhatTheApproverOfAPlanReads`
+    and `TestAnAnswerAtThePlanApprovalIsNotThePlan` have the replies.
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
   `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait

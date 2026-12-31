@@ -272,3 +272,17 @@ func TestAResultReadsADocumentOfAStepThatNeverRan(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "version 0: ''", queryStatus(t, env).Result.Text)
 }
+
+func TestADocumentThatAppendsToItselfStopsAtTheCut(t *testing.T) {
+	const rounds = 5
+	chunk := strings.Repeat("a line of the plan\n", 1000)
+	fake := fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(chunk)} })
+	env := newEnv(t, fake)
+	_, err := run(t, env, documented("${{ steps.plan.document.text + steps.plan.output.text + '\\n' }}", rounds), nil)
+	require.NoError(t, err)
+	got := messages(fake)[rounds]
+	version, text, _ := strings.Cut(strings.TrimPrefix(got, "Code "), ": ")
+	require.Equal(t, fmt.Sprint(rounds), version, "each visit adds words, also past the cut")
+	require.Less(t, len(text), 64<<10+100)
+	require.True(t, strings.HasSuffix(text, "The text is cut here, because it is longer than 64 KiB."))
+}

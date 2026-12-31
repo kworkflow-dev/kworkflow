@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 func TestADocumentKeepsItsLatestVersionsWithinTheLimits(t *testing.T) {
@@ -67,7 +69,7 @@ func TestADocumentKeepsItsLatestVersionsWithinTheLimits(t *testing.T) {
 	for _, size := range []int{60 << 10, 50 << 10} {
 		t.Run(fmt.Sprint("the cap of 20 leaves what 1 MiB allows, and no less, with ", size>>10, " KiB"), func(t *testing.T) {
 			l := documentLog{}
-			for i := range 30 {
+			for i := range 31 {
 				add(l, "plan", strings.Repeat(string(rune('a'+i)), size))
 			}
 			if got, want := kept(l, "plan"), min(keptBytes/size, keptVersions); got != want {
@@ -148,5 +150,30 @@ func TestAnUnchangedDocumentTextComesBackEmpty(t *testing.T) {
 	in.Template = "Another plan."
 	if other, err := evalPublic(t.Context(), in); err != nil || other.Text != "Another plan." {
 		t.Errorf("other words came back as %q, %v, want the text", other.Text, err)
+	}
+}
+
+func TestADocumentsTextIsInTheHistoryOnlyWhenARunReadsIt(t *testing.T) {
+	for name, tt := range map[string]struct {
+		report string
+		text   bool
+	}{
+		"nothing reads it":           {"x", false},
+		"a report reads the text":    {"${{ steps.plan.document.text }}", true},
+		"a report reads the version": {"${{ steps.plan.document.version }}", true},
+		"an optional read":           {"${{ steps.plan.?document.text.orValue('') }}", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := ir.Step{Name: "plan", Kind: ir.KindAgent, Document: &ir.Document{Name: "Plan", Text: "x"}}
+			code := ir.Step{Name: "code", Kind: ir.KindAgent, Report: tt.report}
+			r := &runner{in: RunInput{Definition: ir.Definition{Steps: []ir.Step{plan, code}}}, docs: documentLog{}}
+			r.docs.add("plan", documentVersion{Hash: "h", Text: "A plan."})
+			steps := map[string]any{"plan": map[string]any{}}
+			r.addDocuments(steps)
+			_, has := steps["plan"].(map[string]any)["document"].(map[string]any)["text"]
+			if has != tt.text {
+				t.Errorf("the text is in the input: %v, want %v", has, tt.text)
+			}
+		})
 	}
 }

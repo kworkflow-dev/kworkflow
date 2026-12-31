@@ -165,6 +165,37 @@ cases['an answer sent after the session ended says that it was not sent, and the
   assert.equal(reason.value, 'half written');
   assert.equal(page.reloads, 0);
 };
+cases['an approval that comes back under its ID has the reason that was written'] = async () => {
+  let listed = true;
+  const task = { id: 'run/team-a/trig/1/s/ok/v1/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'ok' };
+  const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: listed ? [task] : [] }));
+  const first = page.created.find(e => e.placeholder === 'Reason (optional)');
+  first.value = 'half written';
+  first.oninput();
+  listed = false;
+  page.timers[0]();
+  await page.idle();
+  listed = true;
+  page.timers[0]();
+  await page.idle();
+  const again = page.created.filter(e => e.placeholder === 'Reason (optional)').at(-1);
+  assert.notEqual(again, first, 'the card was drawn again');
+  assert.equal(again.value, 'half written');
+};
+cases['a new version of an approval under a new ID starts with an empty reason'] = async () => {
+  let id = 'run/team-a/trig/1/s/ok/v1/h';
+  const task = () => ({ id, kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'ok' });
+  const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [task()] }));
+  const first = page.created.find(e => e.placeholder === 'Reason (optional)');
+  first.value = 'half written';
+  first.oninput();
+  id = 'run/team-a/trig/1/s/ok/v2/h';
+  page.timers[0]();
+  await page.idle();
+  const next = page.created.filter(e => e.placeholder === 'Reason (optional)').at(-1);
+  assert.notEqual(next, first, 'the card was drawn again');
+  assert.equal(next.value, '');
+};
 cases['a gateway error while the page is open keeps the page'] = async () => {
   let down = false;
   const page = await load(path => down ? text(502, 'Bad Gateway', '<html>') : path === '/v1/runs' ? runs : tasks);

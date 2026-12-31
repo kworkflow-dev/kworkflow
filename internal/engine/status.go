@@ -70,6 +70,9 @@ type RunStatus struct {
 	Documents []RunDocument `json:"documents,omitempty"`
 	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
+	// Reading is the approval with a document whose task a message ended and whose agent answers, until the run reaches the approval
+	// again. The approval then asks again, under the same task ID for the same text and under a new one for a new text.
+	Reading string `json:"reading,omitempty"`
 	// Declined says that nobody approved the last approval and that the run did nothing after it.
 	Declined bool `json:"declined,omitempty"`
 	// Descriptions are what the Workflow's author says its steps do, by step name. A step without
@@ -140,13 +143,21 @@ type TaskDecision struct {
 	Bridged bool `json:"bridged,omitempty"`
 }
 
+// reading is the approval whose message the run is answering, or "".
+func (r *runner) reading() string {
+	if r.asked == nil {
+		return ""
+	}
+	return r.asked.stage
+}
+
 // setStatusQuery answers StatusQuery from r. A query handler issues no command, so it adds
 // no history event and replays the same on runs that started without it
 // (TestTheStatusQueryAddsNoHistoryEvents, TestReplayRecordedHistories).
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Detail: def.Detail, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Documents: r.documentList(false), Declined: r.declined,
+		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Detail: def.Detail, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Reading: r.reading(), Documents: r.documentList(false), Declined: r.declined,
 			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Shown: r.shownPosts(), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead

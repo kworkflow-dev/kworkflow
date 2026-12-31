@@ -48,7 +48,16 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 			}
 		}
 		sr := r.resultOf(top, st.Step)
+		free := r.free[name]
 		r.pass(name, sr.Visits > 0)
+		r.reopens = nil
+		switch {
+		case r.asked != nil && r.asked.stage == name:
+			r.reopens, r.asked = r.asked, nil
+		case r.free[name] == free:
+			// Any other stage starting, an approval included, ends the reading (TestTheRunStopsReadingWhenAnotherStageStarts).
+			r.asked = nil
+		}
 		if sr.Visits-r.free[name] >= st.MaxVisits {
 			err := finalError(ErrMaxVisits, "step %s: the stage has used its maxVisits of %d", name, st.MaxVisits)
 			r.record(ctx, top, st.Step, workflow.Now(ctx), StepResult{}, err)
@@ -70,9 +79,12 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if top.steps[name].Status == StatusSkipped && earlier.Status == StatusSucceeded {
 			worked[name] = earlier
 		}
-		if top.steps[name].Status == StatusReplied {
+		if sr := top.steps[name]; sr.Status == StatusReplied {
 			replied, before = name, earlier
 			name = r.sendBack(name, true)
+			if sr.asked != nil {
+				r.asked = sr.asked
+			}
 			continue
 		}
 		next, err := evaluate(ctx, evalNext, nextInput{Next: st.Next, Vars: r.vars(top)})

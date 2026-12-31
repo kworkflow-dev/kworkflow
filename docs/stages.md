@@ -352,8 +352,11 @@ plan:
   stage has a document, and a Workflow has at most 8. A stage in `conversation.messagesTo` that has one needs a
   `report`, because that is how people read what the agent answers.
 - An approval has the document of the stage that gets its messages. With no `body`, the approval shows the text, or
-  "There's no Plan yet." before the first version. With a `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`. A
-  message still closes the approval, as [below](#send-messages-to-one-agent) says.
+  "There's no Plan yet." before the first version. With a `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`.
+  A message to the run closes the approval's task. The agent answers it, and the approval then opens again with the
+  same task ID if it shows a document and its title, body and document are as they were, and with a new ID if any of them
+  changed or it shows no document
+  ([how a run behaves](runtime.md#a-message-at-an-approval)). Tests: `TestAMessageAtAnApprovalOpensItAgainForTheSameText`, `TestAReplyThatChangesOnlyTheTitleOpensANewTask`.
 - The inbox names the document at the approval, as `document` with its `step`, `name` and `version`, and the web page shows "Plan, version 3"
   with the earlier versions behind a click. `GET /v1/runs/{namespace}/{id}` lists a run's documents without their texts, and
   `GET /v1/runs/{namespace}/{id}/documents` has the texts that the run keeps, for whoever may read the run, which is more than the approval's assignees. When the texts would pass 1 MiB as JSON, it leaves out the oldest. Test:
@@ -841,6 +844,8 @@ the coder starts. What a message does depends on the stage that runs:
   `steps.<stage>.visits`, so `visits` counts the rounds that the agents and decisions caused. When the
   reviewer then asks for changes, the coder's next visit counts. Tests: `TestMessagesUseUpNoVisits`,
   `TestARoundAfterAMessageCounts`, `TestTheFirstVisitCounts`.
+- **The approval after the answer.** The run passes the stages between the agent and the approval again, and the
+  approval asks again. [A message at an approval](runtime.md#a-message-at-an-approval) says when it keeps its task ID.
 - **The receiver's `if`.** The visit that a message causes runs whatever the stage's `if` says, because the
   person was told that the agent gets the message. Test: `TestAnIfDoesNotSkipAnAnswer`.
 - **The limit.** Before each stage, the run looks at its history. Past 25,600 events or 25 MiB, half of what

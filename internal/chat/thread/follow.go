@@ -224,10 +224,18 @@ func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 		}
 		d := decisionOn(run, task.ID)
 		how := howItEnded(task.ID, run)
+		// The inbox lists a task that opened again a little after the run stops reading, so a task that a message
+		// ended on an open run waits like one that left the list.
+		unsure := how == noLongerOpen || d != nil && d.Outcome == engine.OutcomeReplied && run.Close == nil
 		switch {
+		case d != nil && d.Outcome == engine.OutcomeReplied && run.Reading != "" && d.Step == run.Reading && run.Close == nil:
+			// The agent answers the message that ended the task, which opens again for the same text, or ends in a
+			// note for a new one (TestATaskIsNotOverWhileTheAgentAnswers).
+			task.Missed = time.Time{}
+			continue
 		case d != nil && d.Bridged && d.Outcome != engine.OutcomeTimedOut && d.Outcome != engine.OutcomeReplied && t.comes(ctx, task.ID):
 			continue
-		case how == noLongerOpen && (task.Missed.IsZero() || !t.runAt.After(task.Missed) || slices.Contains(run.Closing, task.ID)):
+		case unsure && (task.Missed.IsZero() || !t.runAt.After(task.Missed) || slices.Contains(run.Closing, task.ID)):
 			// The inbox reads a run before its tasks, so one read can miss how the task ended. It is
 			// also too early to say while the run waits for the task (TestHowATaskEnds).
 			if task.Missed.IsZero() {

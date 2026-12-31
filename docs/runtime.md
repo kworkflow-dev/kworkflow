@@ -1359,6 +1359,8 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     and `outcome`: `approved`, `rejected`, `timed_out`, or `replied` when a message sent the run
     back from an approval. `bridged` marks one that a bridge answered for a
     person. It leaves out who decided and why.
+  - `reading` is an approval that shows a document, while the agent answers the message that ended its task. It stays
+    until the run reaches the approval again or starts another stage ([a message at an approval](#a-message-at-an-approval)).
   - `declined` is true when nobody approved the last approval and the run did nothing after it,
     so the run ended there (test `TestDecisionsSayHowApprovalsEnded`).
   - `messages` counts the [messages](#messages-to-a-run) the run has taken. `waiting` lists the
@@ -1848,6 +1850,36 @@ A conversation lets a person talk to one agent over many messages, the way a cha
 does, with each message continuing the agent's session. The worker runs it as a
 `Conversation_v1` workflow. A chat bridge or another client uses three inbox routes. The
 [Slack bridge](slack.md#talk-to-an-agent) runs a conversation in each thread with them.
+
+### A message at an approval
+
+A [message](#messages-to-a-run) that ends an approval's task sends the run back to the agent of `messagesTo`, as
+[stages](stages.md#send-messages-to-one-agent) says. The approval then asks again, and what its task says decides which
+task that is:
+
+- The approval shows a document, and its title, body, document version and `discussWith` are the same as in the visit
+  that the message ended: it opens again with the same task ID and its whole deadline. The visit that the message ended is the visit that opens again, so
+  `steps.<stage>.visits` doesn't grow. A click on the old post counts for it, because the text is the same.
+- Anything of them differs, such as a new version of the document or a title that reads the agent's new `output.data`,
+  or the approval shows no document: it opens with a new task ID, and the old ID stays closed. A click on the old ID is
+  refused. Without a document the text can stay the same while the work behind it changed, such as a merge approval
+  after the coder pushed another commit (`TestWithoutADocumentAMessageOpensANewTask`). The visit is free like any
+  visit that a message causes, so it uses up no `maxVisits`.
+- Stages between the agent and the approval run again after the message, as they do after a message without a document.
+- A [document](stages.md#keep-a-plan-as-a-document) is what keeps the text the same when the agent only answers a
+  question, because the approval shows the document and not the agent's last reply. A title that reads
+  `steps.<stage>.output.text` changes with every answer, so each answer opens a new task.
+- The agent fails, says nothing, or hangs until its `timeout`: it keeps the result it had, and the approval asks again
+  for the same text.
+- While the agent answers, the approval's step reads `replied`. If the approval shows a document, `reading` in the
+  run's status, and in `GET /v1/runs/{namespace}/{id}`, names it (test `TestTheRunSaysWhichApprovalItsAgentAnswersFor`). It stays until the run
+  reaches the approval again or starts another stage (`TestTheRunStopsReadingWhenAnotherStageStarts`). Meanwhile the
+  Slack thread keeps the approval's post as it was, and ends it with a note if the approval then opens with a new ID.
+- A click, the deadline or a stop that comes first stands, as it does without a document. Once the run's history has no
+  room for messages to send it back, the approval opens without taking messages.
+
+Tests: `TestAMessageAtAnApprovalOpensItAgainForTheSameText`, `TestAReplyThatChangesOnlyTheTitleOpensANewTask`,
+`TestAMessageAtAnApprovalUsesUpNoVisit`, `TestTwoMessagesWhileTheAgentAnswersAreBothRead`.
 
 ### Send a message
 

@@ -788,3 +788,149 @@ func TestAnAnswerWaitsForAReadThatHasTheMessage(t *testing.T) {
 	run.Close = clock(9, 0)
 	require.Len(t, th.answerable(run, time.Time{}), 2, time.Time{})
 }
+
+// A message ends an approval's task, and its agent answers. Until the approval asks again, the post of that task stays
+// as it was. When it asks again for the same text, no second post comes, and a decision ends the post
+// (TestATaskIsNotOverWhileTheAgentAnswers).
+func TestATaskIsNotOverWhileTheAgentAnswers(t *testing.T) {
+	run := atWork()
+	run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}
+	w := newWorld(t, run)
+	w.begins()
+	w.then(func() {
+		run.Tasks, run.Reading = nil, "ok"
+		run.Decisions = []engine.TaskDecision{{Task: "t", Step: "ok", Outcome: engine.OutcomeReplied}}
+		w.show(run)
+	})
+	w.after(30*time.Minute, func() { w.show(run) })
+	w.after(31*time.Minute, func() {
+		run.Reading, run.Tasks = "", []inbox.TaskItem{approval("t", "Merge?")}
+		w.show(run)
+	})
+	w.after(3*time.Minute, func() {
+		run.Tasks = nil
+		run.Decisions = append(run.Decisions, engine.TaskDecision{Task: "t", Step: "ok", Outcome: engine.OutcomeApproved})
+		w.show(run)
+	})
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{"{b:Merge?}\n~ Approved in the inbox.", "✓ I'm done."}, w.shown())
+}
+
+// An approval asks again for a new text, and the old post says that a message sent the run back, so its buttons go
+// (TestAnApprovalThatAsksAgainForANewTextEndsTheOldPost).
+func TestAnApprovalThatAsksAgainForANewTextEndsTheOldPost(t *testing.T) {
+	run := atWork()
+	run.Tasks = []inbox.TaskItem{approval("t1", "Merge?")}
+	w := newWorld(t, run)
+	w.begins()
+	w.then(func() {
+		run.Tasks, run.Reading = nil, "ok"
+		run.Decisions = []engine.TaskDecision{{Task: "t1", Step: "ok", Outcome: engine.OutcomeReplied}}
+		w.show(run)
+	})
+	w.after(30*time.Minute, func() {
+		require.Equal(t, []string{"{b:Merge?}\n[Approve]\n[Reject]"}, w.shown(), "the post keeps its buttons while the agent answers")
+		run.Reading, run.Tasks = "", []inbox.TaskItem{approval("t2", "Merge it now?")}
+		w.show(run)
+	})
+	w.then(func() {
+		require.Equal(t, []string{"{b:Merge?}\n~ A message sent me back to work on this.", "{b:Merge it now?}\n[Approve]\n[Reject]"}, w.shown())
+	})
+	w.then(w.close)
+	w.lives()
+}
+
+// The agent asks somebody while it answers. That task is a post of its own, and it ends as any other does
+// (TestAQuestionWhileTheAgentAnswersIsNotHeld).
+func TestAQuestionWhileTheAgentAnswersIsNotHeld(t *testing.T) {
+	run := atWork()
+	run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}
+	w := newWorld(t, run)
+	w.begins()
+	w.then(func() {
+		run.Reading = "ok"
+		run.Decisions = []engine.TaskDecision{{Task: "t", Step: "ok", Outcome: engine.OutcomeReplied}}
+		run.Tasks = []inbox.TaskItem{approval("q", "Run the tool?")}
+		w.show(run)
+	})
+	w.after(2*time.Minute, func() {
+		run.Tasks = nil
+		run.Decisions = append(run.Decisions, engine.TaskDecision{Task: "q", Step: "plan", Outcome: engine.OutcomeApproved})
+		w.show(run)
+	})
+	w.then(func() {
+		shown := w.shown()
+		require.Contains(t, shown, "{b:Run the tool?}\n~ Approved in the inbox.", "the question ended as always")
+		require.Contains(t, shown, "{b:Merge?}\n[Approve]\n[Reject]", "the held post stays")
+	})
+	w.then(w.close)
+	w.lives()
+}
+
+// The run stops reading, and one read of it comes before the inbox lists the task that opened again. The post keeps
+// its buttons through that read and the next, whether or not the inbox says the task is closing
+// (TestAPostKeepsItsButtonsBetweenTheReadingAndTheList).
+func TestAPostKeepsItsButtonsBetweenTheReadingAndTheList(t *testing.T) {
+	for name, tt := range map[string]struct {
+		missed  bool // a read misses the task before the run says that it reads
+		closing []string
+	}{"not closing": {}, "closing": {closing: []string{"t"}}, "missed before": {missed: true}} {
+		t.Run(name, func(t *testing.T) {
+			run := atWork()
+			run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}
+			w := newWorld(t, run)
+			w.begins()
+			if tt.missed {
+				w.then(func() { run.Tasks = nil; w.show(run) })
+			}
+			w.after(time.Second, func() {
+				run.Tasks, run.Reading = nil, "ok"
+				run.Decisions = []engine.TaskDecision{{Task: "t", Step: "ok", Outcome: engine.OutcomeReplied}}
+				w.show(run)
+			})
+			w.after(3*time.Minute, func() { run.Reading, run.Closing = "", tt.closing; w.show(run) })
+			w.after(2*time.Second, func() {
+				run.Closing, run.Tasks = nil, []inbox.TaskItem{approval("t", "Merge?")}
+				w.show(run)
+			})
+			w.after(30*time.Minute, func() { w.show(run) })
+			w.after(time.Minute, func() {
+				require.Equal(t, []string{"{b:Merge?}\n[Approve]\n[Reject]"}, w.shown())
+			})
+			w.then(w.close)
+			w.lives()
+		})
+	}
+}
+
+// Only the approval that the run reads is held, and only while a message is what ended its task
+// (TestOnlyTheApprovalThatTheRunReadsIsHeld).
+func TestOnlyTheApprovalThatTheRunReadsIsHeld(t *testing.T) {
+	for name, tt := range map[string]struct {
+		decision engine.TaskDecision
+		held     bool
+	}{
+		"the approval and a message": {engine.TaskDecision{Task: "t", Step: "ok", Outcome: engine.OutcomeReplied}, true},
+		"another approval":           {engine.TaskDecision{Task: "t", Step: "other", Outcome: engine.OutcomeReplied}, false},
+		"a decision":                 {engine.TaskDecision{Task: "t", Step: "ok", Outcome: engine.OutcomeApproved}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := atWork()
+			run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}
+			w := newWorld(t, run)
+			w.begins()
+			w.then(func() {
+				run.Tasks, run.Reading, run.Decisions = nil, "ok", []engine.TaskDecision{tt.decision}
+				w.show(run)
+			})
+			w.after(30*time.Minute, func() { w.show(run) })
+			w.after(time.Minute, func() {
+				held := slices.Contains(w.shown(), "{b:Merge?}\n[Approve]\n[Reject]")
+				require.Equal(t, tt.held, held, "%q", w.shown())
+			})
+			w.then(w.close)
+			w.lives()
+		})
+	}
+}

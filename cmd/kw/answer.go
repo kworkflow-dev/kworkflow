@@ -52,6 +52,7 @@ type decision struct {
 
 type answered struct {
 	answer   *answer
+	task     task // as the inbox had it just before the answer
 	decision decision
 	changed  bool // nothing was sent, because the task isn't the one that was read
 	err      error
@@ -72,13 +73,14 @@ const (
 
 func (m model) tooSmall() bool { return m.width < minWidth || m.height < minHeight }
 
-// same is whether a and b say the same. A task that an agent's turn closed comes back with a new time.
+// same is whether a and b say the same. A task that an agent's turn closed comes back with new times.
 func same(a, b *task) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
 	x, y := *a, *b
 	x.CreatedAt, y.CreatedAt = time.Time{}, time.Time{}
+	x.DeadlineAt, y.DeadlineAt = nil, nil
 	return reflect.DeepEqual(x, y)
 }
 
@@ -89,20 +91,24 @@ func (m model) isRead(t *task) bool {
 	return ok && same(&read, t)
 }
 
+// isDone is whether the person answered t, and it didn't open again since.
 func (m model) isDone(t *task) bool {
 	done, ok := m.done[t.ID]
-	return ok && same(&done, t) && done.CreatedAt.Equal(t.CreatedAt)
+	return ok && reflect.DeepEqual(done, *t)
 }
 
 // markRead notes which lines of the selected task are on the screen.
 func (m *model) markRead() {
 	t := m.task()
-	if t == nil || m.draft != nil || m.answer != nil {
+	if t == nil || m.draft != nil || m.answer != nil || m.isDone(t) {
 		return
 	}
 	lines := m.detailLines()
 	if all := strings.Join(lines, "\n"); m.seen.id != t.ID || m.seen.lines != all {
 		m.seen = seen{id: t.ID, lines: all}
+		if !m.isRead(t) {
+			m.scroll = 0
+		}
 	}
 	if m.tooSmall() {
 		return
@@ -287,23 +293,30 @@ func (m model) sendAnswer() (tea.Model, tea.Cmd) {
 		body.Reason = ""
 	}
 	return m, func() tea.Msg {
-		out := answered{answer: &a}
+		out := answered{answer: &a, task: a.task}
 		now, err := m.inbox.tasks(m.ctx)
 		if err != nil {
 			out.err = unsentError{err}
 			return out
 		}
-		if out.changed = a.task.changedIn(now.Tasks); !out.changed {
+		if t := a.task.in(now.Tasks); t != nil {
+			out.task = *t
+		}
+		if out.changed = !same(&out.task, &a.task); !out.changed {
 			out.decision, out.err = m.inbox.respond(m.ctx, body)
 		}
 		return out
 	}
 }
 
-// changedIn is whether tasks has t's ID with another text. When t isn't there, the inbox knows why.
-func (t *task) changedIn(tasks []task) bool {
-	i := slices.IndexFunc(tasks, func(o task) bool { return o.ID == t.ID })
-	return i >= 0 && !same(&tasks[i], t)
+// in is the task of tasks with t's ID, or nil. When it isn't there, the inbox knows why.
+func (t *task) in(tasks []task) *task {
+	for i := range tasks {
+		if tasks[i].ID == t.ID {
+			return &tasks[i]
+		}
+	}
+	return nil
 }
 
 // taskChanged ends the answer. The screen stays until Esc.
@@ -329,7 +342,7 @@ func (m model) wasAnswered(msg answered) (tea.Model, tea.Cmd) {
 		m.answer, m.scroll = &a, 0
 	default:
 		a := m.answer
-		m.done[a.task.ID] = a.task
+		m.done[a.task.ID] = msg.task
 		did := text("Rejected: ")
 		if a.isQuestion() {
 			did = "Answered: "

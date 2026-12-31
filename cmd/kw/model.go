@@ -244,8 +244,10 @@ func (m model) took(f fetched) (tea.Model, tea.Cmd) {
 	}
 	maps.DeleteFunc(m.done, func(id text, _ task) bool { return !slices.Contains(m.ids(tabTasks), id) })
 	switch a := m.answer; {
-	case a != nil && !a.sending && !a.over && a.task.changedIn(m.tasks):
-		m.taskChanged()
+	case a != nil && !a.sending && !a.over:
+		if t := a.task.in(m.tasks); t != nil && !same(t, &a.task) {
+			m.taskChanged()
+		}
 	case a == nil && m.tab == tabTasks && !same(before, m.task()):
 		m.scroll = 0
 	}

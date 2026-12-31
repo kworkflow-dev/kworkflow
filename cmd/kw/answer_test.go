@@ -356,7 +356,8 @@ func TestATaskThatComesBackUnchangedKeepsItsAnswer(t *testing.T) {
 	s := newScreen(t, f)
 	s.press(" ", " ", " ", "a", "yes", "tab", "fine")
 	back := f.taskList.Tasks[0]
-	back.CreatedAt = at(11)
+	later := at(12)
+	back.CreatedAt, back.DeadlineAt = at(11), &later
 	f.taskList.Tasks = f.taskList.Tasks[1:]
 	s.run(s.m.fetch())
 	f.taskList.Tasks = append([]task{back}, f.taskList.Tasks...)
@@ -364,6 +365,32 @@ func TestATaskThatComesBackUnchangedKeepsItsAnswer(t *testing.T) {
 	s.press(" now", "enter")
 	require.Len(t, f.answers, 1)
 	require.Equal(t, "fine now", f.answers[0].Reason)
+	require.Contains(t, s.text(), "Answered", "the mark is for the task that came back")
+}
+
+func TestAnAnsweredTaskIsntReadByItsMark(t *testing.T) {
+	f := anInbox()
+	f.taskList.Tasks[0] = longTask("DROPS THE DATABASE")
+	s := newScreen(t, f)
+	s.press("x", "yes", "enter")
+	require.Contains(t, s.text(), "You answered this.")
+	f.taskList.Tasks[0].CreatedAt = at(11)
+	s.press("r", "a")
+	require.Nil(t, s.m.answer)
+	require.Contains(t, s.text(), "Read to the end before you approve")
+}
+
+func TestANewDeadlineKeepsAnUnreadTaskWithoutGaps(t *testing.T) {
+	f := anInbox()
+	f.taskList.Tasks[0] = longTask("the end")
+	s := newScreen(t, f)
+	s.press(" ")
+	later := at(12)
+	f.taskList.Tasks[0].DeadlineAt = &later
+	s.press("r")
+	require.Contains(t, s.text(), "| line 0")
+	s.press(" ", " ", " ", " ", "a")
+	require.NotNil(t, s.m.answer)
 }
 
 func TestAnAnsweredTaskThatOpensAgainTakesAnAnswer(t *testing.T) {
@@ -375,6 +402,10 @@ func TestAnAnsweredTaskThatOpensAgainTakesAnAnswer(t *testing.T) {
 			f.taskList.Tasks = all
 		},
 		"between two refreshes": func(f *fakeInbox, _ *screen) { f.taskList.Tasks[0].CreatedAt = at(11) },
+		"with a new deadline": func(f *fakeInbox, _ *screen) {
+			later := at(12)
+			f.taskList.Tasks[0].DeadlineAt = &later
+		},
 	} {
 		f := anInbox()
 		s := newScreen(t, f)

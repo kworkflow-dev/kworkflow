@@ -45,6 +45,8 @@ type Definition struct {
 	About *About `json:",omitempty"`
 	// Place says when a run gets a thread. "" and any value without a constant here mean at its start.
 	Place Place `json:",omitempty"`
+	// Detail says how much of an agent's work the run's thread shows. "" is short.
+	Detail Detail `json:",omitempty"`
 	// Checklist names the steps or stages a run's checklist shows, in its order. Nil means all of
 	// them.
 	Checklist []string `json:",omitempty"`
@@ -80,6 +82,12 @@ const (
 	PlaceWhenNeeded Place = "whenNeeded"
 	PlaceNone       Place = "none"
 )
+
+// Detail is a Workflow's conversation.detail.
+type Detail string
+
+// DetailFull has the thread show what each agent writes and which tools it calls.
+const DetailFull Detail = "full"
 
 // Result is what a run leaves for a person. A Definition has templates in Text and in each link's
 // URL, and a run's status has what they gave. Quote names a step with a Report.

@@ -171,6 +171,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `place` _[ConversationPlace](#conversationplace)_ | Place says where people see the run's work. thread, the default, gives the run a thread when it<br />starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it<br />ends well before that. none gives it no thread, so its human tasks show only in the inbox. When<br />someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with<br />allowedStarters.requests. With none, conversation.agent answers only messages sent through the<br />inbox API. |  | Enum: [thread whenNeeded none] <br />Optional: \{\} <br /> |
+| `detail` _[ConversationDetail](#conversationdetail)_ | Detail says how much of an agent's work the run's Slack thread shows. short, the default, shows<br />none of it: the first message counts the agent's tool calls and says when the latest was. full<br />also posts what the agent writes between tool calls, and for each tool call its name, whether<br />it failed, and one line of one input (command, file_path, path, pattern, query or url) that is<br />cut to 150 characters. Never a result, reasoning or another input. The same people read the<br />run's thread, so with full they read the commands that an agent runs. kworkflow hides secrets<br />of known shapes, such as tokens, keys, passwords in a URL and Authorization headers, in the<br />words, the tool names and the inputs. It can't hide a secret that looks like any other word,<br />and may not hide one that the agent spreads over two texts, so don't use full with agents<br />whose commands or words can hold one. |  | Enum: [short full] <br />Optional: \{\} <br /> |
 | `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine drops invisible format characters, folds the title to<br />one line and cuts it to 200 characters. Everyone who may read the run sees it. When it<br />fails to evaluate, the run goes on without a title. |  | Optional: \{\} <br /> |
 | `about` _string_ | About says in a sentence or two what the run is about, such as a summary of the issue it works<br />on. It is Markdown, and the first message of the run's Slack thread quotes it under the title.<br />May contain $\{\{ \}\} expressions over input, run, event and any step. The engine evaluates it<br />each time that a top-level step it reads has succeeded, and at the start when it reads none. A<br />step that hasn't run yet has the status pending, so check steps.<name>.status before you read<br />the output of a later one. When the text fails to evaluate or comes out empty, the thread shows<br />what it had before, and the run goes on. A text over 500 characters is cut to 350 or fewer.<br />Everyone who may read the run and everyone in its Slack channel sees it. |  | Optional: \{\} <br /> |
 | `checklist` _string array_ | Checklist names the top-level steps or stages that the checklist in the run's Slack thread<br />shows, in the order it shows them. Put a stage after the stages that lead to it, because<br />when the run returns to a stage, the ones listed after it are to do again. A step left out<br />has no row, and its questions and failures are still posted. When it is unset, the<br />checklist shows every step, each after the ones that lead to it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
@@ -178,6 +179,24 @@ _Appears in:_
 | `result` _[ConversationResult](#conversationresult)_ | Result is what the last message in the run's Slack thread adds to how the run ended. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `messagesTo` _string array_ | MessagesTo names the agent stages that take the run's messages, such as the one that writes the<br />change. No other agent gets one. A message goes to the listed stage that started last. While<br />that stage works, its agent gets the message when it finishes its turn. A stage that is one<br />approval or one waitEvent ends at once with the status replied, and the run goes to the listed<br />stage whatever next says. Any other stage ends first, and the run goes to the listed stage<br />before the next stage starts or the run ends. The visits that<br />a message causes on the way back count toward no maxVisits. Once the run's history is half full, messages<br />wait until a listed stage starts again. When it is unset, the next agent step<br />to start gets the messages, and they end nothing. Only a Workflow with stages may set it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
 | `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
+
+
+#### ConversationDetail
+
+_Underlying type:_ _string_
+
+ConversationDetail is how much of an agent's work a run's thread shows.
+
+_Validation:_
+- Enum: [short full]
+
+_Appears in:_
+- [Conversation](#conversation)
+
+| Field | Description |
+| --- | --- |
+| `short` |  |
+| `full` |  |
 
 
 #### ConversationPlace

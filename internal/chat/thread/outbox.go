@@ -129,7 +129,12 @@ const gone = "gone"
 // post sends the posts one after the other, so that a thread reads in order. The next one waits for one
 // that the chat service doesn't take yet.
 func (t *thread) post(ctx workflow.Context) {
-	for t.pause(ctx, func() []Sending { return t.Posts[:min(1, len(t.Posts))] }) {
+	for t.pause(ctx, func() []Sending {
+		if _, working := t.working(); t.holding && !working {
+			return nil
+		}
+		return t.Posts[:min(1, len(t.Posts))]
+	}) {
 		t.busy++
 		t.postNext(ctx)
 		t.busy--

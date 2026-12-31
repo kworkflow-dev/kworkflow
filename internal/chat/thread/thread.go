@@ -172,6 +172,9 @@ type State struct {
 	// Wrote is when a person last did.
 	Wrote time.Time `json:",omitzero"`
 
+	// Worked is how much of each agent task's work the thread has shown, by the task's ID (WorkCall.Shown).
+	Worked map[string]int `json:",omitempty"`
+
 	// Posts wait to go out in this order, and Changes each until its message shows it. Shown has the
 	// digest of what a message shows that can change.
 	Posts   []Sending         `json:",omitempty"`
@@ -219,8 +222,12 @@ type thread struct {
 	busy    int
 	posting string
 	// status says that the chat may show what an agent does, and sent counts the posts, each of which takes that away.
-	status bool
-	sent   int
+	status, stale bool
+	sent          int
+	// holding says that the posts wait for the last look at an agent's work, and settled is the runAt at which a ShowWork
+	// found nothing more to show.
+	holding bool
+	settled time.Time
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
 	// dropped counts the clicks and deletions that the queue had no room for.
@@ -248,7 +255,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.keepMarks, t.tick, t.noteDirect} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.followWork, t.keepMarks, t.tick, t.noteDirect} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -720,5 +721,48 @@ func TestACancelThatDidNotEndTheTaskFails(t *testing.T) {
 		if (err == nil) != over {
 			t.Errorf("a cancel that left the task in %q returned %v", state, err)
 		}
+	}
+}
+
+// TestWorkLeavesOutInputsAndResults has a task with reasoning, calls with several inputs and results. Work keeps the
+// words, the order, the first named input of each call and whether it failed. Only a part with no kind and no mark of reasoning,
+// whatever its value, has words of the agent. The text of any other part is not shown, and a result that is only an error, as a call that waits for a person's approval answers, is
+// not the end of its call.
+func TestWorkLeavesOutInputsAndResults(t *testing.T) {
+	artifact := func(parts ...string) string { return `{"parts":[` + strings.Join(parts, ",") + `]}` }
+	call := func(id, name, args string) string {
+		return fmt.Sprintf(`{"data":{"id":%q,"name":%q,"args":%s},"metadata":{"kagent.dev/a2a/part-type":"function_call"}}`, id, name, args)
+	}
+	response := func(id string, failed bool) string {
+		return fmt.Sprintf(`{"data":{"id":%q,"response":{"isError":%t,"result":"SECRET RESULT"}},"metadata":{"kagent.dev/a2a/part-type":"function_response"}}`, id, failed)
+	}
+	var task Task
+	if err := json.Unmarshal([]byte(`{"artifacts":[`+strings.Join([]string{
+		artifact(`{"text":"private reasoning","metadata":{"kagent.dev/a2a/thought":true}}`, `{"text":"  I'll look.  "}`),
+		artifact(call("a", "Read", `{"file_path":"x.go","offset":3,"content":"SECRET CONTENT"}`)),
+		artifact(call("b", "Bash", `{"description":"d","command":"go test","timeout":5}`)),
+		artifact(call("c", "Task", `{"prompt":"SECRET PROMPT"}`)),
+		artifact(`{"text":"UNKNOWN KIND","metadata":{"kagent.dev/a2a/part-type":"function_result"}}`, `{"text":"TOOL OUTPUT","metadata":{"kagent.dev/a2a/part-type":"tool_output"}}`),
+		artifact(`{"text":"STRING THOUGHT","metadata":{"kagent.dev/a2a/thought":"true"}}`, `{"text":"NUMBER THOUGHT","metadata":{"kagent.dev/a2a/thought":1}}`, `{"text":"  Not a thought.  ","metadata":{"kagent.dev/a2a/thought":false}}`),
+		artifact(call("d", "Bash", `{"command":"rm -rf build"}`)),
+		artifact(`{"text":"SECRET RESULT AS TEXT","metadata":{"kagent.dev/a2a/part-type":"function_response"},"data":{"id":"c","response":{"isError":false}}}`),
+		artifact(`{"data":{"id":"d","response":{"error":"This tool call requires confirmation."}},"metadata":{"kagent.dev/a2a/part-type":"function_response"}}`),
+		artifact(response("a", false), response("b", true)),
+		artifact(call("a", "Read", `{"file_path":"again.go"}`)),
+		artifact(`{"text":"Then."}`),
+	}, ",")+`]}`), &task); err != nil {
+		t.Fatal(err)
+	}
+	want := []Work{
+		{Text: "I'll look."},
+		{Call: &ToolUse{ID: "a", Name: "Read", Input: "x.go", Done: true}},
+		{Call: &ToolUse{ID: "b", Name: "Bash", Input: "go test", Done: true, Failed: true}},
+		{Call: &ToolUse{ID: "c", Name: "Task", Done: true}},
+		{Text: "Not a thought."},
+		{Call: &ToolUse{ID: "d", Name: "Bash", Input: "rm -rf build"}},
+		{Text: "Then."},
+	}
+	if got := task.Work(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Work() = %+v, want %+v", got, want)
 	}
 }

@@ -195,9 +195,9 @@ func TestAwaitTaskIgnoresTheRequestAlreadyHandled(t *testing.T) {
 	}
 }
 
-// TestAwaitTaskTellsOnlyTheCountAndTheTime polls an agent whose task holds words, tool names,
+// TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask polls an agent whose task holds words, tool names,
 // arguments and results, and wants none of them in what reaches Temporal.
-func TestAwaitTaskTellsOnlyTheCountAndTheTime(t *testing.T) {
+func TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask(t *testing.T) {
 	at := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
 	for _, stage := range []fakea2a.Stage{
 		{State: working, Artifacts: fakea2a.ToolCalls(at, at.Add(time.Minute))},
@@ -212,7 +212,7 @@ func TestAwaitTaskTellsOnlyTheCountAndTheTime(t *testing.T) {
 		failure := temporal.GetDefaultFailureConverter().ErrorToFailure(app)
 		details := failure.GetApplicationFailureInfo().GetDetails().GetPayloads()
 		require.Len(t, details, 1)
-		require.JSONEq(t, `{"count": 2, "latest": "2030-01-02T09:01:00Z"}`, string(details[0].GetData()))
+		require.JSONEq(t, `{"count": 2, "latest": "2030-01-02T09:01:00Z", "task": {"namespace": "n", "agent": "a", "id": "`+ref.TaskID+`"}}`, string(details[0].GetData()))
 		require.NotContains(t, failure.String(), "secret")
 	}
 }

@@ -62,13 +62,22 @@ func (t *thread) atWork() (text, cause string) {
 
 // keepStatus shows what atWork says, and takes it away once nobody works. It isn't busy, so that no post waits for it
 // (TestAStuckStatus). A thread that continues as new leaves the text, which the next execution or the chat service
-// takes away.
+// takes away. A look at an agent's work that ends when nobody works sets stale, because its last post can have said
+// that the agent works (TestAStatusIsTakenAwayAfterTheLastLook).
 func (t *thread) keepStatus(ctx workflow.Context) {
 	var a *Activities
+	clear := func(ctx workflow.Context, cause string) {
+		_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ShowStatus, Call[chat.StatusCall]{Place: t.in.Place, Call: chat.StatusCall{Place: t.in.Place}, Cause: cause}).Get(ctx, nil)
+		t.status = false
+	}
 	for {
 		var text, cause string
-		if workflow.Await(ctx, func() bool { text, cause = t.atWork(); return text != "" }) != nil {
+		if workflow.Await(ctx, func() bool { text, cause = t.atWork(); return text != "" || t.stale }) != nil {
 			return
+		}
+		if t.stale = false; text == "" {
+			clear(ctx, t.cause)
+			continue
 		}
 		sent := t.sent
 		t.status = true
@@ -82,10 +91,19 @@ func (t *thread) keepStatus(ctx workflow.Context) {
 			return
 		}
 		if now, _ := t.atWork(); now == "" {
-			_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.ShowStatus, Call[chat.StatusCall]{Place: t.in.Place, Call: chat.StatusCall{Place: t.in.Place}, Cause: cause}).Get(ctx, nil)
-			t.status = false
+			clear(ctx, cause)
 		}
 	}
+}
+
+// unsampled is ctx in the trace of cause, or in ctx's own when cause has none, with no sampling. A call that goes on
+// every few seconds then leaves no span, where its first call did.
+func unsampled(ctx context.Context, cause string) context.Context {
+	sc := spanContext(cause)
+	if !sc.IsValid() {
+		sc = trace.SpanContextFromContext(ctx)
+	}
+	return trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceFlags(sc.TraceFlags().WithSampled(false)))
 }
 
 // ShowStatus shows c.Call and then has Temporal call it again after statusEvery, until the workflow cancels it or the
@@ -94,11 +112,7 @@ func (a *Activities) ShowStatus(ctx context.Context, c Call[chat.StatusCall]) er
 	callCtx, call, again := ctx, c, activity.GetInfo(ctx).Attempt > 1
 	if again {
 		// A call a minute for each thread would crowd the traces (TestAStatusLeavesOneTrace).
-		sc := spanContext(c.Cause)
-		if !sc.IsValid() {
-			sc = trace.SpanContextFromContext(ctx)
-		}
-		callCtx, call.Cause = trace.ContextWithRemoteSpanContext(ctx, sc.WithTraceFlags(sc.TraceFlags().WithSampled(false))), ""
+		callCtx, call.Cause = unsampled(ctx, c.Cause), ""
 	}
 	out, ok := do(callCtx, a, "status", call, (*chat.Client).Status)
 	if !ok {

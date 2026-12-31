@@ -615,6 +615,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 				assert.Equal(c, want, now.ToolCalls)
 			}
 			assert.NotContains(c, r.Body.String(), "secret")
+			assert.NotContains(c, r.Body.String(), `"tasks"`, "a task of an agent is no part of the run's answer")
 		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
 	}
 	require.Eventually(t, polling.Load, testutil.Scale(30*time.Second), 10*time.Millisecond)
@@ -623,6 +624,14 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
 	moved.Store(true)
 	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	step, tasks, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
+	require.NoError(t, err)
+	require.Equal(t, "both", step)
+	var agents []string
+	for _, task := range tasks {
+		agents = append(agents, task.Agent)
+	}
+	require.ElementsMatch(t, []string{"one", "two"}, agents, "the tasks that a thread reads, through the engine")
 	down.Store(true)
 	reads("one agent can't be reached", nil)
 	down.Store(false)

@@ -113,8 +113,8 @@ type Post struct {
 	Note []Piece `json:"note,omitempty"`
 }
 
-// Part is a line in kworkflow's words, or an agent's text as Markdown, or a text that shows as typed.
-// It has one of the three. A bridge lets nothing in Markdown or Typed mention anyone, and shows a Line after
+// Part is a line in kworkflow's words, or an agent's text as Markdown, or a text that shows as typed, or tool calls.
+// It has one of the four. A bridge lets nothing in Markdown or Typed mention anyone, and shows a Line after
 // Markdown without Quote in a way that the agent's text can't look like. A Line before Markdown shows as any
 // other, because the agent's text begins only after it.
 type Part struct {
@@ -125,6 +125,18 @@ type Part struct {
 	Quote bool `json:"quote,omitempty"`
 	// Small shows Line smaller, as a hint under the rest.
 	Small bool `json:"small,omitempty"`
+	// Tools are calls that an agent made, one after the other. A post has at most one part with them. Their names and
+	// inputs are the agent's, and a bridge shows them as typed.
+	Tools []Tool `json:"tools,omitempty"`
+	// Before is how many calls came before Tools, which leaves them out.
+	Before int `json:"before,omitempty"`
+}
+
+// Tool is a tool call. Mark is ToDo, Working, Did or Failed. Input is one line, and may be empty.
+type Tool struct {
+	Name  string `json:"name"`
+	Input string `json:"input,omitempty"`
+	Mark  Mark   `json:"mark"`
 }
 
 // Piece is part of a line: a text that shows as typed, a time in the reader's time zone, or a mention

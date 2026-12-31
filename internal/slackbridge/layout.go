@@ -153,6 +153,9 @@ func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whol
 	}
 	for _, p := range parts {
 		switch l := b.line(p.Line); {
+		case len(p.Tools) > 0:
+			flush()
+			out = append(out, toolsChunk(p))
 		case strings.TrimSpace(p.Markdown) != "":
 			flush()
 			posts, all := b.render(ctx, p.Markdown, p.Quote)

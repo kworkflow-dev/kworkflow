@@ -57,6 +57,8 @@ type RunStatus struct {
 	// Place says when the run gets a thread, from its Workflow's conversation.place. A called run
 	// lacks it, and Steps, until it has loaded its Workflow.
 	Place ir.Place `json:"place,omitempty"`
+	// Detail is the Workflow's conversation.detail.
+	Detail ir.Detail `json:"detail,omitempty"`
 	// Agent answers people in the run's thread, or "" when its Workflow names none.
 	Agent string `json:"agent,omitempty"`
 	// Steps are the run's top-level steps or stages, in the order a reader sees them.
@@ -142,7 +144,7 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+		s := RunStatus{Workflow: def.Name, Title: r.title, About: r.about, Place: def.Place, Detail: def.Detail, Agent: def.Agent, Steps: slices.Clone(r.rows), Earlier: slices.Clone(r.earlier), Decisions: slices.Clone(r.decisions), Declined: r.declined,
 			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Waiting: r.messages.numbers(), Discussed: r.messages.discussed, MessagesTo: def.MessagesTo, HistoryFull: r.historyFull, MessageReports: slices.Clone(r.messageReports), AgentAnswers: slices.Clone(r.agentAnswers), Shown: r.shownPosts(), Stopping: r.stopping()}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
@@ -328,12 +330,16 @@ func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
 			if last.GetType() != errNoChange || last.GetDetails() == nil {
 				return nil
 			}
-			var calls ToolCalls
+			var calls polled
 			// The SDK encodes a failure's details without the client's converter, so without encryption.
 			if err := converter.GetDefaultDataConverter().FromPayloads(last.GetDetails(), &calls); err != nil {
 				return err
 			}
 			all.Count += calls.Count
+			if calls.Task.ID != "" {
+				calls.Task.Began = d.WorkflowStartTime
+				all.Tasks = append(all.Tasks, calls.Task)
+			}
 			if calls.Latest.After(all.Latest) {
 				all.Latest = calls.Latest
 			}

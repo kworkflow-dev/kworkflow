@@ -526,6 +526,7 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 		{Key: "heard/1", Kind: engine.KindAgent, Parts: []chat.Part{small("@alice: why?"), lineOf("I kept your message."), {Markdown: "Because.\n\nReally."}, lineOf("The rest is too long."), small("Ask again.")}},
 		{Key: "heard/2", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I couldn't answer that.")}},
 		{Key: "heard/3", Kind: engine.KindAgent, Parts: []chat.Part{lineOf("I'll pass it on."), {Markdown: "No.\n\nIt runs.", Quote: true}}},
+		{Key: "work/t1/0", Run: stubRun, Parts: []chat.Part{{Markdown: "I read the secret file.", Quote: true}, {Tools: []chat.Tool{{Name: "Bash", Input: "cat secret", Mark: chat.Did}}}}},
 		over, apart,
 		func() chat.Post { p := approve("Deploy it?"); p.Key = "task/2"; return p }(),
 	} {

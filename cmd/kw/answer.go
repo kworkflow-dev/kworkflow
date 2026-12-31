@@ -58,7 +58,7 @@ type answered struct {
 	err      error
 }
 
-// seen is how much of a task was on the screen, counted from its first line without a gap.
+// seen is how much of a task was on the screen, counted from the first of its taskLines without a gap.
 type seen struct {
 	id    text
 	lines string
@@ -103,27 +103,23 @@ func (m *model) markRead() {
 	if t == nil || m.draft != nil || m.answer != nil || m.isDone(t) {
 		return
 	}
-	lines := m.detailLines()
+	lines := m.taskLines(t)
 	if all := strings.Join(lines, "\n"); m.seen.id != t.ID || m.seen.lines != all {
 		m.seen = seen{id: t.ID, lines: all}
-		if !m.isRead(t) {
-			m.scroll = 0
-		}
 	}
+	above := len(m.detailLines()) - len(lines)
+	m.scroll = min(m.scroll, m.seen.upTo+above) // A gap would keep the task unread.
 	if m.tooSmall() {
 		return
 	}
-	height := m.layout().detail
-	if from := min(m.scroll, max(len(lines)-height, 0)); from <= m.seen.upTo {
-		m.seen.upTo = max(m.seen.upTo, min(from+height, len(lines)))
-	}
+	m.seen.upTo = max(m.seen.upTo, min(m.scroll+m.layout().detail-above, len(lines)))
 	if m.seen.upTo == len(lines) {
 		m.read[t.ID] = *t
 	}
 }
 
-func (m model) pagesLeft() string {
-	n := (len(m.detailLines()) - m.seen.upTo + m.page() - 1) / m.page()
+func (m model) pagesLeft(t *task) string {
+	n := (len(m.taskLines(t)) - m.seen.upTo + m.page() - 1) / m.page()
 	if n == 1 {
 		return "1 page"
 	}
@@ -148,7 +144,7 @@ func (m *model) decide(approved bool) {
 	case approved && m.tooSmall():
 		m.notice = "The window is too small to read this."
 	case approved && !m.isRead(t):
-		m.notice = text("Read to the end before you approve: " + m.pagesLeft() + " left. Space shows the next.")
+		m.notice = text("Read to the end before you approve: " + m.pagesLeft(t) + " left. Space shows the next.")
 	default:
 		m.scroll = 0
 		m.answer = &answer{task: *t, approved: approved}
@@ -439,6 +435,7 @@ func (a *answer) draw(p *page, height int) {
 		}
 		p.titled(0, strings.ToUpper(verb[:1])+verb[1:]+": ", text(oneLine(a.task.Title)))
 		p.add(0, a.task.where())
+		a.task.drawDeadline(p)
 		for _, c := range a.task.Tools {
 			p.titled(0, "Tool: ", text(oneLine(c.Name)))
 		}

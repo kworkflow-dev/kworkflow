@@ -79,6 +79,8 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		l.hidden = map[string]string{"event": "allowedStarters is set, and a run started through the inbox or by another Workflow has no event; read input instead, or read event only in a waitEvent filter"}
 	}
 	l.agents = map[string]bool{}
+	l.documents, l.documentReads = withDocuments(wf.Spec.AllSteps()), map[string]bool{}
+	errs = append(errs, checkDocuments(&wf.Spec))
 	for _, s := range wf.Spec.AllSteps() {
 		for _, leaf := range s.Leaves() {
 			l.agents[leaf.Name] = leaf.Agent != nil
@@ -103,7 +105,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 				seen[inner.Name] = true
 			}
 		}
-		if err := errors.Join(err, l.report(s.Report, seen)); err != nil {
+		if err := errors.Join(err, l.report(s.Report, seen), l.documentText(s.Document, seen)); err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 	}
@@ -162,6 +164,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		return nil, err
 	}
 
+	l.markDocumentReads(def)
 	// encoding/json sorts map keys.
 	canonical, err := json.Marshal(def)
 	if err != nil {
@@ -568,11 +571,14 @@ type lowerer struct {
 	stages map[string]bool
 	// agents are the agent steps, also those inside a parallel or forEach.
 	agents map[string]bool
+	// documents are the top-level steps and stages that have a document, and documentReads those that a template reads.
+	documents, documentReads map[string]bool
 }
 
 func (l *lowerer) hide(s expr.Scope) expr.Scope {
 	s.Hidden = l.hidden
 	s.Stages = l.stages
+	s.Documents, s.DocumentReads = l.documents, l.documentReads
 	return s
 }
 
@@ -580,7 +586,7 @@ func (l *lowerer) hide(s expr.Scope) expr.Scope {
 func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	if s.Parallel == nil && s.ForEach == nil {
 		step, err := l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
-		step.Report = s.Report
+		step.Report, step.Document = s.Report, lowerDocument(s.Document)
 		return step, err
 	}
 	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen)))

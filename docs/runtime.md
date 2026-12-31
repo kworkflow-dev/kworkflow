@@ -1603,6 +1603,10 @@ hold one. With [payload encryption](operations.md#payload-encryption) on, Tempor
 and the API and Slack still show the text. An agent that calls `runStatus` sees neither. The
 [agent that answers in the run's thread](slack.md#an-agent-that-answers) gets both.
 
+A stage or step can also make a [document](stages.md#keep-a-plan-as-a-document), a text such as a plan whose
+versions the run counts. Expressions read its latest text and number as `steps.<name>.document`, and an approval
+that discusses the stage shows it.
+
 ## Messages to a run
 
 A person steers a run by sending it a message, such as "use the existing helper in

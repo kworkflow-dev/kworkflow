@@ -1033,6 +1033,11 @@ type Scope struct {
 	Steps map[string]bool
 	// Stages are the steps that are stages, whose results also have visits.
 	Stages map[string]bool
+	// Documents are the steps that have a document, whose results also have document.
+	Documents map[string]bool
+	// DocumentReads is where Check adds each step with a document that an expression here reads in any way but
+	// as steps.<name>.status, .output or .visits. A scope that has no map doesn't record.
+	DocumentReads map[string]bool
 	// Hidden maps a variable to the reason an expression here may not read it.
 	Hidden map[string]string
 }
@@ -1081,6 +1086,7 @@ func check(src string, scope Scope, reads map[string]bool) error {
 func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 	var err error
 	stepsIdents := map[int64]bool{}
+	uses, plain := map[string]int{}, map[string]int{}
 	celast.PostOrderVisit(ast.NativeRep().Expr(), celast.NewExprVisitor(func(e celast.Expr) {
 		if err != nil {
 			return
@@ -1105,8 +1111,17 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 		case celast.SelectKind:
 			sel := e.AsSelect()
 			if op := sel.Operand(); op.Kind() == celast.SelectKind {
-				if inner := op.AsSelect(); inner.Operand().Kind() == celast.IdentKind && inner.Operand().AsIdent() == "steps" {
-					err = scope.checkResultField(inner.FieldName(), sel.FieldName())
+				inner := op.AsSelect()
+				if step, ok := stepOf(op); ok {
+					err = scope.checkResultField(step, sel.FieldName())
+					if f := sel.FieldName(); f == "status" || f == "output" || f == "visits" {
+						plain[step]++
+					}
+					return
+				}
+				if step, ok := stepOf(inner.Operand()); ok && inner.FieldName() == "document" && scope.Documents[step] &&
+					sel.FieldName() != "text" && sel.FieldName() != "version" {
+					err = fmt.Errorf("steps.%s.document has no field %s (only text and version)", step, sel.FieldName())
 					return
 				}
 			}
@@ -1115,6 +1130,7 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 			}
 			delete(stepsIdents, sel.Operand().ID())
 			reads["steps."+sel.FieldName()] = true
+			uses[sel.FieldName()]++
 			if !scope.Steps[sel.FieldName()] {
 				err = fmt.Errorf("steps.%s is not an earlier step", sel.FieldName())
 			}
@@ -1123,7 +1139,21 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 	if err == nil && len(stepsIdents) > 0 {
 		err = errors.New("steps can only be read as steps.<name>, so the compiler can see which step")
 	}
+	for step, n := range uses {
+		if scope.Documents[step] && n > plain[step] && scope.DocumentReads != nil {
+			scope.DocumentReads[step] = true
+		}
+	}
 	return err
+}
+
+// stepOf is the name that e selects when e is steps.<name>.
+func stepOf(e celast.Expr) (string, bool) {
+	if e.Kind() != celast.SelectKind {
+		return "", false
+	}
+	sel := e.AsSelect()
+	return sel.FieldName(), sel.Operand().Kind() == celast.IdentKind && sel.Operand().AsIdent() == "steps"
 }
 
 // checkResultField says whether a step's result has the field an expression selects.
@@ -1136,6 +1166,11 @@ func (s Scope) checkResultField(step, field string) error {
 			return nil
 		}
 		return fmt.Errorf("steps.%s.visits: only a stage has visits", step)
+	case "document":
+		if s.Documents[step] {
+			return nil
+		}
+		return fmt.Errorf("steps.%s.document is not available here: the step has no document", step)
 	}
 	return fmt.Errorf("steps.%s has no field %s (only status, output and, on a stage, visits)", step, field)
 }

@@ -320,6 +320,47 @@ review:
 A top-level step in `steps` takes a `report` too. A step inside a `parallel` or a `forEach` can't
 have one, and the outer step's report can read what they did.
 
+## Keep a plan as a document
+
+A text that people read and approve, such as a plan, is a `document` of the agent stage that makes it. The run
+counts a version each time it changes:
+
+```yaml
+plan:
+  agent: {agentRef: {name: planner}, message: "Plan the fix. Reply with JSON: {\"summary\": \"<two sentences>\", \"plan\": \"<the whole plan>\"}."}
+  report: ${{ steps.plan.output.data.?summary.orValue('I have a plan.') }}
+  document:
+    name: Plan
+    text: ${{ steps.plan.output.data.?plan.orValue('') }}
+  next: [{to: approve}]
+```
+
+- The run evaluates `text` after each visit of the stage that succeeds, over the variables that a `report` reads.
+  It is a new version when its words differ from the last version's. Other spaces and line breaks make none, and
+  the version keeps the text that people saw. An empty text or one that fails keeps the last version, and the run
+  goes on. The worker logs `a report, a document's text or a part of the result is left out` with a `field` that
+  ends in `document.text`. Test: `TestADocumentCountsAVersionWhenItsWordsChange`.
+- A document's `text` can read its own document as it was before this visit, text and version. The example
+  uses the version to take a plan in prose only while there is none, and a text can append to itself. What comes after the cut is lost, while the version goes on.
+- Ask for the plan in a field of JSON. A planner that answers in prose, with a `text` of `steps.plan.output.text`,
+  makes a version with every answer.
+- Read the text people approved as `steps.plan.document.text`, and its number as `steps.plan.document.version`.
+  Both are empty and 0 before the first version. Don't read `output.data` for it, because that can differ from the
+  version in its spaces and in the cut at 64 KiB, and `output.text` also holds answers. For the same reason, leave the
+  approval's `body` out and let it show the document.
+- The `name` is one line of 1 to 40 characters, and unique in the Workflow. Only a top-level agent step or an agent
+  stage has a document, and a Workflow has at most 8. A stage in `conversation.messagesTo` that has one needs a
+  `report`, because that is how people read what the agent answers.
+- An approval has the document of the stage that gets its messages. With no `body`, the approval shows the text, or
+  "There's no Plan yet." before the first version. With a `body`, a line follows it, such as "Plan, version 2". Test: `TestAnApprovalShowsTheDocumentItDiscusses`. A
+  message still closes the approval, as [below](#send-messages-to-one-agent) says.
+- A version keeps up to 64 KiB. A longer text ends with a line that says it was cut, and a version counts as new
+  when anything after the cut differs. The run keeps in memory the text of the last 20 versions of a document, and of
+  1 MiB in all, and an expression can read only these. Older versions keep their number and lose their text there, but
+  the run's history in Temporal still holds every version. Tests: `TestADocumentKeepsItsLatestVersionsWithinTheLimits`,
+  `TestALongDocumentEndsWhereTheRunCutsIt`.
+- Approvals show the text and Temporal stores it, so never put a secret in it.
+
 ## Say what a run leaves
 
 `conversation.result` is what the last message in the run's Slack thread adds to how the run ended:

@@ -392,9 +392,33 @@ type ForEachStep struct {
 	OnFailure OnFailure `json:"onFailure,omitempty"`
 }
 
+// Document is the text that an agent step makes for people, such as a plan. The run counts a
+// version each time the text changes, and an approval that discusses the step shows it.
+type Document struct {
+	// Name says what the text is, such as "Plan". It is one line of at most 40 characters, and
+	// unique in the Workflow.
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^\S([^\r\n]*\S)?$`
+	// +required
+	Name string `json:"name"`
+	// Text is a template for the document's text, such as ${{ steps.plan.output.data.?plan.orValue('') }}.
+	// It reads what the step's report reads. The run evaluates it after each visit of the step that
+	// succeeds, and counts a new version when the words differ from the last version's, whatever the
+	// spaces and line breaks. An empty text, or one that fails to evaluate, keeps the last version,
+	// and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line
+	// that says so. Temporal's history holds every version, and expressions read the latest. The text may
+	// read its own document as it was before the visit.
+	// Read the latest as steps.<name>.document.text and its number as steps.<name>.document.version,
+	// which are empty and 0 before the first version. An approval can show the text and Temporal
+	// stores it, so leave out secrets.
+	// +required
+	Text string `json:"text"`
+}
+
 // Step is one workflow step. Exactly one of agent, approval, waitEvent, workflow, parallel or
 // forEach is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
+// +kubebuilder:validation:XValidation:rule="!has(self.document) || has(self.agent)",message="document is only for an agent step"
 type Step struct {
 	LeafStep `json:",inline"`
 	// Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
@@ -412,6 +436,10 @@ type Step struct {
 	// step out of it. Without a checklist, every step counts as listed.
 	// +optional
 	Report string `json:"report,omitempty"`
+	// Document is the text that the step makes for people. Only an agent step may have one, and a
+	// Workflow at most 8.
+	// +optional
+	Document *Document `json:"document,omitempty"`
 	// +optional
 	Parallel *ParallelStep `json:"parallel,omitempty"`
 	// +optional
@@ -450,6 +478,7 @@ type Transition struct {
 // name is its key in stages. Exactly one of agent, approval, waitEvent, workflow, parallel or
 // forEach is set.
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
+// +kubebuilder:validation:XValidation:rule="!has(self.document) || has(self.agent)",message="document is only for an agent step"
 type Stage struct {
 	LeafBody `json:",inline"`
 	// Report says what came out of the step, such as ${{ steps.review.output.data.verdict }}. May
@@ -467,6 +496,10 @@ type Stage struct {
 	// step out of it. Without a checklist, every step counts as listed.
 	// +optional
 	Report string `json:"report,omitempty"`
+	// Document is the text that the step makes for people. Only an agent step may have one, and a
+	// Workflow at most 8.
+	// +optional
+	Document *Document `json:"document,omitempty"`
 	// +optional
 	Parallel *ParallelStep `json:"parallel,omitempty"`
 	// +optional
@@ -487,7 +520,7 @@ type Stage struct {
 
 // Step returns the stage as a step with the given name.
 func (s *Stage) Step(name string) Step {
-	return Step{Name: name, LeafBody: s.LeafBody, Report: s.Report, Parallel: s.Parallel, ForEach: s.ForEach}
+	return Step{Name: name, LeafBody: s.LeafBody, Report: s.Report, Document: s.Document, Parallel: s.Parallel, ForEach: s.ForEach}
 }
 
 // WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run

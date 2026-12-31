@@ -1740,6 +1740,10 @@ Another caller that acts for people with `Impersonate-User` needs a record for e
 that release acts from the records too. Its `--slack-config` has `people` again. A newer bridge pod that restarts
 during the rollback stops on that, until the older one replaces it.
 
+The first release with `document` adds a step field and `steps.<name>.document`. An older worker fails a run that
+reads it with `no such key: document`, and can't replay that run. Upgrade every worker before you apply a Workflow that
+has a `document`, and before you roll back, end each run of such a Workflow.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -2570,7 +2574,9 @@ kagent      the agent's spans
   `kworkflow.event.id` (`TestARefusedEventIsInTheRunsTrace`). A report, a part of the result or a wait's `asks` or
   `now` that begins to fail is the span event `a text failed to evaluate and is left out`, once, with the field in
   `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`), also when a reply in prose shows in place of the
-  report (`TestAReplyThatStandsInDoesNotHideTheFailure`).
+  report (`TestAReplyThatStandsInDoesNotHideTheFailure`). A document's `text` that fails does the same, with the field
+  ending in `document.text`. A document that gets a new version is the span event `a document got a new version`, with
+  `kworkflow.step` and `kworkflow.document.version` (`TestADocumentCountsAVersionWhenItsWordsChange`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`

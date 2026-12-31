@@ -18,10 +18,19 @@ flowchart LR
   result only when it ends, and `plan` ends with the whole plan. It costs one more turn of `planner`. `plan` goes on
   in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails or takes over 10
   minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
-- **A short question.** The approval's `title` asks, and its `body` shows two sentences that `planner` wrote for
-  people, with a link to the issue, where `planner` posts the whole plan. The Workflow builds that link itself. A
-  weak model can leave out the summary, and then the body shows the plan, or what `planner` said in prose, or
-  that it had no plan. A `planner` that posts no comment leaves the plan only in the run. `coder` gets the whole reply. `TestWhatTheApproverOfAPlanReads` has the replies.
+- **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
+  change. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit when it is prose with
+  no `{"` in it and there is no version yet, or nothing. A later reply, an answer in JSON and a reply with broken JSON
+  keep the last version. The approval has no `body`, so it shows the text, and `coder` gets the same text from
+  `steps.plan.document.text`. With no version `plan` runs again, three times at most, and then the thread says "I've
+  tried *Plan the fix* as many times as I'm allowed", so nobody approves or codes on nothing.
+  - The thread's news of the plan is the `report`. It shows all that `planner` said, answers included, and the
+    approval shows only the plan.
+  - Limits: a planner that writes its plan only in prose can't change it when the run goes back to `plan` or a person
+    asks, and people see the old plan, so ask for the `plan` field. A question asked before the first plan and answered
+    only in prose can show up as the plan. The person sees it at the approval and rejects it.
+  - The [stage guide](../../docs/stages.md#keep-a-plan-as-a-document) has the rules. `TestWhatTheApproverOfAPlanReads`
+    and `TestAnAnswerAtThePlanApprovalIsNotThePlan` have the replies.
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
   `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait

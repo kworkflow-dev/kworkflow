@@ -56,9 +56,15 @@ var newlines = strings.NewReplacer("\r\n", "\n", "\u2028", "\n", "\u2029", "\n",
 
 func plain(s string) string { return newlines.Replace(s) }
 
-// unsafe is whether r is a control or a format character. Emoji and Persian need two of the latter.
+// unsafe is whether a terminal acts on r or shows nothing for it.
 func unsafe(r rune) bool {
-	return r != '\n' && unicode.IsControl(r) || r != '\u200c' && r != '\u200d' && unicode.Is(unicode.Cf, r)
+	switch r {
+	case '\n', '\u200c', '\u200d', '\ufe0e', '\ufe0f': // Emoji and Persian need the last four.
+		return false
+	case '\u2800': // Braille without dots
+		return true
+	}
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // choice keeps the inbox's text too, because an answer must repeat it exactly.

@@ -101,9 +101,9 @@ func (m model) footer() string {
 	case m.draft != nil && m.draft.sending:
 		return " Sending…"
 	case m.draft != nil && m.draft.closes != "":
-		return " enter send and close the approval or wait   esc discard   ctrl+u clear"
+		return " enter send and close the approval or wait   esc leave   ctrl+u clear"
 	case m.draft != nil:
-		return " enter send   esc discard   ctrl+u clear"
+		return " enter send   esc leave   ctrl+u clear"
 	case m.answer != nil:
 		return m.answer.footer()
 	case m.err != nil && m.loaded:
@@ -111,14 +111,16 @@ func (m model) footer() string {
 	case m.notice != "":
 		return " " + oneLine(m.notice)
 	}
-	const keys = "m message   enter open run   ↑↓ select   tab switch   r refresh   q quit"
+	const keys = "m message   enter open run   q quit   ↑↓ select   tab switch   r refresh"
 	switch t := m.task(); {
 	case t == nil:
 		return " " + keys
+	case m.isDone(t):
+		return " " + keys
 	case t.Kind == "question":
 		return " a answer   " + keys
-	case !m.read[t.ID]:
-		return " space read on, " + pages(m.pagesLeft()) + " left before you can approve   x reject   " + keys
+	case !m.isRead(t):
+		return " space read on, " + m.pagesLeft() + " left, then a approves   x reject   " + keys
 	}
 	return " a approve   x reject   " + keys
 }
@@ -144,8 +146,12 @@ func (m model) listLines(l layout) []string {
 			mark = "> "
 		}
 		if m.tab == tabTasks {
-			t := m.tasks[i]
-			lines = append(lines, mark+row(m.width-2, clock(t.CreatedAt), kindName(t.Kind), oneLine(t.Title)))
+			t := &m.tasks[i]
+			what := kindName(t.Kind)
+			if m.isDone(t) {
+				what = "Answered"
+			}
+			lines = append(lines, mark+row(m.width-2, clock(t.CreatedAt), what, oneLine(t.Title)))
 			continue
 		}
 		r := m.runs[i]
@@ -199,6 +205,18 @@ func (p *page) titled(indent int, label string, s text) {
 	for line := range strings.SplitSeq(ansi.Wrap(string(s), max(p.width-indent-2-ansi.StringWidth(label), 1), ""), "\n") {
 		p.lines = append(p.lines, margin+label+line)
 		label = "| "
+	}
+}
+
+// exact is quote for text whose spaces count. A line that goes on starts with "…".
+func (p *page) exact(indent int, s text) {
+	margin := strings.Repeat(" ", indent+1) + "| "
+	for line := range strings.SplitSeq(string(s), "\n") {
+		for part := range strings.SplitSeq(ansi.Hardwrap(line, max(p.width-indent-6, 1), true), "\n") {
+			p.lines = append(p.lines, margin+part)
+			margin = strings.TrimSuffix(margin, "… ") + "… "
+		}
+		margin = strings.TrimSuffix(margin, "… ")
 	}
 }
 
@@ -259,6 +277,9 @@ func (d *draft) draw(p *page, height int) {
 	}
 	p.gap()
 	below := &page{width: p.width}
+	if d.sent != "" {
+		below.add(0, d.sent)
+	}
 	below.add(0, "> "+d.text+"_")
 	if d.err != nil {
 		below.gap()
@@ -298,7 +319,7 @@ func (t *task) draw(p *page) {
 	for _, c := range t.Tools {
 		p.gap()
 		p.titled(0, "Tool: ", text(oneLine(c.Name)))
-		p.quote(2, layOut(c.Args))
+		p.exact(2, layOut(c.Args))
 	}
 }
 

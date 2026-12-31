@@ -54,7 +54,7 @@ nothing on the screen depends on color, so it works on slow and monochrome displ
 | Up and Down, or `k` and `j` | Select a task or a run |
 | Tab, Left and Right, or `1` and `2` | Switch between tasks and runs |
 | Enter | Open the selected run, or the run of the selected task |
-| Esc | Close the run |
+| Esc | Close the run, or leave the answer or message screen |
 | Space and `b`, or Page Down and Page Up | Scroll the lower pane |
 | `a` | Approve the selected task, or answer its questions |
 | `x` | Reject the selected task |
@@ -66,20 +66,23 @@ You can also click a tab or a line. Click a selected line to open it.
 
 ## Answer a task
 
-`a` approves and `x` rejects. Both ask once more and take an optional reason, and Enter sends the
-answer. Esc goes back and sends nothing.
+`a` approves and `x` rejects. Type `yes` to confirm and press Enter. Tab moves to an optional
+reason. An approval counts as given by the person whose token `kw` uses, and nobody can take it back.
 
-`a` works only once the end of the task was on the screen. Until then the last line says how many
-pages are left, and Space shows the next one. Turning the screen starts over, because the lines wrap
-elsewhere. A rejection doesn't wait for that.
+`a` works only once every line of the task was on the screen. Until then the last line says how many
+pages are left, and Space shows the next one. When the window gets another width before that, you
+start at the top, because the lines wrap elsewhere. When the task's text changes, you also read it
+again. A rejection doesn't wait for that. `kw` knows only what it wrote to the terminal, not what a
+slow display has drawn.
 
 For an agent's questions, `a` shows one question at a time. Pick a choice with its number, or with
 Up, Down and Space, and press Enter. A question without choices takes text. `kw` then shows all
-answers, and Enter sends them.
+answers, and Enter sends them. Esc goes back one question, and from the first one to the list.
 
 An answer goes to the task that was on the screen when you pressed the key, even if the list changed
-since. When the inbox refuses it, for example because somebody else decided first, `kw` says why.
-When the inbox doesn't confirm it, press Enter to send it again. The same answer counts once.
+since. When the task's text changed, `kw` sends nothing. When the inbox refuses the answer, for
+example because somebody else decided first, `kw` says why. When the inbox doesn't confirm it, press
+Enter to send it again. The same answer counts once.
 
 A task also leaves the list while an agent reads a message about it. That doesn't mean that somebody
 answered it.
@@ -93,14 +96,16 @@ open approval or wait without a decision. `kw` tells you so before you send it. 
 you press Enter. If something opened while you typed, `kw` sends nothing, names it, and waits for
 another Enter. An approval that opens in the moment after that check can still close.
 
-Enter sends the message, Ctrl+U clears it, and Esc discards it. When the inbox doesn't confirm a
-message, `kw` keeps the text. Press Enter to send it again. The run gets it once, even if the first
-try arrived. That also holds when you write the same text to the same run again before you quit
-`kw`. If you mean a second message then, change the text.
+Enter sends the message, and the screen stays open for the next one. Ctrl+U clears the text, and Esc
+leaves the screen and discards it. When the inbox doesn't confirm a message, `kw` keeps the text.
+Press Enter to send it again. The run gets it once, even if the first try arrived. That also holds
+when you write the same text to the same run again before you quit `kw`. If you mean a second
+message then, change the text.
 
 ## Limits
 
 - The lists have what the inbox returns. When there are more runs than that, `kw` says so.
-- Agents write much of what `kw` shows. `kw` writes a control character or a mark that reorders text
-  as `<U+202E>`, with its number, and puts `|` before the texts that it quotes, so that they can't
-  look like a line of `kw`.
+- Agents write much of what `kw` shows. `kw` writes a character that a terminal hides or acts on as
+  its number, such as `<U+202E>`. It puts `|` before the texts that it quotes, so that they can't
+  look like a line of `kw`. In a tool's arguments, `>` starts each line of a text that has several,
+  and `…` starts the rest of a line that is too long.

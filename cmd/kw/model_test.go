@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,8 +33,13 @@ type fakeInbox struct {
 	answerErr error
 }
 
-func (f *fakeInbox) tasks(context.Context) (taskList, error) { return f.taskList, f.err }
-func (f *fakeInbox) runs(context.Context) (runList, error)   { return f.runList, f.err }
+func (f *fakeInbox) tasks(context.Context) (taskList, error) {
+	list := f.taskList
+	list.Tasks = slices.Clone(list.Tasks)
+	return list, f.err
+}
+
+func (f *fakeInbox) runs(context.Context) (runList, error) { return f.runList, f.err }
 func (f *fakeInbox) run(_ context.Context, id text) (runDetail, error) {
 	d, ok := f.details[id]
 	if !ok {
@@ -56,6 +62,8 @@ func (f *fakeInbox) respond(_ context.Context, r response) (decision, error) {
 type screen struct {
 	t *testing.T
 	m model
+	// drawn, when set, gets every screen.
+	drawn *strings.Builder
 }
 
 func newScreen(t *testing.T, in *fakeInbox) *screen {
@@ -80,6 +88,9 @@ func (s *screen) run(cmd tea.Cmd) {
 func (s *screen) do(msg tea.Msg) {
 	next, cmd := s.m.Update(msg)
 	s.m = next.(model)
+	if s.drawn != nil {
+		s.drawn.WriteString(s.text())
+	}
 	s.run(cmd)
 }
 
@@ -184,11 +195,14 @@ func TestARetryKeepsItsKey(t *testing.T) {
 	require.Contains(t, s.text(), maybe)
 	s.press("esc", "m", "hello", "enter")
 	require.Contains(t, s.text(), maybe)
+	require.Contains(t, s.m.unsettled(), "your message to run team-a/ship/1 may have arrived")
 	require.Len(t, f.messages, 6)
 	f.details["run/team-a/ship/1"] = d
 	f.messages = f.messages[:5]
 	f.sendErr = nil
-	s.press("enter", "m", "hello", "enter")
+	s.press("enter")
+	require.Empty(t, s.m.unsettled())
+	s.press("hello", "enter")
 	require.Len(t, f.messages, 7)
 	require.Equal(t, f.messages[0].key, f.messages[5].key)
 	require.NotEqual(t, f.messages[0].key, f.messages[6].key, "a confirmed message may be sent again")
@@ -204,6 +218,7 @@ func TestOnlyAnOpenRunTakesAMessage(t *testing.T) {
 	require.Nil(t, s.m.draft)
 	s.press("up", "enter", "m", " ", "enter")
 	require.Empty(t, f.messages)
+	require.Contains(t, s.text(), "Not sent: write a message first")
 }
 
 func TestARefreshKeepsTheSelection(t *testing.T) {

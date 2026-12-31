@@ -1,4 +1,4 @@
-// Command kw shows a person their kworkflow tasks and runs in a terminal, and sends messages to runs.
+// Command kw shows a person their kworkflow tasks and runs in a terminal, and sends their answers and messages.
 // It is a client of the inbox API and imports none of the server.
 package main
 
@@ -34,7 +34,10 @@ func start(ctx context.Context, args []string, getenv func(string) string, stder
 	if err != nil {
 		return err
 	}
-	_, err = tea.NewProgram(newModel(ctx, client, interval)).Run()
+	last, err := tea.NewProgram(newModel(ctx, client, interval)).Run()
+	if m, ok := last.(model); ok && m.unsettled() != "" {
+		fmt.Fprintln(stderr, "kw:", m.unsettled())
+	}
 	return err
 }
 

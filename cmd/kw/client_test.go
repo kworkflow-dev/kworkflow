@@ -75,6 +75,8 @@ func TestTextIsSafeToPrint(t *testing.T) {
 		"\u009b31mred":             {"<U+009B>31mred", "31mred"},
 		"over\rwritten\b\x00\x7f":  {"over<U+000D>written<U+0008><U+0000><U+007F>", "overwritten"},
 		"\u202egnp.exe\u2066":      {"<U+202E>gnp.exe<U+2066>", "gnp.exe"},
+		"a\u3164b\u115f\u1160\uffa0\u2800\u034f\u2065\U000e0100c": {"a<U+3164>b<U+115F><U+1160><U+FFA0><U+2800><U+034F><U+2065><U+E0100>c", "abc"},
+		"\u2764\ufe0f":             {"\u2764\ufe0f", "\u2764\ufe0f"},
 		"two\u2028lines\u2029more": {"two\nlines\nmore", "two\nlines\nmore"},
 		"\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e": {"\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e", "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e"},
 	} {

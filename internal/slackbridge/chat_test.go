@@ -1,9 +1,11 @@
 package slackbridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -407,6 +410,64 @@ func TestAPlaceThatTheConfigDoesNotName(t *testing.T) {
 	c.config.Agents[DirectMessages] = Agent{Namespace: "team-a", Name: "coder"}
 	require.Equal(t, chat.Done, all(place("T1", "D1"))[0].Outcome)
 	require.Equal(t, refused, all(place("T1", DirectMessages))[0], "that is no channel")
+}
+
+// TestAPlaceWithAHomeHasTheHomesRights has the worker ask in a channel that the config doesn't name, which the
+// server says belongs to C1, a channel that it names. The bridge applies C1's settings. A home that it doesn't name
+// gives nothing.
+func TestAPlaceWithAHomeHasTheHomesRights(t *testing.T) {
+	e, c, _ := chatting(t)
+	ch := func(channel, home string) chat.Place {
+		p := chat.Place{Service: service, Workspace: "T1", Channel: channel, Thread: e.slack.Add(fakeslack.Post{Channel: channel, User: "UALICE", Text: "hi", Bot: fakeslack.Human})}
+		if home != "" {
+			p.Home = chat.Home{Channel: home, Message: "1.1"}
+		}
+		return p
+	}
+	at := ch("C9", "C1")
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: at, Post: chat.Post{Key: "news/1", Parts: []chat.Part{lineOf("a")}}}, nil).Outcome)
+	require.Equal(t, chat.Done, c.ReadThread(t.Context(), chat.ReadCall{Place: at}).Outcome)
+	started := c.StartRun(t.Context(), chat.StartCall{Place: at, Person: "UALICE", Message: "1", Namespace: "team-a", Workflow: "w"})
+	require.NotContains(t, []chat.Reason{chat.Access, chat.NotShown}, started.Reason, "C1 shows the Workflow")
+	require.Equal(t, chat.Done, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: at, Person: "UALICE", Message: at.Thread, Text: "hi"}).Outcome, "C1 has an agent")
+	require.Equal(t, chat.Done, c.Requests(t.Context(), chat.RequestsCall{Place: at, Person: "UALICE"}).Outcome)
+	require.Equal(t, chat.Refused, c.Post(t.Context(), chat.PostCall{Place: ch("C9", "C8"), Post: chat.Post{Key: "news/2", Parts: []chat.Part{lineOf("a")}}}, nil).Outcome)
+	require.Equal(t, chat.Refused, c.Post(t.Context(), chat.PostCall{Place: ch("C1", "C8"), Post: chat.Post{Key: "news/3", Parts: []chat.Part{lineOf("a")}}}, nil).Outcome, "the home replaces the channel's own settings")
+	require.Equal(t, chat.NoAgent, c.MessageAgent(t.Context(), chat.AgentMessageCall{Place: ch("C9", ""), Person: "UALICE", Message: "1", Text: "hi"}).Reason)
+	e.runs.requests = map[string][]inbox.RequestItem{"alice": {{Workflow: "w", Version: "v1", Text: "fix issue <n>"}}}
+	got := c.Requests(t.Context(), chat.RequestsCall{Place: at, Person: "UALICE"})
+	require.True(t, got.Agent, "C1's agent")
+	require.Equal(t, []chat.Request{{Namespace: "team-a", RequestItem: e.runs.requests["alice"][0]}}, got.Requests, "C1's namespaces and Workflows")
+	require.NotEqual(t, chat.NoAgent, c.ReadTurns(t.Context(), chat.TurnsCall{Place: at, Person: "UALICE"}).Reason, "C1's agent")
+	require.Equal(t, chat.NoAgent, c.ReadTurns(t.Context(), chat.TurnsCall{Place: ch("C9", ""), Person: "UALICE"}).Reason)
+}
+
+// TestAMessageOfAChannelThatTheConfigDoesNotName goes to the server, which says whose channel it is. What the bridge
+// drops stays dropped: a bot's message, and a direct message that no agent takes.
+func TestAMessageOfAChannelThatTheConfigDoesNotName(t *testing.T) {
+	e, c, _ := chatting(t)
+	delete(c.config.Agents, DirectMessages)
+	var channels []string
+	e.status = func(r *http.Request) int {
+		if r.URL.Path == intake.EventsPath {
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var got chat.Event
+			require.NoError(t, json.Unmarshal(body, &got))
+			channels = append(channels, got.Place.Channel)
+		}
+		return 0
+	}
+	for _, f := range []map[string]any{
+		{"type": "message", "channel": "C9", "user": "UALICE", "text": "hi", "ts": "1.1"},
+		{"type": "message", "channel": "C9", "bot_id": "B1", "text": "hi", "ts": "1.2"},
+		{"type": "message", "channel": "D1", "channel_type": "im", "user": "UALICE", "text": "hi", "ts": "1.3"},
+		{"type": "message", "channel": "C1", "user": "UALICE", "text": "hi", "ts": "1.4"},
+	} {
+		require.NoError(t, c.TakeEvent(t.Context(), event(t, f), c))
+	}
+	require.Equal(t, []string{"C9", "C1"}, channels)
 }
 
 // TestAMarkIsAnEmoji in the blocks, and a code in the text that notifications and screen readers get.

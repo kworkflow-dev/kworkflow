@@ -21,6 +21,7 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -61,6 +62,9 @@ type apis struct {
 	readWait time.Time
 	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote.
 	suspended sync.Map
+	// notOurs holds the channels that the config doesn't name and that the server said are nobody's, so that Deliver
+	// sends no more of their events for notOursFor (TestAnUnlistedChannelCostsOneCallInAWhile).
+	notOurs *cache.LRUExpireCache
 }
 
 // spot is a thread in Slack, or a channel when ts is "", and the run that a post there is about.
@@ -68,7 +72,7 @@ type spot struct{ run, channel, ts string }
 
 // New returns a bridge.
 func New(api *slack.Client, ib *Inbox, config Config, logger *slog.Logger) *Bridge {
-	return &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger}, gaps: make(wake, 1), incoming: make(chan delivery), lookEvery: time.Hour}
+	return &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger, notOurs: cache.NewLRUExpireCache(maxNotOurs)}, gaps: make(wake, 1), incoming: make(chan delivery), lookEvery: time.Hour}
 }
 
 // self is the bridge's own bot.

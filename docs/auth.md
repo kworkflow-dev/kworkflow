@@ -1535,6 +1535,16 @@ SubjectAccessReviews whose answers it keeps for 10 seconds:
   `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set. The bridge says itself
   whether a message is direct, and the server can't check that. So a bridge with `slack/direct` can speak
   for every channel. Grant it only to a bridge that you would let do so.
+  A channel without a grant of its own may belong to a channel that has one: the server reads that home from the
+  memo of the channel's own thread workflow, and never from the event, so a bridge can't name one
+  (`TestABridgeCantNameAHome`). Where the server finds no home for a channel, or the bridge has no grant for it, it
+  answers 200 with the reason `not_our_channel`. That is no 403, which means that the bridge has no rights, and the
+  bridge doesn't count it as a lost event. A direct message without a grant still gets 403. A Temporal error in that
+  look is a 503, so the bridge sends the event again (`TestATemporalErrorIsNoVerdict`). The bridge itself turns
+  `not_our_channel` for a channel in its config into the 403 of before, which shows a grant that nobody gave.
+  Temporal deletes an ended workflow after the namespace's retention. The server then no longer knows the home of a
+  channel whose whole-channel thread is gone, and answers `not_our_channel`, though a thread in that channel may
+  still run. The look for missed messages reads the home from that thread's own memo and still asks it.
 - **The person.** The bridge states which account wrote or clicked, and needs `impersonate` on
   `chataccounts` for that. The server names [the person whose record lists it](#a-slack-account-and-its-record),
   whatever the bridge says. For anyone else it names nobody, and the
@@ -1555,7 +1565,7 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 |---|---|---|
 | A message or an edit that mentions the bot, or a direct message | Stored | Starts one |
 | A click that starts or cancels a proposed run, or passes a message on | Stored | Starts one |
-| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal | Ignored |
+| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal, unless the bridge has no grant for the channel, which costs one look at the whole channel's thread (see above) | Ignored |
 | A reply, an edit or a deletion with no mention | Stored | Ignored, after one read of Temporal |
 | A click that answers a task or stops a run, which the bridge has taken to the inbox already | Stored | Ignored, after one read of Temporal |
 

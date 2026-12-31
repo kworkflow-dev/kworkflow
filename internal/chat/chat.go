@@ -15,6 +15,9 @@ import (
 // Place is a thread in a chat service, or a channel, where a post begins a thread.
 type Place = engine.ChatPlace
 
+// Home is the message in a channel from which another channel began, as a Place carries it.
+type Home = engine.ChatHome
+
 // Person is who wrote a message. ID is theirs in the chat service, and User their name in the inbox,
 // or "" for someone the bridge can't match.
 type Person struct {

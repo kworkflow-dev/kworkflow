@@ -15,12 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -32,9 +32,6 @@ import (
 const (
 	// MaxPeople is the most people one source may push. A create above it is refused.
 	MaxPeople = 10000
-
-	// Owner is the field owner of every write.
-	Owner = "kworkflow-scim"
 
 	maxBody       = 64 << 10
 	maxPage       = 1000
@@ -127,7 +124,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	requests.Add(ctx, 1, metric.WithAttributes(attribute.String("resource", q.resource), attribute.String("method", q.method), attribute.String("outcome", outcome)))
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("scim.resource", q.resource), attribute.String("scim.outcome", outcome))
-	if outcome != "unauthorized" {
+	if outcome != "unauthorized" && outcome != "no_tokens" {
 		h.Logger.InfoContext(ctx, "scim request", "audit", true, "source", h.Source, "resource", q.resource, "method", q.method,
 			"outcome", outcome, "status", status, "person", q.person, "people", q.people)
 	}
@@ -173,11 +170,14 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, q *request) err
 }
 
 // authorize refuses a request without one of the tokens in the tokens file. It reads no body and asks no
-// API server first.
+// API server first. A file that can't be read, and a stranger, give one log line a while each.
 func (h *Handler) authorize(r *http.Request) error {
 	data, err := os.ReadFile(h.TokensFile)
 	if err != nil {
-		return err
+		h.strangers.Do("no_tokens", func() {
+			h.Logger.ErrorContext(r.Context(), "read the scim tokens file", "error", err)
+		})
+		return &failure{http.StatusServiceUnavailable, "", "try again later", "no_tokens"}
 	}
 	var tokens [][]byte
 	for line := range strings.Lines(string(data)) {
@@ -228,7 +228,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, q *request) error
 	slices.SortFunc(all, func(a, b v1alpha1.Person) int { return cmp.Compare(a.Name, b.Name) })
 	users := make([]user, len(all))
 	for i := range all {
-		users[i] = view(&all[i])
+		users[i] = h.view(&all[i])
 	}
 	q.people = len(users)
 	answer(w, http.StatusOK, page(r, users))
@@ -259,10 +259,12 @@ type user struct {
 }
 
 // view is what a record says to the provider. It equals what the provider sent, or the provider writes
-// the person again at each sync.
-func view(p *v1alpha1.Person) user {
+// the person again at each sync. A person who is active but whose record lacks the sign-in shows as inactive,
+// so that the provider writes them again and the sign-in comes back (TestAMissingSignInShowsInTheList).
+func (h *Handler) view(p *v1alpha1.Person) user {
 	c := p.Spec.SCIM
-	u := user{Schemas: []string{userSchema}, ID: string(p.UID), ExternalID: c.ExternalID, UserName: c.UserName, Display: c.DisplayName, Active: new(c.Inactive == "")}
+	active := c.Inactive == "" && slices.Contains(p.Spec.Accounts, h.signIn(c.ExternalID))
+	u := user{Schemas: []string{userSchema}, ID: string(p.UID), ExternalID: c.ExternalID, UserName: c.UserName, Display: c.DisplayName, Active: &active}
 	if c.GivenName != "" || c.FamilyName != "" {
 		u.Name = &name{c.GivenName, c.FamilyName}
 	}
@@ -285,21 +287,24 @@ func (h *Handler) block(u user) (v1alpha1.PersonSCIM, error) {
 	if len(u.Emails) > 0 {
 		c.Email = u.Emails[max(slices.IndexFunc(u.Emails, func(e email) bool { return e.Primary }), 0)].Value
 	}
-	if c.ExternalID == "" {
-		return c, invalid("externalId is required")
+	if c.ExternalID == "" || c.UserName == "" {
+		return c, invalid("externalId and userName are required")
 	}
+	// The CRD counts characters, and so does a limit that the sender can read.
 	for field, value := range map[string]string{"externalId": c.ExternalID, "userName": c.UserName, "displayName": c.DisplayName, "givenName": c.GivenName, "familyName": c.FamilyName} {
-		if len(value) > maxName {
+		if utf8.RuneCountInString(value) > maxName {
 			return c, invalid("%s is over %d characters. This server stores no more", field, maxName)
 		}
 	}
-	if len(c.Email) > maxEmail {
+	if utf8.RuneCountInString(c.Email) > maxEmail {
 		return c, invalid("the email is over %d characters. This server stores no more", maxEmail)
 	}
 	return c, nil
 }
 
-func (h *Handler) signIn(externalID string) string { return h.Issuer + "#" + externalID }
+func (h *Handler) signIn(externalID string) v1alpha1.Account {
+	return v1alpha1.Account{System: "oidc", ID: h.Issuer + "#" + externalID}
+}
 
 // write handles POST, PUT and DELETE, which go through one apply of the whole scim block.
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
@@ -347,15 +352,17 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id s
 			return err
 		}
 	}
-	if err := h.clash(ctx, all, current, c); err != nil {
-		return err
+	if current == nil || c.Inactive == "" {
+		if err := h.clash(ctx, all, current, c); err != nil {
+			return err
+		}
 	}
 	saved, err := h.upsert(ctx, current, c)
 	if err != nil {
 		return err
 	}
 	q.person = saved.Name
-	answer(w, q.status, view(saved))
+	answer(w, q.status, h.view(saved))
 	return nil
 }
 
@@ -377,58 +384,83 @@ func (h *Handler) forPost(ctx context.Context, all []v1alpha1.Person, c v1alpha1
 	return nil, nil
 }
 
-// clash refuses a write that would leave a second record with this person's identity or sign-in, or give a
-// new record the name of one that exists. Nobody could sign in with either of two such records
+// clash refuses a push that creates a record or lets somebody in, and would leave a second record with this person's identity or
+// sign-in, or give a new record the user of one that exists. Nobody could sign in with either of two such records
 // (TestAPushForSomebodyWithARecordIsRefused).
 func (h *Handler) clash(ctx context.Context, all []v1alpha1.Person, current *v1alpha1.Person, c v1alpha1.PersonSCIM) error {
-	account := v1alpha1.Account{System: "oidc", ID: h.signIn(c.ExternalID)}
+	account := h.signIn(c.ExternalID)
 	user := h.UserPrefix + c.ExternalID
-	name := people.NameFor(user)
-	if current != nil {
-		name = current.Name
-	}
 	for i := range all {
 		other := &all[i]
 		if current != nil && other.UID == current.UID {
 			continue
 		}
 		same := h.mine(other) && other.Spec.SCIM.ExternalID == c.ExternalID
-		if same || slices.Contains(other.Spec.Accounts, account) || current == nil && (string(other.Spec.User) == user || other.Name == name) {
-			h.Logger.WarnContext(ctx, "scim push refused: a record of this person exists", "audit", true, "source", h.Source, "record", other.Name, "pushed", name)
+		if same || slices.Contains(other.Spec.Accounts, account) || current == nil && string(other.Spec.User) == user {
+			pushed := people.NameFor(user)
+			if current != nil {
+				pushed = current.Name
+			}
+			h.Logger.WarnContext(ctx, "scim push refused: a record of this person exists", "audit", true, "source", h.Source, "record", other.Name, "pushed", pushed)
 			return conflict("another record of this server has this person's identity, sign-in or name. An operator hands it over with scim.source and scim.externalID")
 		}
 	}
 	return nil
 }
 
-// upsert writes the whole scim block, with the person's oidc account, by server-side apply. It writes
-// nothing when the record has them already. It sends no other field of an existing record, so the push owns
-// the block and the account and nothing else.
+// upsert makes the record of a new person, or writes the whole scim block of an existing one with a merge patch
+// that fails when somebody else wrote the record since it was read. It adds the person's oidc account when an active
+// person lacks it, and changes nothing else. A conflict reads the record again and tries once more.
 func (h *Handler) upsert(ctx context.Context, current *v1alpha1.Person, c v1alpha1.PersonSCIM) (*v1alpha1.Person, error) {
-	account := v1alpha1.Account{System: "oidc", ID: h.signIn(c.ExternalID)}
-	if current != nil && current.Spec.SCIM != nil && *current.Spec.SCIM == c && slices.Contains(current.Spec.Accounts, account) {
+	for try := 0; ; try++ {
+		saved, err := h.store(ctx, current, c)
+		if !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
+			return saved, err
+		}
+		if try == 1 {
+			return nil, err
+		}
+		var fresh v1alpha1.Person
+		name := people.NameFor(h.UserPrefix + c.ExternalID)
+		if current != nil {
+			name = current.Name
+		}
+		if err := h.Kube.Get(ctx, ctrlclient.ObjectKey{Namespace: h.Namespace, Name: name}, &fresh); err != nil {
+			return nil, err
+		}
+		current = &fresh
+	}
+}
+
+func (h *Handler) store(ctx context.Context, current *v1alpha1.Person, c v1alpha1.PersonSCIM) (*v1alpha1.Person, error) {
+	account := h.signIn(c.ExternalID)
+	var err error
+	var saved *v1alpha1.Person
+	switch {
+	case current == nil:
+		user := h.UserPrefix + c.ExternalID
+		saved = &v1alpha1.Person{Namespace: h.Namespace, Name: people.NameFor(user),
+			Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user), Accounts: []v1alpha1.Account{account}, SCIM: &c}}
+		err = h.Kube.Create(ctx, saved)
+	case *current.Spec.SCIM == c && (c.Inactive != "" || slices.Contains(current.Spec.Accounts, account)):
 		return current, nil
+	default:
+		saved = current.DeepCopy()
+		saved.Spec.SCIM = &c
+		if c.Inactive == "" && !slices.Contains(saved.Spec.Accounts, account) {
+			saved.Spec.Accounts = append(saved.Spec.Accounts, account)
+		}
+		err = h.Kube.Patch(ctx, saved, ctrlclient.MergeFromWithOptions(current, ctrlclient.MergeFromWithOptimisticLock{}))
 	}
-	spec := map[string]any{"scim": c, "accounts": []v1alpha1.Account{account}}
-	p := &v1alpha1.Person{}
-	p.Namespace = h.Namespace
-	// A record that the push made keeps owning its user, which an apply without it would take out. A record made by hand
-	// keeps its own.
-	user := h.UserPrefix + c.ExternalID
-	p.Name = people.NameFor(user)
-	if current == nil || string(current.Spec.User) == user {
-		spec["user"] = user
-	} else {
-		p.Name = current.Name
-	}
-	data, err := json.Marshal(map[string]any{"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Person",
-		"metadata": map[string]string{"name": p.Name, "namespace": p.Namespace}, "spec": spec})
-	if err != nil {
-		return nil, err
-	}
-	err = h.Kube.Patch(ctx, p, ctrlclient.RawPatch(types.ApplyPatchType, data), ctrlclient.FieldOwner(Owner), ctrlclient.ForceOwnership)
 	if apierrors.IsInvalid(err) {
-		return nil, invalid("the API server refused the person: %s", err)
+		var fields []string
+		if status, ok := err.(apierrors.APIStatus); ok && status.Status().Details != nil {
+			for _, cause := range status.Status().Details.Causes {
+				fields = append(fields, cause.Field)
+			}
+		}
+		h.Logger.WarnContext(ctx, "the API server refused a pushed person", "audit", true, "source", h.Source, "record", saved.Name, "fields", fields)
+		return nil, invalid("the API server refused the person. Fields: %s", strings.Join(fields, ", "))
 	}
-	return p, err
+	return saved, err
 }

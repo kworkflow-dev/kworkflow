@@ -455,16 +455,18 @@ spec:
 ```
 
 The push owns this block and one account, and nothing else in the record. It writes the whole block
-by server-side apply, with the field owner `kworkflow-scim`, and sets `inactive` to `Disabled`
-when the provider says `active: false` and `Removed` when it deletes the person. Either refuses the
+with a merge patch that fails if somebody else wrote the record since the server read it, and sets
+`inactive` to `Disabled` when the provider says `active: false` and `Removed` when it deletes the person.
+The block is what the push says, so a field that an administrator also wrote is cleared when the push
+doesn't send it (`TestThePushClearsWhatSomebodyElseAlsoOwns`). Either refuses the
 person wherever `suspended` does. The two are separate switches and either one refuses, so a push can't
 lift a suspension. A later push with `active: true` clears `inactive`. The push never touches `suspended`,
 groups, other accounts, or a record of another source or of none (`TestThePushLeavesWhatItDoesNotOwn`).
-The push keeps a removed person's record, and drops their address.
+The push keeps a removed person's record and drops the address that it wrote.
 
-`source` and `externalID` can't change. The API server also refuses `scim: null` and an apply that would
+`source` and `externalID` can't change. The API server also refuses `scim: null` and a write that would
 remove the block, so neither turns an inactive person back on. An operator may add the block to a record
-that has none. To take the block out, delete the record. A later apply that holds only `source` and
+that has none. To take the block out, delete the record. A later server-side apply that holds only `source` and
 `externalID` keeps the `inactive` that the push wrote (`TestAPushedInactiveSurvivesAGitOpsApply`).
 The columns `Source` and `Inactive` of `kubectl get people` show them. Write the key as `inactive`.
 `off` is a boolean in YAML 1.1, so Helm values turn `off: Disabled` into the key `false`, and the
@@ -476,13 +478,16 @@ ID, which is the token's `sub`, and one account, the sign-in `<issuer>#<external
 pushed person signs in with no operator, and the chart refuses SCIM with any `usernameClaim` but `sub`.
 The record's name is the one that its user gives, as for every record.
 
-A push that would make a second record for somebody gets `409`, because nobody could sign in with
+A push that lets somebody in, and would make a second record for them, gets `409`, because nobody could sign in with
 either of two records that list one sign-in. That is so when another record lists the person's sign-in,
 has the user that a push would give, or holds the same `source` and `externalID`. The log line names
 both records, and the metric `kw_scim_requests_total` counts it with `outcome="conflict"`
 (`TestAPushForSomebodyWithARecordIsRefused`). Records made by hand stay out of the push's reach: a push
 never lists, changes or removes one. So with SCIM on, hand every person over, or removing them at the
-provider does nothing here.
+provider does nothing here. A push that takes access away, `active: false` or a delete, never gets `409` or
+`400` for the sign-in (`TestTakingAccessAwayAlwaysWorks`). While an active person's record lacks their `oidc`
+account, the list shows them as inactive, so the provider writes them again and the sign-in comes back
+(`TestAMissingSignInShowsInTheList`).
 
 Nobody acts in Slack without a record that lists their Slack account. To sign in to the inbox a
 person needs none, because the ID token or the static token gives their name and groups. What a
@@ -1506,8 +1511,9 @@ no inbox, event or bridge token opens it, and no route but `/scim/v2/` looks at 
 Whoever holds a token can turn pushed people off, make new ones up to 10,000 of the source, and
 connect nothing else. It can't change a record made by hand, `suspended`, groups, or an account but
 the person's sign-in. The server's own account is held to that by an admission policy, so a server that
-somebody took over has the same reach (`TestTheAdmissionPolicyHoldsTheServerToAPush`). The server
-may create and patch Person objects with SCIM on, and never delete one. Keep the path off the public
+somebody took over is held to the same writes (`TestTheAdmissionPolicyHoldsTheServerToAPush`). The policy
+also refuses `ownerReferences` and `finalizers`, which would let the garbage collector delete a record.
+The server may create and patch Person objects with SCIM on, and never delete one. Keep the path off the public
 host: inside a cluster Pocket ID calls the Service directly. The people who may edit their own address
 at the provider matter too, as the [runbook](operations.md#take-people-from-an-identity-provider) says.
 

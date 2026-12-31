@@ -76,13 +76,16 @@ spec:
       expression: >-
         oldObject != null || object.spec.user == {{ include "kworkflow.scimUserPrefix" . | toJson }} + object.spec.scim.externalID &&
         variables.accounts.size() == 1 && variables.accounts[0].system == 'oidc' && variables.accounts[0].id == variables.signIn &&
-        !has(object.spec.groups) && !has(object.spec.suspended)
+        !has(object.spec.groups) && !has(object.spec.suspended) &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)
     - message: the server may change only the scim block of a record that a push owns, and its oidc sign-in
       expression: >-
         oldObject == null || has(oldObject.spec.scim) && oldObject.spec.scim.source == {{ .Values.people.scim.source | toJson }} &&
         object.spec.user == oldObject.spec.user && object.spec.?groups == oldObject.spec.?groups &&
         object.spec.?suspended == oldObject.spec.?suspended && object.metadata.?labels == oldObject.metadata.?labels &&
-        object.metadata.?annotations == oldObject.metadata.?annotations
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers
     - message: the server may add the person's oidc sign-in to a record that has none, and take no account out
       expression: >-
         oldObject == null || variables.accounts == variables.before ||

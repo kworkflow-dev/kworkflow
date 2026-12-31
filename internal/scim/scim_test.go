@@ -2,6 +2,7 @@ package scim
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -150,6 +153,12 @@ func TestTheTokens(t *testing.T) {
 	require.NoError(t, os.Remove(p.tokens))
 	status, _ = p.callWith("Bearer "+token, "GET", "/scim/v2/Groups", "")
 	require.Equal(t, 503, status)
+	// A flood of requests with the file gone gives a few lines, as a flood of strangers does.
+	for range 50 {
+		p.callWith("Bearer "+token, "GET", "/scim/v2/Groups", "")
+	}
+	require.LessOrEqual(t, strings.Count(p.logs.String(), "read the scim tokens file"), 10, p.logs.String())
+	require.NotContains(t, p.logs.String(), "scim request failed")
 }
 
 func TestWhatPocketIDDoesNotSendGetsAClearAnswer(t *testing.T) {
@@ -191,15 +200,26 @@ func TestABodyOrANameTooLongGetsAClearAnswer(t *testing.T) {
 		`{"externalId":"e1","userName":"u","name":{"givenName":"` + long + `"}}`:                     "givenName is over 256 characters",
 		`{"externalId":"` + long + `","userName":"u"}`:                                               "externalId is over 256 characters",
 		`{"externalId":"e1","userName":"u","emails":[{"value":"` + strings.Repeat("a", 321) + `"}]}`: "the email is over 320 characters",
-		`{"userName":"u"}`: "externalId is required",
+		`{"userName":"u"}`:    "externalId and userName are required",
+		`{"externalId":"e1"}`: "externalId and userName are required",
+		`{"externalId":"e1","userName":"u","name":{"familyName":"` + long + `"}}`: "familyName is over 256 characters",
+		`{"externalId":"e1","userName":"` + strings.Repeat("ü", 257) + `"}`:       "userName is over 256 characters",
 	} {
 		out := p.expect(400, "POST", "/scim/v2/Users", body)
 		require.Contains(t, out["detail"], want)
 		require.Equal(t, "invalidValue", out["scimType"])
 	}
+	// The CRD counts characters: 200 umlauts are 400 bytes and fit.
+	p.expect(201, "POST", "/scim/v2/Users", `{"externalId":"e2","userName":"`+strings.Repeat("ü", 200)+`","displayName":"`+strings.Repeat("ü", 256)+`"}`)
 	p.expect(400, "POST", "/scim/v2/Users", `not json`)
 	p.expect(413, "POST", "/scim/v2/Users", `{"externalId":"e1","userName":"`+strings.Repeat("u", maxBody)+`"}`)
-	require.EqualValues(t, 0, p.expect(200, "GET", listPath, "")["totalResults"])
+	require.EqualValues(t, 1, p.expect(200, "GET", listPath, "")["totalResults"])
+
+	// The API server's refusal of a person is logged, with the fields and no address.
+	out := p.expect(400, "POST", "/scim/v2/Users", `{"externalId":"a\u0001b","userName":"u","emails":[{"value":"secret@example.com"}]}`)
+	require.Contains(t, out["detail"], "spec.accounts")
+	require.Contains(t, p.logs.String(), "the API server refused a pushed person")
+	require.NotContains(t, p.logs.String(), "secret@example.com")
 }
 
 // A real API server, the chart's Role and admission policy, and the requests that Pocket ID sent.
@@ -307,11 +327,6 @@ func TestThePushLeavesWhatItDoesNotOwn(t *testing.T) {
 	require.Equal(t, map[string]string{"team": "a"}, a.Labels)
 	require.Contains(t, a.Spec.Accounts, v1alpha1.Account{System: "slack", ID: "T1/U1"})
 	require.Equal(t, v1alpha1.InactiveRemoved, a.Spec.SCIM.Inactive)
-	owners := map[string]bool{}
-	for _, f := range a.ManagedFields {
-		owners[f.Manager] = true
-	}
-	require.True(t, owners[Owner], "%v", owners)
 
 	// With the oidc account wiped, the next push puts it back and keeps the Slack account.
 	a.Spec.Accounts = []v1alpha1.Account{{System: "slack", ID: "T1/U1"}}
@@ -387,9 +402,13 @@ func TestAPushForSomebodyWithARecordIsRefused(t *testing.T) {
 }
 
 func TestThePushStopsAtTheLimit(t *testing.T) {
-	_, kube := cluster(t)
+	admin, kube := cluster(t)
 	p := newPush(t, kube)
 	p.h.limit = 2
+	for _, id := range []string{"o1", "o2", "o3"} {
+		require.NoError(t, admin.Create(t.Context(), &v1alpha1.Person{Namespace: namespace, Name: id,
+			Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(id), SCIM: &v1alpha1.PersonSCIM{Source: "okta", ExternalID: id}}}))
+	}
 	p.expect(201, "POST", "/scim/v2/Users", alice)
 	p.expect(201, "POST", "/scim/v2/Users", bob)
 	out := p.expect(403, "POST", "/scim/v2/Users", `{"externalId":"third","userName":"c"}`)
@@ -456,6 +475,10 @@ func TestTheAdmissionPolicyHoldsTheServerToAPush(t *testing.T) {
 		"another source":            pushed("c3", func(p *v1alpha1.Person) { p.Spec.SCIM.Source = "okta" }),
 		"groups":                    pushed("c4", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"admins"} }),
 		"a suspension":              pushed("c5", func(p *v1alpha1.Person) { p.Spec.Suspended = true }),
+		"an owner that doesn't exist": pushed("c9", func(p *v1alpha1.Person) {
+			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "gone", UID: "00000000-0000-0000-0000-000000000000"}}
+		}),
+		"a finalizer": pushed("c10", func(p *v1alpha1.Person) { p.Finalizers = []string{"example.com/x"} }),
 		"a slack account": pushed("c6", func(p *v1alpha1.Person) {
 			p.Spec.Accounts = append(p.Spec.Accounts, v1alpha1.Account{System: "slack", ID: "T1/U1"})
 		}),
@@ -471,6 +494,10 @@ func TestTheAdmissionPolicyHoldsTheServerToAPush(t *testing.T) {
 		"a suspension":  func(a *v1alpha1.Person) { a.Spec.Suspended = true },
 		"a label":       func(a *v1alpha1.Person) { a.Labels = map[string]string{"a": "b"} },
 		"an annotation": func(a *v1alpha1.Person) { a.Annotations = map[string]string{"a": "b"} },
+		"an owner that doesn't exist": func(a *v1alpha1.Person) {
+			a.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "gone", UID: "00000000-0000-0000-0000-000000000000"}}
+		},
+		"a finalizer": func(a *v1alpha1.Person) { a.Finalizers = []string{"example.com/x"} },
 		"a slack account": func(a *v1alpha1.Person) {
 			a.Spec.Accounts = append(a.Spec.Accounts, v1alpha1.Account{System: "slack", ID: "T1/U1"})
 		},
@@ -498,7 +525,7 @@ func TestTheAdmissionPolicyHoldsTheServerToAPush(t *testing.T) {
 
 // cluster starts an API server with the CRDs, and the chart's Role and admission policy for a push. It returns an
 // administrator's client and the server's.
-func cluster(t *testing.T) (admin, kube ctrlclient.Client) {
+func cluster(t *testing.T) (admin ctrlclient.Client, kube ctrlclient.WithWatch) {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
@@ -521,7 +548,7 @@ func cluster(t *testing.T) (admin, kube ctrlclient.Client) {
 	}
 	user, err := env.AddUser(envtest.User{Name: server}, nil)
 	require.NoError(t, err)
-	kube, err = ctrlclient.New(user.Config(), ctrlclient.Options{Scheme: v1alpha1.Scheme})
+	kube, err = ctrlclient.NewWithWatch(user.Config(), ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	require.NoError(t, err)
 	// The policy takes a moment to apply. Until it does, the server may create a record of no use.
 	require.Eventually(t, func() bool {
@@ -530,4 +557,153 @@ func cluster(t *testing.T) (admin, kube ctrlclient.Client) {
 		return err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
 	}, 30*time.Second, 100*time.Millisecond)
 	return admin, kube
+}
+
+func counted(kube ctrlclient.WithWatch, writes *atomic.Int32) ctrlclient.Client {
+	return interceptor.NewClient(kube, interceptor.Funcs{
+		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			writes.Add(1)
+			return c.Create(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+			writes.Add(1)
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+}
+
+func userJSON(id string, rest string) string {
+	return `{"externalId":"` + id + `","userName":"u-` + id + `"` + rest + `}`
+}
+
+func TestThePushReadsWhatPocketIDSends(t *testing.T) {
+	admin, kube := cluster(t)
+	var writes atomic.Int32
+	p := newPush(t, counted(kube, &writes))
+	ctx := t.Context()
+	get := func(id string) v1alpha1.Person {
+		var person v1alpha1.Person
+		require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: people.NameFor(issuer + "#" + id)}, &person))
+		return person
+	}
+
+	// The primary address counts, and no active means active.
+	secondary := `,"emails":[{"value":"home@example.com","type":"home"},{"value":"work@example.com","type":"work","primary":true}]`
+	out := p.expect(201, "POST", "/scim/v2/Users", userJSON("m1", secondary))
+	require.Equal(t, true, out["active"])
+	require.Equal(t, "work@example.com", get("m1").Spec.SCIM.Email)
+	require.Empty(t, get("m1").Spec.SCIM.Inactive)
+
+	// The same again, by POST and by PUT, sends no write.
+	writes.Store(0)
+	for range 2 {
+		p.expect(201, "POST", "/scim/v2/Users", userJSON("m1", secondary))
+		p.expect(200, "PUT", "/scim/v2/Users/"+out["id"].(string), userJSON("m1", secondary))
+	}
+	require.EqualValues(t, 0, writes.Load())
+	p.expect(200, "PUT", "/scim/v2/Users/"+out["id"].(string), userJSON("m1", `,"displayName":"New"`))
+	require.EqualValues(t, 1, writes.Load())
+
+	// A person who is disabled and unchanged sends none either, with no sign-in asked for.
+	p.expect(200, "PUT", "/scim/v2/Users/"+out["id"].(string), userJSON("m1", `,"active":false`))
+	writes.Store(0)
+	p.expect(200, "PUT", "/scim/v2/Users/"+out["id"].(string), userJSON("m1", `,"active":false`))
+	require.EqualValues(t, 0, writes.Load())
+
+	// A page that starts below 1 starts at 1.
+	for _, start := range []string{"0", "-5"} {
+		page := p.expect(200, "GET", "/scim/v2/Users?startIndex="+start+"&count=1", "")
+		require.EqualValues(t, 1, page["startIndex"])
+		require.Len(t, page["Resources"], 1)
+	}
+}
+
+// A person whose record lacks the sign-in shows as inactive in the list, so Pocket ID writes them again.
+func TestAMissingSignInShowsInTheList(t *testing.T) {
+	admin, kube := cluster(t)
+	p := newPush(t, kube)
+	ctx := t.Context()
+	id := p.expect(201, "POST", "/scim/v2/Users", alice)["id"].(string)
+	active := func() any {
+		return p.expect(200, "GET", listPath, "")["Resources"].([]any)[0].(map[string]any)["active"]
+	}
+	require.Equal(t, true, active())
+
+	// Helm's client-side apply drops the sign-in, as a merge patch of the accounts does.
+	var a v1alpha1.Person
+	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: people.NameFor(issuer + "#" + aliceID)}, &a))
+	a.Spec.Accounts = []v1alpha1.Account{{System: "slack", ID: "T1/U1"}}
+	require.NoError(t, admin.Update(ctx, &a))
+	require.Equal(t, false, active())
+	p.expect(200, "PUT", "/scim/v2/Users/"+id, alice)
+	require.Equal(t, true, active())
+	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(&a), &a))
+	require.ElementsMatch(t, []v1alpha1.Account{{System: "slack", ID: "T1/U1"}, {System: "oidc", ID: issuer + "#" + aliceID}}, a.Spec.Accounts)
+}
+
+// A push that takes access away is never refused for the sign-in.
+func TestTakingAccessAwayAlwaysWorks(t *testing.T) {
+	admin, kube := cluster(t)
+	p := newPush(t, kube)
+	ctx := t.Context()
+	hand := func(name string, spec v1alpha1.PersonSpec) *v1alpha1.Person {
+		person := &v1alpha1.Person{Namespace: namespace, Name: name, Spec: spec}
+		require.NoError(t, admin.Create(ctx, person))
+		return person
+	}
+	inactive := func(person *v1alpha1.Person) v1alpha1.PersonInactive {
+		require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(person), person))
+		return person.Spec.SCIM.Inactive
+	}
+	handedOver := func(id string) *v1alpha1.PersonSCIM { return &v1alpha1.PersonSCIM{Source: source, ExternalID: id} }
+
+	// A handed-over record with the sign-in of another issuer can't take ours, and can be turned off.
+	kim := hand("kim", v1alpha1.PersonSpec{User: "kim", SCIM: handedOver("k1"),
+		Accounts: []v1alpha1.Account{{System: "oidc", ID: "https://old.example.com#k1"}, {System: "slack", ID: "T1/U1"}}})
+	status, _ := p.call("PUT", "/scim/v2/Users/"+string(kim.UID), userJSON("k1", ""))
+	require.GreaterOrEqual(t, status, 400, "letting somebody in with a second sign-in is refused")
+	p.expect(200, "PUT", "/scim/v2/Users/"+string(kim.UID), userJSON("k1", `,"active":false`))
+	require.Equal(t, v1alpha1.InactiveDisabled, inactive(kim))
+	p.expect(204, "DELETE", "/scim/v2/Users/"+string(kim.UID), "")
+	require.Equal(t, v1alpha1.InactiveRemoved, inactive(kim))
+	require.Len(t, kim.Spec.Accounts, 2)
+
+	// Another record that lists the sign-in refuses letting her in, and not turning her off.
+	lea := hand("lea", v1alpha1.PersonSpec{User: "lea", SCIM: handedOver("l1"), Accounts: []v1alpha1.Account{{System: "slack", ID: "T1/U2"}}})
+	hand("lea-old", v1alpha1.PersonSpec{User: "lea-old", Accounts: []v1alpha1.Account{{System: "oidc", ID: issuer + "#l1"}}})
+	p.expect(409, "PUT", "/scim/v2/Users/"+string(lea.UID), userJSON("l1", ""))
+	p.expect(200, "PUT", "/scim/v2/Users/"+string(lea.UID), userJSON("l1", `,"active":false`))
+	require.Equal(t, v1alpha1.InactiveDisabled, inactive(lea))
+
+	// The username prefix and the issuer changed after the first push. The policy still holds the old ones for a
+	// new sign-in, and a person can still be turned off.
+	fay := p.expect(201, "POST", "/scim/v2/Users", userJSON("f1", ""))["id"].(string)
+	p.h.UserPrefix, p.h.Issuer = "oidc:", issuer+"/"
+	p.expect(200, "PUT", "/scim/v2/Users/"+fay, userJSON("f1", `,"active":false`))
+	p.expect(204, "DELETE", "/scim/v2/Users/"+fay, "")
+}
+
+// Somebody else who owns a field of the scim block doesn't keep the push from clearing it.
+func TestThePushClearsWhatSomebodyElseAlsoOwns(t *testing.T) {
+	admin, kube := cluster(t)
+	p := newPush(t, kube)
+	ctx := t.Context()
+	id := p.expect(201, "POST", "/scim/v2/Users", userJSON("d1", `,"emails":[{"value":"d1@example.com","primary":true}]`))["id"].(string)
+	var d v1alpha1.Person
+	key := ctrlclient.ObjectKey{Namespace: namespace, Name: people.NameFor(issuer + "#d1")}
+	// GitOps applies the same record with fields that the push writes too.
+	apply := func(scim map[string]any) {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kworkflow.dev/v1alpha1", "kind": "Person",
+			"metadata": map[string]any{"name": key.Name, "namespace": namespace}, "spec": map[string]any{"scim": scim}}}
+		require.NoError(t, admin.Apply(ctx, ctrlclient.ApplyConfigurationFromUnstructured(u), ctrlclient.FieldOwner("flux"), ctrlclient.ForceOwnership))
+	}
+	apply(map[string]any{"source": source, "externalID": "d1", "inactive": "Disabled", "email": "d1@example.com"})
+	p.expect(200, "PUT", "/scim/v2/Users/"+id, userJSON("d1", `,"emails":[{"value":"d1@example.com","primary":true}]`))
+	require.NoError(t, admin.Get(ctx, key, &d))
+	require.Empty(t, d.Spec.SCIM.Inactive, "active:true clears what an administrator also wrote")
+	apply(map[string]any{"source": source, "externalID": "d1", "email": "d1@example.com"})
+	p.expect(204, "DELETE", "/scim/v2/Users/"+id, "")
+	require.NoError(t, admin.Get(ctx, key, &d))
+	require.Empty(t, d.Spec.SCIM.Email, "a removal drops an address that an administrator also wrote")
+	require.Equal(t, v1alpha1.InactiveRemoved, d.Spec.SCIM.Inactive)
 }

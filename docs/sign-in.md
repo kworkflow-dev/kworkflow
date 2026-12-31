@@ -68,6 +68,7 @@ put the sign-in on the page and the inbox's API only.
 | `/oauth2/callback`, `/oauth2/start`, `/oauth2/sign_in`, `/oauth2/sign_out`, `/oauth2/static/` | The browser, to oauth2-proxy itself | No. They are the sign-in |
 | `/hooks/<namespace>/<source>` | GitHub and other webhook senders | No. The server checks the signature or the token |
 | `/v1/events/<namespace>/<source>` | Programs that send direct events with a token | No |
+| `/scim/v2/` | Pocket ID, to push people, with a token of its own | No. The server checks the token |
 | `/v1/chat/` | The Slack bridge, inside the cluster | No. Leave it off the public host |
 | `/codec/` | Temporal's UI, from the browser, with the person's token | No. The server checks the token |
 | `/healthz` | The kubelet | No |

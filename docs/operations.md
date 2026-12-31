@@ -1395,9 +1395,9 @@ is only stored.
 
    Do this before the first push. A push for somebody whose record lists their sign-in, or that has the
    user that a push would give, gets `409`, and the log says which two records collide. Delete the
-   duplicate that a push made if one exists. Use server-side apply for people, such as Flux or
-   `kubectl apply --server-side`, because Helm's client-side apply replaces `accounts` as a list.
-   The next push puts the sign-in back.
+   duplicate that a push made if one exists. Helm's client-side apply replaces `accounts` as a list and
+   drops the sign-in. The list then shows that person as inactive, and the next sync writes them again
+   and puts the sign-in back.
 3. Make the Secret, with one token a line, and set the values:
 
    ```shell
@@ -1417,6 +1417,7 @@ is only stored.
    `http://<release>-server.<namespace>.svc.cluster.local:8080/scim/v2` and the token, turn on
    provisioning and press "Sync now". Inside a cluster Pocket ID reaches the Service directly and needs no
    Ingress. For a provider outside the cluster, route `/scim/v2/` to the server and past the sign-in proxy.
+   Turn "Sync groups" off until the server serves groups, or each sync that has a group ends as failed.
    Check the client's "Who can sign in" first: only those people are pushed, and a client limited to groups
    with none ticked pushes nobody, which removes everybody here.
 5. Look: `kubectl get people` shows each person with their source.
@@ -1440,13 +1441,14 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 
 | You see | Why |
 |---|---|
-| `401` in Pocket ID | The token isn't a line of the Secret, a line is under 32 characters, or the Secret has no `tokens` key |
+| `401` in Pocket ID | The token isn't a line of the Secret, or a line is under 32 characters |
+| `503` in Pocket ID, and the pod doesn't start | The Secret has no `tokens` key. The volume mounts only that key, so the pod never starts. A file that can't be read gives `503` and a log line `read the scim tokens file` |
 | `409` for one person | A record made by hand has their sign-in, their user or their ID. Hand it over, step 2 |
 | `403` "at most 10000 people" | The source holds 10,000 people. Delete records of people who left |
-| `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID shows the detail |
+| `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |
 | The sync fails on groups | The server takes no groups yet. Users are synced before groups |
 | A person is removed at the provider and can still act | Their record was made by hand, or the push stopped. See the metric |
-| A server logs `the API server refused the person` | The policy refused a write. The record has an `oidc` account that isn't the pushed one |
+| A server logs `the API server refused a pushed person` | The policy or the CRD refused a write, and the log names the fields. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
 
 A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
 its name. Delete it to free the name. The next push of that person then makes it again.
@@ -1976,6 +1978,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
 | `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. The server counts both, and the controller counts `people`. |
 | `kw_people_confirmed_timestamp_seconds` | gauge | none | When the server's copy of the [Person records](auth.md#how-old-the-servers-copy-may-be) last had every change, in Unix time. The server compares it with the API server every 30 seconds, so it's normally up to a minute old, and at 5 minutes the inbox answers 503 to everyone. Only the server has it. |
+| `kw_scim_requests_total` | counter | `resource`, `method`, `outcome` | Requests to `/scim/v2/`. `resource` is `users`, `groups` or `other`, and `method` an HTTP method or `other`. `outcome` is `ok`, `unauthorized`, `invalid`, `conflict`, `not_found`, `limit`, `unsupported`, `no_tokens` (the tokens file can't be read) or `unavailable`. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |

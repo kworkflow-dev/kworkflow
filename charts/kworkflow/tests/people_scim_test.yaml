@@ -1,0 +1,111 @@
+suite: people scim
+templates:
+  - templates/server.yaml
+  - templates/server-people.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  responseSigning.secret: signing
+  responseSigning.publicKeys: [k]
+tests:
+  - it: serves no SCIM, and gives the server no right to write people, by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SCIM_TOKENS_FILE, value: /etc/scim/tokens}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: scim-tokens, secret: {secretName: scim-tokens, items: [{key: tokens, path: tokens}]}}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - notContains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [create, patch]}
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: Role}
+      - hasDocuments: {count: 2}
+        template: templates/server-people.yaml
+
+  - it: serves SCIM from a Secret that it mounts as a directory, with no subPath
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+    template: templates/server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SCIM_TOKENS_FILE, value: /etc/scim/tokens}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SCIM_SOURCE, value: pocket-id}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: scim-tokens, mountPath: /etc/scim, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: scim-tokens, secret: {secretName: scim-tokens, items: [{key: tokens, path: tokens}]}}
+
+  - it: lets the server create and patch people, and not delete them, and holds it to its own writes
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+    template: templates/server-people.yaml
+    asserts:
+      - contains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [create, patch]}
+        documentSelector: {path: kind, value: Role}
+      - notContains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [delete]}
+          any: true
+        documentSelector: {path: kind, value: Role}
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: 'request.userInfo.username == "system:serviceaccount:kworkflow:kw-server"'
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - equal:
+          path: spec.matchResources.namespaceSelector.matchLabels
+          value: {kubernetes.io/metadata.name: kworkflow}
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicyBinding}
+
+  - it: gives the policy the username prefix that the server resolves
+    template: templates/server-people.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub, usernamePrefix: "oidc-"}
+      people.scim: {tokensSecret: scim-tokens}
+    asserts:
+      - matchRegex:
+          path: spec.validations[1].expression
+          pattern: 'object.spec.user == "oidc-" \+ object.spec.scim.externalID'
+
+  - it: refuses a username claim that the sign-in doesn't build from the subject
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: email}
+      people.scim: {tokensSecret: scim-tokens}
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.scim.tokensSecret needs server.oidc.usernameClaim: sub, because a pushed person's user is the username prefix and the subject"
+
+  - it: refuses SCIM without an issuer
+    template: templates/server.yaml
+    set:
+      people.scim: {tokensSecret: scim-tokens}
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.scim.tokensSecret needs server.oidc.issuer, because a pushed person signs in with it"
+
+  - it: refuses a source that the CRD refuses
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: Pocket_ID}
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.scim.source must be a short lower case name other than system, kworkflow and machine"

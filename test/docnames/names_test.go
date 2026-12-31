@@ -37,6 +37,7 @@ var external = map[string][]string{
 	"Go crypto/x509":             {"SSL_CERT_FILE"},
 	"Go MCP SDK":                 {"EnterpriseHandler", "AuthorizationCodeFetcher", "InputRequests"},
 	"envtest":                    {"KUBEBUILDER_ASSETS", "UseExistingCluster", "USE_EXISTING_CLUSTER"},
+	"Pocket ID":                  {"ALLOW_OWN_ACCOUNT_EDIT", "EMAIL_VERIFICATION"},
 	"Temporal CLI":               {"--address", "--tls-", "MissedCatchupWindow"},
 	"Temporal UI":                {"TEMPORAL_DISABLE_WRITE_ACTIONS"},
 	"Temporal Go SDK":            {"NewWaitGroup", "SpanID", "NonDeterminismError", "ExternalStorageError"},

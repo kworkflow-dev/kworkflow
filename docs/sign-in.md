@@ -68,6 +68,7 @@ put the sign-in on the page and the inbox's API only.
 | `/oauth2/callback`, `/oauth2/start`, `/oauth2/sign_in`, `/oauth2/sign_out`, `/oauth2/static/` | The browser, to oauth2-proxy itself | No. They are the sign-in |
 | `/hooks/<namespace>/<source>` | GitHub and other webhook senders | No. The server checks the signature or the token |
 | `/v1/events/<namespace>/<source>` | Programs that send direct events with a token | No |
+| `/scim/v2/` | Pocket ID, to push people, with a token of its own | No. The server checks the token |
 | `/v1/chat/` | The Slack bridge, inside the cluster | No. Leave it off the public host |
 | `/codec/` | Temporal's UI, from the browser, with the person's token | No. The server checks the token |
 | `/healthz` | The kubelet | No |
@@ -337,6 +338,16 @@ Copy the string as the page shows it. The token's groups count only on the web, 
 that the person needs in Slack goes into the record. In an install whose policies list
 email addresses, the record changes the person's name to its `user`.
 [A sign-in and its record](auth.md#a-sign-in-and-its-record) has the rules.
+
+## Let Pocket ID push people
+
+Signing in needs no record, and a record that an operator makes by hand has to be kept in step with
+Pocket ID. Pocket ID can push its people into `Person` records over SCIM instead, so that a person who
+is added, disabled or deleted there is added, refused or removed here with no operator. Each pushed record has the
+`user` `https://id.example.com#<subject>` and the one sign-in that the token gives, so the person is
+the person of their record from the first sign-in. This is why the chart needs `usernameClaim: sub`.
+[Take people from an identity provider](operations.md#take-people-from-an-identity-provider) has the steps,
+and the setting `ALLOW_OWN_ACCOUNT_EDIT=false` that Pocket ID needs before you turn it on.
 
 ## Sign out
 

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +36,9 @@ type draft struct {
 	text    string
 	sending bool
 	err     error
+	// maybe is set once a try wasn't confirmed, until one is. The run may have the message whatever a later
+	// try answers (TestARetryKeepsItsKey).
+	maybe bool
 }
 
 // message is what was sent to a run.
@@ -67,8 +72,8 @@ type model struct {
 	since    time.Time // when the inbox last answered
 	notice   text
 	draft    *draft
-	// unconfirmed has the key of each message that the inbox didn't confirm. It delivers a key once, so the
-	// same message again must have the same key (TestARetryKeepsItsKey).
+	// unconfirmed has the key of each message that may have arrived without an answer. The inbox delivers a
+	// key once, so the same message again must have the same key (TestARetryKeepsItsKey).
 	unconfirmed map[message]string
 }
 
@@ -90,6 +95,7 @@ type opened struct {
 
 type delivered struct {
 	draft *draft
+	key   string
 	sent  sent
 	err   error
 	// closes is set when the message wasn't sent, because it would close what the draft doesn't name.
@@ -385,7 +391,7 @@ func (d *runDetail) closes() text {
 func (m *model) write(s string) {
 	d := *m.draft
 	if d.text != s {
-		d.text, d.err = s, nil
+		d.text, d.err, d.maybe = s, nil, false
 	}
 	m.draft = &d
 }
@@ -409,11 +415,11 @@ func (m model) typed(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		next := *d
 		next.sending, next.err = true, nil
 		m.draft = &next
-		what := message{next.run, next.text}
-		if m.unconfirmed[what] == "" {
-			m.unconfirmed[what] = rand.Text()
+		key := m.unconfirmed[message{next.run, next.text}]
+		if key == "" {
+			key = rand.Text()
 		}
-		return m, m.deliver(&next, m.unconfirmed[what])
+		return m, m.deliver(&next, key)
 	default:
 		if key.Text != "" {
 			m.write(d.text + string(clean(key.Text)))
@@ -425,7 +431,7 @@ func (m model) typed(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // deliver sends d, unless an approval or a wait opened after the draft last said what it closes.
 func (m model) deliver(d *draft, key string) tea.Cmd {
 	return func() tea.Msg {
-		out := delivered{draft: d}
+		out := delivered{draft: d, key: key}
 		now, err := m.inbox.run(m.ctx, d.run)
 		if err != nil {
 			out.err = unsentError{err}
@@ -440,23 +446,36 @@ func (m model) deliver(d *draft, key string) tea.Cmd {
 	}
 }
 
-// unsentError says why a message was never sent.
+// unsentError says why a try sent nothing.
 type unsentError struct{ error }
+
+// mayHaveArrived is whether the run can have the message although the try ended with err.
+func mayHaveArrived(err error) bool {
+	if _, unsent := errors.AsType[unsentError](err); err == nil || unsent {
+		return false
+	}
+	r, refused := errors.AsType[refusal](err)
+	return !refused || r.status >= http.StatusInternalServerError
+}
 
 func (m model) wasDelivered(msg delivered) (tea.Model, tea.Cmd) {
 	if m.draft != msg.draft {
 		return m, nil
 	}
+	what := message{m.draft.run, m.draft.text}
 	if msg.err != nil || msg.closes != "" {
+		if mayHaveArrived(msg.err) {
+			m.unconfirmed[what] = msg.key
+		}
 		d := *m.draft
-		d.sending, d.err = false, msg.err
+		d.sending, d.err, d.maybe = false, msg.err, m.unconfirmed[what] != ""
 		if msg.closes != "" {
 			d.closes = msg.closes
 		}
 		m.draft = &d
 		return m, nil
 	}
-	delete(m.unconfirmed, message{m.draft.run, m.draft.text})
+	delete(m.unconfirmed, what)
 	m.draft = nil
 	m.notice = text(fmt.Sprintf("Sent. It is message %d to this run.", msg.sent.Number))
 	if msg.sent.Discussed {

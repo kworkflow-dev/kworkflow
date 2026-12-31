@@ -116,6 +116,15 @@ func TestSendAsksForTheRun(t *testing.T) {
 	require.Equal(t, sent{Number: 4}, got)
 }
 
+func TestARunsIDCantLeaveItsPath(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"title":"`+r.URL.EscapedPath()+"?"+r.URL.RawQuery+`"}`)
+	})
+	got, err := c.run(t.Context(), "run/team-a/a?b=c#d/%2e")
+	require.NoError(t, err)
+	require.Equal(t, text("/v1/runs/team-a/a%3Fb=c%23d/%252e?"), got.Title)
+}
+
 func TestARefusalSaysWhy(t *testing.T) {
 	for name, c := range map[string]struct {
 		answer http.HandlerFunc

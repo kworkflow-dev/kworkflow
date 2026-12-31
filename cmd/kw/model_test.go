@@ -162,6 +162,24 @@ func TestARetryKeepsItsKey(t *testing.T) {
 	s.press("!", "enter")
 	require.NotEqual(t, f.messages[0].key, f.messages[4].key)
 	s.press("backspace")
+
+	// The run ended with the message, or can't be read. Neither says that the message didn't arrive.
+	const maybe = "The run may have this message already."
+	f.sendErr = refusal{409, "this is already over"}
+	s.press("enter")
+	require.Contains(t, s.text(), "Not confirmed: the inbox answered 409")
+	require.Contains(t, s.text(), maybe)
+	require.Equal(t, f.messages[0], f.messages[5])
+	d := f.details["run/team-a/ship/1"]
+	delete(f.details, "run/team-a/ship/1")
+	s.press("enter")
+	require.Contains(t, s.text(), "Not confirmed: the inbox answered 404")
+	require.Contains(t, s.text(), maybe)
+	s.press("esc", "m", "hello", "enter")
+	require.Contains(t, s.text(), maybe)
+	require.Len(t, f.messages, 6)
+	f.details["run/team-a/ship/1"] = d
+	f.messages = f.messages[:5]
 	f.sendErr = nil
 	s.press("enter", "m", "hello", "enter")
 	require.Len(t, f.messages, 7)
@@ -227,6 +245,16 @@ func TestARunThatIsGoneLeavesTheListsCurrent(t *testing.T) {
 	require.Contains(t, s.text(), "[x] plan")
 }
 
+func TestARunSaysThatMoreTasksWait(t *testing.T) {
+	f := anInbox()
+	d := f.details["run/team-a/ship/1"]
+	d.Truncated = true
+	f.details["run/team-a/ship/1"] = d
+	s := newScreen(t, f)
+	s.press("enter")
+	require.Contains(t, s.text(), "More of its tasks wait for you.")
+}
+
 func TestALateAnswerForAnotherRunIsDropped(t *testing.T) {
 	s := newScreen(t, anInbox())
 	s.press("2", "enter")
@@ -240,8 +268,10 @@ func TestOnlyTheLastTickFetches(t *testing.T) {
 	s.press("r")
 	_, cmd := s.m.Update(stale)
 	require.Nil(t, cmd)
-	_, cmd = s.m.Update(tick(s.m.asked))
+	next, cmd := s.m.Update(tick(s.m.asked))
 	require.NotNil(t, cmd)
+	_, cmd = next.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	require.Nil(t, cmd, "a fetch is under way")
 }
 
 func TestATapSelectsAndThenOpens(t *testing.T) {
@@ -345,6 +375,8 @@ func TestEnterTwiceSendsOnce(t *testing.T) {
 	s.press("m", "hello")
 	first, cmd := s.m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.NotNil(t, cmd)
+	first, _ = first.Update(tea.PasteMsg{Content: " more"})
+	require.Equal(t, "hello", first.(model).draft.text)
 	_, cmd = first.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.Nil(t, cmd)
 }
@@ -356,7 +388,7 @@ func TestAFailedSendSaysWhetherItArrived(t *testing.T) {
 		s := newScreen(t, f)
 		s.press("m", "hello", "enter")
 		require.Contains(t, s.text(), want)
-		require.Equal(t, want == "Not confirmed: ", strings.Contains(s.text(), "try again"))
+		require.Equal(t, want == "Not confirmed: ", strings.Contains(s.text(), "may have this message already"))
 	}
 	f := anInbox()
 	s := newScreen(t, f)

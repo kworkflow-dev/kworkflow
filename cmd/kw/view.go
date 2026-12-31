@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -251,15 +249,14 @@ func (d *draft) draw(p *page, height int) {
 	below.add(0, "> "+d.text+"_")
 	if d.err != nil {
 		below.gap()
-		why := oneLine(clean(d.err.Error()))
-		if _, unsent := errors.AsType[unsentError](d.err); unsent {
-			below.add(0, "Not sent: "+why)
-		} else if r, ok := errors.AsType[refusal](d.err); ok && r.status < http.StatusInternalServerError {
-			below.add(0, "Not sent: "+why)
-		} else {
-			below.add(0, "Not confirmed: "+why)
-			below.add(0, "Press Enter to try again. The run gets the message once.")
+		label := "Not sent: "
+		if d.maybe {
+			label = "Not confirmed: "
 		}
+		below.add(0, label+oneLine(clean(d.err.Error())))
+	}
+	if d.maybe {
+		below.add(0, "The run may have this message already. Press Enter to try again. The run gets it once.")
 	}
 	room := max(height-len(p.lines), 1)
 	p.lines = append(p.lines, below.lines[max(len(below.lines)-room, 0):]...)

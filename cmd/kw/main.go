@@ -43,7 +43,7 @@ func configure(args []string, getenv func(string) string, stderr io.Writer) (*in
 	flags.SetOutput(stderr)
 	server := flags.String("server", getenv("KWORKFLOW_SERVER"), "address of the inbox (KWORKFLOW_SERVER)")
 	file := flags.String("token-file", "", "file with your inbox token, which only you may read (default ~/.config/kworkflow/token). KWORKFLOW_TOKEN holds the token itself")
-	allowHTTP := flags.Bool("allow-http", false, "send the token unencrypted to an http address that isn't this machine, such as a Service in the same cluster")
+	allowHTTP := flags.Bool("allow-http", false, "send the token unencrypted to an http address off this machine. Use it only on a network that you trust")
 	interval := flags.Duration("refresh", 20*time.Second, "how often to ask the inbox for changes")
 	if err := flags.Parse(args); err != nil {
 		return nil, 0, err

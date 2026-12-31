@@ -40,7 +40,8 @@ redirects `kw` to a page that it can't use, and `kw` says so.
 
 `kw` refuses an `http` address that isn't on your machine, because it would send your token
 unencrypted. Set `-allow-http` only on a network that you trust, such as inside the cluster, where
-the server's Service has no TLS.
+the server's Service has no TLS. With that flag, an
+HTTP proxy that your environment sets sees the token too.
 
 `kw` asks the inbox for changes 20 seconds after each answer. `-refresh 1m` changes that, and 5
 seconds is the least. It needs a terminal of at least 7 lines. It draws only what changed, and nothing on the screen depends on color, so it works on slow
@@ -72,10 +73,11 @@ another Enter. An approval that opens in the moment after that check can still c
 
 Enter sends the message, Ctrl+U clears it, and Esc discards it. When the inbox doesn't confirm a
 message, `kw` keeps the text. Press Enter to send it again. The run gets it once, even if the first
-try arrived. That also holds when you write the same text to the same run again before you quit `kw`.
+try arrived. That also holds when you write the same text to the same run again before you quit `kw`. If you mean a
+second message then, change the text.
 
 ## Limits
 
 - The lists have what the inbox returns. When there are more runs than that, `kw` says so.
 - Agents write much of what `kw` shows. `kw` removes the control characters from it, and puts `|`
-  before each line of longer text, so that it can't look like a line of `kw`.
+  before the texts that it quotes, so that they can't look like a line of `kw`.

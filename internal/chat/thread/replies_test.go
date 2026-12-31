@@ -95,11 +95,179 @@ func TestReplies(t *testing.T) {
 	require.Contains(t, shown[0], "I'm on {b:Write the fix}. I'll read your ")
 	require.Equal(t, []string{
 		"I'm on {b:Write the fix}. <@UALICE>, I can only read text, so I didn't get your file.",
-		"I'm on {b:Write the fix}. <@UBOB>, I can't take messages from you here.",
 		"I'm on {b:Write the fix}. <@UBOB>, too many messages are waiting, so I didn't take yours. Send it again later.",
 		"✓ I'm done. 2 messages still waited for me.",
-	}, shown[len(shown)-4:])
+	}, shown[len(shown)-3:])
 	require.Equal(t, []string{unmapped}, w.told(chat.Person{ID: "UCAROL"}))
+	require.Equal(t, []string{mayNotWrite}, w.told(bob))
+}
+
+// TestARefusedWriterHearsOnceInPrivate has the run refuse people for their rights. Each hears so in private once, and
+// the thread says nothing in public. A refused note is given up and counts as told. Mutants: the old public line, a
+// note for each message, no giveUp.
+func TestARefusedWriterHearsOnceInPrivate(t *testing.T) {
+	kind := map[string]string{"kind": lostPrivate}
+	before := metricstest.Value(t, "kw_chat_gave_up_total", kind)
+	w := newWorld(t, atWork())
+	w.Always("MessageRun", refusedFor(chat.Forbidden))
+	w.begins()
+	w.then(func() { w.say(bob, "one"); w.say(alice, "two") })
+	w.then(func() { w.say(bob, "three"); w.say(bob, "four") })
+	w.then(func() {
+		require.Equal(t, []string{mayNotWrite}, w.told(bob))
+		require.Equal(t, []string{mayNotWrite}, w.told(alice))
+		require.Empty(t, w.posts())
+	})
+	w.then(w.close)
+	w.lives()
+
+	w = newWorld(t, atWork())
+	w.Always("MessageRun", refusedFor(chat.Forbidden))
+	w.Always("Tell", chattest.Refused)
+	w.begins()
+	w.then(func() { w.say(bob, "one") })
+	w.then(func() { require.Empty(t, w.posts()); require.Equal(t, 1, w.Calls("Tell")) })
+	w.then(w.close)
+	w.lives()
+	require.EqualValues(t, 1, metricstest.Value(t, "kw_chat_gave_up_total", kind)-before)
+
+	w = newWorld(t, atWork())
+	w.Always("MessageRun", refusedFor(chat.Forbidden))
+	w.Always("Tell", chattest.Unreadable)
+	w.begins()
+	w.then(func() { w.say(bob, "one") })
+	w.after(10*time.Minute, func() { w.Always("Tell", chattest.Fault{}); w.say(bob, "two") })
+	w.after(time.Minute, func() { require.Equal(t, []string{mayNotWrite}, w.told(bob)) })
+	w.then(w.close)
+	w.lives()
+}
+
+// TestAStuckNoteHoldsUpNoPost has the chat service limit, refuse or lose notes. A question and the run's end still go out,
+// and a message of somebody else goes to the run. Mutant: the note waits in the loop that takes messages or posts.
+func TestAStuckNoteHoldsUpNoPost(t *testing.T) {
+	for name, fault := range map[string]chattest.Fault{"limited": chattest.Limited(time.Minute), "down": chattest.Unreadable, "unsure": {Lost: true}} {
+		w := newWorld(t, atWork())
+		w.Fail("MessageRun", refusedFor(chat.Forbidden))
+		w.Always("Tell", fault)
+		w.begins()
+		w.then(func() { w.say(bob, "one"); w.say(alice, "two") })
+		w.then(func() {
+			run := w.Run(stubRun)
+			run.Tasks = []inbox.TaskItem{{ID: "q", Kind: engine.KindQuestion, Title: "Which one?"}}
+			w.show(run)
+		})
+		w.after(10*time.Second, func() { require.NotEmpty(t, w.posts(), name); require.Equal(t, []string{"two"}, w.Sent(stubRun), name) })
+		w.then(w.close)
+		w.after(10*time.Second, func() { require.Contains(t, strings.Join(w.shown(), "\n"), "I'm done", name) })
+		w.lives()
+	}
+}
+
+// TestAMessageTakenCancelsTheNote has the run take a message from bob, who heard already. He hears the next refusal
+// too. It also takes one from alice while her note is on its way. She doesn't count as told. Mutants: no removal from
+// Refused, no cancel.
+func TestAMessageTakenCancelsTheNote(t *testing.T) {
+	refuse, take := refusedFor(chat.Forbidden), chattest.Fault{}
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() { w.Always("MessageRun", refuse); w.say(bob, "one") })
+	w.then(func() { w.Always("MessageRun", take); w.say(bob, "two") })
+	w.then(func() { w.Always("MessageRun", refuse); w.say(bob, "three") })
+	w.then(func() {
+		require.Equal(t, []string{mayNotWrite, mayNotWrite}, w.told(bob))
+		w.Always("Tell", chattest.Limited(time.Minute))
+		w.say(alice, "four")
+	})
+	w.then(func() { w.Always("MessageRun", take); w.say(alice, "five") })
+	w.then(func() { w.Always("Tell", chattest.Fault{}) })
+	w.after(10*time.Minute, func() { require.Empty(t, w.told(alice)) })
+	w.then(w.close)
+	w.lives()
+}
+
+// TestALateLineComesBeforeTheNote has the thread say in public that bob's message waits, while that line is stuck. When the
+// run then refuses it, his note follows the line, also when he heard already or a note for him is on its way. Mutants: no
+// wait for the line, no note after the line for somebody who heard, a note on its way that stays and goes first.
+func TestALateLineComesBeforeTheNote(t *testing.T) {
+	for name, first := range map[string]chattest.Fault{"heard": {}, "on its way": chattest.Limited(time.Minute)} {
+		w := newWorld(t, atWork())
+		w.Always("Tell", first)
+		w.begins()
+		w.then(func() { w.Fail("MessageRun", refusedFor(chat.Forbidden)); w.say(bob, "one") })
+		w.after(5*time.Second, func() {
+			w.Always("Post", chattest.Limited(10*time.Minute))
+			w.Always("MessageRun", chattest.Unreadable)
+			w.say(bob, "two")
+		})
+		w.after(100*time.Second, func() { w.Always("MessageRun", refusedFor(chat.Forbidden)) })
+		w.after(90*time.Second, func() { w.Always("Tell", chattest.Fault{}) })
+		w.after(30*time.Second, func() { w.Always("Post", chattest.Fault{}) })
+		w.after(20*time.Minute, func() {
+			var order []string
+			for _, m := range w.Posts()[1:] {
+				order = append(order, m.To+drawn(m.Post))
+			}
+			want := []string{bob.ID + mayNotWrite, "<@UBOB>" + late, bob.ID + mayNotWrite}
+			if name == "on its way" {
+				want = want[1:]
+			}
+			require.Equal(t, want, order, name)
+		})
+		w.then(w.close)
+		w.lives()
+	}
+}
+
+// TestANoteDoesNotKeepAThreadFromContinuingAsNew has a note for bob on its way when the thread wants to continue. It
+// cancels the note after answerWait and carries nobody as told. Mutant: the thread waits for the note.
+func TestANoteDoesNotKeepAThreadFromContinuingAsNew(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.Fail("MessageRun", refusedFor(chat.Forbidden))
+	w.Always("Tell", chattest.Limited(time.Minute))
+	w.begins()
+	w.then(func() { w.say(bob, "one") })
+	var at time.Time
+	w.after(10*time.Second, func() { at = w.env.Now(); w.env.SetCurrentHistoryLength(continueAfter) })
+	last := w.continues()
+	require.Less(t, w.env.Now().Sub(at), 30*time.Second)
+	require.Empty(t, last.Refused)
+}
+
+// TestANoteGetsItsChanceBeforeContinuingAsNew has a note for bob that goes out on its second try, 10 seconds after the
+// thread wants to continue. Mutant: no wait before the cancel.
+func TestANoteGetsItsChanceBeforeContinuingAsNew(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.Fail("MessageRun", refusedFor(chat.Forbidden))
+	w.Fail("Tell", chattest.Limited(20*time.Second))
+	w.begins()
+	w.then(func() { w.say(bob, "one") })
+	w.after(10*time.Second, func() { w.env.SetCurrentHistoryLength(continueAfter) })
+	last := w.continues()
+	require.Equal(t, []string{mayNotWrite}, w.told(bob))
+	require.Equal(t, []string{bob.ID}, last.Refused)
+}
+
+// TestTheThreadRemembersTheNewestRefusedWriters is for the bound on State.Refused and for carrying it. Mutants: no bound,
+// no carry.
+func TestTheThreadRemembersTheNewestRefusedWriters(t *testing.T) {
+	th := &thread{}
+	for i := range maxNotified + 5 {
+		th.noted(fmt.Sprint("U", i))
+	}
+	require.Len(t, th.Refused, maxNotified)
+	require.Equal(t, "U5", th.Refused[0])
+	w := newWorld(t, atWork())
+	w.Always("MessageRun", refusedFor(chat.Forbidden))
+	w.begins()
+	w.then(func() { w.say(bob, "one") })
+	w.then(func() { w.env.SetCurrentHistoryLength(continueAfter) })
+	last := w.continues()
+	require.Equal(t, []string{bob.ID}, last.Refused)
+	w.again(*last, time.Second)
+	w.then(func() { w.say(bob, "two") })
+	w.then(func() { require.Equal(t, []string{mayNotWrite}, w.told(bob)) })
+	w.then(w.close)
+	w.lives()
 }
 
 // TestARecordThatRefusesAMessage has alice's record refuse her after the thread took her message. She alone hears why.

@@ -454,6 +454,54 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string)
 	}
 }
 
+// tellLater has the writer of r see l, once for each thread unless the run took a message from them since, and without
+// holding anyone up. After the thread said in public that the message waits, the note comes after that line
+// (TestALateLineComesBeforeTheNote), and replaces one that is on its way. A thread that wants to continue as new cancels
+// it after answerWait, so that a refusal just before still gets its note, and a message that the run takes cancels it
+// too. A cancelled note counts as not told (TestANoteDoesNotKeepAThreadFromContinuingAsNew, TestAMessageTakenCancelsTheNote).
+func (t *thread) tellLater(ctx workflow.Context, r Reply, text string) {
+	late, old := t.Told[lateKey+r.ID], t.telling[r.Person]
+	if !late && (old != nil || slices.Contains(t.Refused, r.Person)) {
+		return
+	}
+	if old != nil {
+		old()
+		if workflow.Await(ctx, func() bool { return t.telling[r.Person] == nil }) != nil {
+			return
+		}
+	}
+	ctx, cancel := workflow.WithCancel(ctx)
+	t.telling[r.Person] = cancel
+	t.busy++
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		defer func() { cancel(); delete(t.telling, r.Person); t.busy-- }()
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			_ = workflow.Await(ctx, func() bool { return t.stopping })
+			_ = workflow.Sleep(ctx, answerWait)
+			cancel()
+		})
+		if workflow.Await(ctx, func() bool { return t.waiting(lateKey+r.ID) < 0 }) != nil {
+			return
+		}
+		out := t.tryToTell(ctx, r.Person, words(text), r.Cause)
+		if ctx.Err() != nil {
+			return
+		}
+		if out.Outcome != chat.Done {
+			giveUp(ctx, t.in.Place, lostPrivate, out.Reason, "", r.Cause)
+		}
+		if out.Outcome != chat.Later {
+			t.noted(r.Person)
+		}
+	})
+}
+
+// noted notes that person heard that the run takes no message from them.
+func (t *thread) noted(person string) {
+	t.Refused = append(slices.DeleteFunc(t.Refused, func(p string) bool { return p == person }), person)
+	t.Refused = t.Refused[max(0, len(t.Refused)-maxNotified):]
+}
+
 // tryToTell shows l to one person. It returns Done when they can have seen it, Refused when the chat service won't
 // show it, and Later when an outage outlasts its tries. The chat keeps no trace of such a note. When its answer is
 // lost it goes out once more, because to say it twice is better than to seem to ignore them
@@ -505,6 +553,10 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		t.tellOne(ctx, r.Person, words(askOther), r.Cause)
 		return "request_in_a_runs_thread"
 	case sent.Outcome == chat.Done:
+		t.Refused = slices.DeleteFunc(t.Refused, func(p string) bool { return p == r.Person })
+		if cancel := t.telling[r.Person]; cancel != nil {
+			cancel()
+		}
 		r.Number, r.Discussed, r.Turn, r.By = sent.Sent.Number, sent.Sent.Discussed, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
 		r.wrote(r.Text)
 		t.Owed = append(t.Owed, r)
@@ -517,6 +569,12 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		return "unmapped"
 	case sent.Reason == chat.PersonRefused:
 		t.tellOne(ctx, r.Person, words(maybeKept), r.Cause)
+		return "refused"
+	case sent.Reason == chat.Forbidden:
+		t.tellLater(ctx, r, mayNotWrite)
+		return "refused"
+	case sent.Reason == chat.Gone:
+		t.tellLater(ctx, r, noAccess)
 		return "refused"
 	case sent.Reason == chat.Over:
 		r.Late = true

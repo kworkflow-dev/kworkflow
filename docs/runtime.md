@@ -389,7 +389,9 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
   more, so a comment of short lines keeps fewer. A post has room for about 3,000 of them in all (`TestAPostIsOneMessage`
   draws it with the bridge's layout). Events with the same `group` make one post when nobody wrote them, such as failed checks. What one author
   writes with the same `group` joins that author's post for one minute after the post's first event, so that a review
-  with 15 comments is one message. A later comment, and a comment by somebody else, is a message of its own. A post
+  with 15 comments is one post. The Slack thread adds a later event of a post to the newest message of that post while no post of the thread and no message of
+  a person came below it, and the event fits. Otherwise the event is a message of its own, because Slack tells nobody of an edit
+  (`TestALaterCommentJoinsTheMessageAboveIt`). A later comment, and a comment by somebody else, is a post of its own. A post
   shows as many events as fit, at most 8, and says how many more there are, with a link to the first of them. The
   `text` of an event that the wait refuses is one line of 250 characters, as typed text. An event that no visit
   returned and that the run refuses when it ends keeps the length it had.

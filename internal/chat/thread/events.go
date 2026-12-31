@@ -26,6 +26,9 @@ const (
 	unseenKey = "unseen/"
 	// lookKey starts the key of the visit of a step for which a post about an event says that I'm looking into it.
 	lookKey = "look/"
+	// readKey starts the key of a visit that took events and ended well. The run's list drops old visits, so the
+	// thread keeps the fact (TestAPostKeepsSayingThatItWasRead).
+	readKey = "read/"
 )
 
 // maxPost is how much room the events of a post have in a message (see engine.Cost). What the post adds around
@@ -40,9 +43,10 @@ const maxHost = 40
 // strangers, and an agent that reads the thread would get them next to what people wrote there
 // (TestAReviewShowsInTheRunsThread, in the bridge). busy says whether the run is on a piece of work.
 func eventPost(p engine.ShownPost, told map[string]bool, busy bool) chat.Post {
-	post := chat.Post{Key: eventKey + strconv.Itoa(p.Number)}
+	post := chat.Post{}
 	events, more, moreLink := visible(p)
-	all := more == 0 && !slices.ContainsFunc(events, func(e engine.ShownEvent) bool { return !told[lookKey+e.Took] })
+	all := more == 0 && !slices.ContainsFunc(events, func(e engine.ShownEvent) bool { return !told[lookKey+e.Took] && !told[readKey+e.Took] })
+	read := all && !slices.ContainsFunc(events, func(e engine.ShownEvent) bool { return !told[readKey+e.Took] })
 	author, queued, written := "", 0, 0
 	for i, e := range events {
 		if e.Queued {
@@ -98,8 +102,12 @@ func eventPost(p engine.ShownPost, told map[string]bool, busy bool) chat.Post {
 		comments = "your comment"
 	}
 	switch {
+	case all && written == len(events) && len(events) > 0 && read:
+		post.Parts = append(post.Parts, chat.Part{Line: words("I've read " + comments + ".")})
 	case all && written == len(events) && len(events) > 0:
 		post.Parts = append(post.Parts, chat.Part{Line: words("I'm reading " + comments + " now.")})
+	case all && len(events) > 0 && read:
+		post.Parts = append(post.Parts, chat.Part{Line: words("I've looked into it.")})
 	case all && len(events) > 0:
 		post.Parts = append(post.Parts, chat.Part{Line: words("I'm looking into it.")})
 	case queued > 0 && busy && written > 0:
@@ -129,24 +137,25 @@ func promises(p chat.Post) bool {
 }
 
 // remember keeps p as number if it promises, so that the promise can go when the post leaves the run's list.
-func (t *thread) remember(number int, p chat.Post) {
+func (t *thread) remember(slot string, p chat.Post) {
 	if promises(p) {
-		t.Promised[number] = p
+		t.Promised[slot] = p
 		return
 	}
-	delete(t.Promised, number)
+	delete(t.Promised, slot)
 }
 
-// reading is the part of told, the lookKey entries, whose step still runs. A post says that the run reads its events
-// only while the step that took them does, and never after the run closed (TestReadingIsOverWhenItsStepOrRunEnds).
+// reading is the part of told, the lookKey entries, whose step still runs, and the readKey entries. A post says that the
+// run reads its events only while the step that took them does, and never after the run closed
+// (TestReadingIsOverWhenItsStepOrRunEnds).
 func reading(run inbox.RunDetail, told map[string]bool) map[string]bool {
 	out := map[string]bool{}
-	if run.Close != nil {
-		return out
-	}
 	for key := range told {
 		visit, ok := strings.CutPrefix(key, lookKey)
-		if ok && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Visit() == visit && s.Status == engine.StatusRunning }) {
+		switch {
+		case strings.HasPrefix(key, readKey):
+			out[key] = true
+		case ok && run.Close == nil && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Visit() == visit && s.Status == engine.StatusRunning }):
 			out[key] = true
 		}
 	}
@@ -192,6 +201,11 @@ func (t *thread) tookEvents(run inbox.RunDetail) {
 			}
 		}
 	}
+	for _, s := range slices.Concat(run.Earlier, run.Steps) {
+		if s.Status == engine.StatusSucceeded && t.Told[lookKey+s.Visit()] {
+			t.Told[readKey+s.Visit()] = true
+		}
+	}
 }
 
 // hostOf is the host of link. A long one loses its start, because its end says whose it is.
@@ -206,21 +220,99 @@ func hostOf(link string) string {
 	return u.Host
 }
 
-// tellEvents queues the posts that run has for the thread since it last looked. Those that left run's list before
-// that are counted (TestEventsThatNobodyRead).
+// Messages tells where the messages about one post begin: the thread shows the events from one cut to the next in a
+// message, and the last cut is how many events it shows. Queued is what the thread's Queued was when it queued the
+// newest message.
+type Messages struct {
+	Cuts   []int
+	Queued int
+}
+
+// joins says whether the events of p that the thread hasn't shown go into the newest message about p, which edits it.
+// They do while no post of the thread and no message of a person came below that message and they fit in it (TestALaterCommentJoinsTheMessageAboveIt).
+func (t *thread) joins(p engine.ShownPost, m Messages) bool {
+	_, more, _ := visible(engine.ShownPost{Events: p.Events[min(m.Cuts[len(m.Cuts)-2], len(p.Events)):]})
+	return more == 0 && t.Queued == m.Queued
+}
+
+// piece is what one message about a post shows: the events from one cut to the next.
+type piece struct {
+	slot string
+	post engine.ShownPost
+}
+
+// slotOf is the key of the message that begins at the event from of the post number.
+func slotOf(number, from int) string { return strconv.Itoa(number) + "/" + strconv.Itoa(from) }
+
+// numberOf is the number of the post that slot is for.
+func numberOf(slot string) int {
+	n, _, _ := strings.Cut(slot, "/")
+	number, _ := strconv.Atoi(n)
+	return number
+}
+
+// pieces are the messages that the thread has for p. Only the last has what the post counts and doesn't show.
+func (t *thread) pieces(p engine.ShownPost) []piece {
+	cuts := t.Messages[p.Number].Cuts
+	var out []piece
+	for i := 0; i+1 < len(cuts); i++ {
+		from := min(cuts[i], len(p.Events))
+		part := engine.ShownPost{Number: p.Number, Events: p.Events[from:min(cuts[i+1], len(p.Events))]}
+		if i+2 == len(cuts) {
+			part.More, part.MoreLink = p.More, p.MoreLink
+		}
+		out = append(out, piece{slotOf(p.Number, cuts[i]), part})
+	}
+	return out
+}
+
+// draw is the post that the thread shows for pc while run is as it is.
+func (t *thread) draw(run inbox.RunDetail, pc piece) chat.Post {
+	now := eventPost(pc.post, reading(run, t.Told), working(run))
+	now.Key = eventKey + pc.slot
+	return now
+}
+
+// tellEvents queues the posts that run has for the thread since it last looked. An event that joins a post after the
+// thread showed it, and doesn't join the message above (see joins), is a message of its own, because an edit tells nobody.
+// Those that left run's list before that are counted (TestEventsThatNobodyRead).
 func (t *thread) tellEvents(ctx workflow.Context, run inbox.RunDetail) {
 	for _, p := range run.Shown {
-		if p.Number <= t.Showed {
+		m, known := t.Messages[p.Number]
+		switch {
+		case p.Number > t.Showed:
+			if unseen := p.Number - t.Showed - 1; unseen > 0 {
+				t.queue(ctx, post{Key: unseenKey + strconv.Itoa(p.Number-1), Parts: []chat.Part{{Line: words(fmt.Sprintf("At least %d more came while I couldn't read the run or post here.", unseen))}}}, t.cause)
+			}
+			t.Showed, m = p.Number, Messages{Cuts: []int{0}}
+		case !known || len(p.Events) <= m.Cuts[len(m.Cuts)-1]:
 			continue
 		}
-		if unseen := p.Number - t.Showed - 1; unseen > 0 {
-			t.queue(ctx, post{Key: unseenKey + strconv.Itoa(p.Number-1), Parts: []chat.Part{{Line: words(fmt.Sprintf("At least %d more came while I couldn't read the run or post here.", unseen))}}}, t.cause)
-		}
-		t.Showed = p.Number
-		now := eventPost(p, reading(run, t.Told), working(run))
-		t.remember(p.Number, now)
+		m.Cuts = append(m.Cuts, len(p.Events))
+		t.Messages[p.Number] = m
+		pcs := t.pieces(p)
+		pc := pcs[len(pcs)-1]
+		now := t.draw(run, pc)
+		t.remember(pc.slot, now)
 		t.queue(ctx, post{Post: now}, causeOfPost(p, t.cause))
+		m.Queued = t.Queued
+		t.Messages[p.Number] = m
 	}
+}
+
+// shownEvents are the posts of run with the events that the thread showed, in the order of their newest messages.
+func (t *thread) shownEvents(run inbox.RunDetail) []engine.ShownPost {
+	var out []engine.ShownPost
+	for _, p := range run.Shown {
+		if m, ok := t.Messages[p.Number]; ok {
+			p.Events = p.Events[:min(m.Cuts[len(m.Cuts)-1], len(p.Events))]
+			out = append(out, p)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b engine.ShownPost) int {
+		return cmp.Compare(t.Messages[a.Number].Queued, t.Messages[b.Number].Queued)
+	})
+	return out
 }
 
 // causeOfPost is the trace of the first of p's events, so that a look at that trace finds the post.
@@ -231,40 +323,51 @@ func causeOfPost(p engine.ShownPost, other string) string {
 	return cmp.Or(p.Events[0].Traceparent, other)
 }
 
-// reviseEvents has the posts about events show what run has for them now. It forgets those that left run's list.
+// reviseEvents has the messages about events show what run has for them now. It forgets those that left run's list.
 func (t *thread) reviseEvents(ctx workflow.Context, run inbox.RunDetail) {
 	if len(run.Shown) == 0 {
 		return
 	}
 	for _, p := range run.Shown {
-		if message := t.EventPosts[p.Number]; message != "" {
-			now := eventPost(p, reading(run, t.Told), working(run))
-			t.remember(p.Number, now)
+		if m, known := t.Messages[p.Number]; known && t.joins(p, m) {
+			m.Cuts[len(m.Cuts)-1] = max(len(p.Events), m.Cuts[len(m.Cuts)-1])
+		}
+		for _, pc := range t.pieces(p) {
+			now, message := t.draw(run, pc), t.EventPosts[pc.slot]
+			i := t.waiting(now.Key)
 			now.Run = t.Run
-			t.want(ctx, message, now, causeOfPost(p, t.cause))
+			switch {
+			case i >= 0 && t.unsent(i):
+				t.Posts[i].Post = now
+			case message != "":
+				t.want(ctx, message, now, causeOfPost(p, t.cause))
+			default:
+				continue
+			}
+			t.remember(pc.slot, now)
 		}
 	}
 	first := run.Shown[0].Number
-	for _, n := range slices.Sorted(maps.Keys(t.EventPosts)) {
-		if n >= first {
+	for _, slot := range slices.SortedFunc(maps.Keys(t.EventPosts), func(a, b string) int { return cmp.Or(cmp.Compare(numberOf(a), numberOf(b)), cmp.Compare(a, b)) }) {
+		if numberOf(slot) >= first {
 			continue
 		}
-		delete(t.Told, eventKey+strconv.Itoa(n))
-		if kept, ok := t.Promised[n]; ok {
+		delete(t.Told, eventKey+slot)
+		if kept, ok := t.Promised[slot]; ok {
 			kept.Parts, kept.Run = kept.Parts[:len(kept.Parts)-1], t.Run
-			t.want(ctx, t.EventPosts[n], kept, t.cause)
-			delete(t.Promised, n)
+			t.want(ctx, t.EventPosts[slot], kept, t.cause)
+			delete(t.Promised, slot)
 		}
-		delete(t.EventPosts, n)
+		delete(t.EventPosts, slot)
 	}
+	maps.DeleteFunc(t.Messages, func(number int, _ Messages) bool { return number < first })
 }
 
 // showed notes that the chat has the post with key, which a thread that lost its record reads there.
 func (t *thread) showed(key string) {
 	for _, about := range []string{eventKey, unseenKey} {
 		if after, ok := strings.CutPrefix(key, about); ok {
-			n, _ := strconv.Atoi(after)
-			t.Showed = max(t.Showed, n)
+			t.Showed = max(t.Showed, numberOf(after))
 		}
 	}
 }

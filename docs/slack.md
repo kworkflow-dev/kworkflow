@@ -742,8 +742,13 @@ first message's checklist (`TestAThreadThatOpensLate`).
   `TestAnAgentThatDoesNotStop`, `TestAnInterruptWhileAnAgentAnswers`.
 - **What people wrote elsewhere.** A Workflow can [show events](runtime.md#waiting-for-events), such as the comments
   on a pull request. A person's comment is a message of its own, with its Markdown as a quote, so that Slack tells
-  people of it. A review with its comments is one message while the comments come within a minute of the first, and
-  an edited comment changes there:
+  people of it. A later event of the same post, such as the next comment of a review or a second failed check, joins the newest
+  message of that post while no post of the thread and no message of a person came below it, so a review with its
+  comments is one message. Otherwise, or when the event no longer fits in the message, the event is a message of its own,
+  because Slack tells nobody of an edit (`TestALaterCommentJoinsTheMessageAboveIt`,
+  `TestAnEventThatDoesNotFitIsAMessageOfItsOwn`). With `conversation.detail: full` the agent's work messages don't count as
+  below, so a comment can join above them. A second failure of the same checks joins as long as nothing came below, however
+  late. From the ninth event of a group on, a post only counts the rest ("And 7 more."). An edited comment changes in place:
 
   ```text
   alice wrote on github.com:
@@ -765,11 +770,19 @@ first message's checklist (`TestAThreadThatOpensLate`).
   "I'll finish what I'm doing first, then I'll read this." shows while a step that isn't a wait is running and no step
   has taken the event, and it goes when the run reaches the wait. For an event that nobody wrote it ends "then I'll look
   at this." "I'm reading your comment now." comes once the event has sent the
-  run to an agent's step, and "I'm looking into it." for events that nobody wrote. Both go when that step ends. An event that sends it nowhere, such
+  run to an agent's step, and "I'm looking into it." for events that nobody wrote. When that step ends well they become
+  "I've read your comment." and "I've looked into it.", and stay (`TestAPostKeepsSayingThatItWasRead`). When it fails the line goes
+  (`TestAPostStopsReadingWhenItsStepEnds`). A comment that is edited while the step reads it loses the line, because the edit
+  is not the text that the step took. An event that sends it nowhere, such
   as a merge, doesn't get it. When only some events of a post did, or the post leaves some out, each of them says "(I'm
   looking into this)" instead. For each round, one post says why the agent works again. In these cases it is "Something
   came in for *Wait for the review*, so I'm working on *Write the fix* again.", and the event's own post says nothing. The
   event's text replaced that of another, its post has no room for it, or the thread heard of it late. An event that nobody wrote, such as a failed CI run, shows its text and then its site.
+  A report stands bare under the comment that its step took. When the last comment that the thread showed, which the
+  run acts on, was taken by another step, the report names its step, so that it doesn't read as the answer to that comment
+  (`TestAReportDoesNotAnswerAComment`). The thread measures a whole post, not each message, when it decides whether the post says that a step
+  looks into its events. The events of the later message of a long post that was split can therefore get no "I'm reading
+  your comment now.", and an extra "I'm working on what came in." can appear.
   Tests: `TestOnePostSaysWhyTheRunWentBack`, `TestAPostSaysWhichEventItLooksInto`, `TestAnEventThatWaitsForTheAgent`,
   `TestAnEventThatNobodyWrote`, `TestAnEventThatStartsNoAgent`, `TestAReviewIsOneMessage`,
   `TestAPostSaysWhenTheRunReadsAComment`, `TestAPostWithManyCommentsLinksTheRest`, `TestAReviewShowsInTheRunsThread`.

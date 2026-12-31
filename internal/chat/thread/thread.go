@@ -139,15 +139,18 @@ type State struct {
 	RootRefused bool `json:",omitempty"`
 	// Cards are the questions whether to start a run.
 	Cards []Card `json:",omitempty"`
+	// Queued counts the posts that the thread queued and the messages that people wrote.
+	Queued int `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.
 	Told map[string]bool `json:",omitempty"`
-	// Showed is the number of the last post about events that the thread took from the run, and EventPosts has the
-	// messages of those that can still change, by number.
-	Showed     int            `json:",omitempty"`
-	EventPosts map[int]string `json:",omitempty"`
-	// Promised has the posts, by number, that say that the run will read their events. One that leaves the run's list
+	// Showed is the number of the last post about events that the thread took from the run. Messages has, for each post,
+	// where its messages begin. EventPosts has the messages that can still change, by slot (see slotOf).
+	Showed     int               `json:",omitempty"`
+	Messages   map[int]Messages  `json:",omitempty"`
+	EventPosts map[string]string `json:",omitempty"`
+	// Promised has the messages, by slot, that say that the run will read their events. One that leaves the run's list
 	// loses that line (TestAPostThatLeavesTheListPromisesNothing).
-	Promised map[int]chat.Post `json:",omitempty"`
+	Promised map[string]chat.Post `json:",omitempty"`
 	// Tasks are those whose end the thread doesn't show yet.
 	Tasks []Task `json:",omitempty"`
 	// Decided are tasks whose posts show how they ended and not yet by whom.
@@ -289,11 +292,14 @@ func (t *thread) fill() {
 	if t.Shown == nil {
 		t.Shown = map[string]string{}
 	}
+	if t.Messages == nil {
+		t.Messages = map[int]Messages{}
+	}
 	if t.EventPosts == nil {
-		t.EventPosts = map[int]string{}
+		t.EventPosts = map[string]string{}
 	}
 	if t.Promised == nil {
-		t.Promised = map[int]chat.Post{}
+		t.Promised = map[string]chat.Post{}
 	}
 	if t.Rejecters == nil {
 		t.Rejecters = map[string]string{}

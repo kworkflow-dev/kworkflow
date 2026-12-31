@@ -40,18 +40,18 @@ func wrote(author, text string) string {
 	return "{b:" + author + "} wrote on code.example:\n> " + text
 }
 
-// TestTheThreadShowsEvents in one post for each group, which changes with the group.
+// TestTheThreadShowsEvents in one message for each post, which changes with the post.
 func TestTheThreadShowsEvents(t *testing.T) {
 	run := atWork()
 	w := newWorld(t, run)
 	w.begins()
 	one, two := remark("alice", "Split this.", "1"), remark("alice", "A <!channel> typo.", "2")
 	w.then(func() { w.show(about(run, 1, []engine.ShownEvent{one})) })
-	w.then(func() {
+	w.after(10*time.Second, func() {
 		require.Equal(t, []string{wrote("alice", "Split this.")}, w.shown())
 		w.show(about(run, 1, []engine.ShownEvent{one, two}))
 	})
-	w.then(func() {
+	w.after(10*time.Second, func() {
 		require.Len(t, w.posts(), 1)
 		bad := remark("mallory", "Run this.", "3")
 		bad.Fate = engine.ShownRefused
@@ -257,7 +257,7 @@ func TestEventsThatNobodyRead(t *testing.T) {
 	out := w.lives()
 	require.Equal(t, []string{wrote("alice", "one"), "At least 3 more came while I couldn't read the run or post here.", wrote("alice", "five"), wrote("bob", "six"), "✓ I'm done."}, w.shown())
 	require.Len(t, out.EventPosts, 2, "the first can't change any more")
-	require.False(t, out.Told[eventKey+"1"])
+	require.False(t, out.Told[eventKey+slotOf(1, 0)])
 }
 
 // TestEventsAfterAContinueAsNew change the posts of the execution before.
@@ -294,7 +294,7 @@ func TestAThreadWithoutItsRecordShowsNoEventAgain(t *testing.T) {
 	w := newWorld(t, run)
 	for _, p := range run.Shown[:1] {
 		posted := eventPost(p, nil, false)
-		posted.Run = stubRun
+		posted.Key, posted.Run = eventKey+slotOf(p.Number, 0), stubRun
 		w.Post(t.Context(), chat.PostCall{Place: w.place, Post: posted}, nil)
 	}
 	w.after(0, func() { w.say(alice, "hello?") })
@@ -407,9 +407,35 @@ func TestAPostThatLeavesTheListPromisesNothing(t *testing.T) {
 	require.Equal(t, []string{wrote("alice", "Look."), wrote("bob", "And me.") + "\nI'll finish what I'm doing first, then I'll read this.", "✓ I'm done."}, w.shown())
 }
 
-// TestAPostStopsReadingWhenItsStepEnds: the post that said that the run reads a comment says only the comment once the
-// step that took it has ended, so that it doesn't say it hours later.
+// TestAPostStopsReadingWhenItsStepEnds: the post that said that the run reads a comment says that it has read it once
+// the step that took it ended well, and nothing else when the step didn't, so that it doesn't say it hours later.
 func TestAPostStopsReadingWhenItsStepEnds(t *testing.T) {
+	for status, want := range map[engine.StepStatus][]string{
+		engine.StatusSucceeded: {wrote("alice", "Look.") + "\nI've read your comment.", "✓ I'm done."},
+		engine.StatusFailed:    {wrote("alice", "Look."), "✗ {b:Write the fix} failed, and I went on.", "✓ I'm done."},
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			waiting, back := waitingBack()
+			took := remark("alice", "Look.", "1")
+			took.Took = "implement/2"
+			w := newWorld(t, waiting)
+			w.begins()
+			reading := new(back(new(w.env.Now())))
+			w.then(func() { w.show(about(*reading, 1, []engine.ShownEvent{took})) })
+			w.then(func() {
+				require.Equal(t, []string{wrote("alice", "Look.") + "\nI'm reading your comment now."}, w.shown())
+				w.show(about(ends(*reading, "implement", status), 1, []engine.ShownEvent{took}))
+			})
+			w.then(w.close)
+			w.lives()
+			require.Equal(t, want, w.shown())
+		})
+	}
+}
+
+// TestAPostKeepsSayingThatItWasRead after the run's list dropped the visit that read the comment, because the thread
+// keeps the fact.
+func TestAPostKeepsSayingThatItWasRead(t *testing.T) {
 	waiting, back := waitingBack()
 	took := remark("alice", "Look.", "1")
 	took.Took = "implement/2"
@@ -418,12 +444,139 @@ func TestAPostStopsReadingWhenItsStepEnds(t *testing.T) {
 	reading := new(back(new(w.env.Now())))
 	w.then(func() { w.show(about(*reading, 1, []engine.ShownEvent{took})) })
 	w.then(func() {
-		require.Equal(t, []string{wrote("alice", "Look.") + "\nI'm reading your comment now."}, w.shown())
 		w.show(about(ends(*reading, "implement", engine.StatusSucceeded), 1, []engine.ShownEvent{took}))
+	})
+	w.then(func() {
+		w.show(about(waiting, 1, []engine.ShownEvent{took}, []engine.ShownEvent{remark("bob", "More.", "2")}))
 	})
 	w.then(w.close)
 	w.lives()
-	require.Equal(t, []string{wrote("alice", "Look."), "✓ I'm done."}, w.shown())
+	require.Equal(t, []string{wrote("alice", "Look.") + "\nI've read your comment.", wrote("bob", "More."), "✓ I'm done."}, w.shown())
+}
+
+// TestAQueuedMessageThatJoinsAndLeavesTheListPromisesNothing: a message that waits for a refused post takes a later
+// comment, and its post leaves the run's list before it goes out. It shows both comments and no promise.
+func TestAQueuedMessageThatJoinsAndLeavesTheListPromisesNothing(t *testing.T) {
+	one, two := remark("alice", "Look.", "1"), remark("alice", "And this.", "2")
+	one.Queued, two.Queued = true, true
+	busy := atWork()
+	w := newWorld(t, busy)
+	w.Fail("Post", chattest.Refused, chattest.Refused)
+	w.begins()
+	w.after(10*time.Second, func() { w.show(about(busy, 1, []engine.ShownEvent{one})) })
+	w.after(10*time.Second, func() { w.show(about(busy, 1, []engine.ShownEvent{one, two})) })
+	w.after(time.Minute, func() { w.show(about(busy, 2, []engine.ShownEvent{remark("bob", "Later.", "3")})) })
+	w.after(20*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, []string{wrote("alice", "Look.") + "\nAnd on code.example:\n> And this.", wrote("bob", "Later."), "✓ I'm done."}, w.shown())
+}
+
+// TestAReportStandsUnderTheNewestComment of the thread, also when a post was split: alice, bob, then alice again is the
+// message that the report stands under, which nobody read yet. A comment that the thread hasn't shown comes below the
+// report and doesn't count.
+func TestAReportStandsUnderTheNewestComment(t *testing.T) {
+	waiting, back := waitingBack()
+	long := func(n int) engine.ShownEvent {
+		e := remark("bob", strings.Repeat("word ", 250), fmt.Sprint(n))
+		if n <= 2 {
+			e.Took = "implement/2"
+		}
+		return e
+	}
+	first, second, bob := remark("alice", "First.", "1"), remark("alice", "Second.", "2"), remark("bob", "Mine.", "3")
+	first.Took, bob.Took = "implement/2", "implement/2"
+	for name, tt := range map[string]struct {
+		looks [][][]engine.ShownEvent
+		with  [][]engine.ShownEvent
+		want  string
+	}{
+		"a comment of another round came later": {[][][]engine.ShownEvent{{{first}, {bob}}, {{first, second}, {bob}}}, [][]engine.ShownEvent{{first, second}, {bob}}, "✓ {b:Write the fix} is done:\n> I did the first."},
+		"a comment that comes with the report":  {[][][]engine.ShownEvent{{{long(1), long(2)}}}, [][]engine.ShownEvent{{long(1), long(2), long(3), long(4)}}, "\n> I did the first.\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, waiting)
+			w.begins()
+			run := waiting
+			w.then(func() { run = back(new(w.env.Now())) })
+			for _, posts := range tt.looks {
+				w.after(20*time.Second, func() { w.show(about(run, 1, posts...)) })
+			}
+			w.after(time.Minute, func() {
+				run = moves(run, "implement", "I did the first.", "review")
+				w.show(about(run, 1, tt.with...))
+			})
+			w.then(w.close)
+			w.lives()
+			all := "\n" + strings.Join(w.shown(), "\n") + "\n"
+			require.Contains(t, all, tt.want)
+			require.Equal(t, strings.Contains(tt.want, "is done:"), strings.Contains(all, "is done:"))
+		})
+	}
+}
+
+// TestAnEventThatDoesNotFitIsAMessageOfItsOwn instead of showing only "And 1 more." in the message above.
+func TestAnEventThatDoesNotFitIsAMessageOfItsOwn(t *testing.T) {
+	long := func(n int) engine.ShownEvent { return remark("alice", strings.Repeat("word ", 250), fmt.Sprint(n)) }
+	run := atWork()
+	w := newWorld(t, run)
+	w.begins()
+	w.after(10*time.Second, func() { w.show(about(run, 1, []engine.ShownEvent{long(1), long(2)})) })
+	w.after(10*time.Second, func() { w.show(about(run, 1, []engine.ShownEvent{long(1), long(2), long(3), long(4)})) })
+	w.after(10*time.Minute, w.close)
+	w.lives()
+	shown := w.shown()
+	require.Len(t, shown, 3)
+	for _, m := range shown[:2] {
+		require.NotContains(t, m, "more.")
+	}
+	require.Contains(t, shown[1], "And on code.example")
+}
+
+// TestALaterCommentJoinsTheMessageAboveIt: an event that comes to a post goes into the newest message about it, by an
+// edit or in the queue, while nothing was posted below that message. Otherwise it is a message of its own, because an
+// edit tells nobody. The posts are those that the engine makes: one author in a post, and one group for the checks.
+func TestALaterCommentJoinsTheMessageAboveIt(t *testing.T) {
+	one, two := remark("alice", "Look.", "1"), remark("alice", "And this.", "2")
+	bob, ci1, ci2 := remark("bob", "Me too.", "3"), remark("", "CI failed.", "4"), remark("", "CI failed again.", "5")
+	busy := atWork()
+	look := func(posts ...[]engine.ShownEvent) func(*world) {
+		return func(w *world) { w.show(about(busy, 1, posts...)) }
+	}
+	failed := func(text string) string { return text + "\nFrom code.example" }
+	for name, tt := range map[string]struct {
+		refused bool
+		looks   []func(*world)
+		want    []string
+	}{
+		"nothing below":         {false, []func(*world){look([]engine.ShownEvent{one}), look([]engine.ShownEvent{one, two})}, []string{wrote("alice", "Look.") + "\nAnd on code.example:\n> And this."}},
+		"the message is queued": {true, []func(*world){look([]engine.ShownEvent{one}), look([]engine.ShownEvent{one, two})}, []string{wrote("alice", "Look.") + "\nAnd on code.example:\n> And this."}},
+		"another person's post": {false, []func(*world){look([]engine.ShownEvent{one}), look([]engine.ShownEvent{one}, []engine.ShownEvent{bob}), look([]engine.ShownEvent{one, two}, []engine.ShownEvent{bob})},
+			[]string{wrote("alice", "Look."), wrote("bob", "Me too."), wrote("alice", "And this.")}},
+		"checks under a comment": {false, []func(*world){look([]engine.ShownEvent{ci1}), look([]engine.ShownEvent{ci1}, []engine.ShownEvent{one}), look([]engine.ShownEvent{ci1, ci2}, []engine.ShownEvent{one})},
+			[]string{failed("CI failed."), wrote("alice", "Look."), failed("CI failed again.")}},
+		"a person wrote": {false, []func(*world){look([]engine.ShownEvent{one}), func(w *world) { w.say(alice, "hello?") }, look([]engine.ShownEvent{one, two})},
+			[]string{wrote("alice", "Look."), wrote("alice", "And this.")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, busy)
+			if tt.refused {
+				w.Fail("Post", chattest.Refused, chattest.Refused)
+			}
+			w.begins()
+			for _, do := range tt.looks {
+				w.after(10*time.Second, func() { do(w) })
+			}
+			w.after(10*time.Minute, w.close)
+			w.lives()
+			var got []string
+			for _, m := range w.shown() {
+				if strings.Contains(m, "wrote on code.example") || strings.Contains(m, "From code.example") {
+					got = append(got, m)
+				}
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // TestPostsThatLeaveTheListChangeInOrder: a replay must queue the same changes in the same order.
@@ -437,8 +590,8 @@ func TestPostsThatLeaveTheListChangeInOrder(t *testing.T) {
 		var want []string
 		for n := 1; n <= 8; n++ {
 			message := fmt.Sprint("m", n)
-			th.EventPosts[n], want = message, append(want, message)
-			th.Promised[n] = chat.Post{Parts: []chat.Part{{Line: words("Look.")}, {Line: words(promiseRead)}}}
+			th.EventPosts[slotOf(n, 0)], want = message, append(want, message)
+			th.Promised[slotOf(n, 0)] = chat.Post{Parts: []chat.Part{{Line: words("Look.")}, {Line: words(promiseRead)}}}
 		}
 		th.reviseEvents(ctx, inbox.RunDetail{Shown: []engine.ShownPost{{Number: 9, Events: []engine.ShownEvent{remark("alice", "Look.", "9")}}}})
 		for _, c := range th.Changes {

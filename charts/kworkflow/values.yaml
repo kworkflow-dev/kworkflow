@@ -344,14 +344,17 @@ server:
 
 people:
   # -- People the chart creates a Person record for, in the release namespace. Each entry
-  # has `user`, and optionally `groups`, `accounts` and `suspended`, as in the Person's
+  # has `user`, and optionally `groups`, `accounts`, `suspended` and `scim`, as in the Person's
   # spec. The chart names each record after its user, and refuses an entry with any other field.
   # A person needs no record to sign in. A record suspends a person, and whoever acts from a
   # Slack account or signs in with an oidc account that it lists is its person. Write a Slack
   # account as <team ID>/<user ID>, and an oidc account as <issuer>#<subject>, with the issuer as
   # server.oidc.issuer has it. Give a record one GitHub ID. Nobody acts in Slack without a record
-  # that lists their Slack account. Apply the CRDs before an upgrade that adds
-  # records, because Helm doesn't upgrade CRDs. Apply a long list as Person objects instead, because
+  # that lists their Slack account. `scim` has `source` and `externalID` to hand a record to an
+  # identity provider's push, which then owns that block. The block can't be taken out of the
+  # record afterwards. Its `inactive` refuses the person, as `suspended` does. Apply the CRDs
+  # before an upgrade that adds records, because Helm doesn't upgrade CRDs. Apply a long list as
+  # Person objects instead, because
   # Helm keeps the release in one Secret of at most 1 MiB. See
   # docs/auth.md#people-and-their-records.
   records: []
@@ -361,6 +364,7 @@ people:
   #     - {system: slack, id: T0123/U0456}
   #     - {system: oidc, id: "https://id.example.com#a1b2c3"}
   #   suspended: false
+  #   scim: {source: pocket-id, externalID: a1b2c3}
 
 # -- The authoring servers, through which agents add Workflows and WorkflowTriggers. Each mode
 # runs as its own Deployment with its own ServiceAccount, and an agent gets a mode by the

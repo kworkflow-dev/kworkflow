@@ -72,7 +72,37 @@ tests:
           suspend: true
     asserts:
       - failedTemplate:
-          errorMessage: "people.records: carol has the field suspend, and a Person has only user, groups, accounts and suspended"
+          errorMessage: "people.records: carol has the field suspend, and a Person has only user, groups, accounts, suspended and scim"
+
+  - it: writes the scim block of a record handed to an identity provider
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: carol
+          scim: {source: pocket-id, externalID: a1b2c3}
+    asserts:
+      - equal:
+          path: spec.scim
+          value: {source: pocket-id, externalID: a1b2c3}
+
+  - it: writes inactive of a record handed to an identity provider
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: carol
+          scim: {source: pocket-id, externalID: "1", inactive: Disabled}
+    asserts:
+      - equal: {path: spec.scim.inactive, value: Disabled}
+
+  - it: refuses a null in the scim block
+    template: templates/people.yaml
+    set:
+      people.records:
+        - user: carol
+          scim: {source: pocket-id, externalID: "1", inactive: null}
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.records: the scim of carol has no value for inactive. Leave the field out or give it one"
 
   # The API server reads a null as a field that isn't there.
   - it: refuses a field without a value, such as suspended with nothing after it

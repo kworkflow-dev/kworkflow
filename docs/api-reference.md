@@ -665,6 +665,24 @@ _Appears in:_
 | `status` _[PersonStatus](#personstatus)_ |  |  | Optional: \{\} <br /> |
 
 
+#### PersonInactive
+
+_Underlying type:_ _string_
+
+PersonInactive says why an identity provider made a person inactive.
+
+_Validation:_
+- Enum: [Disabled Removed]
+
+_Appears in:_
+- [PersonSCIM](#personscim)
+
+| Field | Description |
+| --- | --- |
+| `Disabled` | InactiveDisabled means the provider disabled the person.<br /> |
+| `Removed` | InactiveRemoved means the provider removed the person.<br /> |
+
+
 #### PersonList
 
 
@@ -681,6 +699,29 @@ PersonList is a list of Persons.
 | `kind` _string_ | `PersonList` | | |
 | `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `items` _[Person](#person) array_ |  |  |  |
+
+
+#### PersonSCIM
+
+
+
+PersonSCIM is what one identity provider said of a person.
+
+
+
+_Appears in:_
+- [PersonSpec](#personspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `source` _string_ | Source names the provider, as the token that pushes for it does. It is a short name,<br />not system, kworkflow or machine, and it can't change. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
+| `externalID` _string_ | ExternalID is the provider's ID of the person. It can't change. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `inactive` _[PersonInactive](#personinactive)_ | Inactive refuses the person where suspended does, and a push can't lift suspended. Without it<br />the provider has the person active. Disabled means the provider disabled them, and Removed<br />that it removed them. |  | Enum: [Disabled Removed] <br />Optional: \{\} <br /> |
+| `email` _string_ | Email is the person's address at the provider. |  | MaxLength: 320 <br />Optional: \{\} <br /> |
+| `userName` _string_ | UserName is the person's user name at the provider. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `displayName` _string_ | DisplayName is the name that the provider shows for the person. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `givenName` _string_ | GivenName is the person's given name at the provider. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `familyName` _string_ | FamilyName is the person's family name at the provider. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
 
 
 #### PersonSpec
@@ -700,6 +741,7 @@ _Appears in:_
 | `groups` _[PrincipalName](#principalname) array_ | Groups are the person's groups, at most 32. They count for a person who signs in or acts<br />in Slack from an account in accounts. A sign-in keeps the token's groups too. |  | MaxItems: 32 <br />MaxLength: 1024 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `accounts` _[Account](#account) array_ | Accounts are the person's accounts in other systems. An account belongs to one person.<br />When two Persons list the same account, it stands for neither and both get the<br />Conflict condition. List one github account. The server refuses a person whose Slack<br />account or sign-in is in a record with two. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `suspended` _boolean_ | Suspended refuses the person at every sign-in, with a static token, and for every bridge<br />that acts for them. |  | Optional: \{\} <br /> |
+| `scim` _[PersonSCIM](#personscim)_ | SCIM is what an identity provider pushed about the person. A push writes this block and<br />nothing else in the record. A record made by hand has none, and an operator may add the<br />block to such a record, with source and externalID, to hand it to a push. Once there, the<br />block can't be taken out, and source and externalID can't change. Delete the record instead. |  | Optional: \{\} <br /> |
 
 
 #### PersonStatus
@@ -715,7 +757,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions holds NameMismatch, True when the object's name isn't the one its user gives,<br />and Conflict, True when another Person lists one of its accounts. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions holds NameMismatch, True when the object's name isn't the one its user gives,<br />and Conflict, True when another Person lists one of its accounts or has its scim source and externalID. |  | Optional: \{\} <br /> |
 
 
 #### PrincipalName

@@ -75,6 +75,8 @@ func broken(p *v1alpha1.Person) string {
 		return fmt.Sprintf("the Person %s should be named %s (NameMismatch)", p.Name, NameFor(string(p.Spec.User)))
 	case p.Spec.Suspended:
 		return "the Person " + p.Name + " is suspended"
+	case p.Spec.SCIM != nil && p.Spec.SCIM.Inactive != "":
+		return fmt.Sprintf("the Person %s is inactive at its identity provider (%s)", p.Name, p.Spec.SCIM.Inactive)
 	case len(p.Spec.Groups) > MaxGroups:
 		return fmt.Sprintf("the Person %s lists more than %d groups", p.Name, MaxGroups)
 	// A record from before the CRD refused it keeps such a group through later updates.
@@ -119,11 +121,21 @@ func only(records []v1alpha1.Person, matches func(*v1alpha1.Person) bool, severa
 	return Answer{Person: found}
 }
 
-// claims counts the records that list each account.
+// held is what p can be claimed by: its accounts, and its scim source and externalID as an account of
+// the system scim:<source>. It returns a copy, because the cache shares the record.
+func held(p *v1alpha1.Person) []v1alpha1.Account {
+	accounts := slices.Clone(p.Spec.Accounts)
+	if s := p.Spec.SCIM; s != nil {
+		accounts = append(accounts, v1alpha1.Account{System: "scim:" + v1alpha1.AccountSystem(s.Source), ID: s.ExternalID})
+	}
+	return accounts
+}
+
+// claims counts the records that hold each account or scim identity.
 func claims(records []v1alpha1.Person) map[v1alpha1.Account]int {
 	n := map[v1alpha1.Account]int{}
 	for i := range records {
-		for _, account := range records[i].Spec.Accounts {
+		for _, account := range held(&records[i]) {
 			n[account]++
 		}
 	}
@@ -145,7 +157,7 @@ func conditions(p *v1alpha1.Person, claimed map[v1alpha1.Account]int) []metav1.C
 	if want := NameFor(string(p.Spec.User)); p.Name != want {
 		mismatch = "The server refuses this record's user. The record must be named " + want
 	}
-	for _, account := range p.Spec.Accounts {
+	for _, account := range held(p) {
 		if claimed[account] > 1 {
 			conflict = fmt.Sprintf("Another Person lists the %s account %s, so it stands for nobody", account.System, account.ID)
 			break

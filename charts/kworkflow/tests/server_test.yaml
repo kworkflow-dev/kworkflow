@@ -292,6 +292,19 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: OIDC_ACCOUNT_CLAIMS, value: "github=github_login,kubernetes=email"}
 
+  - it: accepts ID tokens for other clients too
+    set:
+      server.oidc.issuer: https://idp.example.com
+      server.oidc.clientID: kworkflow
+      server.oidc.otherClientIDs: [kw]
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_CLIENT_ID, value: "kworkflow,kw"}
+
   - it: refuses an OIDC issuer without a client ID
     set:
       server.oidc.issuer: https://idp.example.com

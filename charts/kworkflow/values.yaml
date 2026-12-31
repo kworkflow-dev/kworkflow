@@ -287,8 +287,12 @@ server:
     # -- The issuer whose ID tokens the inbox accepts. Empty accepts only inboxTokensSecret,
     # which may then be empty for an OIDC-only inbox.
     issuer: ""
-    # -- The audience the ID tokens must carry. Required with an issuer.
+    # -- The audience of the ID tokens, which is the login proxy's client at the issuer. Required
+    # with an issuer.
     clientID: ""
+    # -- More clients whose ID tokens the inbox accepts, such as the one that people sign in to
+    # `kw` with.
+    otherClientIDs: []
     # -- The ID token claim that names the person.
     usernameClaim: email
     # -- Prefix added to the username. Empty means "<issuer>#" for any claim but email and

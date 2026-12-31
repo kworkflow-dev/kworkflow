@@ -673,7 +673,7 @@ type serverFlags struct {
 	eventNamespaces string
 	peopleNamespace string
 	oidcIssuer      string
-	oidcClientID    string
+	oidcClientIDs   string
 	oidcCA          string
 	userClaim       string
 	userPrefix      string
@@ -696,7 +696,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.eventNamespaces, "event-namespaces", "", "Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster")
 	peopleNamespaceFlag(fs, &f.peopleNamespace)
 	fs.StringVar(&f.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens")
-	fs.StringVar(&f.oidcClientID, "oidc-client-id", "", "Audience the ID tokens must carry")
+	fs.StringVar(&f.oidcClientIDs, "oidc-client-id", "", "Comma-separated clients of the issuer. The inbox accepts an ID token whose audience is one of them")
 	fs.StringVar(&f.oidcCA, "oidc-ca-file", "", "CA bundle the issuer's certificate chains to. Empty uses the system roots")
 	fs.StringVar(&f.userClaim, "oidc-username-claim", "email", "ID token claim that names the person")
 	fs.StringVar(&f.userPrefix, "oidc-username-prefix", "", "Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none")
@@ -791,7 +791,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 	}
 	if f.oidcIssuer != "" {
-		if ib.OIDC, err = inbox.NewOIDC(ctx, f.oidcIssuer, f.oidcClientID, f.oidcCA, logger); err != nil {
+		if ib.OIDC, err = inbox.NewOIDC(ctx, f.oidcIssuer, commaList(f.oidcClientIDs), f.oidcCA, logger); err != nil {
 			return err
 		}
 		ib.OIDC.UserClaim, ib.OIDC.UserPrefix = f.userClaim, inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -41,12 +42,15 @@ type OIDC struct {
 	// could name someone else's account and approve their own run.
 	AccountClaims map[string]string
 
-	client   *http.Client
-	clientID string
-	logger   *slog.Logger
+	client    *http.Client
+	clientIDs []string
+	logger    *slog.Logger
 }
 
 var oidcRetry = 10 * time.Second
+
+// go-oidc checks for one client only, so identify checks the audience (TestOIDCAcceptsEachOfItsClients).
+var verifierConfig = &oidc.Config{SkipClientIDCheck: true}
 
 // errOIDCNotReady says that the server has not read the discovery document yet. Inbox.identify answers it with a 503.
 var errOIDCNotReady = errors.New("oidc issuer not loaded")
@@ -56,12 +60,12 @@ var errOIDCNotReady = errors.New("oidc issuer not loaded")
 // issuer. After any other failure it returns an OIDC that refuses ID tokens with
 // errOIDCNotReady, and tries again every oidcRetry until ctx ends. The caller sets the
 // claims and prefixes.
-func NewOIDC(ctx context.Context, issuer, clientID, caFile string, logger *slog.Logger) (*OIDC, error) {
+func NewOIDC(ctx context.Context, issuer string, clientIDs []string, caFile string, logger *slog.Logger) (*OIDC, error) {
 	client, err := httpx.IssuerClient(caFile)
 	if err != nil {
 		return nil, err
 	}
-	o := &OIDC{Issuer: issuer, client: client, clientID: clientID, logger: logger}
+	o := &OIDC{Issuer: issuer, client: client, clientIDs: clientIDs, logger: logger}
 	verifier, err := o.discover(ctx)
 	if err == nil {
 		o.verifier.Store(verifier)
@@ -89,7 +93,7 @@ func (o *OIDC) discover(ctx context.Context) (*oidc.IDTokenVerifier, error) {
 	if doc.JWKSURI == "" {
 		return nil, fmt.Errorf("oidc issuer %s: discovery document has no jwks_uri", o.Issuer)
 	}
-	return provider.Verifier(&oidc.Config{ClientID: o.clientID}), nil
+	return provider.Verifier(verifierConfig), nil
 }
 
 // retry logs another issuer's name once until the answer changes. It logs no other
@@ -183,6 +187,9 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 	token, err := verifier.Verify(r.Context(), raw)
 	if err != nil {
 		return Identity{}, err
+	}
+	if !slices.ContainsFunc(token.Audience, func(aud string) bool { return slices.Contains(o.clientIDs, aud) }) {
+		return Identity{}, fmt.Errorf("the token is for %q, not for a client of the inbox", token.Audience)
 	}
 	var claims map[string]any
 	if err := token.Claims(&claims); err != nil {

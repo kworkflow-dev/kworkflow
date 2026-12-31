@@ -35,7 +35,7 @@ func TestAWholeChannelHearsWhatCameBefore(t *testing.T) {
 	s.eventually(func() bool { return len(got()) == 3 })
 	s.answers(whole, 1, "ok")
 	s.eventually(func() bool {
-		return slices.ContainsFunc(s.shown(whole), func(p string) bool { return strings.Contains(p, hintWhole) })
+		return slices.ContainsFunc(s.shown(whole), func(p string) bool { return strings.Contains(p, hintCalled) })
 	})
 	require.NoError(t, s.Deliver(t.Context(), chat.Event{Kind: chat.Written, Place: whole, Message: chat.Message{ID: "9.9", At: time.Now().UTC(), Person: &bob, Text: "in a thread"}}))
 	s.eventually(func() bool { return got()["in a thread"] == 1 })

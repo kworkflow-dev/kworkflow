@@ -185,6 +185,7 @@ const (
 type inboxClient struct {
 	server *url.URL
 	token  string
+	signIn *signIn // replaces token if set
 	http   *http.Client
 }
 
@@ -204,8 +205,8 @@ func newInboxClient(server, token string, allowHTTP bool) (*inboxClient, error) 
 	if u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 		return nil, fmt.Errorf("the server's address must be a URL such as https://inbox.example.com, not %q", server)
 	}
-	if host := u.Hostname(); u.Scheme == "http" && !allowHTTP && host != "localhost" && !net.ParseIP(host).IsLoopback() {
-		return nil, fmt.Errorf("http would send your token to %s unencrypted. Use https, or -allow-http on a network that you trust", host)
+	if !allowHTTP && !private(u) {
+		return nil, fmt.Errorf("http would send your token to %s unencrypted. Use https, or -allow-http on a network that you trust", u.Hostname())
 	}
 	return &inboxClient{server: u, token: token, http: &http.Client{
 		Timeout: requestTimeout,
@@ -213,6 +214,11 @@ func newInboxClient(server, token string, allowHTTP bool) (*inboxClient, error) 
 			return errors.New("the server sent a redirect, as a login proxy does. Use the address of the inbox itself")
 		},
 	}}, nil
+}
+
+// private is whether nobody on the network can read what goes to u.
+func private(u *url.URL) bool {
+	return u.Scheme == "https" || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
 }
 
 func (c *inboxClient) tasks(ctx context.Context) (taskList, error) {
@@ -264,7 +270,13 @@ func (c *inboxClient) do(ctx context.Context, method, path string, in, out any) 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	token := c.token
+	if c.signIn != nil {
+		if token, err = c.signIn.token(ctx); err != nil {
+			return unsentError{err}
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

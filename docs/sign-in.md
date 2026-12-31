@@ -52,8 +52,8 @@ The server reads the provider's discovery document when it starts.
   your own. [When the provider is down](#when-the-provider-is-down) says what
   happens when it can't.
 - An oauth2-proxy for the inbox alone, with its own client at the provider. The token's
-  audience is that client, so the inbox accepts only tokens that this proxy got. The
-  provider's list of who may use the client is then the list of who may open the inbox.
+  audience is that client, so the inbox accepts only tokens that this proxy got, and those of
+  the clients in `otherClientIDs`. The provider's list of who may use the client is then the list of who may open the inbox.
 
 ## Which paths go behind the sign-in
 
@@ -298,6 +298,63 @@ UI uses the server's codec. oauth2-proxy's `--skip-auth-route` can let those pat
 on the one host. By default it then removes the caller's own `Authorization` header when it
 passes one of its own on (`--skip-auth-strip-headers`), and a direct event carries its token
 in that header. A second host name has no such setting to get wrong.
+
+## Sign in from a terminal
+
+[`kw`](terminal.md) can't use the browser's session. It signs a person in with a code that they
+enter in a browser, which OAuth calls the device authorization grant. For that it needs a client of
+its own at the provider:
+
+| Field | Value |
+|---|---|
+| Client type | Public. `kw` runs on people's machines and can't keep a secret |
+| Grants | Device code and refresh token |
+| Callback URL | None |
+| Who can sign in | The groups that may use kworkflow |
+
+In Pocket ID, turn on "Public Client". The device code needs no setting there.
+
+Add the client's ID next to the proxy's:
+
+```yaml
+server:
+  oidc:
+    otherClientIDs: [<the ID of kw's client>]
+```
+
+The inbox then accepts ID tokens for either client, and reads the same claims from both. So a person
+has the same name and groups in `kw` as in the browser. The [codec endpoints](operations.md#temporals-ui-and-cli)
+accept them too. List only clients that people sign in to for kworkflow, because whoever runs a listed
+client can act as each person who signs in to it.
+
+`kw` asks for the scopes `openid`, `profile`, `email`, `groups` and `offline_access`, without those
+that the provider's discovery document doesn't list. The provider must send a refresh token, or `kw`
+refuses the sign-in.
+
+We tried this with Pocket ID 3.5.0.
+
+### The address for `kw`
+
+`kw` can't pass the login proxy, which puts `/v1/tasks` and `/v1/runs` behind the browser's session.
+Give it an address that leads to the server's Service without the proxy:
+
+- Inside the cluster, that is the Service. It has no TLS, so `kw` needs `-allow-http` there.
+- From outside, that is a second host name with `https` that sends only `/v1/tasks` and `/v1/runs` to
+  the Service. The server checks the ID token on each request itself.
+
+### End somebody's sign-in
+
+Anybody can ask a public client for a code. If they get a person to enter it, they get that person's
+refresh token. They then stay signed in as the person for as long as the provider renews it, which can
+be months. Tell people to enter only a code that their own `kw` shows.
+
+To end such a sign-in, or one on a lost device:
+
+1. Remove the access of `kw`'s client for that person at the provider. In Pocket ID, the person does
+   this in their own list of apps. No refresh token of that sign-in works after that.
+2. An ID token that was already issued works until it expires, which is an hour with Pocket ID. To
+   stop it at once, [suspend the record that lists the person's sign-in](auth.md#a-sign-in-and-its-record).
+   That keeps the person out everywhere, so take it back after the hour.
 
 ## Be the person of your record
 

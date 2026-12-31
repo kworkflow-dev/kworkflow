@@ -345,7 +345,8 @@ Each takes it from `Inbox.actingFor`. Test:
    server with no static tokens until you fix the file. Test:
    `TestLoadTokensRefusesReservedNames`.
 2. **An OIDC ID token.** The inbox verifies the signature, the issuer, the expiry and the
-   audience (`internal/inbox/oidc.go:NewOIDC`). It refuses a token over 16 KiB before
+   audience (`internal/inbox/oidc.go:NewOIDC`). The audience must name one of the clients in
+   `server.oidc` (`TestOIDCAcceptsEachOfItsClients`). It refuses a token over 16 KiB before
    it parses it. An Entra ID token at its 200-group limit fits. With the `email` claim it refuses a token
    whose `email_verified` is present and not `true`. A token without `email_verified` passes,
    as it does at the API server. For any other claim it prefixes the username with `issuer#` by

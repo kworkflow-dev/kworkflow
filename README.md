@@ -166,8 +166,8 @@ Two alerts and some panels also need [Temporal's own metrics](docs/operations.md
 | [`docs/decisions.md`](docs/decisions.md) | Why it is built this way, what we turned down, and when we would look again |
 | [`docs/demo.md`](docs/demo.md) | The end-to-end demo, step by step |
 | [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
-| [`docs/sign-in.md`](docs/sign-in.md) | How to sign in to the inbox page with an identity provider, with Pocket ID and oauth2-proxy as the example, how a Person record makes that sign-in the same person as in Slack, and how Pocket ID pushes people |
-| [`docs/terminal.md`](docs/terminal.md) | How to read and answer your tasks in a terminal with `kw`, and follow and message runs |
+| [`docs/sign-in.md`](docs/sign-in.md) | How to sign in to the inbox page with an identity provider, with Pocket ID and oauth2-proxy as the example, how a Person record makes that sign-in the same person as in Slack, how Pocket ID pushes people, and how to let `kw` sign in |
+| [`docs/terminal.md`](docs/terminal.md) | How to sign in, and read and answer your tasks, in a terminal with `kw`, and follow and message runs |
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, the `Person` record and who it refuses, who may push people over SCIM, and the open security findings |
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, calling another Workflow, the inbox list, starting a run through the API, reading where a run is, messages to a run, interrupting an agent, and conversations with an agent |

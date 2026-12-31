@@ -149,3 +149,17 @@ whom the provider just removed. The next sync undoes it.
 
 We would look again when authentik, Entra or Okta come, which send `PATCH` and filters, or when the
 push needs more than one source.
+
+## 8. A terminal signs in with a code
+
+2026-12-31. In use.
+
+`kw` shows a code, and the person enters it in a browser on any device. `kw` often runs in a
+container or on a small device, without a browser of its own. The inbox accepts ID tokens for
+`kw`'s client next to the login proxy's, and still has no sign-in endpoints itself.
+
+We turned down a redirect to a port on the machine that `kw` runs on, because the browser is often
+on another one. We also turned down sharing the proxy's client, because that one has a secret.
+
+The price is that somebody can send a person a code and be signed in as them if they enter it. The
+[docs](sign-in.md#sign-in-from-a-terminal) warn about it.

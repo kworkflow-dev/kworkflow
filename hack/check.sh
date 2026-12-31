@@ -71,12 +71,13 @@ else
     [ "$d" = . ] || echo "$module/$d"
   done <<<"$changed" | sort -u >"$tmp/pkgs"
   # Every package whose code or tests import a changed package, and the changed packages themselves.
-  while IFS= read -r p; do pkgs+=("./${p#"$module"/}"); done < <(
-    go list -e -test -f '{{.ImportPath}} {{join .Deps " "}}' ./... | awk -v want="$tmp/pkgs" '
+  deps=$(go list -e -test -f '{{.ImportPath}} {{join .Deps " "}}' ./...)
+  affected=$(awk -v want="$tmp/pkgs" '
       BEGIN { while ((getline p < want) > 0) changed[p] = 1 }
       { p = $1; sub(/\.test$/, "", p); sub(/_test$/, "", p)
-        for (i = 1; i <= NF; i++) if ($i in changed) { print p; next } }' |
-      grep -vE "^$module/test/(e2e|load)$" | sort -u)
+        for (i = 1; i <= NF; i++) if ($i in changed) { print p; next } }' <<<"$deps" |
+    { grep -vE "^$module/test/(e2e|load)$" || true; } | sort -u)
+  while IFS= read -r p; do [ -z "$p" ] || pkgs+=("./${p#"$module"/}"); done <<<"$affected"
   read -ra pkgs <<<"$(printf '%s\n' "${pkgs[@]}" | sort -u | tr '\n' ' ')"
 fi
 workflows=()
@@ -161,14 +162,20 @@ fi
 # -short skips the slowest engine tests. CI's scope job passes it to a pull request that doesn't touch these.
 short=-short
 ! touched '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)|^internal/engine/|^go\.(mod|sum)$' || short=''
-# CI runs internal/engine in a job of its own: beside other packages its tests pass the 20 minute limit on 4 CPUs.
+# CI runs internal/engine in a job of its own, test-engine. Beside other packages its tests take longer than the 20 minute limit on 4 CPUs.
 module=$(go list -m)
-[ "${pkgs[0]}" != ./... ] || { pkgs=(); while IFS= read -r p; do pkgs+=("./${p#"$module"/}"); done < <(go list ./...); }
+if [ "${pkgs[0]}" = ./... ]; then
+  all=$(go list ./...)
+  pkgs=()
+  while IFS= read -r p; do pkgs+=("./${p#"$module"/}"); done <<<"$all"
+fi
 others=()
 engine=false
 for p in "${pkgs[@]}"; do if [ "$p" = ./internal/engine ]; then engine=true; else others+=("$p"); fi; done
-[ ${#others[@]} -eq 0 ] || step "go test${short:+ $short} ${others[*]}" go test -race $short -count=1 -timeout 20m "${others[@]}"
-! $engine || step "go test${short:+ $short} -parallel 16 ./internal/engine" go test -race $short -parallel 16 -count=1 -timeout 20m ./internal/engine
+# The four packages that always run keep others from being empty. The label is the command, so a test sees its flags.
+test_step() { step "$*" "$@"; }
+test_step go test -race $short -count=1 -timeout 20m "${others[@]}"
+! $engine || test_step go test -race $short -parallel 16 -count=1 -timeout 20m ./internal/engine
 # -race skips the dispatch test, so CI runs it again without it.
 [ -n "$short" ] || step "dispatches without -race" go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 # internal/expr skips its size and cost-limit tests under -race.

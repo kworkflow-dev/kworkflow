@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -40,7 +41,7 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("./...", pkgs)
 
     def test_short_unless_the_change_touches_the_engine(self):
-        self.assertIn("go test -short ./", "\n".join(self.plan("internal/ids/ids.go")))
+        self.assertIn("go test -race -short ", "\n".join(self.plan("internal/ids/ids.go")))
         self.assertNotIn("-short", "\n".join(self.plan("internal/engine/x.go")))
 
     def test_testdata_belongs_to_its_package(self):
@@ -62,9 +63,8 @@ class PlanTest(unittest.TestCase):
         for files in (("internal/engine/x.go",), ("go.mod",), ("internal/ids/ids.go",)):
             steps = self.plan(*files)
             [engine] = engine_steps(steps)
-            self.assertTrue(engine.endswith("-parallel 16 ./internal/engine"), engine)
-            self.assertEqual(len([s for s in steps if s.startswith("go test ") and "-parallel 16" not in s
-                                  and not s.endswith("without -race")]), 1)
+            self.assertIn("-race", engine.split())
+            self.assertTrue(engine.endswith("-parallel 16 -count=1 -timeout 20m ./internal/engine"), engine)
             first = [s for s in steps if s.startswith("go test ") and s is not engine][0]
             self.assertNotIn("./internal/engine", first.split())
             self.assertIn("./internal/compiler", first.split())
@@ -88,6 +88,38 @@ class PlanTest(unittest.TestCase):
         steps = self.plan(".github/workflows/ci.yaml", ".github/workflows/deleted.yaml")
         self.assertIn("actionlint .github/workflows/ci.yaml", steps)
         self.assertNotIn("actionlint", " ".join(self.plan("README.md")))
+
+
+class GoListFailureTest(unittest.TestCase):
+    """A go list that fails must stop the script, not shorten the package list."""
+
+    def plan_with_stub(self, failing, *files):
+        stub = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stub)
+        m = "github.com/kworkflow-dev/kworkflow"
+        script = f"""#!/bin/sh
+case "$*" in
+"list -m") echo {m} ;;
+"list -e -f"*) echo {m}/internal/ids; echo {m}/internal/engine ;;
+"list -e -test"*) [ "$FAIL" = deps ] && {{ echo "{m}/internal/ids"; exit 1; }}; echo "{m}/internal/ids {m}/internal/ids" ;;
+"list ./...") echo {m}/internal/ids; echo {m}/internal/engine; [ "$FAIL" = all ] && exit 1; exit 0 ;;
+esac
+"""
+        (stub / "go").write_text(script)
+        (stub / "go").chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "FAIL": failing}
+        return subprocess.run(["/bin/bash", "hack/check.sh", "--plan", *files], cwd=ROOT, capture_output=True,
+                              text=True, env=env)
+
+    def test_the_stub_passes_when_go_list_works(self):
+        self.assertEqual(self.plan_with_stub("", "go.mod").returncode, 0)
+        self.assertEqual(self.plan_with_stub("", "internal/ids/ids.go").returncode, 0)
+
+    def test_a_failing_go_list_for_every_package_fails_the_script(self):
+        self.assertNotEqual(self.plan_with_stub("all", "go.mod").returncode, 0)
+
+    def test_a_failing_go_list_for_dependencies_fails_the_script(self):
+        self.assertNotEqual(self.plan_with_stub("deps", "internal/ids/ids.go").returncode, 0)
 
 
 class ChangeDetectionTest(unittest.TestCase):

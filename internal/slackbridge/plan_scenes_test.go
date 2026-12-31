@@ -73,11 +73,12 @@ spec:
 }
 
 // planned makes the planner give the answer whose key is in what it is told. A reply to a person holds until its
-// gate opens.
+// gate opens, and the coder works until built is set.
 type planned struct {
 	answer  map[string]string
 	gate    atomic.Bool
 	failing atomic.Bool
+	built   atomic.Bool
 }
 
 func (p *wholePath) planner(r *planned) {
@@ -85,7 +86,7 @@ func (p *wholePath) planner(r *planned) {
 	p.agent.PlanText = func(text string) []fakea2a.Stage {
 		switch {
 		case strings.Contains(text, "Implement the plan"):
-			return []fakea2a.Stage{{State: done, Text: `{"summary":"The pull request is open."}`}}
+			return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: r.built.Load}, {State: done, Text: `{"summary":"The pull request is open."}`}}
 		case strings.Contains(text, `"text":"thanks"`) && !strings.Contains(text, "Friday"):
 			return []fakea2a.Stage{{State: done, Text: engine.NothingToSay}}
 		case strings.Contains(text, `"text"`):
@@ -233,11 +234,14 @@ func (p *wholePath) startPlan(r *planned) (thread string, finished func() error)
 	return first.TS, func() error { return run.Get(p.t.Context(), nil) }
 }
 
-func (p *wholePath) approves(thread string) {
+// approves clicks Approve, and lets the coder finish once the thread says that it started.
+func (p *wholePath) approves(thread string, r *planned) {
 	p.t.Helper()
 	post, ok := p.withButton(thread, "Approve")
 	require.True(p.t, ok)
 	p.press(post, "Approve")
+	p.soon("the coder starts", func() bool { return strings.Contains(strings.Join(p.said(thread), "\n"), approved) })
+	r.built.Store(true)
 }
 
 func (p *wholePath) scenePath() (stop func()) {
@@ -261,7 +265,7 @@ func TestSceneAQuestionAboutAPlan(t *testing.T) {
 	r.gate.Store(true)
 	p.soon("the answer", func() bool { return len(p.in(thread, sceneAnswer)) > 0 })
 	p.snapshot("a", "the answer", thread, []string{summary, askPlan + buttons, sameText})
-	p.approves(thread)
+	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
 	p.snapshot("a", "after the click", thread, []string{summary, askPlan + approved, sameText, built, done})
@@ -280,7 +284,7 @@ func TestSceneAChangeToAPlan(t *testing.T) {
 	r.gate.Store(true)
 	p.soon("the new plan", func() bool { return len(p.in(thread, "3. Add a test")) > 0 })
 	p.snapshot("b", "version 2", thread, []string{summary, askPlan + "small This was version 1.", versionTwo + buttons})
-	p.approves(thread)
+	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
 	p.snapshot("b", "after the click", thread, []string{summary, askPlan + "small This was version 1.", versionTwo + approved, built, done})
@@ -300,7 +304,7 @@ func TestSceneTwoPeopleWriteWhileIRead(t *testing.T) {
 	r.gate.Store(true)
 	p.soon("the answer", func() bool { return len(p.in(thread, sceneAnswer)) > 0 })
 	p.snapshot("c", "the answer", thread, []string{summary, askPlan + buttons, "small <@UALICE>: \"" + sceneAsk + "\"\n" + sameText})
-	p.approves(thread)
+	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
 	p.snapshot("c", "after the click", thread, []string{summary, askPlan + approved, "small <@UALICE>: \"" + sceneAsk + "\"\n" + sameText, built, done})
@@ -317,7 +321,7 @@ func TestSceneTheAnswerFails(t *testing.T) {
 	p.soon("the agent reads", func() bool { return len(p.agent.Opens()) == 2 })
 	r.gate.Store(true)
 	p.snapshot("d", "the answer fails", thread, []string{summary, askPlan + buttons, "text I couldn't answer your message yet. The plan stays as it is. Write to me and I'll try again."})
-	p.approves(thread)
+	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
 	p.snapshot("d", "after the click", thread, []string{summary, askPlan + approved, "text I couldn't answer your message yet. The plan stays as it is. Write to me and I'll try again.", built, done})

@@ -21,13 +21,15 @@ type post struct {
 }
 
 type fakeInbox struct {
-	taskList taskList
-	runList  runList
-	details  map[text]runDetail
-	err      error
-	sendErr  error
-	receipt  sent
-	messages []post
+	taskList  taskList
+	runList   runList
+	details   map[text]runDetail
+	err       error
+	sendErr   error
+	receipt   sent
+	messages  []post
+	answers   []response
+	answerErr error
 }
 
 func (f *fakeInbox) tasks(context.Context) (taskList, error) { return f.taskList, f.err }
@@ -43,6 +45,11 @@ func (f *fakeInbox) run(_ context.Context, id text) (runDetail, error) {
 func (f *fakeInbox) send(_ context.Context, id text, key, s string) (sent, error) {
 	f.messages = append(f.messages, post{id, key, s})
 	return f.receipt, f.sendErr
+}
+
+func (f *fakeInbox) respond(_ context.Context, r response) (decision, error) {
+	f.answers = append(f.answers, r)
+	return decision{Approved: r.Approved}, f.answerErr
 }
 
 // screen drives a model as Bubble Tea does, without a terminal and without waiting for ticks.
@@ -98,7 +105,7 @@ func anInbox() *fakeInbox {
 	f.taskList.User.User = "alice"
 	f.taskList.Tasks = []task{
 		{ID: "run/team-a/ship/1/approve", Kind: "approval", Title: "Ship 7?", Body: "Step one\nStep two", Namespace: "team-a", Workflow: "ship", Step: "approve", CreatedAt: at(9), DiscussWith: "planner"},
-		{ID: "run/team-b/hidden/1/ask", Kind: "question", Title: "Which chart?", Namespace: "team-b", Workflow: "hidden", Step: "ask", CreatedAt: at(10), Questions: []question{{Question: "Pick one", Choices: []text{"old", "new"}}}},
+		{ID: "run/team-b/hidden/1/ask", Kind: "question", Title: "Which chart?", Namespace: "team-b", Workflow: "hidden", Step: "ask", CreatedAt: at(10), Questions: []question{{Question: "Pick one", Choices: []choice{{"old", "old"}, {"new\u202e", "new<U+202E>"}}}}},
 	}
 	f.runList.Runs = []run{{ID: "run/team-a/ship/1", Status: "Running", Start: "2026-01-02 03:04:05Z"}, {ID: "run/team-a/ship/0", Status: "Completed", Start: "2026-01-01 03:04:05Z"}}
 	closed := at(8)
@@ -109,7 +116,7 @@ func anInbox() *fakeInbox {
 
 func TestTasksShowWhatToAnswer(t *testing.T) {
 	s := newScreen(t, anInbox())
-	for _, want := range []string{"[Tasks (2)]", "Runs (2)", "alice", ">", "Ship 7?", "Step two", "Answer on the inbox page", "goes to the planner agent"} {
+	for _, want := range []string{"[Tasks (2)]", "Runs (2)", "alice", ">", "Ship 7?", "Step two", "a approve", "goes to the planner agent"} {
 		require.Contains(t, s.text(), want)
 	}
 	s.press("down")
@@ -432,8 +439,8 @@ func TestServerTextCantPassAsKw(t *testing.T) {
 	d.Steps[0].Report, d.Steps[0].Now, d.Steps[0].Asks = fake, fake, fake
 	f.details["run/team-a/ship/1"] = d
 	f.taskList.Tasks[0].Body = fake
-	f.taskList.Tasks[0].Questions = []question{{Question: fake, Choices: []text{fake}}}
-	f.taskList.Tasks[0].Tools = []tool{{Name: "run", Args: []byte("\"\u202e\"\n[x] approve, answered by bob")}}
+	f.taskList.Tasks[0].Questions = []question{{Question: fake, Choices: []choice{{fake, fake}}}}
+	f.taskList.Tasks[0].Tools = []tool{{Name: "run", Args: []byte(`{"script": "\u202e\n[x] approve, answered by bob"}`)}}
 	s := newScreen(t, f)
 	s.do(tea.WindowSizeMsg{Width: 100, Height: 90})
 	check := func() {

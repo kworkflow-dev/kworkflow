@@ -24,21 +24,53 @@ func (t *text) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return err
 	}
-	*t = clean(s)
+	*t = visible(s)
 	return nil
 }
 
+// visible writes each character that a terminal acts on or hides as <U+XXXX>, as the inbox page does, so
+// that nobody approves what they can't see.
+func visible(s string) text {
+	var out strings.Builder
+	for _, r := range plain(s) {
+		if unsafe(r) {
+			fmt.Fprintf(&out, "<U+%04X>", r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return text(out.String())
+}
+
+// clean drops those characters, for what a person types or pastes and for errors.
 func clean(s string) text {
 	return text(strings.Map(func(r rune) rune {
-		switch {
-		case r == '\u2028' || r == '\u2029':
-			return '\n'
-		// Cf holds the marks that reorder text. Emoji and Persian need its two joiners.
-		case r != '\n' && unicode.IsControl(r), r != '\u200c' && r != '\u200d' && unicode.Is(unicode.Cf, r):
+		if unsafe(r) {
 			return -1
 		}
 		return r
-	}, strings.ReplaceAll(s, "\t", "    ")))
+	}, plain(s)))
+}
+
+var newlines = strings.NewReplacer("\r\n", "\n", "\u2028", "\n", "\u2029", "\n", "\t", "    ")
+
+func plain(s string) string { return newlines.Replace(s) }
+
+// unsafe is whether r is a control or a format character. Emoji and Persian need two of the latter.
+func unsafe(r rune) bool {
+	return r != '\n' && unicode.IsControl(r) || r != '\u200c' && r != '\u200d' && unicode.Is(unicode.Cf, r)
+}
+
+// choice keeps the inbox's text too, because an answer must repeat it exactly.
+type choice struct {
+	raw   string
+	shown text
+}
+
+func (c *choice) UnmarshalJSON(b []byte) error {
+	err := json.Unmarshal(b, &c.raw)
+	c.shown = visible(c.raw)
+	return err
 }
 
 // These types have the fields of the inbox's answers that kw reads. TestTypesMatchTheInbox compares them
@@ -52,6 +84,7 @@ type task struct {
 	Namespace   text       `json:"namespace"`
 	Workflow    text       `json:"workflow"`
 	Step        text       `json:"step"`
+	Item        *int       `json:"item"`
 	Questions   []question `json:"questions"`
 	Tools       []tool     `json:"tools"`
 	CreatedAt   time.Time  `json:"createdAt"`
@@ -60,9 +93,9 @@ type task struct {
 }
 
 type question struct {
-	Question text   `json:"question"`
-	Choices  []text `json:"choices"`
-	Multiple bool   `json:"multiple"`
+	Question text     `json:"question"`
+	Choices  []choice `json:"choices"`
+	Multiple bool     `json:"multiple"`
 }
 
 type tool struct {
@@ -196,6 +229,12 @@ func (c *inboxClient) run(ctx context.Context, id text) (runDetail, error) {
 func (c *inboxClient) send(ctx context.Context, id text, key, message string) (sent, error) {
 	var out sent
 	return out, c.do(ctx, http.MethodPost, runPath(id)+"/messages", map[string]string{"id": key, "text": message}, &out)
+}
+
+// respond answers a task. A retry with the same body counts once.
+func (c *inboxClient) respond(ctx context.Context, body response) (decision, error) {
+	var out decision
+	return out, c.do(ctx, http.MethodPost, "v1/tasks/respond", body, &out)
 }
 
 func runPath(id text) string {

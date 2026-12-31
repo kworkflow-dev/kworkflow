@@ -110,6 +110,16 @@ spec:
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(runs.Runs, func(r run) bool { return r.ID == id }))
 
+	s.press("1", "a", "looks good", "enter")
+	require.Contains(t, s.text(), "Approved: Ship it?")
+	refused := response{ID: string(id) + "/s/ship/h", Approved: false}
+	_, err = kw.respond(t.Context(), refused)
+	require.ErrorContains(t, err, "the inbox answered 409")
+	require.Eventually(t, func() bool {
+		d, err := kw.run(t.Context(), id)
+		return err == nil && d.Status == "Completed"
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the approved run ends")
+
 	stranger, err := newInboxClient(srv.URL, "wrong", false)
 	require.NoError(t, err)
 	_, err = stranger.tasks(t.Context())

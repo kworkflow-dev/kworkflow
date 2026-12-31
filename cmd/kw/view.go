@@ -70,12 +70,17 @@ func (m model) View() tea.View {
 	lines := append([]string{head, rule}, fill(m.listLines(l), l.list)...)
 	lines = append(lines, rule)
 	below := m.detailLines()
-	from := min(m.scroll, max(len(below)-l.detail, 0))
+	last := max(len(below)-l.detail, 0)
+	from := min(m.scroll, last)
 	if m.draft != nil {
 		from = 0
 	}
 	lines = append(lines, fill(below[from:], l.detail)...)
-	lines = append(lines, rule, m.footer(len(below)-from > l.detail))
+	if m.draft == nil && from < last {
+		more := fmt.Sprintf("── %d more lines below, space shows them ", last-from)
+		rule = more + strings.Repeat("─", max(m.width-ansi.StringWidth(more), 0))
+	}
+	lines = append(lines, rule, m.footer())
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], m.width, "…")
 	}
@@ -91,7 +96,7 @@ func fill(lines []string, n int) []string {
 	return append(lines, make([]string, n-len(lines))...)
 }
 
-func (m model) footer(more bool) string {
+func (m model) footer() string {
 	switch {
 	case m.draft != nil && m.draft.sending:
 		return " Sending…"
@@ -99,16 +104,23 @@ func (m model) footer(more bool) string {
 		return " enter send and close the approval or wait   esc discard   ctrl+u clear"
 	case m.draft != nil:
 		return " enter send   esc discard   ctrl+u clear"
+	case m.answer != nil:
+		return m.answer.footer()
 	case m.err != nil && m.loaded:
 		return fmt.Sprintf(" Not updated since %s. %s", clock(m.since), oneLine(m.notice+" "+clean(m.err.Error())))
 	case m.notice != "":
 		return " " + oneLine(m.notice)
 	}
-	keys := " ↑↓ select   enter open run   m message   tab switch   r refresh   q quit"
-	if more {
-		keys = " space more  " + keys
+	const keys = "m message   enter open run   ↑↓ select   tab switch   r refresh   q quit"
+	switch t := m.task(); {
+	case t == nil:
+		return " " + keys
+	case t.Kind == "question":
+		return " a answer   " + keys
+	case !m.read[t.ID]:
+		return " space read on, " + pages(m.pagesLeft()) + " left before you can approve   x reject   " + keys
 	}
-	return keys
+	return " a approve   x reject   " + keys
 }
 
 func (m model) listLines(l layout) []string {
@@ -201,11 +213,12 @@ func (m model) detailLines() []string {
 	switch {
 	case m.draft != nil:
 		m.draft.draw(p, m.layout().detail)
+	case m.answer != nil:
+		m.answer.draw(p, m.layout().detail)
 	case m.tab == tabTasks:
 		if t := m.task(); t != nil {
 			t.draw(p)
 			p.gap()
-			p.add(0, "kw can't answer tasks yet. Answer on the inbox page or in the run's Slack thread.")
 			if t.DiscussWith != "" {
 				p.add(0, fmt.Sprintf("Not ready to decide? A message to the run goes to the %s agent, and closes this task.", oneLine(t.DiscussWith)))
 			}
@@ -228,7 +241,7 @@ func (m model) detailLines() []string {
 	case m.selected[tabRuns] != "":
 		p.add(0, "The run that you selected is no longer listed. Select another.")
 	}
-	if m.tab == tabRuns && m.cut && m.opened == "" && m.draft == nil {
+	if m.tab == tabRuns && m.cut && m.opened == "" && m.draft == nil && m.answer == nil {
 		p.gap()
 		p.add(0, "More runs exist than this list shows.")
 	}
@@ -264,7 +277,7 @@ func (d *draft) draw(p *page, height int) {
 
 func (t *task) draw(p *page) {
 	p.titled(0, kindName(t.Kind)+": ", text(oneLine(t.Title)))
-	p.add(0, fmt.Sprintf("%s/%s, step %s", oneLine(t.Namespace), oneLine(t.Workflow), oneLine(t.Step)))
+	p.add(0, t.where())
 	if t.DeadlineAt != nil {
 		p.add(0, "Answer before "+clock(*t.DeadlineAt))
 	}
@@ -276,7 +289,7 @@ func (t *task) draw(p *page) {
 		p.gap()
 		p.quote(0, q.Question)
 		for _, c := range q.Choices {
-			p.titled(2, "- ", c)
+			p.titled(2, "- ", c.shown)
 		}
 		if q.Multiple {
 			p.add(2, "(more than one may apply)")
@@ -285,8 +298,16 @@ func (t *task) draw(p *page) {
 	for _, c := range t.Tools {
 		p.gap()
 		p.titled(0, "Tool: ", text(oneLine(c.Name)))
-		p.quote(2, clean(string(c.Args)))
+		p.quote(2, layOut(c.Args))
 	}
+}
+
+func (t *task) where() string {
+	s := fmt.Sprintf("%s/%s, step %s", oneLine(t.Namespace), oneLine(t.Workflow), oneLine(t.Step))
+	if t.Item != nil {
+		s += fmt.Sprintf(", item %d", *t.Item)
+	}
+	return s
 }
 
 func (d *runDetail) draw(p *page) {

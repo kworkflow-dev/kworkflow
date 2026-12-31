@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,9 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/internal/wiring"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
@@ -44,6 +47,8 @@ spec:
   allowedStarters:
     policies: [reviewers]
   steps:
+    - name: ask
+      agent: {agentRef: {name: coder}, message: "Work.", policy: reviewers}
     - name: ship
       approval: {policy: reviewers, title: "Ship it?"}
 `), wf))
@@ -57,7 +62,15 @@ spec:
 	t.Cleanup(srv.Close)
 
 	w := testutil.Worker(tc, queue, worker.Options{WorkerStopTimeout: time.Millisecond})
-	wiring.Register(w, &engine.Activities{Temporal: onQueue}, inboxkey.Keys, nil)
+	const hidden = "blue\u200b"
+	agent := fakea2a.New(func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{
+			{State: string(kagent.StateInputRequired), Request: fakea2a.AskUser("q1", "Which color?", "red", hidden)},
+			{State: string(kagent.StateCompleted), Text: "done"},
+		}
+	})
+	t.Cleanup(agent.Close)
+	wiring.Register(w, &engine.Activities{Temporal: onQueue, Kagent: &kagent.Client{BaseURL: agent.URL}}, inboxkey.Keys, nil)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
@@ -70,16 +83,26 @@ spec:
 
 	s := &screen{t: t, m: newModel(t.Context(), kw, time.Millisecond)}
 	s.run(s.m.Init())
-	require.Eventually(t, func() bool {
-		s.press("r")
-		for i := range s.m.tasks {
-			if s.m.tasks[i].run() == id {
-				s.m.selected[tabTasks] = s.m.tasks[i].ID
-				return true
+	waitFor := func(kind text) {
+		require.Eventually(t, func() bool {
+			s.press("r")
+			for i := range s.m.tasks {
+				if s.m.tasks[i].run() == id && s.m.tasks[i].Kind == kind {
+					s.m.selected[tabTasks] = s.m.tasks[i].ID
+					return true
+				}
 			}
-		}
-		return false
-	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "alice's task and its run are listed")
+			return false
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, "alice's %s is listed", kind)
+	}
+	waitFor("question")
+	s.press("a", "2", "enter")
+	require.Contains(t, s.text(), "- blue<U+200B>")
+	s.press("enter")
+	require.Contains(t, s.text(), "Answered: ")
+	waitFor("approval")
+	require.Len(t, agent.Answers(), 1)
+	require.Contains(t, fmt.Sprint(agent.Answers()[0].Payload["answers"]), hidden)
 	require.Contains(t, s.text(), "Approve: Ship it?")
 	require.Contains(t, s.text(), "alice")
 
@@ -109,6 +132,16 @@ spec:
 	runs, err := kw.runs(t.Context())
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(runs.Runs, func(r run) bool { return r.ID == id }))
+
+	s.press("esc", "1", "a", "yes", "tab", "looks good", "enter")
+	require.Contains(t, s.text(), "Approved: Ship it?")
+	refused := response{ID: string(id) + "/s/ship/h", Approved: false}
+	_, err = kw.respond(t.Context(), refused)
+	require.ErrorContains(t, err, "the inbox answered 409")
+	require.Eventually(t, func() bool {
+		d, err := kw.run(t.Context(), id)
+		return err == nil && d.Status == "Completed"
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the approved run ends")
 
 	stranger, err := newInboxClient(srv.URL, "wrong", false)
 	require.NoError(t, err)

@@ -37,6 +37,7 @@
   <div id="runs-error" class="error" role="alert"></div>
   <table><tbody id="runs"></tbody></table>
   <div id="runs-cut" class="meta"></div>
+  <button id="runs-more" hidden>Show more</button>
 </div>
 <script>
 let token = '', signedIn = false, ended = false;
@@ -206,14 +207,39 @@ async function refresh() {
   } catch (e) { $('error').textContent = e.message; }
 }
 
+// pagesShown is how many pages the list shows. refreshRuns fetches them all again, because each answer is sorted
+// on its own. The "Show more" cases in testdata/page.test.js, run by TestThePageSignsInWithAProxyAndWithAToken, check it.
+let pagesShown = 1;
+
+function runRow(r) {
+  return el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.parent ? `${r.id}, called by ${r.parent}` : r.id }));
+}
+
 async function refreshRuns() {
   try {
-    const runs = await api('/v1/runs');
-    $('runs').replaceChildren(...runs.runs.map(r => el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.parent ? `${r.id}, called by ${r.parent}` : r.id }))));
-    $('runs-cut').textContent = runs.truncated ? 'More runs exist than this list shows.' : '';
+    const all = [], seen = new Set();
+    let cursor = '', fetched = 0;
+    while (fetched < pagesShown && (fetched === 0 || cursor)) {
+      const page = await api('/v1/runs' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+      for (const r of page.runs) if (!seen.has(r.id)) { seen.add(r.id); all.push(r); }
+      cursor = page.next || '';
+      fetched++;
+    }
+    pagesShown = fetched;
+    all.sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
+    $('runs').replaceChildren(...all.map(runRow));
+    $('runs-cut').textContent = cursor ? 'More runs exist than this list shows.' : '';
+    $('runs-more').hidden = !cursor;
     $('runs-error').textContent = '';
   } catch (e) { $('runs-error').textContent = e.message; }
 }
+$('runs-more').onclick = async () => {
+  if ($('runs-more').disabled) return;
+  $('runs-more').disabled = true;
+  pagesShown++;
+  await refreshRuns();
+  $('runs-more').disabled = false;
+};
 
 async function signIn() {
   try { await api('/v1/tasks'); } catch (e) {

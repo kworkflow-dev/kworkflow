@@ -1,12 +1,16 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"maps"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -17,9 +21,15 @@ import (
 )
 
 const (
-	// maxSaid is how many characters of an event's text people see, and maxAuthor of its author.
-	// A post has at most maxShownEvents events and counts the others.
-	maxSaid        = 250
+	// maxSaid is how many characters of an event's text people see, and maxAuthor of its author. The text of an event
+	// with an author that the wait doesn't refuse is Markdown of a Cost of at most maxAlone, or maxJoined when it
+	// joins a post. A post has at most maxShownEvents events and
+	// counts the others.
+	maxSaid   = 250
+	maxAlone  = 2000
+	maxJoined = 500
+	// maxJoin is how long after its first event a post still takes more from the same author.
+	maxJoin        = time.Minute
 	maxAuthor      = 40
 	maxShownEvents = 8
 	// maxShown and maxShownBytes bound the posts in a run's status. The numbers of the posts tell a thread
@@ -51,7 +61,10 @@ type ShownPost struct {
 	Number int          `json:"number"`
 	Events []ShownEvent `json:"events,omitempty"`
 	More   int          `json:"more,omitempty"`
-	group  string
+	// MoreLink is the link of the first event that the post counts and doesn't show, or "".
+	MoreLink string `json:"moreLink,omitempty"`
+	group    string
+	began    time.Time
 }
 
 // ShownEvent is what a wait's show gave for an event. Its texts can come from anyone who can cause an event.
@@ -61,9 +74,11 @@ type ShownEvent struct {
 	// Link is an address for which address found nothing wrong, or "".
 	Link string    `json:"link,omitempty"`
 	Fate ShownFate `json:"fate,omitempty"`
-	// Took is the StepState.Visit of the agent's step that began because of the event, or "". It is "" too for an
-	// event that replaced another (TestAChangeIsNoNews), and for one that came before the wait began
-	// (TestAnEventThatWaitsForTheAgent), because nobody hears of a post that changes.
+	// Queued is true while a wait has accepted the event, or the one that it replaced, and none has returned it.
+	Queued bool `json:"queued,omitempty"`
+	// Took is the StepState.Visit of the agent's step that began because of the event, or "". It is "" for an event that
+	// replaced another (TestAChangeIsNoNews), because nobody hears of a post that changes. An event that came before the
+	// wait began has it too (TestAnEventThatWaitsForTheAgent).
 	Took string `json:"took,omitempty"`
 	// Traceparent is MailboxEvent's.
 	Traceparent string `json:"traceparent,omitempty"`
@@ -98,19 +113,13 @@ type shows struct {
 	// of an event.
 	got   []string
 	gotIn string
-	took  map[string]taking
+	took  map[string]string
 	// began is when the current hour did, and over the number of the post that counts what came over its limit.
 	began           time.Time
 	passed, refused int
 	over            int
 	// stop ends the evaluation of what is due.
 	stop workflow.CancelFunc
-}
-
-// taking is the visit of a step that began because of an event, and since when the wait before it had waited.
-type taking struct {
-	visit string
-	since time.Time
 }
 
 // dueEvent is an event that waits for the show of step.
@@ -126,7 +135,7 @@ func (r *runner) startShows(ctx workflow.Context) {
 	if r.news.opener == nil || !slices.ContainsFunc(slices.Collect(ir.Leaves(r.in.Definition.AllSteps())), func(s ir.Step) bool { return s.WaitEvent != nil && s.WaitEvent.Show != nil }) {
 		return
 	}
-	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}, took: map[string]taking{}}
+	r.shows = &shows{shown: map[string]bool{}, links: map[string]bool{}, verdicts: map[string]verdict{}, took: map[string]string{}}
 	// A cancelled run still shows what came before.
 	dctx, stop := workflow.NewDisconnectedContext(ctx)
 	r.shows.stop = stop
@@ -161,6 +170,9 @@ func (r *runner) endShows(ctx workflow.Context) {
 	for _, p := range r.shows.posts {
 		for _, e := range p.Events {
 			r.judge(e.id, refused)
+			for _, id := range e.was {
+				r.judge(id, refused)
+			}
 		}
 	}
 }
@@ -241,17 +253,22 @@ func renderShow(b *expr.Budget, w *ir.WaitEventStep, vars map[string]any) (rende
 		}
 	}
 	var out rendered
+	var said string
 	for _, f := range []struct {
 		template string
 		to       *string
 		limit    int
-	}{{w.Show.Author, &out.Author, maxAuthor}, {w.Show.Text, &out.Text, maxSaid}, {w.Show.Link, &out.Link, maxAddress + 1}, {w.Show.Group, &out.Group, maxAddress}} {
+		text     bool
+	}{{w.Show.Author, &out.Author, maxAuthor, false}, {w.Show.Text, &out.Text, maxSaid, true}, {w.Show.Link, &out.Link, maxAddress + 1, false}, {w.Show.Group, &out.Group, maxAddress, false}} {
 		if f.template == "" {
 			continue
 		}
 		v, err := b.Value(f.template, vars)
 		if err != nil {
 			return rendered{}, err
+		}
+		if f.text {
+			said = expr.Format(v)
 		}
 		*f.to = oneLine(expr.Format(v), f.limit)
 	}
@@ -272,7 +289,32 @@ func renderShow(b *expr.Budget, w *ir.WaitEventStep, vars map[string]any) (rende
 			out.Verdict = refused
 		}
 	}
+	if out.Author != "" && out.Verdict != refused {
+		out.Text = Fit(cleaned(said), maxAlone)
+	}
 	return out, nil
+}
+
+// Cost is how much room text takes in a Slack message. Slack gets the text escaped, and each line break adds the
+// markup of a block, so a text of short lines takes several times its length (TestAPostIsOneMessage, in the bridge).
+func Cost(text string) int {
+	return utf8.RuneCountInString(html.EscapeString(text)) + lineCost*strings.Count(text, "\n")
+}
+
+// lineCost is what a line break adds to Cost.
+const lineCost = 6
+
+// Fit is text, cut at a Markdown boundary where it can and then ending in "…", with a Cost of at most limit.
+func Fit(text string, limit int) string {
+	for n := limit; n > 1; {
+		cut := Excerpt(text, n, n)
+		size := Cost(cut)
+		if size <= limit {
+			return cut
+		}
+		n = min(n-1, n*limit/size)
+	}
+	return "…"
 }
 
 // showNext renders the first of the due events, and those after it that go to the same wait.
@@ -323,7 +365,10 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 				}
 				e.Took = ""
 				e.was = slices.Concat(e.was, old.was, []string{old.id})
-				e.Fate = s.fate(e)
+				e.Fate, e.Queued = s.fate(e), s.queued(e)
+				if j > 0 {
+					e.Text = Fit(e.Text, maxJoined)
+				}
 				s.posts[i].Events[j] = e
 				r.changed(false)
 				return outcome, p.Number
@@ -332,14 +377,16 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 		return outcomeOld, 0
 	}
 	s.links[e.Link] = true
-	e.Fate = s.fate(e)
+	e.Fate, e.Queued = s.fate(e), s.queued(e)
 	defer r.changed(false)
-	if i := slices.IndexFunc(s.posts, func(p ShownPost) bool { return one.Group != "" && p.group == one.Group }); i >= 0 {
+	if i := slices.IndexFunc(s.posts, func(p ShownPost) bool { return s.joins(p, e, one.Group) }); i >= 0 {
 		p := &s.posts[i]
 		if len(p.Events) == maxShownEvents {
 			p.More++
+			p.MoreLink = cmp.Or(p.MoreLink, e.Link)
 			return outcomeCounted, p.Number
 		}
+		e.Text = Fit(e.Text, maxJoined)
 		p.Events = append(p.Events, e)
 		return outcomeShown, p.Number
 	}
@@ -359,7 +406,17 @@ func (r *runner) show(now time.Time, ev ForwardedEvent, one rendered) (string, i
 		return outcomeCounted, s.over
 	}
 	*count++
-	return outcomeShown, s.add(ShownPost{Events: []ShownEvent{e}, group: one.Group})
+	return outcomeShown, s.add(ShownPost{Events: []ShownEvent{e}, group: one.Group, began: e.accepted})
+}
+
+// joins says whether e, which has group, goes into p. Events that nobody wrote go into the post of their group. What a
+// person wrote goes into the post of the same author and group within maxJoin of the post's first event, so that a
+// review with many comments is one message and a later comment is a new one, which tells people.
+func (s *shows) joins(p ShownPost, e ShownEvent, group string) bool {
+	if len(p.Events) == 0 || group == "" || p.group != group || p.Events[0].Author != e.Author {
+		return false
+	}
+	return e.Author == "" || e.accepted.Sub(p.began).Abs() <= maxJoin
 }
 
 // add puts p after the other posts.
@@ -386,10 +443,14 @@ func (s *shows) fate(e ShownEvent) ShownFate {
 	switch {
 	case s.verdicts[e.id] != refused:
 		return ""
-	case slices.ContainsFunc(e.was, func(id string) bool { return s.verdicts[id] == returned }):
+	case slices.ContainsFunc(e.was, func(id string) bool { return s.verdicts[id] == returned || s.verdicts[id] == accepted }):
 		return ShownChanged
 	}
 	return ShownRefused
+}
+
+func (s *shows) queued(e ShownEvent) bool {
+	return s.verdicts[e.id] == accepted || slices.ContainsFunc(e.was, func(id string) bool { return s.verdicts[id] == accepted })
 }
 
 // judge notes what a wait made of the event with id. What one wait returned stays that for the others.
@@ -401,6 +462,7 @@ func (r *runner) judge(id string, v verdict) {
 	s.verdicts[id] = v
 	for _, p := range s.posts {
 		for j, e := range p.Events {
+			p.Events[j].Queued = s.queued(e)
 			if fate := s.fate(e); fate != e.Fate {
 				p.Events[j].Fate = fate
 				r.changed(false)
@@ -427,7 +489,7 @@ func (r *runner) takeEvents(step ir.Step, visit string) {
 		return
 	}
 	for _, id := range s.got {
-		s.took[id] = taking{visit, *r.now.Since}
+		s.took[id] = visit
 	}
 	for _, p := range s.posts {
 		for i, e := range p.Events {
@@ -438,8 +500,8 @@ func (r *runner) takeEvents(step ir.Step, visit string) {
 
 // takenBy is what e has as Took.
 func (s *shows) takenBy(e ShownEvent) string {
-	if took := s.took[e.id]; len(e.was) == 0 && !e.accepted.Before(took.since) {
-		return took.visit
+	if len(e.was) == 0 {
+		return s.took[e.id]
 	}
 	return ""
 }

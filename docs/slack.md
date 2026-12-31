@@ -716,14 +716,18 @@ first message's checklist (`TestAThreadThatOpensLate`).
   private, and the answer shows as usual. Tests: `TestAnInterruptedAgentHasTheMessage`,
   `TestAnAgentThatDoesNotStop`, `TestAnInterruptWhileAnAgentAnswers`.
 - **What people wrote elsewhere.** A Workflow can [show events](runtime.md#waiting-for-events), such as the comments
-  on a pull request. A review and its comments are one post, and a comment that somebody edits changes there:
+  on a pull request. A person's comment is a message of its own, with its Markdown as a quote, so that Slack tells
+  people of it. A review with its comments is one message while the comments come within a minute of the first, and
+  an edited comment changes there:
 
   ```text
   alice wrote on github.com:
   | Asked for changes.
-  And on github.com:
+  I'll finish what I'm doing first, then I'll read this.
+
+  alice wrote on github.com:
   | Use a map here.
-  I'm looking into it.
+  I'm reading your comment now.
 
   | CI failed on pull request #7.
   From github.com
@@ -733,16 +737,20 @@ first message's checklist (`TestAThreadThatOpensLate`).
   | Please run this script.
   ```
 
-  "I'm looking into it." comes once the event has sent the run to an agent's step. An event that sends it nowhere, such
+  "I'll finish what I'm doing first, then I'll read this." shows while a step that isn't a wait is running and no step
+  has taken the event, and it goes when the run reaches the wait. For an event that nobody wrote it ends "then I'll look
+  at this." "I'm reading your comment now." comes once the event has sent the
+  run to an agent's step, and "I'm looking into it." for events that nobody wrote. Both go when that step ends. An event that sends it nowhere, such
   as a merge, doesn't get it. When only some events of a post did, or the post leaves some out, each of them says "(I'm
   looking into this)" instead. For each round, one post says why the agent works again. In these cases it is "Something
   came in for *Wait for the review*, so I'm working on *Write the fix* again.", and the event's own post says nothing. The
-  event came before the run got to the wait, its text replaced that of another, its post has no room for it, or the thread heard of it
-  late. An event that nobody wrote, such as a failed CI run, shows its text and then its site.
+  event's text replaced that of another, its post has no room for it, or the thread heard of it late. An event that nobody wrote, such as a failed CI run, shows its text and then its site.
   Tests: `TestOnePostSaysWhyTheRunWentBack`, `TestAPostSaysWhichEventItLooksInto`, `TestAnEventThatWaitsForTheAgent`,
-  `TestAnEventThatNobodyWrote`, `TestAnEventThatStartsNoAgent`.
+  `TestAnEventThatNobodyWrote`, `TestAnEventThatStartsNoAgent`, `TestAReviewIsOneMessage`,
+  `TestAPostSaysWhenTheRunReadsAComment`, `TestAPostWithManyCommentsLinksTheRest`, `TestAReviewShowsInTheRunsThread`.
 
-  The text shows as it was typed, so a mention in it reaches nobody and formatting stays off. The visible part of a link
+  A comment shows as Markdown in a quote, and a mention in it reaches nobody. The text of an event that the wait refuses
+  shows as it was typed, with no formatting. The visible part of a link
   is always the host that it leads to. The bridge gives no agent these posts as [context](#what-the-agent-knows-of-a-thread),
   because anyone can write a comment. If the thread missed some while it couldn't read the run, it says at least how many.
   Tests: `TestAReviewShowsInTheRunsThread`, `TestEventsAndAnOutage`, `TestEventsThatNobodyRead`.

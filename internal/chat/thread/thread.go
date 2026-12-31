@@ -145,6 +145,9 @@ type State struct {
 	// messages of those that can still change, by number.
 	Showed     int            `json:",omitempty"`
 	EventPosts map[int]string `json:",omitempty"`
+	// Promised has the posts, by number, that say that the run will read their events. One that leaves the run's list
+	// loses that line (TestAPostThatLeavesTheListPromisesNothing).
+	Promised map[int]chat.Post `json:",omitempty"`
 	// Tasks are those whose end the thread doesn't show yet.
 	Tasks []Task `json:",omitempty"`
 	// Decided are tasks whose posts show how they ended and not yet by whom.
@@ -288,6 +291,9 @@ func (t *thread) fill() {
 	}
 	if t.EventPosts == nil {
 		t.EventPosts = map[int]string{}
+	}
+	if t.Promised == nil {
+		t.Promised = map[int]chat.Post{}
 	}
 	if t.Rejecters == nil {
 		t.Rejecters = map[string]string{}

@@ -16,6 +16,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // eventKey starts the key of a post about events that the run's Workflow has the thread show, and unseenKey of one
@@ -27,22 +28,29 @@ const (
 	lookKey = "look/"
 )
 
-// maxEvents is how many characters the events of a post can have, with a mark such as < as the four or five that chats
-// store for it. A post that takes one message can change (TestAReviewShowsInTheRunsThread, in the bridge).
-const maxEvents = 3200
+// maxPost is how much room the events of a post have in a message (see engine.Cost). What the post adds around
+// them fits in the rest of the 3,500 that a message holds, so a post is one message that can change
+// (TestAPostIsOneMessage, in the bridge).
+const maxPost = 3000
 
 // maxHost is how many characters of a link's host a post says.
 const maxHost = 40
 
 // eventPost is what a thread with told as State.Told shows of p. It has no Kind, because the texts can come from
 // strangers, and an agent that reads the thread would get them next to what people wrote there
-// (TestAReviewShowsInTheRunsThread, in the bridge).
-func eventPost(p engine.ShownPost, told map[string]bool) chat.Post {
+// (TestAReviewShowsInTheRunsThread, in the bridge). busy says whether the run is on a piece of work.
+func eventPost(p engine.ShownPost, told map[string]bool, busy bool) chat.Post {
 	post := chat.Post{Key: eventKey + strconv.Itoa(p.Number)}
-	events, more := visible(p)
+	events, more, moreLink := visible(p)
 	all := more == 0 && !slices.ContainsFunc(events, func(e engine.ShownEvent) bool { return !told[lookKey+e.Took] })
-	author := ""
+	author, queued, written := "", 0, 0
 	for i, e := range events {
+		if e.Queued {
+			queued++
+		}
+		if e.Author != "" {
+			written++
+		}
 		note := ""
 		switch {
 		case e.Fate == engine.ShownRefused:
@@ -72,37 +80,112 @@ func eventPost(p engine.ShownPost, told map[string]bool) chat.Post {
 		if host != "" {
 			lead = append(lead, raw(" on "), source)
 		}
-		post.Parts = append(post.Parts, chat.Part{Line: append(lead, raw(note+":"))}, chat.Part{Typed: e.Text})
+		said := chat.Part{Markdown: e.Text, Quote: true}
+		if e.Fate == engine.ShownRefused || e.Author == "" {
+			said = chat.Part{Typed: e.Text}
+		}
+		post.Parts = append(post.Parts, chat.Part{Line: append(lead, raw(note+":"))}, said)
 	}
 	switch {
 	case len(p.Events) == 0:
 		post.Parts = []chat.Part{{Line: words(fmt.Sprintf("%d more came within an hour, so I don't show them here.", p.More))}}
 	case more > 0:
-		post.Parts = append(post.Parts, chat.Part{Line: words(fmt.Sprintf("And %d more.", more))})
+		count := fmt.Sprintf("%d more", more)
+		post.Parts = append(post.Parts, chat.Part{Line: line{raw("And "), {Text: count, URL: moreLink}, raw(".")}})
 	}
-	if all && len(events) > 0 {
+	comments := "your comments"
+	if len(events) == 1 {
+		comments = "your comment"
+	}
+	switch {
+	case all && written == len(events) && len(events) > 0:
+		post.Parts = append(post.Parts, chat.Part{Line: words("I'm reading " + comments + " now.")})
+	case all && len(events) > 0:
 		post.Parts = append(post.Parts, chat.Part{Line: words("I'm looking into it.")})
+	case queued > 0 && busy && written > 0:
+		post.Parts = append(post.Parts, chat.Part{Line: words(promiseRead)})
+	case queued > 0 && busy:
+		post.Parts = append(post.Parts, chat.Part{Line: words(promiseLook)})
 	}
 	return post
 }
 
-// visible are the events that p has room for, and how many more there were.
-func visible(p engine.ShownPost) ([]engine.ShownEvent, int) {
-	size := 0
-	for i, e := range p.Events {
-		size += len(e.Link) + utf8.RuneCountInString(html.EscapeString(e.Author+e.Text)) + 150
-		if i > 0 && size > maxEvents {
-			return p.Events[:i], p.More + len(p.Events) - i
+// EventPost is the post about p for a run that is busy or not. The bridge's tests draw it with the real layout.
+func EventPost(p engine.ShownPost, busy bool) chat.Post { return eventPost(p, nil, busy) }
+
+// The lines that promise that the run will get to an event.
+const (
+	promiseRead = "I'll finish what I'm doing first, then I'll read this."
+	promiseLook = "I'll finish what I'm doing first, then I'll look at this."
+)
+
+// promises says whether p ends with a line that promises that the run will get to its events.
+func promises(p chat.Post) bool {
+	if len(p.Parts) == 0 || len(p.Parts[len(p.Parts)-1].Line) != 1 {
+		return false
+	}
+	last := p.Parts[len(p.Parts)-1].Line[0].Text
+	return last == promiseRead || last == promiseLook
+}
+
+// remember keeps p as number if it promises, so that the promise can go when the post leaves the run's list.
+func (t *thread) remember(number int, p chat.Post) {
+	if promises(p) {
+		t.Promised[number] = p
+		return
+	}
+	delete(t.Promised, number)
+}
+
+// reading is the part of told, the lookKey entries, whose step still runs. A post says that the run reads its events
+// only while the step that took them does, and never after the run closed (TestReadingIsOverWhenItsStepOrRunEnds).
+func reading(run inbox.RunDetail, told map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	if run.Close != nil {
+		return out
+	}
+	for key := range told {
+		visit, ok := strings.CutPrefix(key, lookKey)
+		if ok && slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Visit() == visit && s.Status == engine.StatusRunning }) {
+			out[key] = true
 		}
 	}
-	return p.Events, p.More
+	return out
+}
+
+// working says whether run is on a step that is not a wait for a person or an event.
+func working(run inbox.RunDetail) bool {
+	step := run.Current()
+	if step == nil {
+		return false
+	}
+	mark, _ := state(run, *step)
+	return mark == chat.Working && step.Kind != ir.KindWaitEvent
+}
+
+// visible are the events that p has room for, how many more there were, and the link of the first of those. The first
+// event loses the end of its text when it has too much.
+func visible(p engine.ShownPost) ([]engine.ShownEvent, int, string) {
+	events := slices.Clone(p.Events)
+	size := 0
+	for i, e := range events {
+		fixed := len(e.Link) + utf8.RuneCountInString(html.EscapeString(e.Author)) + 150
+		if i == 0 && engine.Cost(e.Text) > maxPost-fixed {
+			events[0].Text = engine.Fit(e.Text, maxPost-fixed)
+		}
+		size += fixed + engine.Cost(events[i].Text)
+		if i > 0 && size > maxPost {
+			return events[:i], p.More + len(events) - i, events[i].Link
+		}
+	}
+	return events, p.More, p.MoreLink
 }
 
 // tookEvents notes the steps for which the posts about events say why the run is on them, so that no other post
 // does. When another post said it first, those don't (TestOnePostSaysWhyTheRunWentBack).
 func (t *thread) tookEvents(run inbox.RunDetail) {
 	for _, p := range run.Shown {
-		events, _ := visible(p)
+		events, _, _ := visible(p)
 		for _, e := range events {
 			if e.Took != "" && !t.Told["on/"+e.Took] {
 				t.Told["on/"+e.Took], t.Told[lookKey+e.Took] = true, true
@@ -134,7 +217,9 @@ func (t *thread) tellEvents(ctx workflow.Context, run inbox.RunDetail) {
 			t.queue(ctx, post{Key: unseenKey + strconv.Itoa(p.Number-1), Parts: []chat.Part{{Line: words(fmt.Sprintf("At least %d more came while I couldn't read the run or post here.", unseen))}}}, t.cause)
 		}
 		t.Showed = p.Number
-		t.queue(ctx, post{Post: eventPost(p, t.Told)}, causeOfPost(p, t.cause))
+		now := eventPost(p, reading(run, t.Told), working(run))
+		t.remember(p.Number, now)
+		t.queue(ctx, post{Post: now}, causeOfPost(p, t.cause))
 	}
 }
 
@@ -153,18 +238,25 @@ func (t *thread) reviseEvents(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	for _, p := range run.Shown {
 		if message := t.EventPosts[p.Number]; message != "" {
-			now := eventPost(p, t.Told)
+			now := eventPost(p, reading(run, t.Told), working(run))
+			t.remember(p.Number, now)
 			now.Run = t.Run
 			t.want(ctx, message, now, causeOfPost(p, t.cause))
 		}
 	}
 	first := run.Shown[0].Number
-	maps.DeleteFunc(t.EventPosts, func(n int, _ string) bool {
-		if n < first {
-			delete(t.Told, eventKey+strconv.Itoa(n))
+	for _, n := range slices.Sorted(maps.Keys(t.EventPosts)) {
+		if n >= first {
+			continue
 		}
-		return n < first
-	})
+		delete(t.Told, eventKey+strconv.Itoa(n))
+		if kept, ok := t.Promised[n]; ok {
+			kept.Parts, kept.Run = kept.Parts[:len(kept.Parts)-1], t.Run
+			t.want(ctx, t.EventPosts[n], kept, t.cause)
+			delete(t.Promised, n)
+		}
+		delete(t.EventPosts, n)
+	}
 }
 
 // showed notes that the chat has the post with key, which a thread that lost its record reads there.

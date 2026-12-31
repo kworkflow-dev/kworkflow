@@ -230,7 +230,7 @@ spec:
           link: >-
             ${{ has(event.data.workflow_run) ? event.data.workflow_run.html_url +
             '/attempts/' + string(int(event.data.workflow_run.?run_attempt.orValue(1))) : has(event.data.review) ? event.data.review.html_url : event.data.comment.html_url }}
-          # A review and its comments make one post.
+          # One author's review and comments that come within a minute are one message. Later comments start new ones.
           group: >-
             ${{ has(event.data.review) ? string(int(event.data.review.id)) :
             has(event.data.workflow_run) ? '' : has(event.data.comment.pull_request_review_id) ? string(int(event.data.comment.pull_request_review_id)) : '' }}

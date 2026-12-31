@@ -252,8 +252,10 @@ type ShowEvent struct {
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	Author string `json:"author"`
-	// Text is a template for what they said. It shows on one line, as plain text, up to 250
-	// characters. An event with an empty text isn't shown.
+	// Text is a template for what they said. With an author it shows as Markdown in a quote, up to
+	// about 2,000 characters, or 500 when it joins another comment's post, and fewer for many short lines. Without an author, or when
+	// the wait refuses the event, it shows on one line, as plain text, up to 250 characters. An event
+	// with an empty text isn't shown.
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	Text string `json:"text"`

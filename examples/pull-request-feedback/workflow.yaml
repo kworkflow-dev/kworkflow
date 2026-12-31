@@ -83,13 +83,14 @@ spec:
         # The planner has read the issue in this session. A visit for a message continues the same one.
         continueFrom: read
       # The plan that people approve and that the coder reads, and the approval's body: the plan field of the reply, else
-      # the reply itself when it is prose that holds no JSON, else nothing. Only the first reply of a visit can be the
-      # plan, so an answer in prose to a question keeps the plan that people read. An answer in JSON keeps it too.
+      # the first reply of a visit when it is prose that holds no JSON and there is no version yet, else nothing. So an
+      # answer to a question keeps the plan that people read, in prose or JSON, and a plan in prose never changes.
       document:
         name: Plan
         text: >-
           ${{ cel.bind(d, steps.plan.output.data, type(d.?plan.orValue(0)) == string && d.plan != '' ? d.plan :
-          steps.plan.output.replies.first().optMap(r, r.data == {} && !r.text.matches('[{]\\s*"') ? r.text : '').orValue('')) }}
+          steps.plan.output.replies.first().optMap(r, steps.plan.document.version == 0 && r.data == {} &&
+          !r.text.matches('[{]\\s*"') ? r.text : '').orValue('')) }}
       # The first of these texts that the reply has, and never raw JSON. A reply to a message can have only an answer.
       report: >-
         ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),

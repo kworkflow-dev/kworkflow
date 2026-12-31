@@ -3,7 +3,6 @@ package compiler
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"unicode/utf8"
@@ -77,14 +76,13 @@ func lowerDocument(d *v1alpha1.Document) *ir.Document {
 	return &ir.Document{Name: d.Name, Text: d.Text}
 }
 
-// documentText checks the document text of the top-level step name, which may read the steps in seen, but not
-// its own document.
+// documentText checks the document text of the top-level step name, which may read the steps in seen and its own
+// document's version, but not its text.
 func (l *lowerer) documentText(name string, d *v1alpha1.Document, seen map[string]bool) error {
 	if d == nil {
 		return nil
 	}
 	scope := l.hide(expr.StepScope(seen))
-	scope.Documents = maps.Clone(scope.Documents)
-	delete(scope.Documents, name)
+	scope.OwnDocument = name
 	return checkTemplate("document.text", d.Text, scope)
 }

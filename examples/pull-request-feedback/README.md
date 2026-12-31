@@ -20,8 +20,9 @@ flowchart LR
   minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
 - **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
   change. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit
-  when it is prose with no `{"` in it, or nothing. A later reply, an answer in JSON and a reply with broken JSON keep the
-  last version. With no version `plan` runs again, three times at most, and then the run fails with "I've tried Plan as
+  when it is prose with no `{"` in it and there is no version yet, or nothing. A later reply, an answer in JSON and a reply with broken JSON keep the
+  last version. Limit: a planner that writes its plan only in prose can't change it when the run goes back to `plan` or a person asks,
+  and people see the old plan, so ask for the `plan` field. With no version `plan` runs again, three times at most, and then the run fails with "I've tried Plan as
   many times as I'm allowed", so nobody approves or codes on nothing. The approval has no `body`, so it shows the text,
   and `coder` gets the same text from `steps.plan.document.text`. The thread's
   short news of the plan is the `report`, a `summary` of two sentences. A `planner` that posts no comment leaves the

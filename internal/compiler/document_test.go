@@ -13,6 +13,7 @@ func TestADocumentCompiles(t *testing.T) {
 	wf := loop(t)
 	wf.Spec.Stages["implement"] = withDocument(wf.Spec.Stages["implement"], "Change", "${{ steps.implement.output.data.?plan.orValue('') }}")
 	wf.Spec.Stages["review"].Next[0].When = "steps.implement.document.version > 0 && steps.implement.document.text != ''"
+	wf.Spec.Stages["implement"].Document.Text = "${{ steps.implement.document.version == 0 ? 'first' : 'later' }}"
 	def, err := Compile(wf, 0)
 	require.NoError(t, err)
 	for _, st := range def.Stages {
@@ -21,7 +22,7 @@ func TestADocumentCompiles(t *testing.T) {
 			continue
 		}
 		require.Equal(t, "Change", st.Document.Name)
-		require.Equal(t, "${{ steps.implement.output.data.?plan.orValue('') }}", st.Document.Text)
+		require.Equal(t, "${{ steps.implement.document.version == 0 ? 'first' : 'later' }}", st.Document.Text)
 	}
 	plain, err := Compile(loop(t), 0)
 	require.NoError(t, err)
@@ -70,7 +71,7 @@ func TestADocumentTheCompilerRefuses(t *testing.T) {
 		}, "without spaces around it"},
 		"a text that reads its own document": {func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["implement"] = withDocument(w.Spec.Stages["implement"], "Plan", "${{ steps.implement.document.text }}")
-		}, "steps.implement.document is not available here"},
+		}, "steps.implement.document.text is not available here"},
 		"a name that two documents have": {func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["implement"] = withDocument(w.Spec.Stages["implement"], "Plan", "x")
 			w.Spec.Stages["review"] = withDocument(w.Spec.Stages["review"], "Plan", "x")

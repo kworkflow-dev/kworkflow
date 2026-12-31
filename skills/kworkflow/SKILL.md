@@ -653,7 +653,7 @@ Each rule prevents a failure that the schema alone does not catch.
     stage, which is the approval after it in `conversation.messagesTo`. It then shows the text, or "There's no Plan yet."
     before the first version. With a `body`, "Plan, version 2" follows it. Only a top-level agent step or stage has a
     document. Its name is one line of at most 40 characters that no other document has, and a Workflow has up to 8. A
-    stage in `messagesTo` that has one needs a `report`. A document's `text` can't read the document itself. A version
+    stage in `messagesTo` that has one needs a `report`. A document's `text` can read its own `version`, which is the one before this visit, and not its own `text`. A version
     keeps 64 KiB, and an expression can read the latest version, and the text of at most 20 versions and 1 MiB in all. Leave out secrets,
     because approvals show the text and Temporal stores it.
 

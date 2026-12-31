@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,17 +203,24 @@ func TestAReportReadsTheVersionOfItsOwnVisit(t *testing.T) {
 func TestAnAnswerAtThePlanApprovalIsNotThePlan(t *testing.T) {
 	const plan = "Step 1. Add the policy."
 	all := `{"summary": "A policy.", "plan": "` + plan + `"}`
-	for name, tt := range map[string]struct{ answer, said string }{
-		"in JSON":                  {`{"answer": "Yes, it is safe."}`, "Yes, it is safe."},
-		"in prose":                 {"Yes, it is safe.", "Yes, it is safe."},
-		"in JSON, with a new plan": {`{"answer": "Yes.", "plan": "Step 1. Add the policy, and test it."}`, "Yes."},
+	for name, tt := range map[string]struct {
+		first, answer, said, plan string
+		again                     bool
+	}{
+		"in JSON":                  {all, `{"answer": "Yes, it is safe."}`, "Yes, it is safe.", plan, false},
+		"in prose":                 {all, "Yes, it is safe.", "Yes, it is safe.", plan, false},
+		"in JSON, with a new plan": {all, `{"answer": "Yes.", "plan": "Step 1. Add the policy, and test it."}`, "Yes.", "Step 1. Add the policy, and test it.", false},
+		"a plan in prose, and an answer in prose":         {"Step 1. Add the policy.", "Yes, it is safe.", "Yes, it is safe.", plan, false},
+		"a plan in prose, and a new visit of the planner": {"Step 1. Add the policy.", "A better plan.", "A better plan.", plan, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(func(i int) []fakea2a.Stage {
-				return []fakea2a.Stage{reply([]string{`{"summary": "An issue."}`, all, tt.answer}[min(i, 2)])}
+				return []fakea2a.Stage{reply([]string{`{"summary": "An issue."}`, tt.first, tt.answer}[min(i, 2)])}
 			})
 			env := newEnv(t, fake)
-			send(env, time.Minute, engine.Message{From: "alice", Text: "is it safe?"})
+			if !tt.again {
+				send(env, time.Minute, engine.Message{From: "alice", Text: "is it safe?"})
+			}
 			g := watchGates(env)
 			for visit := range 2 {
 				id := fmt.Sprintf("%s/s/approvePlan/v%d/h", testTask.ID, visit+1)
@@ -227,21 +236,18 @@ func TestAnAnswerAtThePlanApprovalIsNotThePlan(t *testing.T) {
 				if st.Name == "implement" {
 					def.Stages[i].Next = []ir.Transition{{To: ir.End}}
 				}
+				if st.Name == "approvePlan" && tt.again {
+					def.Stages[i].Next = []ir.Transition{{When: "steps.plan.visits < 2", To: "plan"}, {To: "implement"}}
+				}
 			}
 			_, err := run(t, env, def, map[string]any{"issue": 114, "repo": "o/r", "title": "Fix it"})
 			require.NoError(t, err)
 			var bodies []string
-			for _, in := range g.opened {
-				bodies = append(bodies, in.Body)
+			for _, id := range slices.Sorted(maps.Keys(g.opened)) {
+				bodies = append(bodies, g.opened[id].Body)
 			}
-			want := plan
-			if strings.Contains(tt.answer, "test it") {
-				want = "Step 1. Add the policy, and test it."
-			}
-			require.NotEmpty(t, bodies)
-			for _, b := range bodies {
-				require.Contains(t, []string{plan, want}, b)
-			}
+			want := tt.plan
+			require.Equal(t, []string{plan, want}, bodies, "the approvals before and after the question")
 			opens := fake.Opens()
 			require.Equal(t, want, openingData(t, opens[len(opens)-1])["plan"])
 			st := queryStatus(t, env)

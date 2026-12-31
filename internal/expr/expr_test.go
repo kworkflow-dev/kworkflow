@@ -111,6 +111,8 @@ func TestCheck(t *testing.T) {
 	stage.Stages = map[string]bool{"a": true}
 	documented := StepScope(map[string]bool{"a": true, "b": true})
 	documented.Documents = map[string]bool{"a": true}
+	own := StepScope(map[string]bool{"a": true})
+	own.Documents, own.OwnDocument = map[string]bool{"a": true}, "a"
 	tests := []struct {
 		name, src string
 		scope     Scope
@@ -131,6 +133,8 @@ func TestCheck(t *testing.T) {
 		{"visits on a stage", "steps.a.visits", stage, ""},
 		{"a document's text", "steps.a.document.text", documented, ""},
 		{"a document's version", "steps.a.document.version > 1", documented, ""},
+		{"the version of the document that this is the text of", "steps.a.document.version == 0 ? 'x' : ''", own, ""},
+		{"the text of the document that this is the text of", "steps.a.document.text", own, "steps.a.document.text is not available here"},
 		{"a document's text in a presence test", "has(steps.a.document.text)", documented, ""},
 		{"a document that the step has not", "steps.b.document.text", documented, "steps.b.document is not available here"},
 		{"a document on a scope without any", "steps.a.document.text", step, "steps.a.document is not available here"},

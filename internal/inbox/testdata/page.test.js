@@ -187,7 +187,7 @@ cases['a pasted token that expires shows the error and keeps the page'] = async 
   assert.equal(page.elements.error.textContent, 'unauthenticated');
 };
 
-cases['what hides in a task, a title and a document shows as <U+XXXX>, and an emoji stays whole'] = async () => {
+cases['what hides in a task, a title and a document shows as <U+XXXX>, and the emoji variation selector U+FE0F stays'] = async () => {
   const hides = 'a\u3164b\u115fc\uffa0d\u2800e\u034ff\u2065g\u202eh\u{e0100}i\u200bj';
   const shown = 'a<U+3164>b<U+115F>c<U+FFA0>d<U+2800>e<U+034F>f<U+2065>g<U+202E>h<U+E0100>i<U+200B>j';
   const task = { id: 'run/team-a/trig/1/s/approve/v1/h', kind: 'approval', title: 'T' + hides, body: 'B' + hides + ' \u2764\ufe0f', namespace: 'team-a', workflow: 'wf', step: 'approve',
@@ -211,6 +211,14 @@ cases['an approval names its document and shows the earlier versions only when a
   assert.equal(page.calls.at(-1).path, '/v1/runs/team-a/trig/1/documents');
   const shown = page.created.map(e => e.textContent).filter(t => /^(text \d|Plan, version)/.test(t) && t !== 'Plan, version 3');
   assert.deepEqual(shown, ['Plan, version 2', 'text 2<U+3164>', 'Plan, version 1', 'text 1<U+3164>'], 'the earlier ones, newest first, and no other step');
+};
+cases['an approval shows the version once, with a body of its own and without'] = async () => {
+  const base = { id: 'run/team-a/trig/1/s/approve/v2/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'approve', document: { step: 'plan', name: 'Plan', version: 3 } };
+  for (const [body, want] of [['Please look.\n\nPlan, version 3', 0], ['Step one.', 1], [undefined, 1]]) {
+    const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [{ ...base, body }] }));
+    assert.equal(page.created.filter(e => e.textContent === 'Plan, version 3').length, want, String(body));
+    assert.ok(page.created.some(e => e.textContent === 'Earlier versions'), 'the click stays');
+  }
 };
 cases['an approval at version 1 has no earlier versions to open'] = async () => {
   const task = { id: 'run/team-a/trig/1/s/approve/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'approve', document: { step: 'plan', name: 'Plan', version: 1 } };

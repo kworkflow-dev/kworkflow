@@ -680,6 +680,9 @@ stages:
       title: Go ahead with this plan?
     next:
       - to: end
+`), parsed(t, "team-a", "plain", `
+allowedStarters: {users: [alice]}
+steps: [{name: work, agent: {agentRef: {name: planner}, message: Work.}}]
 `))
 	id := r.start(t, "team-a", "planned", `{}`)
 	task := r.asks(t, id, "alice-token")
@@ -700,6 +703,11 @@ stages:
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	require.Len(t, got.Documents, 1)
 	require.Equal(t, []engine.DocumentText{{Version: 1, At: got.Documents[0].At, Text: "Step one.\nStep two."}}, got.Documents[0].Versions)
+
+	plain := r.start(t, "team-a", "plain", `{}`)
+	w = call(r.mux, http.MethodGet, "/v1/runs/"+strings.TrimPrefix(plain, "run/")+"/documents", "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	require.JSONEq(t, `{"documents": []}`, w.Body.String(), "a run without a document has an empty list")
 
 	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, path+"/documents", "carol-token", "").Code, "carol can't read team-a")
 	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, "/v1/runs/team-a/nobody/1/documents", "alice-token", "").Code)

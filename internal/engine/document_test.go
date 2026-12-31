@@ -312,6 +312,18 @@ func TestTheRunListsItsDocumentsAndKeepsTheTextsForTheQuery(t *testing.T) {
 	require.Equal(t, []int{1, 2}, []int{docs[0].Versions[0].Version, docs[0].Versions[1].Version})
 }
 
+func TestAnApprovalBeforeTheFirstVersionNamesNoDocument(t *testing.T) {
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"answer": "x"}`)} }))
+	g := watchGates(env)
+	g.answer(time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
+	def := planned(10)
+	def.Stages[0].Document = &ir.Document{Name: "Plan", Text: planText, Read: true}
+	_, err := run(t, env, def, nil)
+	require.NoError(t, err)
+	require.Equal(t, "There's no Plan yet.", g.opened[gateID(1)].Body)
+	require.Nil(t, g.opened[gateID(1)].Document, "no version 0")
+}
+
 func TestAnApprovalNamesTheDocumentItShows(t *testing.T) {
 	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{reply(`{"plan": "Step one."}`)} }))
 	g := watchGates(env)

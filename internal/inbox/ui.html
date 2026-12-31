@@ -116,8 +116,10 @@ const visible = s => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variat
 // documentView names the document that the approval shows and its version, and has the earlier versions behind a click.
 // A task's ID is its run's, then /s/<step>, then a /v<n> that visits add, then /h.
 function documentView(task) {
-  const d = task.document, name = el('div', { className: 'meta', textContent: `${visible(d.name)}, version ${d.version}` });
-  if (d.version < 2) return name;
+  const d = task.document, line = `${visible(d.name)}, version ${d.version}`;
+  // A body of the task's own already ends with this line, which Slack and kw show too.
+  const name = task.body?.endsWith('\n\n' + line) ? [] : [el('div', { className: 'meta', textContent: line })];
+  if (d.version < 2) return el('div', {}, ...name);
   const earlier = el('div'), box = el('details', {}, el('summary', { textContent: 'Earlier versions' }), earlier);
   let asked = false;
   box.ontoggle = async () => {
@@ -132,7 +134,7 @@ function documentView(task) {
         el('div', { className: 'body', textContent: visible(v.text) })]) : [el('div', { className: 'empty', textContent: 'The run no longer keeps them.' })]));
     } catch (e) { asked = false; earlier.replaceChildren(el('div', { className: 'error', textContent: e.message })); }
   };
-  return el('div', {}, name, box);
+  return el('div', {}, ...name, box);
 }
 
 function renderTask(task) {

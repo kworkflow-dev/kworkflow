@@ -1058,6 +1058,7 @@ func (b *Inbox) runDocuments(w http.ResponseWriter, r *http.Request, runID strin
 		b.Logger.ErrorContext(ctx, "read the documents of a run", "run", runID, "error", err)
 		return errUnavailable
 	}
+	docs = append([]engine.RunDocument{}, docs...)
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.documents", len(docs)))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"documents": docs})
 	return nil

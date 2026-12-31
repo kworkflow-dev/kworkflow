@@ -82,6 +82,11 @@ spec:
           the plan changes.
         # The planner has read the issue in this session. A visit for a message continues the same one.
         continueFrom: read
+      # The plan that people approve and that the coder reads. A version counts when its words change, and a
+      # reply that has no plan, such as an answer, keeps the last one.
+      document:
+        name: Plan
+        text: ${{ steps.plan.output.data.?plan.orValue('') }}
       # The first of these texts that the reply has, and never raw JSON. A reply to a message can have only an answer.
       report: >-
         ${{ cel.bind(d, steps.plan.output.data, ([d.?summary.orValue(''), d.?answer.orValue(''),
@@ -126,7 +131,7 @@ spec:
           "<what you did and why, for people who don't know the code, in at most two short sentences>", "details":
           "<all that the next round needs to know>"}. When the data has messages, the summary answers them.
         data:
-          plan: ${{ steps.plan.output.text }}
+          plan: ${{ steps.plan.document.text }}
           # Empty in the first round, and after a message.
           feedback: >-
             ${{ steps.feedback.output.events.map(e, has(e.data.workflow_run) ?

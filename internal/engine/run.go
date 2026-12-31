@@ -479,6 +479,8 @@ type runner struct {
 	// step that ran is an approval that nobody approved.
 	decisions []TaskDecision
 	declined  bool
+	// docs are the versions of the documents that steps made.
+	docs documentLog
 	// ended lists the calls that ended.
 	ended    []CallEnd
 	messages queue
@@ -679,6 +681,9 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		}
 		sc.steps[step.Name] = sr
 		if sc == r.top {
+			if sr.Status == StatusSucceeded {
+				r.document(ctx, step)
+			}
 			if sr.Status != StatusSkipped {
 				if sr.said != nil {
 					r.row(step.Name).Report = r.reportOn(ctx, sc, step, sr.Output, *sr.said)
@@ -702,6 +707,7 @@ func (r *runner) vars(sc *scope) map[string]any {
 		steps[name] = map[string]any{"status": string(sr.Status), "output": sr.Output}
 	}
 	r.stageVars(sc, steps)
+	r.addDocuments(steps)
 	vars := map[string]any{
 		"input": r.in.Input,
 		"event": r.in.Event,
@@ -1332,6 +1338,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	}
 	if sc == r.top {
 		task.DiscussWith = r.messagesTo(step.Name)
+		task.Body = r.documentBody(task.Body)
 	}
 	// The task's input and its memo have the title and the body.
 	size := 2 * r.stored(len(task.Title)+len(task.Body))

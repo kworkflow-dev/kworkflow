@@ -21,7 +21,11 @@ flowchart LR
 - **A short question.** The approval's `title` asks, and its `body` shows two sentences that `planner` wrote for
   people, with a link to the issue, where `planner` posts the whole plan. The Workflow builds that link itself. A
   weak model can leave out the summary, and then the body shows the plan, or what `planner` said in prose, or
-  that it had no plan. A `planner` that posts no comment leaves the plan only in the run. `coder` gets the whole reply. `TestWhatTheApproverOfAPlanReads` has the replies.
+  that it had no plan. A `planner` that posts no comment leaves the plan only in the run. `TestWhatTheApproverOfAPlanReads` has the replies.
+- **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
+  change, and the approval's `body` ends with "Plan, version 1". `coder` gets `steps.plan.document.text`, the plan
+  that people approved. A reply with no plan, such as an answer, keeps the last version. The
+  [stage guide](../../docs/stages.md#keep-a-plan-as-a-document) has the rules.
 - **One wait for everything.** The `pullRequest` key gives reviews, comments, CI runs and the merge one
   correlation value, the pull request's number. `feedback` returns all that came since its last visit in
   `output.events`. GitHub sends a review and each of its comments as separate events, so `collectFor` keeps the wait

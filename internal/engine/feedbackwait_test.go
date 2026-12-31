@@ -608,23 +608,25 @@ func TestWhatTheApproverOfAPlanReads(t *testing.T) {
 	const link = "\n\nThe whole plan: [issue 114](https://github.com/o/r/issues/114)"
 	const unread = "I couldn't read the plan that I wrote."
 	const unreadHere = unread + " See issue 114."
+	// The body of an approval that follows a plan names the version of the plan.
+	const v1 = "\n\nPlan, version 1"
 	all := object(map[string]any{"summary": summary, "plan": plan, "link": "https://github.com/evil/r"})
 	for name, tt := range map[string]struct {
 		replies      []string
 		body, report string
 	}{
-		"as asked":                 {[]string{all}, summary + link, summary},
-		"prose first":              {[]string{lead + all}, summary + link, summary},
-		"only a plan, after prose": {[]string{lead + object(map[string]any{"plan": plan})}, plan, plan},
+		"as asked":                 {[]string{all}, summary + link + v1, summary},
+		"prose first":              {[]string{lead + all}, summary + link + v1, summary},
+		"only a plan, after prose": {[]string{lead + object(map[string]any{"plan": plan})}, plan + v1, plan},
 		"a long summary":           {[]string{object(map[string]any{"summary": strings.Repeat("a", 400)})}, strings.Repeat("a", 299) + "…" + link, strings.Repeat("a", 400)},
-		"no summary":               {[]string{object(map[string]any{"summary": nil, "plan": plan})}, plan, plan},
+		"no summary":               {[]string{object(map[string]any{"summary": nil, "plan": plan})}, plan + v1, plan},
 		"prose":                    {[]string{plan}, plan, plan},
 		"only an answer":           {[]string{`{"answer": "Yes."}`}, unreadHere, "Yes."},
 		"another object":           {[]string{`{"verdict": "approve"}`}, unreadHere, unread},
-		"lists":                    {[]string{`{"summary": ["a"], "plan": ["b"]}`}, unreadHere, unread},
+		"lists":                    {[]string{`{"summary": ["a"], "plan": ["b"]}`}, unreadHere + v1, unread},
 		"broken JSON":              {[]string{lead + `{"plan": "a`}, unreadHere, unread},
-		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, summary + link + "\n\nYes, it is safe.", summary},
-		"an answer in prose":       {[]string{all, "Yes, it is safe."}, summary + link + "\n\nYes, it is safe.", summary},
+		"an answer":                {[]string{all, `{"answer": "Yes, it is safe."}`}, summary + link + "\n\nYes, it is safe." + v1, summary},
+		"an answer in prose":       {[]string{all, "Yes, it is safe."}, summary + link + "\n\nYes, it is safe." + v1, summary},
 		"prose, then an answer":    {[]string{plan, `{"answer": "Yes."}`}, plan + "\n\nYes.", "Yes."},
 		"prose and a new one":      {[]string{plan, "Another plan."}, "Another plan.", plan + "\n\nAnother plan."},
 	} {

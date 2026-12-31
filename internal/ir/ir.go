@@ -149,6 +149,9 @@ func (d *Definition) ExcludesInitiator() bool {
 // End is the transition target that ends a run.
 const End = "end"
 
+// MaxDocuments is how many steps and stages of a Workflow may have a document.
+const MaxDocuments = 8
+
 // DefaultMaxVisits is how many times a stage may run when it doesn't say, and
 // MaxMaxVisits the most it may say, as the CRD allows.
 const (
@@ -197,13 +200,21 @@ const (
 	KindWorkflow  StepKind = "workflow"
 )
 
+// Document is a template for the text that a top-level agent step makes, which the run counts versions of.
+type Document struct {
+	Name string
+	Text string
+}
+
 // Step is one compiled step. Kind names the one body that is set. The bodies added after
 // the first release are omitted when empty, so definitions without one keep their digest.
 type Step struct {
 	Name        string
 	Description string `json:",omitempty"`
 	// Report is a template that says what came out of a top-level step, or "".
-	Report      string `json:",omitempty"`
+	Report string `json:",omitempty"`
+	// Document is the text that an agent step makes for people, or nil.
+	Document    *Document `json:",omitempty"`
 	Kind        StepKind
 	If          string
 	Timeout     time.Duration

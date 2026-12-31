@@ -517,6 +517,34 @@ spec:
                       maxLength: 80
                       pattern: ^\S([^\r\n]*\S)?$
                       type: string
+                    document:
+                      description: |-
+                        Document is the text that the step makes for people. Only an agent step may have one, and a
+                        Workflow at most 8.
+                      properties:
+                        name:
+                          description: |-
+                            Name says what the text is, such as "Plan". It is one line of at most 40 characters, and
+                            unique in the Workflow.
+                          maxLength: 40
+                          pattern: ^\S([^\r\n]*\S)?$
+                          type: string
+                        text:
+                          description: |-
+                            Text is a template for the document's text, such as ${{ steps.plan.output.data.?plan.orValue('') }}.
+                            It reads what the step's report reads. The run evaluates it after each visit of the step that
+                            succeeds, and counts a new version when the words differ from the last version's, whatever the
+                            spaces and line breaks. An empty text, or one that fails to evaluate, keeps the last version,
+                            and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line
+                            that says so. It keeps the text of the last 20 versions of a document, and of 1 MiB in all.
+                            Read the latest as steps.<name>.document.text and its number as steps.<name>.document.version,
+                            which are empty and 0 before the first version. An approval can show the text and Temporal
+                            stores it, so leave out secrets.
+                          type: string
+                      required:
+                      - name
+                      - text
+                      type: object
                     forEach:
                       description: ForEachStep runs its steps once per element of
                         a list, read in them as item and index.
@@ -1428,6 +1456,8 @@ spec:
                       + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 :
                       0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 :
                       0) == 1'
+                  - message: document is only for an agent step
+                    rule: '!has(self.document) || has(self.agent)'
                 description: |-
                   Stages are the workflow's steps as a graph, keyed by name. A run starts at start and
                   runs one stage at a time, then follows the stage's next.
@@ -1556,6 +1586,34 @@ spec:
                       maxLength: 80
                       pattern: ^\S([^\r\n]*\S)?$
                       type: string
+                    document:
+                      description: |-
+                        Document is the text that the step makes for people. Only an agent step may have one, and a
+                        Workflow at most 8.
+                      properties:
+                        name:
+                          description: |-
+                            Name says what the text is, such as "Plan". It is one line of at most 40 characters, and
+                            unique in the Workflow.
+                          maxLength: 40
+                          pattern: ^\S([^\r\n]*\S)?$
+                          type: string
+                        text:
+                          description: |-
+                            Text is a template for the document's text, such as ${{ steps.plan.output.data.?plan.orValue('') }}.
+                            It reads what the step's report reads. The run evaluates it after each visit of the step that
+                            succeeds, and counts a new version when the words differ from the last version's, whatever the
+                            spaces and line breaks. An empty text, or one that fails to evaluate, keeps the last version,
+                            and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line
+                            that says so. It keeps the text of the last 20 versions of a document, and of 1 MiB in all.
+                            Read the latest as steps.<name>.document.text and its number as steps.<name>.document.version,
+                            which are empty and 0 before the first version. An approval can show the text and Temporal
+                            stores it, so leave out secrets.
+                          type: string
+                      required:
+                      - name
+                      - text
+                      type: object
                     forEach:
                       description: ForEachStep runs its steps once per element of
                         a list, read in them as item and index.
@@ -2437,6 +2495,8 @@ spec:
                       + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 :
                       0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 :
                       0) == 1'
+                  - message: document is only for an agent step
+                    rule: '!has(self.document) || has(self.agent)'
                 minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:

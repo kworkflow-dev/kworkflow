@@ -40,6 +40,8 @@ type publicInput struct {
 	Address  bool
 	// Markdown keeps the lines of the text.
 	Markdown bool
+	// Document makes the text a document's version, which keeps its lines and holds up to maxDocumentText bytes.
+	Document bool
 	// Limit is how many characters one line may have, or 0 for maxReport.
 	Limit int
 	Vars  map[string]any
@@ -52,6 +54,8 @@ type publicInput struct {
 type publicText struct {
 	Text   string `json:",omitempty"`
 	Failed string `json:",omitempty"`
+	// Hash is a document's, from documentText.
+	Hash string `json:",omitempty"`
 }
 
 // evalPublic cleans the text here, so history holds no more than what people read.
@@ -61,9 +65,12 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 		return publicText{}, context.DeadlineExceeded
 	}
 	text := expr.Format(v)
+	var hash string
 	switch {
 	case err == nil && in.Address:
 		text, err = address(text)
+	case in.Document:
+		text, hash = documentText(text)
 	case in.Markdown:
 		text = markdown(text)
 	default:
@@ -76,7 +83,7 @@ func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
 	if text == "" {
 		text = markdown(prose(in.Reply))
 	}
-	return publicText{Text: text, Failed: failed}, nil
+	return publicText{Text: text, Failed: failed, Hash: hash}, nil
 }
 
 // markdown is text as the report of a step.
@@ -252,17 +259,23 @@ func (r *runner) public(ctx workflow.Context, field string, in publicInput) stri
 // publicText is public, and says whether the template evaluated. The run's span names the field of one that begins
 // to fail, once (TestAWaitsTextThatFailsIsInTheRunsTrace).
 func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) (string, bool) {
+	out, ok := r.publicResult(ctx, field, in)
+	return out.Text, ok
+}
+
+// publicResult is publicText with the hash of a document.
+func (r *runner) publicResult(ctx workflow.Context, field string, in publicInput) (publicText, bool) {
 	out, err := evaluate(ctx, evalPublic, in)
 	r.meter(ctx)
 	r.sent += r.stored(encodedSize(out))
 	switch {
 	case err != nil:
-		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out", "field", field, "error", err)
+		workflow.GetLogger(ctx).Warn("a report, a document's text or a part of the result is left out", "field", field, "error", err)
 	case out.Failed != "":
-		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out, and the evalPublic activity's result says why", "field", field)
+		workflow.GetLogger(ctx).Warn("a report, a document's text or a part of the result is left out, and the evalPublic activity's result says why", "field", field)
 	default:
 		delete(r.failing, field)
-		return out.Text, true
+		return out, true
 	}
 	if !r.failing[field] {
 		traceLeftOut(ctx, field)
@@ -271,7 +284,7 @@ func (r *runner) publicText(ctx workflow.Context, field string, in publicInput) 
 		}
 		r.failing[field] = true
 	}
-	return out.Text, false
+	return out, false
 }
 
 // waitTexts evaluates a wait's asks and now, with the events that came for value as arrived. While now has a text or
@@ -340,6 +353,7 @@ func (r *runner) varsOfAll() map[string]any {
 			steps[s.Name] = map[string]any{"status": string(StatusPending), "output": emptyOutput(s)}
 		}
 	}
+	r.addDocuments(steps)
 	return vars
 }
 

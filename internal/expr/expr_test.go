@@ -109,6 +109,8 @@ func TestCheck(t *testing.T) {
 	step := StepScope(map[string]bool{"a": true})
 	stage := StepScope(map[string]bool{"a": true})
 	stage.Stages = map[string]bool{"a": true}
+	documented := StepScope(map[string]bool{"a": true, "b": true})
+	documented.Documents = map[string]bool{"a": true}
 	tests := []struct {
 		name, src string
 		scope     Scope
@@ -127,6 +129,13 @@ func TestCheck(t *testing.T) {
 		{"presence test of a field a step result has not", "has(steps.a.statsu)", step, "steps.a has no field statsu (only status, output and, on a stage, visits)"},
 		{"visits on a step that is no stage", "steps.a.visits", step, "steps.a.visits: only a stage has visits"},
 		{"visits on a stage", "steps.a.visits", stage, ""},
+		{"a document's text", "steps.a.document.text", documented, ""},
+		{"a document's version", "steps.a.document.version > 1", documented, ""},
+		{"a document's text in a presence test", "has(steps.a.document.text)", documented, ""},
+		{"a document that the step has not", "steps.b.document.text", documented, "steps.b.document: the step has no document"},
+		{"a document on a scope without any", "steps.a.document.text", step, "steps.a.document: the step has no document"},
+		{"a field of a document that is none", "steps.a.document.txt", documented, "steps.a.document has no field txt (only text and version)"},
+		{"a later step's document", "steps.c.document.text", documented, "steps.c is not an earlier step"},
 		{"step reads the event", "event.type == 'x'", step, ""},
 		{"comprehension variables are not roots", "input.tags.exists(t, t == 'a')", step, ""},
 		{"step cannot read item", "item.number == 1", step, "item is not available here"},

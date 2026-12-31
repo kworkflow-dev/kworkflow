@@ -37,6 +37,7 @@
   <div id="runs-error" class="error" role="alert"></div>
   <table><tbody id="runs"></tbody></table>
   <div id="runs-cut" class="meta"></div>
+  <button id="runs-more" hidden>Show more</button>
 </div>
 <script>
 let token = '', signedIn = false, ended = false;
@@ -206,14 +207,57 @@ async function refresh() {
   } catch (e) { $('error').textContent = e.message; }
 }
 
+// pagesShown counts the pages the list shows, nextCursor carries the server's cursor for
+// the next one, and shownRuns holds the IDs already shown, so a page or a refresh that
+// overlaps one already shown adds nothing twice.
+let pagesShown = 1, nextCursor = '', shownRuns = new Set();
+
+function runRow(r) {
+  return el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.parent ? `${r.id}, called by ${r.parent}` : r.id }));
+}
+
+function showRunsCut() {
+  $('runs-cut').textContent = nextCursor ? 'More runs exist than this list shows.' : '';
+  $('runs-more').hidden = !nextCursor;
+}
+
+async function fetchRunsPage(cursor) {
+  return api('/v1/runs' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+}
+
 async function refreshRuns() {
   try {
-    const runs = await api('/v1/runs');
-    $('runs').replaceChildren(...runs.runs.map(r => el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.parent ? `${r.id}, called by ${r.parent}` : r.id }))));
-    $('runs-cut').textContent = runs.truncated ? 'More runs exist than this list shows.' : '';
+    const all = [], seen = new Set();
+    let cursor = '', fetched = 0;
+    while (fetched < pagesShown && (fetched === 0 || cursor)) {
+      const page = await fetchRunsPage(cursor);
+      for (const r of page.runs) if (!seen.has(r.id)) { seen.add(r.id); all.push(r); }
+      cursor = page.next || '';
+      fetched++;
+    }
+    pagesShown = fetched;
+    nextCursor = cursor;
+    shownRuns = seen;
+    $('runs').replaceChildren(...all.map(runRow));
+    showRunsCut();
     $('runs-error').textContent = '';
   } catch (e) { $('runs-error').textContent = e.message; }
 }
+
+async function showMoreRuns() {
+  if (!nextCursor) return;
+  try {
+    const page = await fetchRunsPage(nextCursor);
+    const fresh = [];
+    for (const r of page.runs) if (!shownRuns.has(r.id)) { shownRuns.add(r.id); fresh.push(r); }
+    pagesShown++;
+    nextCursor = page.next || '';
+    $('runs').append(...fresh.map(runRow));
+    showRunsCut();
+    $('runs-error').textContent = '';
+  } catch (e) { $('runs-error').textContent = e.message; }
+}
+$('runs-more').onclick = showMoreRuns;
 
 async function signIn() {
   try { await api('/v1/tasks'); } catch (e) {

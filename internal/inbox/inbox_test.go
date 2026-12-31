@@ -394,9 +394,11 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 type fakeTemporal struct {
 	// Client panics on a call fakeTemporal doesn't fake.
 	client.Client
-	executions  []*workflowpb.WorkflowExecutionInfo
-	pageSize    int
-	listErr     error
+	executions []*workflowpb.WorkflowExecutionInfo
+	pageSize   int
+	listErr    error
+	// tokenErr is returned when a call carries a non-empty NextPageToken.
+	tokenErr    error
 	describeErr error
 	updateErr   error
 	getErr      error
@@ -409,6 +411,7 @@ type fakeTemporal struct {
 	calls     int
 	queries   []string
 	pageSizes []int32
+	tokens    []string
 	updates   []client.UpdateWorkflowOptions
 }
 
@@ -427,9 +430,13 @@ func (f *fakeTemporal) ListWorkflow(_ context.Context, req *workflowservice.List
 	f.calls++
 	f.queries = append(f.queries, req.Query)
 	f.pageSizes = append(f.pageSizes, req.PageSize)
+	f.tokens = append(f.tokens, string(req.NextPageToken))
 	// Standard SQL visibility, such as Postgres, rejects ORDER BY.
 	if strings.Contains(req.Query, "ORDER BY") {
 		return nil, errors.New("invalid query: operation is not supported: 'ORDER BY' clause")
+	}
+	if len(req.NextPageToken) > 0 && f.tokenErr != nil {
+		return nil, f.tokenErr
 	}
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -1041,11 +1048,19 @@ func TestListRunsReadsRunningAndRecentlyClosedRuns(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
 	}
-	if !strings.HasPrefix(w.Body.String(), `{"runs":[{"id":"run/team-a/t/done","status":"Completed"`) {
-		t.Errorf("body = %s, want the finished run first", w.Body)
+	var got struct {
+		Runs      []RunItem
+		Truncated bool
+		Next      string
 	}
-	if !strings.HasSuffix(w.Body.String(), `],"truncated":true}`+"\n") {
-		t.Errorf("body = %s, want truncated, because more running runs are left than the page holds", w.Body)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Runs) == 0 || got.Runs[0].ID != "run/team-a/t/done" || got.Runs[0].Status != "Completed" {
+		t.Errorf("runs = %v, want the finished run first", got.Runs)
+	}
+	if !got.Truncated || got.Next == "" {
+		t.Errorf("truncated = %t, next = %q, want both, because more running runs are left than the page holds", got.Truncated, got.Next)
 	}
 	if len(f.queries) != 4 || slices.Max(f.pageSizes) > 50 {
 		t.Fatalf("queries = %q, page sizes = %v, want four pages of at most 50", f.queries, f.pageSizes)
@@ -1084,6 +1099,135 @@ func TestAWaveLeavesRoomForOtherRuns(t *testing.T) {
 	if parents[""] != 2 || parents[wave] != 50 || !got.Truncated {
 		t.Errorf("listed %v runs by parent, truncated %t, want both other runs, 50 called ones and truncated", parents, got.Truncated)
 	}
+}
+
+// A cursor keeps one search short and one long in the same group: the first page holds
+// 50 of the long search's 60 runs, and following next calls only the long search again,
+// with its token, for the remaining 10.
+func TestListRunsFollowsACursor(t *testing.T) {
+	var execs []*workflowpb.WorkflowExecutionInfo
+	for i := range 60 {
+		called := execution(fmt.Sprintf("run/team-a/t/call%d", i))
+		called.ParentExecution = &commonpb.WorkflowExecution{WorkflowId: "run/team-a/t/wave"}
+		execs = append(execs, called)
+	}
+	f := &fakeTemporal{executions: append(execs, execution("run/team-a/t/one"))}
+	var first struct {
+		Runs      []RunItem
+		Truncated bool
+		Next      string
+	}
+	w := call(newMux(f), http.MethodGet, "/v1/runs", "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
+	require.Len(t, first.Runs, 51)
+	require.True(t, first.Truncated)
+	require.NotEmpty(t, first.Next)
+	require.Len(t, f.queries, 4)
+
+	second := call(newMux(f), http.MethodGet, "/v1/runs?cursor="+first.Next, "alice-token", "")
+	require.Equal(t, http.StatusOK, second.Code)
+	var rest struct {
+		Runs      []RunItem
+		Truncated bool
+		Next      string
+	}
+	require.NoError(t, json.Unmarshal(second.Body.Bytes(), &rest))
+	require.Len(t, rest.Runs, 10)
+	require.False(t, rest.Truncated)
+	require.Empty(t, rest.Next)
+	if len(f.queries) != 5 {
+		t.Fatalf("queries = %q, want the second page to call only the long search again", f.queries)
+	}
+	if f.queries[4] != f.queries[1] || f.tokens[4] != "50" {
+		t.Errorf("second page query = %s token = %q, want the running called runs again with token 50", f.queries[4], f.tokens[4])
+	}
+	seen := map[string]bool{}
+	for _, r := range first.Runs {
+		seen[r.ID] = true
+	}
+	for _, r := range rest.Runs {
+		if seen[r.ID] {
+			t.Errorf("run %s appears on both pages", r.ID)
+		}
+		seen[r.ID] = true
+	}
+	require.Len(t, seen, 61)
+}
+
+// A bad cursor, or one for a different number of queries, is a 400, and Temporal
+// refusing a cursor's token is a 400 too. A plain list error stays a 503.
+func TestListRunsRefusesABadCursor(t *testing.T) {
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{execution("run/team-a/t/one")}}
+	for _, cursor := range []string{
+		"not-a-cursor!!",
+		base64.RawURLEncoding.EncodeToString([]byte("hello")),
+		base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"closedBefore":"2026-01-01T00:00:00Z","queries":[{"done":true}]}`)),
+	} {
+		if w := call(newMux(f), http.MethodGet, "/v1/runs?cursor="+cursor, "alice-token", ""); w.Code != http.StatusBadRequest {
+			t.Errorf("cursor %q: status = %d, want 400", cursor, w.Code)
+		}
+	}
+
+	var execs []*workflowpb.WorkflowExecutionInfo
+	for i := range 60 {
+		called := execution(fmt.Sprintf("run/team-a/t/call%d", i))
+		called.ParentExecution = &commonpb.WorkflowExecution{WorkflowId: "run/team-a/t/wave"}
+		execs = append(execs, called)
+	}
+	f = &fakeTemporal{executions: execs}
+	w := call(newMux(f), http.MethodGet, "/v1/runs", "alice-token", "")
+	var first struct{ Next string }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
+	require.NotEmpty(t, first.Next)
+	f.tokenErr = serviceerror.NewInvalidArgument("bad page token")
+	if w := call(newMux(f), http.MethodGet, "/v1/runs?cursor="+first.Next, "alice-token", ""); w.Code != http.StatusBadRequest {
+		t.Errorf("refused token: status = %d, want 400", w.Code)
+	}
+	f.tokenErr, f.listErr = nil, errors.New("down")
+	if w := call(newMux(f), http.MethodGet, "/v1/runs?cursor="+first.Next, "alice-token", ""); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("list error: status = %d, want 503", w.Code)
+	}
+}
+
+// The finished-runs query of a later page uses the first page's 24-hour cutoff, even
+// after the clock moves on.
+func TestListRunsKeepsTheFirstPagesCutoff(t *testing.T) {
+	var execs []*workflowpb.WorkflowExecutionInfo
+	for i := range 60 {
+		done := execution(fmt.Sprintf("run/team-a/t/done%d", i))
+		done.Status = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+		done.CloseTime = timestamppb.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+		execs = append(execs, done)
+	}
+	f := &fakeTemporal{executions: execs}
+	now := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: f, Tokens: Tokens{"alice-token": {User: "alice"}}, Now: func() time.Time { return now }, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	w := call(mux, http.MethodGet, "/v1/runs", "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	var first struct{ Next string }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
+	require.NotEmpty(t, first.Next)
+	before := len(f.queries)
+	var closedFirst string
+	for _, q := range f.queries {
+		if strings.Contains(q, "CloseTime > ") {
+			closedFirst = q
+			break
+		}
+	}
+	require.NotEmpty(t, closedFirst)
+	now = now.Add(2 * time.Hour)
+	require.Equal(t, http.StatusOK, call(mux, http.MethodGet, "/v1/runs?cursor="+first.Next, "alice-token", "").Code)
+	var closedAgain string
+	for _, q := range f.queries[before:] {
+		if strings.Contains(q, "CloseTime > ") {
+			closedAgain = q
+			break
+		}
+	}
+	require.Equal(t, closedFirst, closedAgain)
 }
 
 // inboxPosts are a path for each of the inbox's routes that change something, from the route table, so a new

@@ -901,7 +901,7 @@ heartbeat: IDs, numbers and times, never the agent's words. The history has no e
   that began later at each look, about every 5 seconds, while fewer than five work. In another step it looks until the
   agent has a task and then once a minute (`TestTwoAgentsThatBeginTogetherShow`, `TestAnAgentThatBeginsLaterShows`,
   `TestTheLastLookSearchesOnce`, `TestTheSearchForAgentsIsCheap`). An agent that begins and ends between two looks
-  does not show. A message that more than five of them share is not built.
+  does not show. After a moment with no agent at work, the next look can take up to a minute. A message that more than five of them share is not built.
 - The newest message of an agent changes at most every 10 seconds, so five agents change up to 30 messages a minute, and open up to 5 more. A change
   that Slack limits waits for as long as Slack says, and the next one has all of it (`TestARateLimitIsHonoured`).
 - A message has at most 2,000 characters of the agent's words and the latest 20 tool calls. Of 200 calls with no words between, the

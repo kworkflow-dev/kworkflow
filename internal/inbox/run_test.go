@@ -627,6 +627,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	work, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
 	require.NoError(t, err)
 	require.Equal(t, "both", work.Step)
+	require.True(t, work.Parts)
 	var agents []string
 	for _, task := range work.Tasks {
 		agents = append(agents, task.Agent)

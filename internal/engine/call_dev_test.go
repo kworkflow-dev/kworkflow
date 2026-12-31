@@ -559,7 +559,8 @@ func TestACancelDoesNotWaitForAStuckCall(t *testing.T) {
 	l.stuck = "child"
 	l.worker()
 	def := one("child", true)
-	def.Steps[0].Timeout = labCancel + testutil.Scale(5*time.Second)
+	// Temporal sends a lost workflow task again after 10 seconds, and the call has to outlast that.
+	def.Steps[0].Timeout = labCancel + testutil.Scale(15*time.Second)
 	run := l.start(def, map[string]any{})
 	eventually(t, "the call to start", func() bool { return len(l.calls(run.GetID())) == 1 })
 	begin := time.Now()

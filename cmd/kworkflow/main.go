@@ -791,12 +791,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 	}
 	if f.oidcIssuer != "" {
-		if ib.OIDC, err = inbox.NewOIDC(ctx, f.oidcIssuer, commaList(f.oidcClientIDs), f.oidcCA, logger); err != nil {
+		if ib.OIDC, err = f.oidc(ctx, claims, logger); err != nil {
 			return err
 		}
-		ib.OIDC.UserClaim, ib.OIDC.UserPrefix = f.userClaim, inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)
-		ib.OIDC.GroupsClaim, ib.OIDC.GroupsPrefix = f.groupsClaim, inbox.GroupsPrefix(f.groupsPrefix)
-		ib.OIDC.AccountClaims = claims
 	}
 	if f.inboxAudience != "" {
 		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
@@ -831,6 +828,17 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	})
 	g.Go(func() error { return once(ctx, logger, 10*time.Second, persons.Listed, consumers.Run) })
 	return g.Wait()
+}
+
+func (f *serverFlags) oidc(ctx context.Context, accountClaims map[string]string, logger *slog.Logger) (*inbox.OIDC, error) {
+	o, err := inbox.NewOIDC(ctx, f.oidcIssuer, commaList(f.oidcClientIDs), f.oidcCA, logger)
+	if err != nil {
+		return nil, err
+	}
+	o.UserClaim, o.UserPrefix = f.userClaim, inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)
+	o.GroupsClaim, o.GroupsPrefix = f.groupsClaim, inbox.GroupsPrefix(f.groupsPrefix)
+	o.AccountClaims = accountClaims
+	return o, nil
 }
 
 // toolHostsFlag is the hosts an agent-authored RemoteMCPServer may reach. The chart sets it

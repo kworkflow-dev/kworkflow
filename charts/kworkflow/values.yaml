@@ -291,7 +291,7 @@ server:
     # with an issuer.
     clientID: ""
     # -- More clients whose ID tokens the inbox accepts, such as the one that people sign in to
-    # `kw` with.
+    # `kw` with. Quote an ID that is a number.
     otherClientIDs: []
     # -- The ID token claim that names the person.
     usernameClaim: email

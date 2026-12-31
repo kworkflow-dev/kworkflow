@@ -305,6 +305,19 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: OIDC_CLIENT_ID, value: "kworkflow,kw"}
 
+  - it: accepts values without the list of other clients
+    set:
+      server.oidc.issuer: https://idp.example.com
+      server.oidc.clientID: kworkflow
+      server.oidc.otherClientIDs: null
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_CLIENT_ID, value: kworkflow}
+
   - it: refuses an OIDC issuer without a client ID
     set:
       server.oidc.issuer: https://idp.example.com

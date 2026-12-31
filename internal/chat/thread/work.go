@@ -50,7 +50,9 @@ const (
 	// the thread is over.
 	lastLookFor = 8 * time.Second
 	lingerFor   = 2 * time.Minute
-	// newAgentsEvery is how many looks pass between two searches for an agent that began while others work.
+	// newAgentsEvery is how many looks pass between two searches for an agent that began while others work. A step
+	// with parts, which start agents later and a moment apart, searches at each look while fewer than maxAgents work
+	// (TestAnAgentThatBeginsLaterShows, TestTwoAgentsThatBeginTogetherShow).
 	newAgentsEvery = 12
 )
 
@@ -85,6 +87,8 @@ type workState struct {
 	Due time.Time
 	// Unread says that the posts of an earlier look may be missing here: it died, or an earlier ShowWork ended.
 	Unread bool
+	// Parts says that the step is a parallel or a forEach.
+	Parts bool
 }
 
 // taskWork is a task as its posts show it. The newest post is Message, with the work from number From to Until.
@@ -106,7 +110,7 @@ type taskWork struct {
 func (st *workState) shown() map[string]int {
 	out := map[string]int{}
 	for _, s := range st.Tasks {
-		out[s.ID] = s.From
+		out[taskRef(s.AgentTask)] = s.From
 	}
 	return out
 }
@@ -178,7 +182,7 @@ func (a *Activities) look(ctx context.Context, c Call[WorkCall], st *workState, 
 		}
 	}
 	wait = pace.Read
-	if st.active() == 0 || attempt%newAgentsEvery == 0 {
+	if st.active() < maxAgents && (st.active() == 0 || st.Parts || attempt%newAgentsEvery == 0) {
 		if added, err := w.more(ctx); err == nil && !added && st.active() == 0 {
 			return 0, true
 		}
@@ -194,19 +198,20 @@ func (a *Activities) look(ctx context.Context, c Call[WorkCall], st *workState, 
 
 // more adds the agents of the step that the state lacks, up to maxAgents at work, and says whether there are any.
 func (w *workShow) more(ctx context.Context) (added bool, err error) {
-	step, tasks, err := w.a.Tasks(ctx, w.c.Call.Run)
+	found, err := w.a.Tasks(ctx, w.c.Call.Run)
 	if err != nil {
 		w.warn("read the tasks of a run", "run", w.c.Call.Run, "error", err)
 		return false, err
 	}
-	if step != w.c.Call.Step {
+	if found.Step != w.c.Call.Step {
 		return false, nil
 	}
-	for _, task := range tasks {
-		if w.st.active() >= maxAgents || slices.ContainsFunc(w.st.Tasks, func(s *taskWork) bool { return s.ID == task.ID }) {
+	w.st.Parts = found.Parts
+	for _, task := range found.Tasks {
+		if w.st.active() >= maxAgents || slices.ContainsFunc(w.st.Tasks, func(s *taskWork) bool { return taskRef(s.AgentTask) == taskRef(task) }) {
 			continue
 		}
-		from, known := w.c.Call.Shown[task.ID]
+		from, known := w.c.Call.Shown[taskRef(task)]
 		w.st.Tasks = append(w.st.Tasks, &taskWork{AgentTask: task, From: from, Lost: known})
 		w.st.Unread = true
 		added = true
@@ -266,7 +271,7 @@ func (w *workShow) recover(ctx context.Context) bool {
 			if id, from, ok := workKeyOf(m.Key); ok && m.Person == nil && m.Run == w.c.Call.Run {
 				found[id] = newest{m.ID, from}
 				for _, s := range w.st.Tasks {
-					if s.ID == id && m.At.After(s.Posted) {
+					if taskRef(s.AgentTask) == id && m.At.After(s.Posted) {
 						s.Posted = m.At
 					}
 				}
@@ -278,7 +283,7 @@ func (w *workShow) recover(ctx context.Context) bool {
 		read.Cursor = page.Next
 	}
 	for _, s := range w.st.Tasks {
-		if n, ok := found[s.ID]; ok {
+		if n, ok := found[taskRef(s.AgentTask)]; ok {
 			if n.from >= s.From {
 				s.From, s.Message = n.from, n.message
 			}
@@ -290,12 +295,19 @@ func (w *workShow) recover(ctx context.Context) bool {
 	return true
 }
 
+// taskRef names a task by its namespace, agent and ID, because a task's ID is only unique on its kagent server
+// (TestTwoAgentsWithTheSameTaskID).
+func taskRef(t engine.AgentTask) string { return t.Namespace + "/" + t.Agent + "/" + t.ID }
+
 // workKeyOf is the task and the first piece of work of a post with key.
 func workKeyOf(key string) (task string, from int, ok bool) {
 	rest, ok := strings.CutPrefix(key, workKey)
-	task, n, cut := strings.Cut(rest, "/")
-	from, err := strconv.Atoi(n)
-	return task, from, ok && cut && err == nil
+	i := strings.LastIndex(rest, "/")
+	if i < 0 {
+		return "", 0, false
+	}
+	from, err := strconv.Atoi(rest[i+1:])
+	return rest[:i], from, ok && err == nil
 }
 
 // saved is work without the text at its end. That is the step's answer, or not whole yet.
@@ -339,7 +351,7 @@ func (w *workShow) put(ctx context.Context, s *taskWork, work []kagent.Work, end
 	if now.Before(s.Retry) {
 		return false
 	}
-	post := chat.Post{Key: fmt.Sprint(workKey, s.ID, "/", s.From), Run: w.c.Call.Run, Parts: w.parts(s, work[s.From:end], now, closes)}
+	post := chat.Post{Key: fmt.Sprint(workKey, taskRef(s.AgentTask), "/", s.From), Run: w.c.Call.Run, Parts: w.parts(s, work[s.From:end], now, closes)}
 	digest := digestOf(post)
 	if s.Message != "" && (s.Digest == digest || !closes && now.Sub(s.Changed) < w.pace.Change) {
 		return s.Digest == digest

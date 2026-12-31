@@ -75,7 +75,7 @@ func TestAThreadShowsTheWorkOfAFullRun(t *testing.T) {
 		return len(all) == 2 && toolsOf(all[0])[1].Mark == chat.Did
 	})
 	all := s.works()
-	require.Equal(t, "work/t1/0", all[0].Key)
+	require.Equal(t, "work/ns/a/t1/0", all[0].Key)
 	require.Less(t, all[0].ID, e.Message.ID, "the call that ran through the message ends above it")
 	require.Greater(t, all[1].ID, e.Message.ID, "what comes after a person's message goes below it")
 	s.close(place)
@@ -294,7 +294,7 @@ func TestTheNextStepsWorkDoesNotWaitForTheLastLook(t *testing.T) {
 	ag.mu.Unlock()
 	s.show(place, fullRun(atWork()))
 	require.Eventually(t, func() bool {
-		return slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return m.Key == "work/t2/0" })
+		return slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return m.Key == "work/ns/a/t2/0" })
 	}, testutil.Scale(20*time.Second), 100*time.Millisecond)
 }
 
@@ -332,7 +332,7 @@ func TestAThreadThatContinuesAsNewPostsNoWorkAgain(t *testing.T) {
 	for _, m := range s.works() {
 		keys = append(keys, m.Key)
 	}
-	require.Equal(t, []string{"work/t1/0", "work/t1/2", "work/t1/4", "work/t1/6"}, keys)
+	require.Equal(t, []string{"work/ns/a/t1/0", "work/ns/a/t1/2", "work/ns/a/t1/4", "work/ns/a/t1/6"}, keys)
 }
 
 // asking is run at its approval.
@@ -428,7 +428,7 @@ func TestAgentsThatEndTogetherShowAll(t *testing.T) {
 				last++
 			}
 		}
-		return last == 3 && slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return m.Key == "work/n1/0" })
+		return last == 3 && slices.ContainsFunc(s.works(), func(m chattest.Message) bool { return m.Key == "work/ns/a/n1/0" })
 	})
 }
 

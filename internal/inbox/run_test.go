@@ -624,14 +624,25 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
 	moved.Store(true)
 	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
-	step, tasks, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
+	work, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "1"))
 	require.NoError(t, err)
-	require.Equal(t, "both", step)
+	require.Equal(t, "both", work.Step)
+	require.True(t, work.Parts)
 	var agents []string
-	for _, task := range tasks {
+	for _, task := range work.Tasks {
 		agents = append(agents, task.Agent)
 	}
 	require.ElementsMatch(t, []string{"one", "two"}, agents, "the tasks that a thread reads, through the engine")
+	alone := def
+	alone.Steps = agent("one")
+	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "2"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: alone})
+	require.NoError(t, err)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		work, err := engine.ReadAgentTasks(t.Context(), tc, engine.RunID("team-a", name, "2"))
+		assert.NoError(c, err)
+		assert.Equal(c, "one", work.Step)
+		assert.False(c, work.Parts)
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 	down.Store(true)
 	reads("one agent can't be reached", nil)
 	down.Store(false)

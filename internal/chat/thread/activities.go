@@ -48,7 +48,7 @@ type Activities struct {
 	Threads Threads
 	// Tasks reads the name of a run's current step and the tasks of its agents at work, and ReadTask reads a task. Without
 	// them a thread shows no work.
-	Tasks    func(ctx context.Context, run string) (string, []engine.AgentTask, error)
+	Tasks    func(ctx context.Context, run string) (engine.AgentWork, error)
 	ReadTask func(context.Context, engine.AgentTask) (*kagent.Task, error)
 	// Pace is how fast ShowWork goes. The zero Pace is the product's.
 	Pace Pace

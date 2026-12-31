@@ -14,7 +14,8 @@
   label { display: block; margin: 4px 0; } button { font: inherit; padding: 6px 14px; margin: 8px 8px 0 0; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); } input[type=password], input[type=text] { font: inherit; padding: 6px; width: 100%; box-sizing: border-box; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: 13px; } .error { color: var(--bad); } td, th { padding: 2px 10px 2px 0; text-align: left; font-size: 13px; word-break: break-all; }
-  .note { font-size: 13px; } #sign-in { user-select: all; }
+  .version { border-left: 3px solid var(--line); padding-left: 10px; margin: 8px 0; }
+  .card { overflow-wrap: anywhere; } .note { font-size: 13px; } #sign-in { user-select: all; }
 </style>
 </head>
 <body>
@@ -71,13 +72,13 @@ async function api(path, options = {}) {
 
 function questionFields(task, form) {
   (task.questions || []).forEach((q, i) => {
-    form.append(el('div', { className: 'title', textContent: q.question }));
+    form.append(el('div', { className: 'title', textContent: visible(q.question) }));
     const choices = q.choices || [];
     if (choices.length) {
       choices.forEach(c => form.append(el('label', {}, el('input', {
-        type: q.multiple ? 'checkbox' : 'radio', name: 'q' + i, value: c }), ' ' + c)));
+        type: q.multiple ? 'checkbox' : 'radio', name: 'q' + i, value: c }), ' ' + visible(c))));
     } else {
-      form.append(el('input', { type: 'text', name: 'q' + i, 'aria-label': q.question }));
+      form.append(el('input', { type: 'text', name: 'q' + i, 'aria-label': visible(q.question) }));
     }
   });
 }
@@ -107,14 +108,48 @@ function shown(args) {
   try { return yamlish(args); } catch { return '\n' + JSON.stringify(args, null, 2); }
 }
 
-// visible writes each Unicode format character, such as a right-to-left override, as <U+XXXX>.
-const visible = s => s.replace(/\p{Cf}/gu, c => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
+// visible writes each character that can hide text as <U+XXXX>: a format character such as a right-to-left override, a
+// default-ignorable one such as U+3164 or U+034F, a variation selector other than the two that emoji need, and U+2800.
+// The "hides" cases in testdata/page.test.js, run by TestThePageSignsInWithAProxyAndWithAToken, check it.
+const visible = s => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800]/gu, c =>
+  c === '\ufe0e' || c === '\ufe0f' ? c : `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
+
+// documentView names the document that the approval shows and its version, and has the other versions behind a click.
+// With no body of the task's own the body is the text, so only the earlier versions are listed. With one, the body
+// ends with the "Plan, version N" line, which Slack and kw show too, and the list has the version being decided as well.
+// A task's ID is its run's, then /s/<step>, then a /v<n> that visits add, then /h.
+function documentView(task) {
+  const d = task.document, line = `${visible(d.name)}, version ${d.version}`;
+  const own = task.body?.endsWith(`\n\n${d.name}, version ${d.version}`);
+  const last = own ? d.version : d.version - 1;
+  const name = own ? [] : [el('div', { className: 'meta', textContent: line })];
+  if (last < 1) return el('div', {}, ...name);
+  const list = el('div'), box = el('details', {}, el('summary', { textContent: own ? 'Versions' : 'Earlier versions' }), list);
+  let asked = false;
+  box.ontoggle = async () => {
+    if (!box.open || asked) return;
+    asked = true;
+    try {
+      const run = task.id.replace(/\/s\/[^/]+(\/v\d+)?\/h$/, '').replace(/^run\//, '');
+      const all = (await api(`/v1/runs/${run}/documents`)).documents.find(x => x.step === d.step)?.versions ?? [];
+      const shown = all.filter(v => v.version <= last).reverse();
+      list.replaceChildren(...(shown.length ? shown.map(v => el('div', { className: 'version' },
+        el('div', { className: 'meta', textContent: `${visible(d.name)}, version ${v.version}` + (v.version === d.version ? ' (this approval)' : '') }),
+        el('div', { className: 'body', textContent: visible(v.text) }))) : [el('div', { className: 'empty', textContent: 'The run no longer keeps them.' })]));
+    } catch (e) {
+      asked = false;
+      list.replaceChildren(el('div', { className: 'error', textContent: e.status === 404 ? "You can't read this run." : e.message }));
+    }
+  };
+  return el('div', {}, ...name, box);
+}
 
 function renderTask(task) {
   const form = el('form');
   const card = el('div', { className: 'card' },
-    el('div', { className: 'title', textContent: task.title }),
+    el('div', { className: 'title', textContent: visible(task.title) }),
     ...(task.body ? [el('div', { className: 'body', textContent: visible(task.body) })] : []),
+    ...(task.document ? [documentView(task)] : []),
     el('div', { className: 'meta', textContent:
       `${task.namespace}/${task.workflow} · step ${task.step}` +
       (task.item !== undefined ? ` · item ${task.item}` : '') +

@@ -21,7 +21,7 @@ flowchart LR
 - **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
   change. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit when it is prose with
   no `{"` in it and there is no version yet, or nothing. A later reply, an answer in JSON and a reply with broken JSON
-  keep the last version. The approval has no `body`, so it shows the text, and `coder` gets the same text from
+  keep the last version. The approval has no `body`, so it shows the text, and the web inbox adds "Plan, version 2" with the earlier versions behind a click. `coder` gets the same text from
   `steps.plan.document.text`. With no version `plan` runs again, three times at most, and then the thread says "I've
   tried *Plan the fix* as many times as I'm allowed", so nobody approves or codes on nothing.
   - The thread's news of the plan is the `report`. It shows all that `planner` said, answers included, and the

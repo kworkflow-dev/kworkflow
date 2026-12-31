@@ -128,6 +128,15 @@ type TaskSummary struct {
 	DeadlineAt *time.Time        `json:"deadlineAt,omitempty"`
 	// DiscussWith is the agent stage that answers a message to the run, which closes the task.
 	DiscussWith string `json:"discussWith,omitempty"`
+	// Document is the document that the task shows, at the version the task has, or nil.
+	Document *TaskDocument `json:"document,omitempty"`
+}
+
+// TaskDocument names a document of the task's run and the version that the task shows.
+type TaskDocument struct {
+	Step    string `json:"step"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
 }
 
 // Assignees are the KwAssignees terms for users and groups.
@@ -146,7 +155,7 @@ func Assignees(users, groups []string) []string {
 func humanTaskVisibility(in TaskInput, now time.Time) (map[string]any, temporal.SearchAttributes) {
 	memo := TaskMemo{
 		Namespace: in.Namespace, Workflow: in.Workflow, Step: in.Step, Item: in.Item, Kind: in.Kind, Title: in.Title, Body: in.Body,
-		Questions: in.Questions, Tools: in.Tools, CreatedAt: now, DiscussWith: in.DiscussWith,
+		Questions: in.Questions, Tools: in.Tools, CreatedAt: now, DiscussWith: in.DiscussWith, Document: in.Document,
 		Initiator: in.Initiator, InitiatorSystem: in.InitiatorSystem, InitiatorAccounts: in.InitiatorAccounts,
 		ExcludeInitiator: in.Policy.ExcludeInitiator,
 	}

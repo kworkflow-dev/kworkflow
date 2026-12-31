@@ -641,7 +641,7 @@ func TestAReplyEndsOnlyAnOpenTaskThatTakesOne(t *testing.T) {
 			if tt.refused != (out.rejected != nil) || tt.refused && rejectionType(t, out) != engine.ErrAlreadyDecided {
 				t.Errorf("the response was refused with %v, want refused %v", out.rejected, tt.refused)
 			}
-			if d.Replied && !strings.Contains(out.rejected.Error(), "Your click didn't count, because I'm reading a message about this first") {
+			if d.Replied && !strings.Contains(out.rejected.Error(), "Your click didn't count, because a message came first") {
 				t.Errorf("the late approver was told %v", out.rejected)
 			}
 		})
@@ -649,8 +649,7 @@ func TestAReplyEndsOnlyAnOpenTaskThatTakesOne(t *testing.T) {
 }
 
 // A click and a message at the same moment end the task one way, and the click is told the same
-// (TestAClickInTheTaskOfAMessageIsRefused is the same on a dev server). Someone else's click that comes in the
-// task of a decision is refused too.
+// (TestAClickThatLosesToAMessageIsRefused is the same on a dev server).
 func TestAClickThatLosesIsNeverAnAnswer(t *testing.T) {
 	for name, order := range map[string]string{"message first": "mc", "click first": "cm", "two clicks": "cc"} {
 		t.Run(name, func(t *testing.T) {

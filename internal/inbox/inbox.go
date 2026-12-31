@@ -835,7 +835,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	if err == nil {
 		err = handle.Get(r.Context(), &decision)
 	}
-	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone && task != nil && b.endedOnMessage(r.Context(), req.ID, task.WorkflowExecution.RunID) {
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone && task != nil && b.endedOnMessage(r.Context(), id, task) {
 		return httpx.Error(http.StatusConflict, engine.MessageFirst)
 	}
 	if err != nil {
@@ -849,10 +849,16 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	return nil
 }
 
-// endedOnMessage says that the task's run closed because a message ended it. A task that can't be read isn't one.
-func (b *Inbox) endedOnMessage(ctx context.Context, id, runID string) bool {
+// endedOnMessage says that the task the click was for closed because a message ended it, and that id is
+// among the people assigned to it. Others learn no more than that it is over. A task that can't be read isn't one.
+func (b *Inbox) endedOnMessage(ctx context.Context, id Identity, task *client.WorkflowExecutionDescription) bool {
+	assignees, _ := task.TypedSearchAttributes.GetKeywordList(engine.AssigneesKey)
+	terms := engine.Assignees([]string{id.User}, id.Groups)
+	if !slices.ContainsFunc(assignees, func(a string) bool { return slices.Contains(terms, a) }) {
+		return false
+	}
 	var d engine.Decision
-	return b.Temporal.GetWorkflow(ctx, id, runID).Get(ctx, &d) == nil && d.Replied
+	return b.Temporal.GetWorkflow(ctx, task.WorkflowExecution.ID, task.WorkflowExecution.RunID).Get(ctx, &d) == nil && d.Replied
 }
 
 var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))

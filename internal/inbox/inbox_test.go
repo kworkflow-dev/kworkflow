@@ -401,6 +401,8 @@ type fakeTemporal struct {
 	updateErr   error
 	getErr      error
 	decision    engine.Decision
+	assignees   []string
+	closedRuns  []string
 	open        int64
 
 	counts    sync.Mutex
@@ -471,7 +473,9 @@ func (f *fakeTemporal) DescribeWorkflow(_ context.Context, id, _ string) (*clien
 		return nil, f.describeErr
 	}
 	return &client.WorkflowExecutionDescription{
-		WorkflowExecution: workflow.Execution{ID: id, RunID: "r-" + id}, WorkflowType: workflow.Type{Name: engine.HumanTaskWorkflowName}}, nil
+		WorkflowExecution:     workflow.Execution{ID: id, RunID: "r-" + id},
+		WorkflowType:          workflow.Type{Name: engine.HumanTaskWorkflowName},
+		TypedSearchAttributes: temporal.NewSearchAttributes(engine.AssigneesKey.ValueSet(f.assignees))}, nil
 }
 
 type fakeHandle struct {
@@ -498,7 +502,8 @@ func (r fakeRun) Get(_ context.Context, ptr any) error {
 	return nil
 }
 
-func (f *fakeTemporal) GetWorkflow(context.Context, string, string) client.WorkflowRun {
+func (f *fakeTemporal) GetWorkflow(_ context.Context, _, runID string) client.WorkflowRun {
+	f.closedRuns = append(f.closedRuns, runID)
 	return fakeRun{f: f}
 }
 
@@ -1193,20 +1198,29 @@ func TestThePageSignsInWithAProxyAndWithAToken(t *testing.T) {
 
 // The task closed when a message ended it, so the click that comes after is told why, with the status that
 // kw reads. A task that closed in any other way keeps the old words.
+// A click that finds its task closed is told a message came first only when a message did, only when the
+// person is assigned to the task, and from the run the click was for.
 func TestAClickAfterAMessageClosedTheTask(t *testing.T) {
 	gone := serviceerror.NewNotFound("workflow execution already completed")
 	for name, tt := range map[string]struct {
-		decision engine.Decision
-		want     string
+		decision  engine.Decision
+		assignees []string
+		want      string
 	}{
-		"a message":  {engine.Decision{Responder: "bob", Replied: true}, engine.MessageFirst},
-		"a decision": {engine.Decision{Responder: "bob", Approved: true}, errNoTask.Error()},
-		"a deadline": {engine.Decision{TimedOut: true}, errNoTask.Error()},
+		"a message":          {engine.Decision{Responder: "bob", Replied: true}, []string{"user:alice"}, engine.MessageFirst},
+		"a message, a group": {engine.Decision{Responder: "bob", Replied: true}, []string{"group:eng"}, engine.MessageFirst},
+		"not assigned":       {engine.Decision{Responder: "bob", Replied: true}, []string{"user:carol"}, errNoTask.Error()},
+		"a decision":         {engine.Decision{Responder: "bob", Approved: true}, []string{"user:alice"}, errNoTask.Error()},
+		"a deadline":         {engine.Decision{TimedOut: true}, []string{"user:alice"}, errNoTask.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := call(newMux(&fakeTemporal{updateErr: gone, decision: tt.decision}), http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true}`)
+			f := &fakeTemporal{updateErr: gone, decision: tt.decision, assignees: tt.assignees}
+			w := call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true}`)
 			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), tt.want) {
 				t.Errorf("the click got %d, %s, want 409 with %q", w.Code, w.Body, tt.want)
+			}
+			if len(f.closedRuns) > 0 && (len(f.updates) != 1 || f.closedRuns[0] != f.updates[0].RunID) {
+				t.Errorf("read the run %v, but the click was for %v", f.closedRuns, f.updates)
 			}
 		})
 	}

@@ -120,7 +120,7 @@ func (m model) footer() string {
 	case t.Kind == "question":
 		return " a answer   " + keys
 	case !m.isRead(t):
-		return " space read on, " + m.pagesLeft() + " left, then a approves   x reject   " + keys
+		return " space read on, " + m.pagesLeft(t) + " left, then a approves   x reject   " + keys
 	}
 	return " a approve   x reject   " + keys
 }
@@ -226,6 +226,18 @@ func (p *page) gap() {
 	}
 }
 
+// taskLines is what somebody reads before they approve t. The deadline isn't part of it, because it changes
+// while the text stays (TestANewDeadlineMovesNothing).
+func (m model) taskLines(t *task) []string {
+	p := &page{width: m.width}
+	t.draw(p)
+	p.gap()
+	if t.DiscussWith != "" {
+		p.add(0, fmt.Sprintf("Not ready to decide? A message to the run goes to the %s agent, and closes this task.", oneLine(t.DiscussWith)))
+	}
+	return p.lines
+}
+
 func (m model) detailLines() []string {
 	p := &page{width: m.width}
 	switch {
@@ -238,11 +250,8 @@ func (m model) detailLines() []string {
 			p.quote(0, text(oneLine(t.Title)))
 			p.add(0, youAnswered)
 		} else if t != nil {
-			t.draw(p)
-			p.gap()
-			if t.DiscussWith != "" {
-				p.add(0, fmt.Sprintf("Not ready to decide? A message to the run goes to the %s agent, and closes this task.", oneLine(t.DiscussWith)))
-			}
+			t.drawDeadline(p)
+			p.lines = append(p.lines, m.taskLines(t)...)
 		} else if m.selected[tabTasks] != "" {
 			p.add(0, "The task that you selected is no longer open. Select another.")
 		}
@@ -302,9 +311,6 @@ func (d *draft) draw(p *page, height int) {
 func (t *task) draw(p *page) {
 	p.titled(0, kindName(t.Kind)+": ", text(oneLine(t.Title)))
 	p.add(0, t.where())
-	if t.DeadlineAt != nil {
-		p.add(0, "Answer before "+clock(*t.DeadlineAt))
-	}
 	if t.Body != "" {
 		p.gap()
 		p.quote(0, t.Body)
@@ -323,6 +329,12 @@ func (t *task) draw(p *page) {
 		p.gap()
 		p.titled(0, "Tool: ", text(oneLine(c.Name)))
 		p.exact(2, layOut(c.Args))
+	}
+}
+
+func (t *task) drawDeadline(p *page) {
+	if t.DeadlineAt != nil {
+		p.add(0, "Answer before "+clock(*t.DeadlineAt))
 	}
 }
 

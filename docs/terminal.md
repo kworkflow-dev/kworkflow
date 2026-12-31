@@ -85,7 +85,8 @@ example because somebody else decided first, `kw` says why. When the inbox doesn
 Enter to send it again. The same answer counts once.
 
 A task also leaves the list while an agent reads a message about it. That doesn't mean that somebody
-answered it.
+answered it. When the task comes back with the same text, you don't have to read it again, even with
+another deadline. If you answered it before, it needs a new answer.
 
 ## Send a message
 

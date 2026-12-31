@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
@@ -356,7 +357,8 @@ func TestATaskThatComesBackUnchangedKeepsItsAnswer(t *testing.T) {
 	s := newScreen(t, f)
 	s.press(" ", " ", " ", "a", "yes", "tab", "fine")
 	back := f.taskList.Tasks[0]
-	back.CreatedAt = at(11)
+	later := at(12)
+	back.CreatedAt, back.DeadlineAt = at(11), &later
 	f.taskList.Tasks = f.taskList.Tasks[1:]
 	s.run(s.m.fetch())
 	f.taskList.Tasks = append([]task{back}, f.taskList.Tasks...)
@@ -364,6 +366,63 @@ func TestATaskThatComesBackUnchangedKeepsItsAnswer(t *testing.T) {
 	s.press(" now", "enter")
 	require.Len(t, f.answers, 1)
 	require.Equal(t, "fine now", f.answers[0].Reason)
+	require.Contains(t, s.text(), "Answered", "the mark is for the task that came back")
+}
+
+func TestAnAnsweredTaskIsntReadByItsMark(t *testing.T) {
+	f := anInbox()
+	f.taskList.Tasks[0] = longTask("DROPS THE DATABASE")
+	s := newScreen(t, f)
+	s.press("x", "yes", "enter")
+	require.Contains(t, s.text(), "You answered this.")
+	f.taskList.Tasks[0].CreatedAt = at(11)
+	s.press("r", "a")
+	require.Nil(t, s.m.answer)
+	require.Contains(t, s.text(), "Read to the end before you approve")
+}
+
+func TestANewDeadlineMovesNothing(t *testing.T) {
+	far, near := time.Now().Add(100*time.Hour), time.Now().Add(time.Hour)
+	for name, change := range map[string][2]*time.Time{"another": {&far, &near}, "the first": {nil, &near}, "none left": {&near, nil}} {
+		for _, pages := range []int{1, 5} {
+			f := anInbox()
+			f.taskList.Tasks[0] = longTask("the end")
+			f.taskList.Tasks[0].DeadlineAt = change[0]
+			s := newScreen(t, f)
+			for range pages {
+				s.press(" ")
+			}
+			scroll, upTo, read := s.m.scroll, s.m.seen.upTo, s.m.isRead(s.m.task())
+			require.Equal(t, pages == 5, read)
+			f.taskList.Tasks[0].DeadlineAt = change[1]
+			s.press("r")
+			require.Equal(t, scroll, s.m.scroll, name)
+			require.InDelta(t, upTo, s.m.seen.upTo, 1, "%s: the line of the deadline comes or goes", name)
+			if name == "another" {
+				require.Equal(t, upTo, s.m.seen.upTo)
+			}
+			require.Equal(t, read, s.m.isRead(s.m.task()), name)
+			s.drawn = &strings.Builder{}
+			s.press(" ", " ", " ", " ", " ", "a")
+			require.NotNil(t, s.m.answer, name)
+			if !read {
+				require.Contains(t, s.drawn.String(), fmt.Sprintf("| line %d\n", upTo-3), name)
+			}
+		}
+	}
+}
+
+func TestTheApproveScreenHasTheDeadline(t *testing.T) {
+	f := anInbox()
+	s := newScreen(t, f)
+	s.press("a", "ye")
+	require.NotContains(t, s.text(), "Answer before")
+	later := at(12)
+	f.taskList.Tasks[0].DeadlineAt = &later
+	s.run(s.m.fetch())
+	require.Contains(t, s.text(), "Answer before "+clock(later))
+	s.press("s", "enter")
+	require.Len(t, f.answers, 1)
 }
 
 func TestAnAnsweredTaskThatOpensAgainTakesAnAnswer(t *testing.T) {
@@ -375,6 +434,10 @@ func TestAnAnsweredTaskThatOpensAgainTakesAnAnswer(t *testing.T) {
 			f.taskList.Tasks = all
 		},
 		"between two refreshes": func(f *fakeInbox, _ *screen) { f.taskList.Tasks[0].CreatedAt = at(11) },
+		"with a new deadline": func(f *fakeInbox, _ *screen) {
+			later := at(12)
+			f.taskList.Tasks[0].DeadlineAt = &later
+		},
 	} {
 		f := anInbox()
 		s := newScreen(t, f)
@@ -444,6 +507,9 @@ func TestReadMeansThatEveryLineWasDrawn(t *testing.T) {
 		for height := 1; height < 24; height++ {
 			f := anInbox()
 			f.taskList.Tasks[0] = longTask("the end")
+			if deadline := at(12); height%2 == 0 {
+				f.taskList.Tasks[0].DeadlineAt, f.taskList.Tasks[0].DiscussWith = &deadline, ""
+			}
 			f.taskList.Tasks = append(f.taskList.Tasks, task{ID: "run/a/b/c/d", Title: "Another"})
 			s := newScreen(t, f)
 			s.m.read, s.m.seen, s.m.scroll = map[text]task{}, seen{}, 0
@@ -475,7 +541,7 @@ func TestAGapKeepsATaskUnread(t *testing.T) {
 	s := newScreen(t, f)
 	s.m.scroll = 1000
 	s.do(nil)
-	require.Contains(t, s.text(), "| the end")
+	require.NotContains(t, s.text(), "| the end")
 	s.press("a")
 	require.Nil(t, s.m.answer)
 }

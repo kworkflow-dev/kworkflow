@@ -244,8 +244,16 @@ func (m model) took(f fetched) (tea.Model, tea.Cmd) {
 	}
 	maps.DeleteFunc(m.done, func(id text, _ task) bool { return !slices.Contains(m.ids(tabTasks), id) })
 	switch a := m.answer; {
-	case a != nil && !a.sending && !a.over && a.task.changedIn(m.tasks):
-		m.taskChanged()
+	case a != nil && !a.sending && !a.over:
+		switch t := a.task.in(m.tasks); {
+		case t == nil:
+		case same(t, &a.task):
+			next := *a
+			next.task = *t // It can have a new deadline.
+			m.answer = &next
+		default:
+			m.taskChanged()
+		}
 	case a == nil && m.tab == tabTasks && !same(before, m.task()):
 		m.scroll = 0
 	}
@@ -401,9 +409,6 @@ func (m model) page() int { return max(m.layout().detail-1, 1) }
 
 func (m *model) scrollBy(n int) {
 	m.scroll = min(max(m.scroll+n, 0), max(len(m.detailLines())-m.layout().detail, 0))
-	if t := m.task(); t != nil && m.answer == nil && !m.isRead(t) {
-		m.scroll = min(m.scroll, m.seen.upTo) // A gap would keep the task unread.
-	}
 }
 
 // compose starts a message to the run of the selected task, or to the open run.

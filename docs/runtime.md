@@ -383,12 +383,23 @@ waitEvent:
 The fields are expressions, so `show` works with any source. The run evaluates them for each event with the wait's
 key value. Which events the wait's own `filter` takes doesn't matter. The rest is the same for every Workflow:
 
-- Events with the same `group` make one post. A post shows at most 8, and fewer when they are long, and says how many
-  more there are.
+- An event with an `author` is a message of its own, so that Slack tells people of it. Its `text` is Markdown, shown
+  as a quote. A post is one Slack message, so a comment alone keeps about 2,000 characters and one that joins a post
+  about 500, and a cut comment ends in "…". Characters count as Slack gets them, `<` as four, and a line break as six
+  more, so a comment of short lines keeps fewer. A post has room for about 3,000 of them in all (`TestAPostIsOneMessage`
+  draws it with the bridge's layout). Events with the same `group` make one post when nobody wrote them, such as failed checks. What one author
+  writes with the same `group` joins that author's post for one minute after the post's first event, so that a review
+  with 15 comments is one message. A later comment, and a comment by somebody else, is a message of its own. A post
+  shows as many events as fit, at most 8, and says how many more there are, with a link to the first of them. The
+  `text` of an event that the wait refuses is one line of 250 characters, as typed text. An event that no visit
+  returned and that the run refuses when it ends keeps the length it had.
 - A later event with the same `link` replaces the text of the one before it. So an edited comment changes its post.
-- A post says "I'm looking into it." once its event has sent the run to an agent's step. The run then
-  doesn't say a second time that it went back. An event that came before the run got to the wait has no such
-  line, and the thread says that something came in for the wait.
+- While a step that isn't a wait runs and no step has taken the event, its post says "I'll finish what I'm doing first,
+  then I'll read this." For an event that nobody wrote it says "then I'll look at this." Once the event has sent the run
+  to an agent's step, the post says "I'm reading your comment now.", or "I'm looking into it." when nobody wrote one of
+  its events, until that step ends (`TestReadingIsOverWhenItsStepOrRunEnds`). The run then
+  doesn't say a second time that it went back. A post that leaves the run's status, which keeps the latest ones, loses
+  the line that promises to read it (`TestAPostThatLeavesTheListPromisesNothing`).
 - A post says "(I'm not acting on this)" for an event that the wait refused or that no visit returned before the run ended.
   It says "(changed, and I have the text from before)" when the wait refused a change to an event that it
   returned, before or after the change came.
@@ -398,7 +409,8 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 - A run that ends waits up to 30 seconds until it knows its last posts.
 - `author` shows up to 40 characters. Have it come out empty for an event that no person wrote, such as a failed CI run, and
   the post names only the site of the `link`. The API server refuses a plain `""`, so write `${{ '' }}`.
-- `text` shows up to 250 characters. Both are one line of plain text. An empty `text` doesn't show.
+- `text` shows up to 250 characters on one line of plain text, unless the event has an `author`. An empty `text`
+  doesn't show.
 - In an hour, a run makes at most 20 posts, and 5 that begin with a refused event. One more post counts the others.
   Strangers can't use up the room of the people whom the wait listens to.
 - A thread shows events within seconds. After many signals it can take [up to 6
@@ -409,7 +421,8 @@ key value. Which events the wait's own `filter` takes doesn't matter. The rest i
 read the channel or the run sees what `show` gives. A run subscribes when it first reaches a stage's wait, so events from before that show then, if the
 mailbox still has them. Tests: `TestAnEventThatWaitsForTheAgent`, `TestStrangersDoNotFloodTheThread`,
 `TestAChangedEventTakesItsPlace`, `TestAnEditCanComeBeforeTheRound`,
-`TestADeletionOvertakesItsComment`, `TestARunEndsAlthoughItsShowsHang`, `TestAReviewShowsInTheRunsThread`.
+`TestADeletionOvertakesItsComment`, `TestARunEndsAlthoughItsShowsHang`, `TestAReviewShowsInTheRunsThread`,
+`TestAReviewIsOneMessage`, `TestAPostSaysWhenTheRunReadsAComment`, `TestAPostWithManyCommentsLinksTheRest`.
 
 **When an event didn't show in the thread.** Look for its ID in the worker's logs. The run logs `event for the run's
 chat thread` with an `outcome`, which [the metrics table](operations.md#metrics) explains. With no such line, the run has

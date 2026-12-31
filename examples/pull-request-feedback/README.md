@@ -57,7 +57,7 @@ flowchart LR
   `TestTheExamplesChecksAreGreen` run the cases.
 - **What people write on GitHub.** `show` puts each review and comment in the run's thread, also while `coder` works, and
   each failed CI run, so that people read why `coder` starts again. The thread then says "I'm looking into it." A
-  review and its comments are one post, and an edited or deleted comment changes there. A comment by somebody who isn't
+  review and its comments from one author are one message with its Markdown, a later comment is a new one, and an edited or deleted comment changes there. A comment by somebody who isn't
   on the list shows as "(I'm not acting on this)". It needs the [Slack bridge](../../docs/slack.md).
 - **The end.** The run ends when the pull request is merged or closed, and `output.merged` says which. Until
   then it can wait two weeks for the next event, and then it fails with `StepTimedOut`.

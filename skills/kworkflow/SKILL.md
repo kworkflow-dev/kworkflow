@@ -995,7 +995,7 @@ spec:
   thread says only that the run went back. No agent gets a shown event, so `show` replaces neither
   `filter` nor `data`. Leave out bots and the agent's own account in `show.filter`. Give `link` the address of the comment and
   not of the pull request, because a later event with the same link replaces the text, as an edit does. Give `group` the
-  review's ID, so that a review and its comments make one post. GitHub sends `null` for the body of a review
+  review's ID, so that a review and the comments that follow it within a minute make one message. GitHub sends `null` for the body of a review
   without words, and an ID as a number: `string(int(event.data.review.id))`. `show` does nothing without
   the Slack bridge, or with `place: none`. `examples/pull-request-feedback` has a whole one.
 - **Give two waits on one key filters that tell their events apart.** Only visits of one

@@ -92,6 +92,30 @@ func TestEveryWayToReadADocumentGetsItsText(t *testing.T) {
 	}
 }
 
+func TestAStepReadsADocumentsText(t *testing.T) {
+	var wf v1alpha1.Workflow
+	require.NoError(t, yaml.UnmarshalStrict([]byte(`
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata: {name: doc, namespace: ns}
+spec:
+  steps:
+  - name: plan
+    agent: {agentRef: {name: planner}, message: Plan it.}
+    document: {name: Plan, text: 'Plan: ${{ steps.plan.output.data.plan }}'}
+  - name: code
+    agent: {agentRef: {name: coder}, message: 'Code: ${{ steps.plan.document.text }}'}
+`), &wf))
+	def, err := compiler.Compile(&wf, 0)
+	require.NoError(t, err)
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		return []fakea2a.Stage{reply([]string{`{"plan": "A plan."}`, "done"}[min(i, 1)])}
+	})
+	_, err = run(t, newEnv(t, fake), *def, nil)
+	require.NoError(t, err)
+	require.Contains(t, messages(fake)[1], "Plan: A plan.")
+}
+
 func TestADocumentReadByAnAboutOrACalledInputIsKept(t *testing.T) {
 	require.True(t, planStageOf(planWorkflow(t, codeMessage("x"), "${{ steps.plan.document.text }}")).Read)
 	call := "workflow: {workflowRef: {name: other}, input: {plan: '${{ steps.plan.document.text }}'}}"

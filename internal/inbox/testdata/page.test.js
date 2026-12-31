@@ -217,8 +217,37 @@ cases['an approval shows the version once, with a body of its own and without'] 
   for (const [body, want] of [['Please look.\n\nPlan, version 3', 0], ['Step one.', 1], [undefined, 1]]) {
     const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [{ ...base, body }] }));
     assert.equal(page.created.filter(e => e.textContent === 'Plan, version 3').length, want, String(body));
-    assert.ok(page.created.some(e => e.textContent === 'Earlier versions'), 'the click stays');
+    assert.ok(page.created.some(e => e.textContent === (want ? 'Earlier versions' : 'Versions')), 'the click stays, as Versions when the body is its own');
   }
+};
+cases['an approval with a body of its own offers the version being decided, also at version 1, and the text of old versions has a border'] = async () => {
+  const task = (version, body) => ({ id: 'run/team-a/trig/1/s/approve/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'approve', body, document: { step: 'plan', name: 'Plan', version } });
+  const docs = json(200, { documents: [{ step: 'plan', name: 'Plan', version: 2, versions: [{ version: 1, text: 'one' }, { version: 2, text: 'two' }] }] });
+  const open = async (t, answer = docs) => {
+    const page = await load(path => path === '/v1/runs' ? runs : path.endsWith('/documents') ? answer : json(200, { user: { user: 'carol' }, tasks: [t] }));
+    const box = page.created.find(e => e.ontoggle);
+    if (box) { box.open = true; await box.ontoggle(); }
+    return page;
+  };
+  let page = await open(task(2, 'Look.\n\nPlan, version 2'));
+  const texts = () => page.created.map(e => e.textContent).filter(t => /^(one|two|Plan, version \d( \(this approval\))?)$/.test(t));
+  assert.deepEqual(texts(), ['Plan, version 2 (this approval)', 'two', 'Plan, version 1', 'one']);
+  assert.ok(page.created.some(e => e.className === 'version'));
+  page = await open(task(2, 'two'));
+  assert.deepEqual(texts(), ['two', 'Plan, version 2', 'Plan, version 1', 'one'], 'without a body the text is on the card already');
+  page = await open(task(1, 'Look.\n\nPlan, version 1'), json(200, { documents: [{ step: 'plan', name: 'Plan', version: 1, versions: [{ version: 1, text: 'one' }] }] }));
+  assert.deepEqual(texts(), ['Plan, version 1 (this approval)', 'one']);
+  page = await open(task(1, 'one'));
+  assert.equal(page.created.some(e => e.ontoggle), false, 'version 1 with no body has nothing else to show');
+  page = await open(task(2, 'two'), json(404, { error: 'no such run' }));
+  assert.ok(page.created.some(e => e.textContent === "You can't read this run."));
+};
+cases['an agent question and its choices show what hides in them, and the answer keeps the choice as it is'] = async () => {
+  const task = { id: 'q1', kind: 'question', title: 'Q', namespace: 'team-a', workflow: 'wf', step: 'ask', questions: [{ question: 'Which\u3164?', choices: ['a\u202e'] }] };
+  const page = await load(path => path === '/v1/runs' ? runs : json(200, { user: { user: 'carol' }, tasks: [task] }));
+  const texts = page.created.map(e => e.textContent);
+  assert.ok(texts.includes('Which<U+3164>?'));
+  assert.ok(page.created.some(e => e.value === 'a\u202e'), 'the value is the choice');
 };
 cases['an approval at version 1 has no earlier versions to open'] = async () => {
   const task = { id: 'run/team-a/trig/1/s/approve/h', kind: 'approval', title: 'Go?', namespace: 'team-a', workflow: 'wf', step: 'approve', document: { step: 'plan', name: 'Plan', version: 1 } };

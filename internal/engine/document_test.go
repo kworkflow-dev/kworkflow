@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -322,6 +323,7 @@ func TestAnApprovalBeforeTheFirstVersionNamesNoDocument(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "There's no Plan yet.", g.opened[gateID(1)].Body)
 	require.Nil(t, g.opened[gateID(1)].Document, "no version 0")
+	require.Empty(t, queryStatus(t, env).Documents, "a document with no version isn't listed")
 }
 
 func TestAnApprovalNamesTheDocumentItShows(t *testing.T) {
@@ -333,4 +335,26 @@ func TestAnApprovalNamesTheDocumentItShows(t *testing.T) {
 	_, err := run(t, env, def, nil)
 	require.NoError(t, err)
 	require.Equal(t, &engine.TaskDocument{Step: "plan", Name: "Plan", Version: 1}, g.opened[gateID(1)].Document)
+}
+
+func TestTheDocumentsAnswerFitsTemporalsLimitForTextThatEscapesBadly(t *testing.T) {
+	const rounds = 16
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		plan := fmt.Sprintf("%s version %d", strings.Repeat("<a>&", 15<<10), i)
+		return []fakea2a.Stage{reply(fmt.Sprintf(`{"plan": %q}`, plan))}
+	})
+	env := newEnv(t, fake)
+	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: documented(planText, rounds), Initiator: "bob"})
+	require.NoError(t, env.GetWorkflowError())
+	v, err := env.QueryWorkflow(engine.DocumentsQuery)
+	require.NoError(t, err)
+	var docs []engine.RunDocument
+	require.NoError(t, v.Get(&docs))
+	encoded, err := json.Marshal(docs)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(encoded), engine.MaxDocumentsAnswer)
+	versions := docs[0].Versions
+	require.NotEmpty(t, versions)
+	require.Less(t, len(versions), rounds, "the oldest texts are left out")
+	require.Equal(t, rounds, versions[len(versions)-1].Version, "the latest stays")
 }

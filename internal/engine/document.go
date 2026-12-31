@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -124,7 +125,54 @@ func (r *runner) documentList(texts bool) []RunDocument {
 		}
 		out = append(out, d)
 	}
+	if texts {
+		fitAnswer(out)
+	}
 	return out
+}
+
+// MaxDocumentsAnswer is how many bytes of JSON DocumentsQuery's answer holds at most. Temporal refuses a payload over
+// 2 MiB, and the JSON of a text can be several times longer than the text, and encryption adds to it
+// (TestTheDocumentsAnswerFitsTemporalsLimitForTextThatEscapesBadly).
+const MaxDocumentsAnswer = 1 << 20
+
+// fitAnswer drops the texts of the oldest versions of docs until the answer fits MaxDocumentsAnswer, and never the
+// latest version of a document, so an answer can still be over when the latest versions alone are.
+func fitAnswer(docs []RunDocument) {
+	type ref struct {
+		doc, version int
+		at           time.Time
+	}
+	var old []ref
+	size := 0
+	for i, d := range docs {
+		for j, v := range d.Versions {
+			b, _ := json.Marshal(v)
+			size += len(b) + 1
+			if j < len(d.Versions)-1 {
+				old = append(old, ref{i, j, v.At})
+			}
+		}
+	}
+	slices.SortStableFunc(old, func(a, b ref) int { return a.at.Compare(b.at) })
+	drop := map[[2]int]bool{}
+	for _, o := range old {
+		if size <= MaxDocumentsAnswer {
+			break
+		}
+		b, _ := json.Marshal(docs[o.doc].Versions[o.version])
+		size -= len(b) + 1
+		drop[[2]int{o.doc, o.version}] = true
+	}
+	for i := range docs {
+		var kept []DocumentText
+		for j, v := range docs[i].Versions {
+			if !drop[[2]int{i, j}] {
+				kept = append(kept, v)
+			}
+		}
+		docs[i].Versions = kept
+	}
 }
 
 // ReadDocuments reads the documents of the run with workflow ID id and the texts it keeps. A closed run whose worker

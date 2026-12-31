@@ -713,4 +713,15 @@ steps: [{name: work, agent: {agentRef: {name: planner}, message: Work.}}]
 	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, "/v1/runs/team-a/nobody/1/documents", "alice-token", "").Code)
 	require.Equal(t, http.StatusUnauthorized, call(r.mux, http.MethodGet, path+"/documents", "nobody", "").Code)
 	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, path+"/s/plan/documents", "alice-token", "").Code, "a step isn't a run")
+	require.Equal(t, http.StatusNotFound, call(r.mux, http.MethodGet, "/v1/runs/"+strings.TrimPrefix(task.ID, "run/")+"/documents", "alice-token", "").Code, "an approval's workflow isn't a run")
+
+	w = call(r.mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task.ID))
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	require.NoError(t, r.result(id, new(any)))
+	w = call(r.mux, http.MethodGet, path+"/documents", "alice-token", "")
+	require.Equal(t, http.StatusOK, w.Code, "a closed run answers as an open one does")
+	var closed struct{ Documents []engine.RunDocument }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &closed))
+	require.Len(t, closed.Documents, 1)
+	require.Equal(t, "Step one.\nStep two.", closed.Documents[0].Versions[0].Text)
 }

@@ -1204,7 +1204,8 @@ While the agents of a `parallel` or a `forEach` work, the line describes that st
 steps inside it. In a conversation it says "kworkflow is working on a reply...", from the message
 to the reply.
 
-With [`conversation.detail: full`](#the-agents-work) the line stays away while the agent's work shows.
+With [`conversation.detail: full`](#the-agents-work) each message about the agent's work takes the line away, and the
+thread sets it again after the message.
 
 The line goes away when no agent works: the agent asks a person something, or the run reaches
 an approval, waits for an event or ends. An agent that waits for a person takes the line away

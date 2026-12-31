@@ -921,20 +921,16 @@ const listTime = "2006-01-02 15:04:05Z"
 // TestListRunsReadsRunningAndRecentlyClosedRuns shows.
 const ClosedRunsListed = 24 * time.Hour
 
-// runsCursorQuery is one query's paging state in a runs cursor: the token for its next
-// page, or Done once Temporal returned no next page. A done query is skipped, not called
-// again, as TestListRunsFollowsACursor shows.
+// runsCursorQuery is where one query of the runs list goes on: at Token, or nowhere when Done
+// (TestListRunsFollowsACursor).
 type runsCursorQuery struct {
 	Token []byte `json:"token,omitempty"`
 	Done  bool   `json:"done,omitempty"`
 }
 
-// runsCursor carries a runs list across pages in the ?cursor= query value, as base64 JSON.
-// ClosedBefore is the 24-hour cutoff of the first page, reused verbatim on every page of
-// the chain (TestListRunsKeepsTheFirstPagesCutoff), and Queries holds one state per
-// query, four per group of up to maxPrefixes namespaces. It holds no seen run IDs: the
-// page dedupes by ID instead. At about 1,000 characters for each group of up to
-// maxPrefixes namespaces, it is one page's state in the web address, not a list of runs.
+// runsCursor is what the next page of the runs list needs, as base64 JSON in ?cursor=. ClosedBefore is the
+// cutoff of the first page (TestListRunsKeepsTheFirstPagesCutoff). Queries has four entries for each group of
+// up to maxPrefixes namespaces, about 1,000 characters in all for a group.
 type runsCursor struct {
 	V            int               `json:"v"`
 	ClosedBefore string            `json:"closedBefore"`
@@ -951,15 +947,11 @@ func encodeRunsCursor(c runsCursor) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// maxCursorAge bounds how old a cursor's cutoff may be. A caller who writes any date
-// into closedBefore would list runs finished more than 24 hours ago, so a cutoff
-// more than 25 hours old is a 400 (TestListRunsRefusesAnOldCursor); the extra hour
-// leaves time to page through the list.
-const maxCursorAge = 25 * time.Hour
+// maxCursorAge is how old a cursor's cutoff may be, so that a made-up one can't list runs that finished long ago
+// (TestListRunsRefusesAnOldCursor). It leaves an hour to page through the list.
+const maxCursorAge = ClosedRunsListed + time.Hour
 
-// decodeRunsCursor reads a ?cursor= value and checks it against the number of
-// queries this call builds, four per group. A bad value, or one for a different
-// number of queries, is a 400.
+// decodeRunsCursor reads a ?cursor= value for a list of want queries.
 func decodeRunsCursor(value string, want int, now time.Time) (runsCursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {

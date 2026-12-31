@@ -207,10 +207,8 @@ async function refresh() {
   } catch (e) { $('error').textContent = e.message; }
 }
 
-// pagesShown counts the pages the list shows. Show more opens one more and refreshRuns
-// re-fetches from page 1 through all of them, deduped by ID and sorted newest first, so
-// a page is sorted against the rest and opened pages survive polling. The button stays
-// disabled until the answer is there, so a double click counts once.
+// pagesShown is how many pages the list shows. refreshRuns fetches them all again, because each answer is sorted
+// on its own. The "Show more" cases in testdata/page.test.js, run by TestThePageSignsInWithAProxyAndWithAToken, check it.
 let pagesShown = 1;
 
 function runRow(r) {

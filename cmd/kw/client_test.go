@@ -1,0 +1,183 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+)
+
+func decode[T any](t *testing.T, v any) T {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	var out T
+	require.NoError(t, json.Unmarshal(b, &out))
+	return out
+}
+
+func TestTypesMatchTheInbox(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	theirs := inbox.TaskItem{ID: "run/team-a/ship/1/approve",
+		Kind: engine.KindApproval, Title: "Ship it?", Body: "The plan", Namespace: "team-a", Workflow: "ship", Step: "approve",
+		Questions: []kagent.Question{{Question: "Which?", Choices: []string{"a", "b"}, Multiple: true}},
+		Tools:     []kagent.Tool{{Name: "delete", Args: kagent.Object{"n": json.Number("12345678901234567890")}}},
+		CreatedAt: at, DeadlineAt: &at, DiscussWith: "planner"}
+	mine := task{
+		ID: "run/team-a/ship/1/approve", Kind: "approval", Title: "Ship it?", Body: "The plan", Namespace: "team-a", Workflow: "ship", Step: "approve",
+		Questions: []question{{Question: "Which?", Choices: []text{"a", "b"}, Multiple: true}},
+		Tools:     []tool{{Name: "delete", Args: json.RawMessage(`{"n":12345678901234567890}`)}},
+		CreatedAt: at, DeadlineAt: &at, DiscussWith: "planner",
+	}
+	require.Equal(t, mine, decode[task](t, theirs))
+
+	require.Equal(t, run{ID: "run/team-a/ship/1", Status: "Running", Start: "2026-01-02 03:04:05Z", Close: "2026-01-02 03:05:05Z"},
+		decode[run](t, inbox.RunItem{ID: "run/team-a/ship/1", Status: engine.ExecutionRunning, Start: "2026-01-02 03:04:05Z", Close: "2026-01-02 03:05:05Z"}))
+
+	require.Equal(t, runDetail{
+		ID: "run/team-a/ship/1", Status: "Failed", Start: at, Close: &at, Workflow: "ship", Title: "Ship 7", About: "Why",
+		Steps:  []step{{Name: "plan", Kind: "approval", Status: "running", Since: &at, Ended: &at, Of: 3, Done: 1, Failed: 1, MessagesTo: "planner", Report: "r", Asks: "a", Now: "n"}},
+		Result: &result{Text: "Merged", Links: []link{{Text: "PR", URL: "https://example.com"}}, Quote: "q"}, Messages: 2, Waiting: []int{2},
+		FailedStep: "plan", FailureType: "Boom", Stopping: true, Tasks: []task{mine}, Elsewhere: true,
+	}, decode[runDetail](t, inbox.RunDetail{
+		ID: "run/team-a/ship/1", Status: "Failed", Start: at, Close: &at, FailedStep: "plan", FailureType: "Boom",
+		Workflow: "ship", Title: "Ship 7", About: "Why", Messages: 2, Waiting: []int{2}, Stopping: true,
+		Steps:  []engine.StepState{{Name: "plan", Kind: ir.KindApproval, Status: engine.StatusRunning, Since: &at, Ended: &at, Of: 3, Done: 1, Failed: 1, MessagesTo: "planner", Report: "r", Asks: "a", Now: "n"}},
+		Result: &ir.Result{Text: "Merged", Links: []ir.Link{{Text: "PR", URL: "https://example.com"}}, Quote: "q"},
+		Tasks:  []inbox.TaskItem{theirs}, Elsewhere: true,
+	}))
+
+	require.Equal(t, sent{Number: 3, Discussed: true}, decode[sent](t, inbox.AskedMessage{ID: "x", Number: 3, Discussed: true}))
+
+	who := decode[taskList](t, map[string]any{"user": inbox.Admitted{Identity: inbox.Identity{User: "alice"}}})
+	require.Equal(t, text("alice"), who.User.User)
+}
+
+func TestTextIsSafeToPrint(t *testing.T) {
+	for in, want := range map[string]text{
+		"plain\nlines\tand tabs":             "plain\nlines    and tabs",
+		"\x1b[2J\x1b[Hcleared":               "cleared",
+		"\x1b]52;c;ZXZpbA==\x07clipboard":    "clipboard",
+		"\x1b]8;;https://evil\x1b\\link":     "link",
+		"\u009b31mred":                       "31mred",
+		"over\rwritten\b\x00\x7f":            "overwritten",
+		"\u202egnp.exe\u2066":                "gnp.exe",
+		"half \x1b":                          "half ",
+		"\x1b\x1b[31m[31mnested":             "[31mnested",
+		"café 你好 \U0001f469\u200d\U0001f4bb": "café 你好 \U0001f469\u200d\U0001f4bb",
+	} {
+		b, err := json.Marshal(in)
+		require.NoError(t, err)
+		var got text
+		require.NoError(t, json.Unmarshal(b, &got))
+		require.Equal(t, want, got, "%q", in)
+	}
+}
+
+func FuzzClean(f *testing.F) {
+	f.Add("\x1b\x1b]\x1b[31m\u009b")
+	f.Fuzz(func(t *testing.T, s string) {
+		for _, r := range string(clean(s)) {
+			require.False(t, r < ' ' && r != '\n' || r >= 0x7f && r < 0xa0, "%q leaves %q", s, r)
+		}
+	})
+}
+
+func testClient(t *testing.T, h http.HandlerFunc) *inboxClient {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c, err := newInboxClient(srv.URL+"/", "secret")
+	require.NoError(t, err)
+	return c
+}
+
+func TestSendAsksForTheRun(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/runs/team-a/ship/1/messages" || r.Header.Get("Authorization") != "Bearer secret" || string(b) != `{"id":"key","text":"go on"}` {
+			t.Errorf("%s %s %s", r.Method, r.URL.Path, b)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"x","number":4}`)
+	})
+	got, err := c.send(t.Context(), "run/team-a/ship/1", "key", "go on")
+	require.NoError(t, err)
+	require.Equal(t, sent{Number: 4}, got)
+}
+
+func TestARefusalSaysWhy(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer http.HandlerFunc
+		want   string
+	}{
+		"refused": {func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"you may \u001b[2Jnot"}`)
+		}, "the inbox answered 403: you may not"},
+		"no body": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, "the inbox answered 502: Bad Gateway"},
+		"a login proxy": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/login", http.StatusFound) },
+			"reach the inbox: the server sent a redirect, as a login proxy does. Use the address of the inbox itself"},
+		"a web page": {func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }, "the answer isn't the inbox's: invalid character '<' looking for beginning of value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := testClient(t, c.answer).tasks(t.Context())
+			require.EqualError(t, err, c.want)
+		})
+	}
+}
+
+func TestConfigure(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "kworkflow")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	saved, open, empty := filepath.Join(dir, "token"), filepath.Join(home, "open"), filepath.Join(home, "empty")
+	require.NoError(t, os.WriteFile(saved, []byte("saved\n"), 0o600))
+	require.NoError(t, os.WriteFile(open, []byte("open"), 0o600))
+	require.NoError(t, os.Chmod(open, 0o640))
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	for name, c := range map[string]struct {
+		args  []string
+		env   map[string]string
+		token string
+		err   string
+	}{
+		"the saved token":            {args: []string{"-server", "http://inbox"}, token: "saved"},
+		"the server from the env":    {env: map[string]string{"KWORKFLOW_SERVER": "http://inbox"}, token: "saved"},
+		"the token from the env":     {args: []string{"-server", "http://inbox"}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "env"},
+		"a file beats the env":       {args: []string{"-server", "http://inbox", "-token-file", saved}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "saved"},
+		"no server":                  {err: "say where the inbox is"},
+		"not a URL":                  {args: []string{"-server", "inbox:8080"}, err: "must be a URL"},
+		"a file that others read":    {args: []string{"-server", "http://inbox", "-token-file", open}, err: "other users can read"},
+		"an empty file":              {args: []string{"-server", "http://inbox", "-token-file", empty}, err: "is empty"},
+		"no file":                    {args: []string{"-server", "http://inbox", "-token-file", home + "/none"}, err: "read your token"},
+		"too often":                  {args: []string{"-server", "http://inbox", "-refresh", "1s"}, err: "at least 5s"},
+		"something else on the line": {args: []string{"-server", "http://inbox", "tasks"}, err: `unknown argument "tasks"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, _, err := configure(c.args, func(k string) string {
+				if k == "HOME" {
+					return home
+				}
+				return c.env[k]
+			}, io.Discard)
+			if c.err != "" {
+				require.ErrorContains(t, err, c.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, c.token, client.token)
+		})
+	}
+}

@@ -1,0 +1,73 @@
+# Read your inbox in a terminal
+
+`kw` shows your open tasks and the runs you may read, and sends messages to runs. It is a client of
+[the inbox API](auth.md#the-inbox) and follows the same rules as the inbox page.
+
+It can't answer a task yet. Answer in the run's Slack thread or on the inbox page.
+
+## Install it
+
+You need Go. Releases have no `kw` binaries yet, so Go builds it from the main branch.
+
+```shell
+go install github.com/kworkflow-dev/kworkflow/cmd/kw@main
+```
+
+## Give it a token
+
+`kw` sends the same token that you would paste into the inbox page: a static token from
+`inbox-tokens`, or an ID token for the client in `server.oidc.clientID`. An ID token stops working
+when it expires, and `kw` can't renew it.
+
+Whoever has the token can act as you, so an agent that can read it could approve its own work. Don't
+run `kw` as a user, or on a machine, where agents run.
+
+1. Save the token in `~/.config/kworkflow/token`.
+2. Run `chmod 600 ~/.config/kworkflow/token`. `kw` refuses a file that other users can read.
+
+`-token-file` names another file. `KWORKFLOW_TOKEN` holds the token itself, and `kw` reads it only
+without `-token-file`.
+
+## Start it
+
+```shell
+kw -server https://inbox.example.com
+```
+
+`KWORKFLOW_SERVER` sets the same address. Use the address of the inbox itself. A login proxy
+redirects `kw` to a page that it can't use, and `kw` says so.
+
+`kw` asks the inbox for changes every 20 seconds. `-refresh 1m` changes that, and 5 seconds is the
+least. It draws only what changed, and nothing on the screen depends on color, so it works on slow
+and monochrome displays.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| Up and Down, or `k` and `j` | Select a task or a run |
+| Tab, or `1` and `2` | Switch between tasks and runs |
+| Enter | Open the selected run, or the run of the selected task |
+| Esc | Close the run |
+| Space and `b`, or Page Down and Page Up | Scroll the lower pane |
+| `m` | Write a message to the open run, or to the run of the selected task |
+| `r` | Ask the inbox for changes now |
+| `q` | Quit |
+
+You can also click a tab or a line. Click a selected line to open it.
+
+## Send a message
+
+An agent gets your message when it ends its turn, or when the next agent step starts.
+[Messages to a run](runtime.md#messages-to-a-run) says more. When the Workflow
+[lists the agents that take messages](stages.md#send-messages-to-one-agent), a message can close an
+open approval or wait without a decision. `kw` tells you so before you send it.
+
+When the inbox doesn't confirm a message, `kw` keeps the text. Press Enter to send it again. The run
+gets it once, even if the first try arrived.
+
+## Limits
+
+- The lists have what the inbox returns. When there are more runs than that, `kw` says so.
+- `kw` removes control characters and escape sequences from what it shows, because agents write much
+  of it.

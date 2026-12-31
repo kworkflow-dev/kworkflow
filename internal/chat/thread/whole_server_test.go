@@ -39,12 +39,14 @@ func TestAWholeChannelHearsWhatCameBefore(t *testing.T) {
 	})
 	require.NoError(t, s.Deliver(t.Context(), chat.Event{Kind: chat.Written, Place: whole, Message: chat.Message{ID: "9.9", At: time.Now().UTC(), Person: &bob, Text: "in a thread"}}))
 	s.eventually(func() bool { return got()["in a thread"] == 1 })
+	// Temporal refuses a continue-as-new while events keep coming, so the test sends them all before it waits.
 	first, sent := s.runID(whole), 4
-	for turn := 2; s.runID(whole) == first; turn++ {
+	for turn := 2; s.historyLength(whole) < s.continueAfter; turn++ {
 		sent++
 		s.write(whole, bob, fmt.Sprint("more ", sent))
 		s.answers(whole, turn, "ok")
 	}
+	s.eventually(func() bool { return s.runID(whole) != first })
 	s.eventually(func() bool { return len(got()) == sent })
 	require.NoError(t, s.Client.TerminateWorkflow(t.Context(), whole.ThreadID(), "", "the test ends it"))
 	s.write(whole, alice, "after the end")
@@ -55,4 +57,11 @@ func TestAWholeChannelHearsWhatCameBefore(t *testing.T) {
 	}
 	require.Empty(t, s.told(alice))
 	require.Empty(t, s.told(bob))
+}
+
+func (s *service) historyLength(place chat.Place) int {
+	s.t.Helper()
+	d, err := s.Client.DescribeWorkflow(s.t.Context(), place.ThreadID(), "")
+	require.NoError(s.t, err)
+	return int(d.HistoryLength)
 }

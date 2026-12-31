@@ -284,7 +284,9 @@ func TestAReplyAfterTheEnd(t *testing.T) {
 			require.NoError(t, w.env.GetWorkflowError())
 			want := "This is over. " + noReader
 			if gone {
-				want = "This is over. <@UALICE>, I couldn't take your message: this is long over, or you don't have access to it."
+				require.Equal(t, []string{noAccess}, w.told(alice))
+				require.Empty(t, w.shown())
+				return
 			}
 			require.Equal(t, []string{want}, w.shown())
 		})

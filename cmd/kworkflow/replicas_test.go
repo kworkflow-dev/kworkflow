@@ -49,6 +49,16 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 			name := strings.TrimPrefix(d.Name, "kw-")
 			seen[name] = true
 			quickstart := i == len(renders)-1
+			if got := d.Spec.Template.Labels["app.kubernetes.io/instance"]; got != "kw" {
+				t.Errorf("%s pods carry instance %q, want kw", name, got)
+			}
+			// A Deployment's selector can't change on upgrade, so it stays instance-free;
+			// every mutable selector below matches the pod labels, instance included.
+			selector := maps.Clone(d.Spec.Template.Labels)
+			delete(selector, "app.kubernetes.io/instance")
+			if !maps.Equal(d.Spec.Selector.MatchLabels, selector) {
+				t.Errorf("%s Deployment selector %v, want its pod labels without the instance: %v", name, d.Spec.Selector.MatchLabels, selector)
+			}
 			if _, ok := once[name]; ok || quickstart {
 				if *d.Spec.Replicas != 1 {
 					t.Errorf("%s runs %d pods, want 1", name, *d.Spec.Replicas)
@@ -61,7 +71,7 @@ func TestEveryDeploymentCanRunMoreThanOnce(t *testing.T) {
 			if !spreads(d) {
 				t.Errorf("%s doesn't prefer a node of its own for each pod: include kworkflow.spread", name)
 			}
-			if b, ok := budgets[d.Name]; !ok || !maps.Equal(b.Spec.Selector.MatchLabels, d.Spec.Selector.MatchLabels) {
+			if b, ok := budgets[d.Name]; !ok || !maps.Equal(b.Spec.Selector.MatchLabels, d.Spec.Template.Labels) {
 				t.Errorf("%s has no PodDisruptionBudget for its pods: include kworkflow.disruptionBudget", name)
 			}
 			for _, c := range d.Spec.Template.Spec.Containers {
@@ -127,6 +137,6 @@ func spreads(d appsv1.Deployment) bool {
 	return a != nil && a.PodAntiAffinity != nil &&
 		slices.ContainsFunc(a.PodAntiAffinity.PreferredDuringSchedulingIgnoredDuringExecution, func(w corev1.WeightedPodAffinityTerm) bool {
 			return w.PodAffinityTerm.TopologyKey == corev1.LabelHostname &&
-				maps.Equal(w.PodAffinityTerm.LabelSelector.MatchLabels, d.Spec.Selector.MatchLabels)
+				maps.Equal(w.PodAffinityTerm.LabelSelector.MatchLabels, d.Spec.Template.Labels)
 		})
 }

@@ -139,7 +139,9 @@ has both cases.
     goes to the run (`TestAThreadThatStaysUnread`).
   - One to a phrase that ends in a `<name:text>` value, because any words fit such a phrase.
 - **One note for each message.** In a run's thread, a message gets one private note, even when Slack
-  delivers it twice (`TestAMessageComesTwice`).
+  delivers it twice (`TestAMessageComesTwice`). The exception is a writer whom the run refuses for their rights or
+  access. They get one note for the thread, not one for each message (`TestARefusedWriterHearsOnceInPrivate`), except as
+  the table [below](#what-a-reply-gets-back) says.
 - **One request, one run.** A message that Slack delivers twice, a second press or a worker that
   dies after the start starts no second run (`TestAClickOnStart`, `TestTheWorkerDiesAfterTheStart`).
 - **When nobody knows whether it started.** The inbox can start a run and its answer can get lost.
@@ -205,7 +207,10 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
 | "I've stopped taking messages." | The run is stopping, or it has taken its 200 messages |
 | "This is over. I'm not reading here any more. Mention me outside this thread if you need something new." | The run ended before the message came |
-| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run), that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
+| "I can't take messages from you here. Ask an operator if you need to write to me." | `allowedSenders` doesn't let Eve send. Only Eve sees it, as a private note, once for each thread (`TestARefusedWriterHearsOnceInPrivate`). It comes again after the run took a message from her. The thread tries for a few minutes and then gives up, and Eve hears it with her next message. It holds up no post. If the thread said in public that a message of hers waits, she gets a note after that line, even when she had one before (`TestALateLineComesBeforeTheNote`) |
+| "I couldn't take your message: this is long over, or you don't have access to it." | Eve has no access to the run. A private note, as above (`TestAReplyAfterTheEnd`) |
+| "I can't match your account here to a kworkflow user" or "I can't act for you right now" | Eve's account has no [Person record](auth.md#people-and-their-records), or the record is suspended. A private note, but it comes for each message |
+| "@eve, too many messages are waiting, so I didn't take yours. Send it again later." | The thread says it with Eve's name, as it says that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
 When the run ends while messages wait, its last line counts them, such as "2 messages still
 waited for me." (`TestTheLastLineCountsAMessageOnce`). That holds for a run that completed, failed or
@@ -467,7 +472,7 @@ it in the thread.
 | You delete the reply | If the run hasn't taken it yet, the run doesn't get it. Otherwise, its quote and its answer go, and the thread adds "you deleted your message after I took it, so it still counts." What a new version's post says of it stays (`TestAChangeAfterTheAnswer`) |
 | The agent of a wait fails or says nothing | The line changes to "I couldn't answer your message. I'll try again later, if I get to it." once the run is past that agent |
 | A reply once the run's history has [no room to go back](stages.md#send-messages-to-one-agent) | The approval stays open. The run's agent answers the reply, and the next agent that starts gets it |
-| A reply from someone who may not send | The approval stays open, and the thread or a private note says that the bridge can't take their messages |
+| A reply from someone who may not send | The approval stays open, and a private note says once that the bridge can't take their messages |
 
 Tests: `TestAReplyGoesToTheAgentOfTheDecision`, `TestAReplyThatLosesToADecision`,
 `TestAChangeAfterTheAgentGotTheReply`, `TestTheLineOfAReplyStaysTrue` and

@@ -173,7 +173,7 @@ spec:
 {{- define "kworkflow.worker.pod" -}}
 metadata:
   labels:
-    {{- include "kworkflow.selectorLabels" "worker" | nindent 4 }}
+    {{- include "kworkflow.podLabels" (dict "root" $ "name" "worker") | nindent 4 }}
   annotations:
     # The worker reads the keys at start, so a change restarts it.
     checksum/response-keys: {{ include "kworkflow.responsePublicKeys" . | sha256sum }}
@@ -184,7 +184,7 @@ spec:
   (TestTheWorkersPodOutlivesItsStop). */}}
   terminationGracePeriodSeconds: 210
   {{- include "kworkflow.podFields" . | nindent 2 }}
-  {{- include "kworkflow.spread" "worker" | nindent 2 }}
+  {{- include "kworkflow.spread" (dict "root" $ "name" "worker") | nindent 2 }}
   containers:
     - name: worker
       {{- include "kworkflow.container" (dict "root" $ "name" "worker") | nindent 6 }}

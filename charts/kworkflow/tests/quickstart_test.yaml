@@ -56,9 +56,33 @@ tests:
           path: spec.podSelector.matchLabels
           value:
             app.kubernetes.io/name: kworkflow
+            app.kubernetes.io/instance: kw
             app.kubernetes.io/component: temporal
         template: templates/quickstart.yaml
         documentSelector: {path: kind, value: NetworkPolicy}
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: kworkflow
+            app.kubernetes.io/instance: kw
+            app.kubernetes.io/component: temporal
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: Service}
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: kworkflow
+            app.kubernetes.io/instance: kw
+            app.kubernetes.io/component: temporal
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: kworkflow
+            app.kubernetes.io/component: temporal
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: Deployment}
       - equal:
           path: spec.policyTypes
           value: [Ingress]
@@ -76,6 +100,9 @@ tests:
                     - key: app.kubernetes.io/component
                       operator: In
                       values: [server, worker, controller, authoring, authoring-gitops]
+                    - key: app.kubernetes.io/instance
+                      operator: In
+                      values: [kw]
             ports:
               - port: 7233
         template: templates/quickstart.yaml

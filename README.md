@@ -167,6 +167,7 @@ Two alerts and some panels also need [Temporal's own metrics](docs/operations.md
 | [`docs/demo.md`](docs/demo.md) | The end-to-end demo, step by step |
 | [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
 | [`docs/sign-in.md`](docs/sign-in.md) | How to sign in to the inbox page with an identity provider, with Pocket ID and oauth2-proxy as the example, and how a Person record makes that sign-in the same person as in Slack |
+| [`docs/terminal.md`](docs/terminal.md) | How to read your tasks and runs in a terminal with `kw`, and send messages to runs |
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, the `Person` record and who it refuses, and the open security findings |
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, calling another Workflow, the inbox list, starting a run through the API, reading where a run is, messages to a run, interrupting an agent, and conversations with an agent |

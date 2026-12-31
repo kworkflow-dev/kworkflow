@@ -653,6 +653,46 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	reads("Temporal can't say", nil)
 }
 
+// TestAClickAfterAMessageOnTheDevServer sends a message to an approval, waits until the task has closed on it, and
+// then clicks, on the Temporal dev server. Somebody assigned to the task is told a message came first, and
+// somebody else is told no more than that it is over.
+func TestAClickAfterAMessageOnTheDevServer(t *testing.T) {
+	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	queue := testutil.Queue(t)
+	w := testutil.Worker(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal:   tc,
+		Tokens:     Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}},
+		SigningKey: inboxkey.Key,
+		Logger:     slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+	id := queue + "/h"
+	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue,
+		TypedSearchAttributes: temporal.NewSearchAttributes(engine.AssigneesKey.ValueSet(engine.Assignees([]string{"alice"}, nil)))}, engine.HumanTaskWorkflowName,
+		engine.TaskInput{Namespace: "team-a", Workflow: "wf", Step: "ok", Kind: engine.KindApproval, Title: "ok?",
+			Policy: ir.Policy{Users: []string{"alice"}}, Deadline: time.Minute, DiscussWith: "plan"})
+	require.NoError(t, err)
+	require.NoError(t, tc.SignalWorkflow(t.Context(), id, run.GetRunID(), engine.RepliedSignal, engine.Message{From: "bob"}))
+	var d engine.Decision
+	require.NoError(t, run.Get(t.Context(), &d))
+	require.True(t, d.Replied)
+
+	click := func(token string) *httptest.ResponseRecorder {
+		return call(mux, http.MethodPost, "/v1/tasks/respond", token, fmt.Sprintf(`{"id": %q, "approved": true}`, id))
+	}
+	w1 := click("alice-token")
+	require.Equal(t, http.StatusConflict, w1.Code)
+	require.Contains(t, w1.Body.String(), engine.MessageFirst)
+	w2 := click("eve-token")
+	require.Equal(t, http.StatusConflict, w2.Code)
+	require.Contains(t, w2.Body.String(), errNoTask.Error())
+}
+
 // TestRunDocumentsAreForWhoeverMayReadTheRun reads a run's plan three ways on the dev server: its list, the
 // approval that shows it and the texts. The texts are for whoever may read the run's namespace, and for nobody else.
 func TestRunDocumentsAreForWhoeverMayReadTheRun(t *testing.T) {

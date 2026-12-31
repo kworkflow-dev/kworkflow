@@ -641,8 +641,54 @@ func TestAReplyEndsOnlyAnOpenTaskThatTakesOne(t *testing.T) {
 			if tt.refused != (out.rejected != nil) || tt.refused && rejectionType(t, out) != engine.ErrAlreadyDecided {
 				t.Errorf("the response was refused with %v, want refused %v", out.rejected, tt.refused)
 			}
-			if d.Replied && !strings.Contains(out.rejected.Error(), "bob replied, so this went back to the agent") {
+			if d.Replied && !strings.Contains(out.rejected.Error(), "Your click didn't count, because a message came first") {
 				t.Errorf("the late approver was told %v", out.rejected)
+			}
+		})
+	}
+}
+
+// A click and a message at the same moment end the task one way, and the click is told the same
+// (TestAClickThatLosesToAMessageIsRefused is the same on a dev server).
+func TestAClickThatLosesIsNeverAnAnswer(t *testing.T) {
+	for name, order := range map[string]string{"message first": "mc", "click first": "cm", "two clicks": "cc"} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			holdOpenAfterDecision(env, 10*time.Minute)
+			var outs []*outcome
+			env.RegisterDelayedCallback(func() {
+				for _, c := range order {
+					if c == 'm' {
+						env.SignalWorkflow(engine.RepliedSignal, engine.Message{From: "bob"})
+						continue
+					}
+					out := &outcome{}
+					outs = append(outs, out)
+					who := "alice"
+					if len(outs) == 2 {
+						who = "carol"
+					}
+					env.UpdateWorkflow(engine.RespondUpdate, "", capture{out}, inboxkey.Sign(testTask, engine.Response{Responder: who, Approved: true}))
+				}
+			}, time.Minute)
+			in := discussedTask()
+			in.Policy.Users = append(in.Policy.Users, "carol")
+			env.ExecuteWorkflow(engine.HumanTaskWorkflowName, in)
+			var d engine.Decision
+			if err := env.GetWorkflowResult(&d); err != nil {
+				t.Fatal(err)
+			}
+			counted := 0
+			for _, out := range outs {
+				if out.rejected == nil {
+					counted++
+					if out.decision == nil || !reflect.DeepEqual(*out.decision, d) {
+						t.Errorf("a click got %+v, but the task ended %+v", out.decision, d)
+					}
+				}
+			}
+			if want := map[bool]int{true: 0, false: 1}[d.Replied]; counted != want {
+				t.Errorf("%d clicks counted, want %d, for a task that ended %+v", counted, want, d)
 			}
 		})
 	}

@@ -211,6 +211,7 @@ type temporalAPI interface {
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
 	CancelWorkflowWithOptions(ctx context.Context, options client.CancelWorkflowOptions) error
 	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
+	GetWorkflow(ctx context.Context, workflowID, runID string) client.WorkflowRun
 }
 
 // Inbox serves the task API and UI.
@@ -834,6 +835,9 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	if err == nil {
 		err = handle.Get(r.Context(), &decision)
 	}
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone && task != nil && b.endedOnMessage(r.Context(), id, task) {
+		return httpx.Error(http.StatusConflict, engine.MessageFirst)
+	}
 	if err != nil {
 		se := classify(err)
 		if se.Status >= 500 {
@@ -843,6 +847,18 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	}
 	httpx.WriteJSON(w, http.StatusOK, decision)
 	return nil
+}
+
+// endedOnMessage says that the task the click was for closed because a message ended it, and that id is
+// among the people assigned to it. Others learn no more than that it is over. A task that can't be read isn't one.
+func (b *Inbox) endedOnMessage(ctx context.Context, id Identity, task *client.WorkflowExecutionDescription) bool {
+	assignees, _ := task.TypedSearchAttributes.GetKeywordList(engine.AssigneesKey)
+	terms := engine.Assignees([]string{id.User}, id.Groups)
+	if !slices.ContainsFunc(assignees, func(a string) bool { return slices.Contains(terms, a) }) {
+		return false
+	}
+	var d engine.Decision
+	return b.Temporal.GetWorkflow(ctx, task.WorkflowExecution.ID, task.WorkflowExecution.RunID).Get(ctx, &d) == nil && d.Replied
 }
 
 var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))

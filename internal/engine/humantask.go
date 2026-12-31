@@ -325,14 +325,8 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 			if !keys.Verify(workflow.GetInfo(ctx).WorkflowExecution, r) {
 				return rejection(ErrUnsigned, "the response does not carry the inbox's signature")
 			}
-			if decision != nil && decision.TimedOut {
-				return rejection(ErrAlreadyDecided, "the deadline passed")
-			}
-			if decision != nil && decision.Replied {
-				return rejection(ErrAlreadyDecided, "%s replied, so this went back to the agent", decision.Responder)
-			}
 			if decision != nil {
-				return rejection(ErrAlreadyDecided, "already decided by %s", decision.Responder)
+				return refusalAfter(*decision)
 			}
 			// Temporal can deliver a response in the same workflow task as the deadline timer,
 			// so the inbox's receipt time decides, not the time the worker handles it.
@@ -392,6 +386,21 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 		return nil, err
 	}
 	return decision, nil
+}
+
+// MessageFirst is what a click is told when a message ended its task first. The inbox says it, to a person who may
+// answer the task, also after the task has closed (TestAClickAfterAMessageClosedTheTask in internal/inbox).
+const MessageFirst = "Your click didn't count, because a message came first. If I still need your decision, I'll ask again."
+
+// refusalAfter is why a response can't count after d.
+func refusalAfter(d Decision) error {
+	switch {
+	case d.TimedOut:
+		return rejection(ErrAlreadyDecided, "the deadline passed")
+	case d.Replied:
+		return rejection(ErrAlreadyDecided, "%s", MessageFirst)
+	}
+	return rejection(ErrAlreadyDecided, "already decided by %s", d.Responder)
 }
 
 // auditAfterCancel bounds how long a cancelled task waits for its audit line, so an audit

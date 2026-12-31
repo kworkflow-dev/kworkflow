@@ -537,6 +537,9 @@ func refusal(what string, err error) string {
 		return note
 	}
 	if ie, ok := errors.AsType[*inboxError](err); ok && ie.status < 500 && ie.message != "" {
+		if strings.HasSuffix(ie.message, ".") {
+			return escape(ie.message)
+		}
 		return what + ": " + escape(ie.message) + "."
 	}
 	return what + ". Try again later."

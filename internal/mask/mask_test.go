@@ -35,6 +35,7 @@ func TestSecrets(t *testing.T) {
 		"cookie header":                  {`curl -H "Cookie: theme=dark; sid=Xk29fQz8LmN4" https://app.acme.io`, `curl -H "Cookie: •••" https://app.acme.io`},
 		"cookie header with quotes":      {`curl -H 'Cookie: sid="Zq8Lm2pW9x"; theme=dark' https://app.acme.io`, `curl -H 'Cookie: •••' https://app.acme.io`},
 		"cookie header in double quotes": {`curl -H "Cookie: sid='Zq8Lm2pW9x'; theme=dark" https://app.acme.io`, `curl -H "Cookie: •••" https://app.acme.io`},
+		"cookie with escaped quotes":     {`curl -H "Cookie: sid=\"Zq8Lm2pW9x\"; theme=dark" https://app.acme.io`, `curl -H "Cookie: •••" https://app.acme.io`},
 		"bare cookie header":             {"Cookie: sid=\"Zq8Lm2pW9x\"; theme=dark\nHost: x.io", "Cookie: •••\nHost: x.io"},
 		"curl -b":                        {`curl -b "sid=Xk29fQz8LmN4" https://app.acme.io`, `curl -b "•••" https://app.acme.io`},
 		"httpie -a":                      {`http -a deploy:Tr0ub4dor https://x.io`, `http -a deploy:••• https://x.io`},

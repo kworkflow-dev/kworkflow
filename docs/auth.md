@@ -443,6 +443,27 @@ spec:
   suspended: false
 ```
 
+An optional `scim` block says that an identity provider owns the person's record. Nothing in
+kworkflow serves SCIM yet, so no push writes it. An operator may write it today to prepare the
+handover:
+
+```yaml
+spec:
+  user: carol
+  scim: {source: pocket-id, externalID: a1b2c3}   # the provider's ID of the person
+```
+
+Once a push exists, it will own this block and nothing else in the record. It will set `inactive` to
+`Disabled` or `Removed`, which refuses the person wherever `suspended` does. The two are separate
+switches and either one refuses, so a push can't lift a suspension. `source` and `externalID` can't
+change. The API server also refuses `scim: null` and an apply that would remove the block, so
+neither turns an inactive person back on. An operator may add the block to a record that has none. To take the block out, delete the record. A later apply that holds only `source` and
+`externalID` keeps the `inactive` that the push wrote (`TestAPushedInactiveSurvivesAGitOpsApply`).
+The columns `Source` and `Inactive` of `kubectl get people` show them. Write the key as `inactive`.
+`off` is a boolean in YAML 1.1, so Helm values turn `off: Disabled` into the key `false`, and the
+chart refuses it. Upgrade all servers before you add `scim` to a record, because an older server
+doesn't know `inactive` and lets the person in.
+
 Nobody acts in Slack without a record that lists their Slack account. To sign in to the inbox a
 person needs none, because the ID token or the static token gives their name and groups. What a
 record adds depends on how the person comes in:
@@ -513,10 +534,14 @@ broken in these cases:
   can still have them.
 - A second record has the same user.
 
-When two records list the same account, both get the condition `Conflict`, and the account
-stands for neither person. Each of the two still comes in by name, or by an account that
-only their record lists. Tests:
-`TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest), `TestLookupByUser`.
+A record that is inactive through `scim.inactive` counts as suspended wherever this page says
+suspended or broken, and the log says why (`TestLookupByUser`).
+
+When two records list the same account, or hold the same `scim.source` and `scim.externalID`, both get
+the condition `Conflict`. An account then stands for neither person. A scim identity is read by
+nothing yet. Each of the two people still comes in by name, or by an account that only their record
+lists, unless the record is inactive. Tests: `TestTheServerMarksWhatTheCRDCanNotRefuse` (envtest),
+`TestLookupByUser`, `TestTwoRecordsWithOneScimIdentityConflict`.
 
 An account in a system that the server doesn't know refuses nobody, so the server locks nobody out while an
 upgrade adds a system. A run that the person starts remembers that account like any other.
@@ -696,7 +721,7 @@ Tests: `TestTheControllerCountsRecords` (envtest), `TestOnlyAnotherAnswerRecheck
 
 #### What a suspension stops
 
-A suspended or broken record refuses the person at each of these entrances. Test:
+A suspended, inactive or broken record refuses the person at each of these entrances. Test:
 `TestASuspendedPersonIsRefusedAtEveryEntrance`.
 
 | Entrance | Who is looked up | Where |

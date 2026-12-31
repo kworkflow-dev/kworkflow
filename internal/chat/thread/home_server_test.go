@@ -17,7 +17,8 @@ import (
 // starts it names none.
 func TestAWholeChannelKeepsItsHome(t *testing.T) {
 	t.Parallel()
-	s := newService(t, 20)
+	const continueAfter = 20
+	s := newService(t, continueAfter)
 	home := chat.Home{Channel: s.channel.Channel, Message: "1.1"}
 	whole := chat.Place{Service: "fake", Workspace: s.channel.Workspace, Channel: "W" + s.channel.Channel}
 	whole.Thread = whole.Channel
@@ -50,9 +51,13 @@ func TestAWholeChannelKeepsItsHome(t *testing.T) {
 	deliver(at)
 	first := runOf()
 	homed()
-	s.eventually(func() bool {
+	// Temporal refuses to continue a workflow as new when an event arrives meanwhile, so the test sends them all before it waits.
+	for range continueAfter {
 		deliver(whole)
-		return runOf() != first
+	}
+	s.eventually(func() bool {
+		d, err := s.Client.DescribeWorkflow(t.Context(), whole.ThreadID(), "")
+		return err == nil && d.WorkflowExecution.RunID != first
 	})
 	homed()
 

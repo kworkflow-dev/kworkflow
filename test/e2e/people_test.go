@@ -24,7 +24,8 @@ import (
 
 // TestASuspendedPersonIsRefusedThroughTheBinary starts the server binary against an API server
 // that holds a suspended Person for bob. His static token gets 403. An admin lifts the
-// suspension, and the same token gets past the check with no restart. GET /v1/admitted says
+// suspension, and the same token gets past the check with no restart. Dana, whose record says that an identity
+// provider made her inactive, is refused the same way. GET /v1/admitted says
 // the same, with the header that tells his 403 from that of carol, who has no record and may
 // not act for alice.
 func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
@@ -34,11 +35,13 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	bob := &v1alpha1.Person{Namespace: testNS, Name: "bob", Spec: v1alpha1.PersonSpec{User: "bob", Suspended: true}}
-	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, bob)
+	dana := &v1alpha1.Person{Namespace: testNS, Name: "dana", Spec: v1alpha1.PersonSpec{User: "dana",
+		SCIM: &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "1", Inactive: v1alpha1.InactiveDisabled}}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, bob, dana)
 
 	dir := t.TempDir()
 	tokensFile := filepath.Join(dir, "tokens.json")
-	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bob": {"user": "bob"}, "e2e-carol": {"user": "carol"}}`), 0o600); err != nil {
+	if err := os.WriteFile(tokensFile, []byte(`{"e2e-bob": {"user": "bob"}, "e2e-dana": {"user": "dana"}, "e2e-carol": {"user": "carol"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-server.log"),
@@ -82,6 +85,7 @@ func TestASuspendedPersonIsRefusedThroughTheBinary(t *testing.T) {
 		reason                   string
 	}{
 		{"bob, who is suspended", "e2e-bob", "", http.StatusForbidden, inbox.PersonRefused},
+		{"dana, who the identity provider made inactive", "e2e-dana", "", http.StatusForbidden, inbox.PersonRefused},
 		{"carol, who has no record", "e2e-carol", "", http.StatusOK, ""},
 		{"carol for alice, for whom she may not act", "e2e-carol", "alice", http.StatusForbidden, ""},
 	} {

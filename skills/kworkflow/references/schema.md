@@ -255,6 +255,15 @@ but a refusal. `metadata.name` is `spec.user` when that is a valid object name, 
 | `spec.accounts[].system` | `slack`, `github` or `oidc` | Required | The system |
 | `spec.accounts[].id` | string | Required, 1 to 512 characters | For `slack` the team and user as `T0123/U0456`. The team ID starts with `T` or `E` and the member ID with `U` or `W`, both in capitals and digits. For `github` the numeric user ID, as a string of 1 to 19 digits. The API server refuses a login. For `oidc` the person's sign-in, as the issuer, `#` and the ID token's `sub` claim, such as `https://id.example.com#a1b2c3`, with the issuer exactly as `server.oidc.issuer` has it. Whoever signs in with it is this person |
 | `spec.suspended` | boolean | Default `false` | `true` refuses the person at every sign-in, with a static token, and when a bridge acts for them |
+| `spec.scim` | object | Optional | What an identity provider's push owns about the person. An administrator may add it, with `source` and `externalID`, to a record that has none. The block can't be taken out of a record. Delete the record to undo it. Nothing serves SCIM yet |
+| `spec.scim.source` | string | Required, a lower-case name of at most 63 characters, not `system`, `kworkflow` or `machine`, can't change | The provider, as the token that pushes for it names it |
+| `spec.scim.externalID` | string | Required, 1 to 256 characters, can't change | The provider's ID of the person |
+| `spec.scim.inactive` | `Disabled` or `Removed` | Optional | Refuses the person wherever `suspended` does. A push can't lift `suspended`, and `suspended` can't lift `inactive`. Write `inactive`, never `off`, which YAML 1.1 reads as a boolean |
+| `spec.scim.email` | string | Optional, at most 320 characters | What the provider said. Nothing reads it yet |
+| `spec.scim.userName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |
+| `spec.scim.displayName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |
+| `spec.scim.givenName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |
+| `spec.scim.familyName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |
 
 ## More examples
 

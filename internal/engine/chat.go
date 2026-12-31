@@ -64,6 +64,9 @@ func (p ChatPlace) WholeChannel() ChatPlace {
 	return ChatPlace{Service: p.Service, Workspace: p.Workspace, Channel: p.Channel, Thread: p.Channel}
 }
 
+// Whole says that p is a whole channel.
+func (p ChatPlace) Whole() bool { return p.Thread != "" && p.Thread == p.Channel }
+
 // HomeChannel is the channel whose settings and rights count in p: its home, or else the channel itself.
 func (p ChatPlace) HomeChannel() string { return cmp.Or(p.Home.Channel, p.Channel) }
 

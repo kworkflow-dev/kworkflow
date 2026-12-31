@@ -457,12 +457,15 @@ func Message(p Post, withMetadata bool) map[string]any {
 	return m
 }
 
-// history answers conversations.history as Slack does: the channel's top-level messages
-// after oldest, newest first, a page of limit at a time.
+// history answers conversations.history as Slack does: the channel's top-level messages after oldest, a page of limit
+// at a time and newest first in a page. Without oldest, or with 0, the pages go from the newest message back. With
+// oldest, the first page is the one nearest to it, and the cursor goes on to newer messages
+// (TestHistoryPagesAsSlackDoes).
 func (f *Server) history(w http.ResponseWriter, r *http.Request) {
+	oldest := r.FormValue("oldest")
 	f.listed(w, r, func(p Post) bool {
-		return p.Channel == r.Form.Get("channel") && p.Thread == "" && p.TS > r.Form.Get("oldest")
-	}, true)
+		return p.Channel == r.Form.Get("channel") && p.Thread == "" && p.TS > oldest
+	}, cmp.Or(oldest, "0") == "0")
 }
 
 // threadReplies answers conversations.replies: the thread's first message and its replies
@@ -533,6 +536,9 @@ func (f *Server) listed(w http.ResponseWriter, r *http.Request, keep func(Post) 
 	page := all[start:end]
 	if f.RootAgain && !newestFirst && start > 0 {
 		page = slices.Concat(all[:1], page)
+	}
+	if r.URL.Path == "/api/conversations.history" && !newestFirst {
+		slices.Reverse(page)
 	}
 	resp := map[string]any{"ok": true, "messages": page, "has_more": end < len(all)}
 	if end < len(all) {

@@ -172,16 +172,20 @@ func (b *apis) readThread(ctx context.Context, channel, ts string) (read threadR
 // removed is the subtype of a tombstone.
 const removed = "tombstone"
 
-// page is a page of the messages in at: a thread's, oldest first, or a channel's, newest first. next is
-// the cursor of the page after it, or "".
+// page is a page of the messages in at, oldest first: a thread's, or a channel's. next is the cursor of the page
+// after it, or "". A channel's cursor is the time of the newest message so far, because Slack answers the page
+// nearest to oldest, newest first inside it (TestAChannelReadsInOrder).
 func (b *apis) page(ctx context.Context, at spot, oldest, cursor string) (msgs []slack.Message, next string, err error) {
 	if at.ts == "" {
-		res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: at.channel, Oldest: oldest, Cursor: cursor, Limit: 999, IncludeAllMetadata: true})
-		if err != nil {
+		// With 0 or none, Slack would begin at the newest message.
+		after := cmp.Or(cursor, oldest, "0.000001")
+		res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: at.channel, Oldest: after, Limit: 999, IncludeAllMetadata: true})
+		if err != nil || len(res.Messages) == 0 {
 			return nil, "", err
 		}
+		slices.Reverse(res.Messages)
 		if res.HasMore {
-			next = res.ResponseMetaData.NextCursor
+			next = res.Messages[len(res.Messages)-1].Timestamp
 		}
 		return res.Messages, next, nil
 	}

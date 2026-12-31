@@ -182,6 +182,20 @@ func serve(t *testing.T) (*room, *chattest.Fake, thread.Threads) {
 	return newRoom(t, threads), fake, threads
 }
 
+// signals counts the signals of the workflow with id.
+func signals(t *testing.T, c client.Client, id string) (n int) {
+	t.Helper()
+	events := c.GetWorkflowHistory(t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for events.HasNext() {
+		e, err := events.Next()
+		require.NoError(t, err)
+		if e.GetEventType() == enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED {
+			n++
+		}
+	}
+	return n
+}
+
 func has(t *testing.T, c client.Client, id string) bool {
 	t.Helper()
 	_, err := c.DescribeWorkflow(t.Context(), id, "")
@@ -906,22 +920,21 @@ func (r *room) own(t *testing.T, threads thread.Threads, name string, home chat.
 }
 
 // TestAChannelOfAHomeIsServedByTheGrantForItsHome has the server read a channel that no grant names from the home
-// in the memo of its whole thread: whoever may report for the home may for the channel, and the thread that an event
-// starts has the home, too.
+// in the memo of its whole thread: whoever may report for the home may for the channel. An event in a thread of that
+// channel goes to the whole channel's thread, which keeps its home.
 func TestAChannelOfAHomeIsServedByTheGrantForItsHome(t *testing.T) {
 	r, _, threads := serve(t)
 	home := chat.Home{Channel: r.place.Channel, Message: "100.0"}
 	at := r.own(t, threads, "A", home)
+	whole := at.WholeChannel()
 	mention := change(r.written(alice, "200.0", true), func(e *chat.Event) { e.Place = at })
 
 	code, out := r.send(EventsPath, mention)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, Outcome{Stored: true}, out)
-	require.True(t, has(t, threads.Client, at.ThreadID()))
-	got, err := threads.Home(t.Context(), at)
-	require.NoError(t, err)
-	require.Equal(t, home, got)
-	d, err := threads.Client.DescribeWorkflow(t.Context(), at.ThreadID(), "")
+	require.False(t, has(t, threads.Client, at.ThreadID()))
+	require.Equal(t, 2, signals(t, threads.Client, whole.ThreadID()), "the event of own and this one")
+	d, err := threads.Client.DescribeWorkflow(t.Context(), whole.ThreadID(), "")
 	require.NoError(t, err)
 	var memo chat.Place
 	require.NoError(t, d.GetMemoValue("thread", &memo))

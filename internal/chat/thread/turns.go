@@ -25,12 +25,15 @@ const (
 	hintDirect       = "Reply in this thread to go on. A new message outside it starts a new conversation."
 	hintCalled       = "Reply in this thread to go on. You don't need to mention me again. I don't answer a message that mentions only other people, but I read it with the next one I answer."
 	hintCalledAlone  = "Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people."
+	hintWhole        = "Write here to go on. You don't need to mention me. I don't answer a message that mentions only other people, but I read it with the next one I answer."
+	hintWholeAlone   = "Write here to go on. You don't need to mention me. I don't get a message that mentions only other people."
 	hintPartway      = "Mention me again in this thread to go on. I answer only the messages that mention me, and read the others along with them."
 	hintPartwayAlone = "Mention me again in this thread to go on. I get only the messages that mention me."
 	// hintNear stands under the agent's reply whatever that says, because the agent can claim to have
-	// started a run. hintGoOn and hintGoOnPartway follow it, because it says enough already.
+	// started a run. hintGoOn, hintGoOnWhole and hintGoOnPartway follow it, because it says enough already.
 	hintNear        = "I started nothing for that message. To start a run, write "
 	hintGoOn        = "Reply in this thread to go on."
+	hintGoOnWhole   = "Write here to go on."
 	hintGoOnPartway = "Mention me again in this thread to go on."
 )
 
@@ -103,8 +106,8 @@ func (a Ask) post(turn engine.Turn) (p chat.Post, outcome string) {
 }
 
 // hints are what the reader of a's answer has to know. called says that the thread's first message mentions
-// the bot.
-func (a Ask) hints(called bool) []chat.Part {
+// the bot, and whole that the thread is a whole channel.
+func (a Ask) hints(called, whole bool) []chat.Part {
 	var out []chat.Part
 	near := len(a.Near) > 0
 	if near {
@@ -124,6 +127,12 @@ func (a Ask) hints(called bool) []chat.Part {
 	switch {
 	case a.Direct:
 		how = hintDirect
+	case whole && near:
+		how = hintGoOnWhole
+	case whole && a.Alone:
+		how = hintWholeAlone
+	case whole:
+		how = hintWhole
 	case called && near:
 		how = hintGoOn
 	case called && a.Alone:

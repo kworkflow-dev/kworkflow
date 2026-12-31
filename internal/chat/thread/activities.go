@@ -264,7 +264,7 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 			}
 		}
 		// Whatever shows messages from after the first would show that one, too.
-		seen.Rootless = !seen.Root && len(page.Messages) > 0 && c.Call.Since.IsZero() && c.Call.Cursor == ""
+		seen.Rootless = !c.Place.Whole() && !seen.Root && len(page.Messages) > 0 && c.Call.Since.IsZero() && c.Call.Cursor == ""
 		if page.Next == "" {
 			return seen, nil
 		}

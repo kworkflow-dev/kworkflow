@@ -331,6 +331,20 @@ cases['the rows of two pages show newest start first'] = async () => {
   await page.idle();
   assert.deepEqual(runStarts(page, mark), ['2026-01-04 03:04:05Z', '2026-01-03 03:04:05Z', '2026-01-02 03:04:05Z']);
 };
+cases['a run that two pages both list shows once'] = async () => {
+  const a = run('run/team-a/t/a', '2026-01-03 03:04:05Z');
+  const page = await load(twoPages({ runs: [a] }, { runs: [a, run('run/team-a/t/b', '2026-01-02 03:04:05Z')] }));
+  const mark = page.created.length;
+  page.elements['runs-more'].onclick();
+  await page.idle();
+  assert.deepEqual(runIDs(page, mark), ['run/team-a/t/a', 'run/team-a/t/b']);
+};
+cases['a refresh leaves the Show more button on, so it keeps the focus'] = async () => {
+  const page = await load(twoPages({ runs: [] }, { runs: [] }));
+  page.timers[1]();
+  assert.ok(!page.elements['runs-more'].disabled);
+  await page.idle();
+};
 cases['a double click on Show more counts once'] = async () => {
   const page = await load(twoPages(
     { runs: [run('run/team-a/t/a', '2026-01-03 03:04:05Z')] },

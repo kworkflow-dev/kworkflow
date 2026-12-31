@@ -216,7 +216,6 @@ function runRow(r) {
 }
 
 async function refreshRuns() {
-  $('runs-more').disabled = true;
   try {
     const all = [], seen = new Set();
     let cursor = '', fetched = 0;
@@ -233,9 +232,14 @@ async function refreshRuns() {
     $('runs-more').hidden = !cursor;
     $('runs-error').textContent = '';
   } catch (e) { $('runs-error').textContent = e.message; }
-  finally { $('runs-more').disabled = false; }
 }
-$('runs-more').onclick = () => { if (!$('runs-more').disabled) { pagesShown++; refreshRuns(); } };
+$('runs-more').onclick = async () => {
+  if ($('runs-more').disabled) return;
+  $('runs-more').disabled = true;
+  pagesShown++;
+  await refreshRuns();
+  $('runs-more').disabled = false;
+};
 
 async function signIn() {
   try { await api('/v1/tasks'); } catch (e) {

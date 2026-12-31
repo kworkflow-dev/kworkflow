@@ -1744,6 +1744,14 @@ The first release with `document` adds a step field and `steps.<name>.document`.
 reads it with `no such key: document`, and can't replay that run. Upgrade every worker before you apply a Workflow that
 has a `document`, and before you roll back, end each run of such a Workflow.
 
+The first release after 0.39.0-alpha.13 labels every pod with `app.kubernetes.io/instance` (the release name),
+and its Services, NetworkPolicies, PodDisruptionBudgets and PodMonitor select on that label. Every pod restarts
+once, because its pod template changes. Until the first new pod of a process is ready, its Service has no
+endpoints, so calls to it fail. The tools and Slack NetworkPolicies admit only worker pods with the new label,
+so calls from an old worker pod are blocked until that pod is replaced. With `worker.versioning.enabled`, pods
+of older worker versions stay without the label until the Worker Controller removes those versions. With
+`quickstart.enabled`, Temporal restarts and loses all runs, because it keeps them only in memory.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

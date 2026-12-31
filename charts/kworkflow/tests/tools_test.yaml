@@ -61,6 +61,21 @@ tests:
           value: RoleBinding
           matchMany: true
 
+  - it: carries the release instance on its pods, but not on its Deployment selector
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: tools}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: tools}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/instance: kw, app.kubernetes.io/component: tools}
+        documentSelector: {path: kind, value: Service}
+
   - it: may check tokens and do nothing else in the cluster
     asserts:
       - equal:

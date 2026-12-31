@@ -190,7 +190,7 @@ func ReadDocuments(ctx context.Context, c RunClient, id string) ([]RunDocument, 
 	if err == nil {
 		err = q.Get(&docs)
 	}
-	if _, refused := errors.AsType[*serviceerror.QueryFailed](err); err != nil && !(refused && d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) {
+	if _, refused := errors.AsType[*serviceerror.QueryFailed](err); err != nil && (!refused || d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING) {
 		return nil, err
 	}
 	return docs, nil

@@ -161,7 +161,14 @@ fi
 # -short skips the slowest engine tests. CI's scope job passes it to a pull request that doesn't touch these.
 short=-short
 ! touched '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)|^internal/engine/|^go\.(mod|sum)$' || short=''
-step "go test${short:+ $short} ${pkgs[*]}" go test -race $short -count=1 -timeout 20m "${pkgs[@]}"
+# CI runs internal/engine in a job of its own: beside other packages its tests pass the 20 minute limit on 4 CPUs.
+module=$(go list -m)
+[ "${pkgs[0]}" != ./... ] || { pkgs=(); while IFS= read -r p; do pkgs+=("./${p#"$module"/}"); done < <(go list ./...); }
+others=()
+engine=false
+for p in "${pkgs[@]}"; do if [ "$p" = ./internal/engine ]; then engine=true; else others+=("$p"); fi; done
+[ ${#others[@]} -eq 0 ] || step "go test${short:+ $short} ${others[*]}" go test -race $short -count=1 -timeout 20m "${others[@]}"
+! $engine || step "go test${short:+ $short} -parallel 16 ./internal/engine" go test -race $short -parallel 16 -count=1 -timeout 20m ./internal/engine
 # -race skips the dispatch test, so CI runs it again without it.
 [ -n "$short" ] || step "dispatches without -race" go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 # internal/expr skips its size and cost-limit tests under -race.

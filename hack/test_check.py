@@ -11,8 +11,12 @@ REPO_WIDE = ["gofmt", "go vet -tags e2e", "go vet -tags load", "go fix -diff -ta
 
 
 def go_test_packages(steps):
-    [line] = [s for s in steps if s.startswith("go test ") and not s.endswith("without -race")]
-    return [arg for arg in line.split() if arg.startswith("./")]
+    lines = [s for s in steps if s.startswith("go test ") and not s.endswith("without -race")]
+    return [arg for line in lines for arg in line.split() if arg.startswith("./")]
+
+
+def engine_steps(steps):
+    return [s for s in steps if s.startswith("go test ") and "./internal/engine" in s.split()]
 
 
 class PlanTest(unittest.TestCase):
@@ -50,7 +54,31 @@ class PlanTest(unittest.TestCase):
         for f in ("api/v1alpha1/types.go", "deploy/crds/x.yaml", "examples/pr-review/workflow.yaml",
                   "internal/engine/testdata/x.json", "charts/kworkflow/files/alerts.yaml",
                   "skills/kworkflow/SKILL.md", "test/crds/x.yaml", "go.mod", "go.sum"):
-            self.assertEqual(go_test_packages(self.plan(f)), ["./..."], f)
+            steps = self.plan(f)
+            self.assertIn("./internal/engine", go_test_packages(steps), f)
+            self.assertIn("./internal/ids", go_test_packages(steps), f)
+
+    def test_the_engine_tests_run_in_a_step_of_their_own(self):
+        for files in (("internal/engine/x.go",), ("go.mod",), ("internal/ids/ids.go",)):
+            steps = self.plan(*files)
+            [engine] = engine_steps(steps)
+            self.assertTrue(engine.endswith("-parallel 16 ./internal/engine"), engine)
+            self.assertEqual(len([s for s in steps if s.startswith("go test ") and "-parallel 16" not in s
+                                  and not s.endswith("without -race")]), 1)
+            first = [s for s in steps if s.startswith("go test ") and s is not engine][0]
+            self.assertNotIn("./internal/engine", first.split())
+            self.assertIn("./internal/compiler", first.split())
+
+    def test_a_change_that_misses_the_engine_has_no_engine_step(self):
+        steps = self.plan("cmd/kw/main.go")
+        self.assertEqual(engine_steps(steps), [])
+        self.assertNotIn("./internal/engine", go_test_packages(steps))
+
+    def test_every_package_is_tested_once(self):
+        listed = subprocess.run(["go", "list", "./..."], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        module = subprocess.run(["go", "list", "-m"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+        want = sorted("./" + p.removeprefix(module + "/") for p in listed.split())
+        self.assertEqual(sorted(go_test_packages(self.plan("go.mod"))), want)
 
     def test_end_to_end_tests_are_left_to_ci(self):
         pkgs = go_test_packages(self.plan("test/e2e/helpers_test.go", "test/load/main.go"))

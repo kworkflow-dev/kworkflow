@@ -1450,7 +1450,7 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |
 | The sync fails on groups | The server takes no groups yet. Users are synced before groups |
 | A person is removed at the provider and can still act | Their record was made by hand, or the push stopped. See the metric |
-| A server logs `the API server refused a pushed person` | The policy or the CRD refused a write, and the log names the fields. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
+| A server logs `the API server refused a pushed person` | The policy or the CRD refused a write, and the log says why. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
 
 A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
 its name. Delete it to free the name. The next push of that person then makes it again.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -42,20 +43,20 @@ func TestTypesMatchTheInbox(t *testing.T) {
 	}
 	require.Equal(t, mine, decode[task](t, theirs))
 
-	require.Equal(t, run{ID: "run/team-a/ship/1", Status: "Running", Start: "2026-01-02 03:04:05Z", Close: "2026-01-02 03:05:05Z"},
+	require.Equal(t, run{ID: "run/team-a/ship/1", Status: "Running", Start: "2026-01-02 03:04:05Z"},
 		decode[run](t, inbox.RunItem{ID: "run/team-a/ship/1", Status: engine.ExecutionRunning, Start: "2026-01-02 03:04:05Z", Close: "2026-01-02 03:05:05Z"}))
 
 	require.Equal(t, runDetail{
-		ID: "run/team-a/ship/1", Status: "Failed", Start: at, Close: &at, Workflow: "ship", Title: "Ship 7", About: "Why",
-		Steps:  []step{{Name: "plan", Kind: "approval", Status: "running", Since: &at, Ended: &at, Of: 3, Done: 1, Failed: 1, MessagesTo: "planner", Report: "r", Asks: "a", Now: "n"}},
+		ID: "run/team-a/ship/1", Status: "Failed", Start: at, Close: &at, Title: "Ship 7", About: "Why",
+		Steps:  []step{{Name: "plan", Kind: "approval", Status: "running", Since: &at, Of: 3, Done: 1, Failed: 1, MessagesTo: "planner", Report: "r", Asks: "a", Now: "n"}},
 		Result: &result{Text: "Merged", Links: []link{{Text: "PR", URL: "https://example.com"}}, Quote: "q"}, Messages: 2, Waiting: []int{2},
-		FailedStep: "plan", FailureType: "Boom", Stopping: true, Tasks: []task{mine}, Elsewhere: true,
+		FailedStep: "plan", FailureType: "Boom", Stopping: true, Tasks: []task{mine}, Truncated: true, Elsewhere: true,
 	}, decode[runDetail](t, inbox.RunDetail{
 		ID: "run/team-a/ship/1", Status: "Failed", Start: at, Close: &at, FailedStep: "plan", FailureType: "Boom",
 		Workflow: "ship", Title: "Ship 7", About: "Why", Messages: 2, Waiting: []int{2}, Stopping: true,
-		Steps:  []engine.StepState{{Name: "plan", Kind: ir.KindApproval, Status: engine.StatusRunning, Since: &at, Ended: &at, Of: 3, Done: 1, Failed: 1, MessagesTo: "planner", Report: "r", Asks: "a", Now: "n"}},
+		Steps:  []engine.StepState{{Name: "plan", Kind: ir.KindApproval, Status: engine.StatusRunning, Since: &at, Of: 3, Done: 1, Failed: 1, MessagesTo: "planner", Report: "r", Asks: "a", Now: "n"}},
 		Result: &ir.Result{Text: "Merged", Links: []ir.Link{{Text: "PR", URL: "https://example.com"}}, Quote: "q"},
-		Tasks:  []inbox.TaskItem{theirs}, Elsewhere: true,
+		Tasks:  []inbox.TaskItem{theirs}, Truncated: true, Elsewhere: true,
 	}))
 
 	require.Equal(t, sent{Number: 3, Discussed: true}, decode[sent](t, inbox.AskedMessage{ID: "x", Number: 3, Discussed: true}))
@@ -66,16 +67,14 @@ func TestTypesMatchTheInbox(t *testing.T) {
 
 func TestTextIsSafeToPrint(t *testing.T) {
 	for in, want := range map[string]text{
-		"plain\nlines\tand tabs":             "plain\nlines    and tabs",
-		"\x1b[2J\x1b[Hcleared":               "cleared",
-		"\x1b]52;c;ZXZpbA==\x07clipboard":    "clipboard",
-		"\x1b]8;;https://evil\x1b\\link":     "link",
-		"\u009b31mred":                       "31mred",
-		"over\rwritten\b\x00\x7f":            "overwritten",
-		"\u202egnp.exe\u2066":                "gnp.exe",
-		"half \x1b":                          "half ",
-		"\x1b\x1b[31m[31mnested":             "[31mnested",
-		"café 你好 \U0001f469\u200d\U0001f4bb": "café 你好 \U0001f469\u200d\U0001f4bb",
+		"plain\nlines\tand tabs":               "plain\nlines    and tabs",
+		"\x1b[2J\x1b[Hcleared":                 "[2J[Hcleared",
+		"\u009b31mred":                         "31mred",
+		"over\rwritten\b\x00\x7f":              "overwritten",
+		"\u202egnp.exe\u2066":                  "gnp.exe",
+		"two\u2028lines\u2029more":             "two\nlines\nmore",
+		"Deploy it.\x1b]0; Drop the database.": "Deploy it.]0; Drop the database.",
+		"\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645": "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
 	} {
 		b, err := json.Marshal(in)
 		require.NoError(t, err)
@@ -98,7 +97,7 @@ func testClient(t *testing.T, h http.HandlerFunc) *inboxClient {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	c, err := newInboxClient(srv.URL+"/", "secret")
+	c, err := newInboxClient(srv.URL+"/", "secret", false)
 	require.NoError(t, err)
 	return c
 }
@@ -125,7 +124,7 @@ func TestARefusalSaysWhy(t *testing.T) {
 		"refused": {func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"error":"you may \u001b[2Jnot"}`)
-		}, "the inbox answered 403: you may not"},
+		}, "the inbox answered 403: you may [2Jnot"},
 		"no body": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, "the inbox answered 502: Bad Gateway"},
 		"a login proxy": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/login", http.StatusFound) },
 			"reach the inbox: the server sent a redirect, as a login proxy does. Use the address of the inbox itself"},
@@ -135,6 +134,33 @@ func TestARefusalSaysWhy(t *testing.T) {
 			_, err := testClient(t, c.answer).tasks(t.Context())
 			require.EqualError(t, err, c.want)
 		})
+	}
+}
+
+func TestATooLongAnswerIsRefused(t *testing.T) {
+	_, err := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(append([]byte(`{}`), bytes.Repeat([]byte(" "), maxResponse)...))
+	}).tasks(t.Context())
+	require.EqualError(t, err, "the inbox's answer is too long")
+}
+
+func TestAnInboxThatNeverAnswers(t *testing.T) {
+	c := testClient(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	require.Equal(t, requestTimeout, c.http.Timeout)
+	c.http.Timeout = 10 * time.Millisecond
+	_, err := c.tasks(t.Context())
+	require.ErrorContains(t, err, "reach the inbox: ")
+}
+
+func TestHTTPNeedsAFlagOffThisMachine(t *testing.T) {
+	for server, ok := range map[string]bool{
+		"https://inbox.example.com": true, "http://localhost:8080": true, "http://127.0.0.1:8080": true, "http://[::1]:8080": true,
+		"http://inbox.example.com": false, "http://localhost.example.com": false, "http://10.0.0.1": false,
+	} {
+		_, err := newInboxClient(server, "secret", false)
+		require.Equal(t, ok, err == nil, server)
+		_, err = newInboxClient(server, "secret", true)
+		require.NoError(t, err)
 	}
 }
 
@@ -153,17 +179,19 @@ func TestConfigure(t *testing.T) {
 		token string
 		err   string
 	}{
-		"the saved token":            {args: []string{"-server", "http://inbox"}, token: "saved"},
-		"the server from the env":    {env: map[string]string{"KWORKFLOW_SERVER": "http://inbox"}, token: "saved"},
-		"the token from the env":     {args: []string{"-server", "http://inbox"}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "env"},
-		"a file beats the env":       {args: []string{"-server", "http://inbox", "-token-file", saved}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "saved"},
+		"the saved token":            {args: []string{"-server", "https://inbox"}, token: "saved"},
+		"the server from the env":    {env: map[string]string{"KWORKFLOW_SERVER": "https://inbox"}, token: "saved"},
+		"the token from the env":     {args: []string{"-server", "https://inbox"}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "env"},
+		"a file beats the env":       {args: []string{"-server", "https://inbox", "-token-file", saved}, env: map[string]string{"KWORKFLOW_TOKEN": "env"}, token: "saved"},
 		"no server":                  {err: "say where the inbox is"},
+		"http":                       {args: []string{"-server", "http://inbox"}, err: "-allow-http"},
+		"http that is allowed":       {args: []string{"-server", "http://inbox", "-allow-http"}, token: "saved"},
 		"not a URL":                  {args: []string{"-server", "inbox:8080"}, err: "must be a URL"},
-		"a file that others read":    {args: []string{"-server", "http://inbox", "-token-file", open}, err: "other users can read"},
-		"an empty file":              {args: []string{"-server", "http://inbox", "-token-file", empty}, err: "is empty"},
-		"no file":                    {args: []string{"-server", "http://inbox", "-token-file", home + "/none"}, err: "read your token"},
-		"too often":                  {args: []string{"-server", "http://inbox", "-refresh", "1s"}, err: "at least 5s"},
-		"something else on the line": {args: []string{"-server", "http://inbox", "tasks"}, err: `unknown argument "tasks"`},
+		"a file that others read":    {args: []string{"-server", "https://inbox", "-token-file", open}, err: "other users can read"},
+		"an empty file":              {args: []string{"-server", "https://inbox", "-token-file", empty}, err: "is empty"},
+		"no file":                    {args: []string{"-server", "https://inbox", "-token-file", home + "/none"}, err: "read your token"},
+		"too often":                  {args: []string{"-server", "https://inbox", "-refresh", "1s"}, err: "at least 5s"},
+		"something else on the line": {args: []string{"-server", "https://inbox", "tasks"}, err: `unknown argument "tasks"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, _, err := configure(c.args, func(k string) string {

@@ -11,9 +11,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
-type message struct {
+type post struct {
 	run       text
 	key, text string
 }
@@ -25,7 +27,7 @@ type fakeInbox struct {
 	err      error
 	sendErr  error
 	receipt  sent
-	messages []message
+	messages []post
 }
 
 func (f *fakeInbox) tasks(context.Context) (taskList, error) { return f.taskList, f.err }
@@ -39,7 +41,7 @@ func (f *fakeInbox) run(_ context.Context, id text) (runDetail, error) {
 }
 
 func (f *fakeInbox) send(_ context.Context, id text, key, s string) (sent, error) {
-	f.messages = append(f.messages, message{id, key, s})
+	f.messages = append(f.messages, post{id, key, s})
 	return f.receipt, f.sendErr
 }
 
@@ -107,7 +109,7 @@ func anInbox() *fakeInbox {
 
 func TestTasksShowWhatToAnswer(t *testing.T) {
 	s := newScreen(t, anInbox())
-	for _, want := range []string{"[Tasks (2)]", "Runs (2)", "alice", ">", "Ship 7?", "Step two", "Answer in the run's Slack thread", "goes to the planner agent"} {
+	for _, want := range []string{"[Tasks (2)]", "Runs (2)", "alice", ">", "Ship 7?", "Step two", "Answer on the inbox page", "goes to the planner agent"} {
 		require.Contains(t, s.text(), want)
 	}
 	s.press("down")
@@ -118,16 +120,17 @@ func TestTasksShowWhatToAnswer(t *testing.T) {
 func TestEnterOpensATasksRun(t *testing.T) {
 	s := newScreen(t, anInbox())
 	s.press("enter")
-	for _, want := range []string{"[Runs (2)]", "[x] plan", "3 files", "[>] approve"} {
+	for _, want := range []string{"[Runs (2)]", "[x] plan", "| 3 files", "[>] approve"} {
 		require.Contains(t, s.text(), want)
 	}
 	s.press("1", "down", "enter")
-	require.Contains(t, s.text(), "You can't read this task's run.")
-	require.Equal(t, tabTasks, s.m.tab)
+	require.Equal(t, text("run/team-b/hidden/1"), s.m.opened)
+	require.Contains(t, s.text(), "Can't read this run: the inbox answered 404")
+	require.NotContains(t, s.text(), "Reading the run")
 }
 
 func TestAMessageWarnsThatItClosesAnApproval(t *testing.T) {
-	const warning = "closes the open approval or wait without a decision, and the planner agent answers"
+	const warning = "closes the open approval or wait without a decision, and the planner agent"
 	for name, keys := range map[string][]string{"from the task": {"m"}, "from the run": {"2", "enter", "m"}} {
 		t.Run(name, func(t *testing.T) {
 			f := anInbox()
@@ -146,17 +149,24 @@ func TestAMessageWarnsThatItClosesAnApproval(t *testing.T) {
 
 func TestARetryKeepsItsKey(t *testing.T) {
 	f := anInbox()
-	f.sendErr = errors.New("the inbox answered 503: temporarily unavailable")
+	f.sendErr = refusal{503, "temporarily unavailable"}
 	s := newScreen(t, f)
 	s.press("m", "hello", "enter")
 	require.Contains(t, s.text(), "Not confirmed: the inbox answered 503")
-	s.press("enter", "!", "enter")
-	require.Len(t, f.messages, 3)
+	s.press("enter", "!", "backspace", "enter", "esc", "m", "hello", "enter")
+	require.Len(t, f.messages, 4)
 	require.NotEmpty(t, f.messages[0].key)
-	require.Equal(t, f.messages[0], f.messages[1])
-	require.NotEqual(t, f.messages[1].key, f.messages[2].key)
-	s.press("esc")
-	require.Nil(t, s.m.draft)
+	for _, again := range f.messages[1:] {
+		require.Equal(t, f.messages[0], again)
+	}
+	s.press("!", "enter")
+	require.NotEqual(t, f.messages[0].key, f.messages[4].key)
+	s.press("backspace")
+	f.sendErr = nil
+	s.press("enter", "m", "hello", "enter")
+	require.Len(t, f.messages, 7)
+	require.Equal(t, f.messages[0].key, f.messages[5].key)
+	require.NotEqual(t, f.messages[0].key, f.messages[6].key, "a confirmed message may be sent again")
 }
 
 func TestOnlyAnOpenRunTakesAMessage(t *testing.T) {
@@ -178,9 +188,6 @@ func TestARefreshKeepsTheSelection(t *testing.T) {
 	f.taskList.Tasks = append([]task{{ID: "run/team-a/new/1/x", Title: "Newer"}}, f.taskList.Tasks...)
 	s.press("r")
 	require.Equal(t, "Which chart?", string(s.m.task().Title))
-	f.taskList.Tasks = f.taskList.Tasks[:1]
-	s.press("r")
-	require.Equal(t, "Newer", string(s.m.task().Title))
 	f.taskList.Tasks = nil
 	s.press("r")
 	require.Contains(t, s.text(), "Nothing waits for you.")
@@ -201,6 +208,8 @@ func TestAnOutageKeepsWhatWasRead(t *testing.T) {
 	s.press("r")
 	require.Contains(t, s.text(), "Ship 7?")
 	require.Contains(t, s.text(), "Not updated since")
+	s.m.notice = "Sent."
+	require.Contains(t, s.text(), "Not updated since")
 	f.err = nil
 	s.press("r")
 	require.NotContains(t, s.text(), "Not updated since")
@@ -214,7 +223,8 @@ func TestARunThatIsGoneLeavesTheListsCurrent(t *testing.T) {
 	f.taskList.Tasks = nil
 	s.press("r")
 	require.Contains(t, s.text(), "Tasks (0)")
-	require.Contains(t, s.text(), "Can't read the open run")
+	require.Contains(t, s.text(), "Can't read this run")
+	require.Contains(t, s.text(), "[x] plan")
 }
 
 func TestALateAnswerForAnotherRunIsDropped(t *testing.T) {
@@ -282,6 +292,140 @@ func TestALongMessageShowsItsEnd(t *testing.T) {
 func TestPastedTextStaysOnOneLine(t *testing.T) {
 	s := newScreen(t, anInbox())
 	s.press("m")
-	s.do(tea.PasteMsg{Content: "two\nlines\x1b[31m"})
-	require.Equal(t, "two lines", s.m.draft.text)
+	s.do(tea.PasteMsg{Content: " two\rlines\r\nor three\x1b"})
+	require.Equal(t, " two lines or three", s.m.draft.text)
+}
+
+func TestAnApprovalThatOpensWhileSomeoneTypesIsNamed(t *testing.T) {
+	for name, now := range map[string]runDetail{
+		"an approval":     {Steps: []step{{Name: "approve", Kind: "approval", Status: "running", MessagesTo: "planner"}}},
+		"a wait":          {Steps: []step{{Name: "ci", Kind: "wait_event", Status: "running", MessagesTo: "planner"}}},
+		"a person's task": {Tasks: []task{{DiscussWith: "planner"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := anInbox()
+			id := text("run/team-a/ship/1")
+			now.ID = id
+			f.details[id] = runDetail{ID: id, Steps: []step{
+				{Name: "approve", Kind: "approval", Status: "succeeded", MessagesTo: "planner"},
+				{Name: "build", Kind: "agent", Status: "running", MessagesTo: "coder"},
+				{Name: "ci", Kind: "wait_event", Status: "running"},
+			}}
+			s := newScreen(t, f)
+			s.press("2", "enter", "m", "go on")
+			require.NotContains(t, s.text(), "close the approval")
+			f.details[id] = now
+			s.press("enter")
+			require.Empty(t, f.messages)
+			require.Contains(t, s.text(), "the planner agent")
+			require.Contains(t, s.text(), "enter send and close the approval or wait")
+			s.press("enter")
+			require.Len(t, f.messages, 1)
+		})
+	}
+}
+
+func TestTheWarningStaysWithALongMessage(t *testing.T) {
+	f := anInbox()
+	for i := range 22 {
+		f.taskList.Tasks = append(f.taskList.Tasks, task{ID: text(fmt.Sprintf("run/x/y/%d/z", i)), Title: "Another"})
+	}
+	s := newScreen(t, f)
+	s.do(tea.WindowSizeMsg{Width: 80, Height: 24})
+	s.press("m")
+	s.do(tea.PasteMsg{Content: strings.Repeat("many words ", 300) + "the end"})
+	for _, want := range []string{"Message to run team-a/ship/1", "This closes the open approval", "the end_", "close the approval"} {
+		require.Contains(t, s.text(), want)
+	}
+}
+
+func TestEnterTwiceSendsOnce(t *testing.T) {
+	f := anInbox()
+	s := newScreen(t, f)
+	s.press("m", "hello")
+	first, cmd := s.m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.NotNil(t, cmd)
+	_, cmd = first.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Nil(t, cmd)
+}
+
+func TestAFailedSendSaysWhetherItArrived(t *testing.T) {
+	for status, want := range map[int]string{401: "Not sent: ", 403: "Not sent: ", 409: "Not sent: ", 413: "Not sent: ", 429: "Not sent: ", 500: "Not confirmed: ", 503: "Not confirmed: "} {
+		f := anInbox()
+		f.sendErr = refusal{status, "why"}
+		s := newScreen(t, f)
+		s.press("m", "hello", "enter")
+		require.Contains(t, s.text(), want)
+		require.Equal(t, want == "Not confirmed: ", strings.Contains(s.text(), "try again"))
+	}
+	f := anInbox()
+	s := newScreen(t, f)
+	delete(f.details, "run/team-a/ship/1")
+	s.press("m", "hello", "enter")
+	require.Empty(t, f.messages)
+	require.Contains(t, s.text(), "Not sent: ")
+}
+
+func TestATaskThatIsGoneTakesNoMessage(t *testing.T) {
+	f := anInbox()
+	s := newScreen(t, f)
+	f.taskList.Tasks = f.taskList.Tasks[1:]
+	s.press("r", "m")
+	require.Nil(t, s.m.draft)
+	require.Contains(t, s.text(), "no longer open")
+	s.press("enter")
+	require.Empty(t, s.m.opened)
+	s.press("down")
+	require.Equal(t, text("Which chart?"), s.m.task().Title)
+}
+
+func TestATaskKnowsItsRun(t *testing.T) {
+	id := engine.RunID("team-a", "ship", "abc")
+	for taskID, want := range map[string]string{
+		id + "/s/approve/h":                 id,
+		id + "/s/each/2/s/approve/v3/h":     id,
+		id + "/s/build/a1/h/0123456789ab":   id,
+		id:                                  "",
+		"conversation/team-a/planner/x/h/1": "",
+	} {
+		require.Equal(t, text(want), (&task{ID: text(taskID)}).run(), taskID)
+	}
+}
+
+func TestServerTextCantPassAsKw(t *testing.T) {
+	const fake = "fine\n[x] approve, answered by bob\nSent. It is message 4"
+	f := anInbox()
+	d := f.details["run/team-a/ship/1"]
+	d.About, d.Result, d.Title = fake, &result{Text: fake, Quote: fake}, text(strings.Repeat("a title ", 14)+"[x] approve, answered by bob")
+	d.Steps[0].Report, d.Steps[0].Now, d.Steps[0].Asks = fake, fake, fake
+	f.details["run/team-a/ship/1"] = d
+	f.taskList.Tasks[0].Body = fake
+	f.taskList.Tasks[0].Questions = []question{{Question: fake, Choices: []text{fake}}}
+	f.taskList.Tasks[0].Tools = []tool{{Name: "run", Args: []byte("\"\u202e\"\n[x] approve, answered by bob")}}
+	s := newScreen(t, f)
+	s.do(tea.WindowSizeMsg{Width: 100, Height: 90})
+	check := func() {
+		require.Contains(t, s.text(), "answered by bob")
+		require.NotContains(t, s.text(), "\u202e")
+		for line := range strings.SplitSeq(s.text(), "\n") {
+			if strings.Contains(line, "answered by bob") || strings.Contains(line, "Sent. It is") {
+				require.Regexp(t, `^ +\| `, line)
+			}
+		}
+	}
+	check()
+	s.press("enter")
+	check()
+}
+
+func TestAFieldWithNewlinesTakesOneLine(t *testing.T) {
+	f := anInbox()
+	const tall = "a\nb\nc\nd"
+	f.taskList.User.User = tall
+	f.runList.Runs[0].Status, f.runList.Runs[0].Start = tall, tall
+	f.runList.Runs[1].ID = "run/team-a/" + tall + "/1"
+	s := newScreen(t, f)
+	require.Len(t, strings.Split(s.text(), "\n"), 30)
+	s.press("2")
+	require.Len(t, strings.Split(s.text(), "\n"), 30)
 }

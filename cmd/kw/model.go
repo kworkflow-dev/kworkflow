@@ -26,16 +26,20 @@ const (
 	tabRuns
 )
 
-// draft is a message that someone writes to a run. Its key stays the same until the text changes, because
-// the inbox delivers a key once, whatever the text (TestARetryKeepsItsKey).
+// draft is a message that someone writes to a run.
 type draft struct {
 	run     text
-	name    text
-	closes  text
+	title   text
+	closes  text // the agent that gets the message instead of a decision, once the draft says so
 	text    string
-	key     string
 	sending bool
 	err     error
+}
+
+// message is what was sent to a run.
+type message struct {
+	run  text
+	text string
 }
 
 type model struct {
@@ -53,6 +57,7 @@ type model struct {
 	selected [2]text // the ID on each tab
 	opened   text    // the run that the lower pane shows on the runs tab
 	detail   *runDetail
+	runErr   error // why the inbox didn't return the open run
 	scroll   int
 
 	loaded   bool
@@ -62,6 +67,9 @@ type model struct {
 	since    time.Time // when the inbox last answered
 	notice   text
 	draft    *draft
+	// unconfirmed has the key of each message that the inbox didn't confirm. It delivers a key once, so the
+	// same message again must have the same key (TestARetryKeepsItsKey).
+	unconfirmed map[message]string
 }
 
 type fetched struct {
@@ -84,12 +92,14 @@ type delivered struct {
 	draft *draft
 	sent  sent
 	err   error
+	// closes is set when the message wasn't sent, because it would close what the draft doesn't name.
+	closes text
 }
 
 type tick int
 
 func newModel(ctx context.Context, in api, interval time.Duration) model {
-	return model{ctx: ctx, inbox: in, interval: interval, width: 80, height: 24, fetching: true}
+	return model{ctx: ctx, inbox: in, interval: interval, width: 80, height: 24, fetching: true, unconfirmed: map[message]string{}}
 }
 
 func (m model) Init() tea.Cmd { return m.fetch() }
@@ -135,16 +145,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.id != m.opened {
 			break
 		}
-		if msg.err != nil {
-			m.notice = clean(msg.err.Error())
-			break
+		if m.runErr = msg.err; msg.err == nil {
+			m.detail = &msg.detail
 		}
-		m.detail = &msg.detail
 	case delivered:
 		return m.wasDelivered(msg)
 	case tea.PasteMsg:
 		if m.draft != nil && !m.draft.sending {
-			m.write(m.draft.text + oneLine(clean(msg.Content)))
+			lines := clean(strings.ReplaceAll(strings.ReplaceAll(msg.Content, "\r\n", "\n"), "\r", "\n"))
+			m.write(m.draft.text + strings.ReplaceAll(string(lines), "\n", " "))
 		}
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
@@ -184,20 +193,15 @@ func (m model) took(f fetched) (tea.Model, tea.Cmd) {
 		if f.detail != nil {
 			m.detail = f.detail
 		}
-		if f.runErr != nil {
-			m.notice = clean("Can't read the open run: " + f.runErr.Error())
-		}
+		m.runErr = f.runErr
 	}
 	for t := range m.selected {
-		ids := m.ids(tab(t))
-		if !slices.Contains(ids, m.selected[t]) {
+		// A selection that is gone stays. Moving it could send a message to another run
+		// (TestATaskThatIsGoneTakesNoMessage).
+		if ids := m.ids(tab(t)); len(ids) == 0 {
 			m.selected[t] = ""
-			if len(ids) > 0 {
-				m.selected[t] = ids[0]
-			}
-			if tab(t) == m.tab && m.opened == "" {
-				m.scroll = 0
-			}
+		} else if m.selected[t] == "" {
+			m.selected[t] = ids[0]
 		}
 	}
 	return m, next
@@ -226,15 +230,14 @@ func (m model) task() *task {
 	return nil
 }
 
-// runOf is the listed run that a task belongs to, or "". A task's ID starts with its run's.
-func (m model) runOf(t *task) text {
-	var best text
-	for _, r := range m.runs {
-		if strings.HasPrefix(string(t.ID), string(r.ID)+"/") && len(r.ID) > len(best) {
-			best = r.ID
-		}
+// run is the ID of the run that a task belongs to, or "" for a task of a conversation. A task's ID is
+// its run's, which has four parts, and then the step's (TestATaskKnowsItsRun).
+func (t *task) run() text {
+	parts := strings.SplitN(string(t.ID), "/", 5)
+	if len(parts) < 5 || parts[0] != "run" {
+		return ""
 	}
-	return best
+	return text(strings.Join(parts[:4], "/"))
 }
 
 func (m model) pressed(key string) (tea.Model, tea.Cmd) {
@@ -242,7 +245,7 @@ func (m model) pressed(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "q":
 		return m, tea.Quit
-	case "tab", "left", "right", "h", "l":
+	case "tab", "left", "right":
 		m.show(1 - m.tab)
 	case "1":
 		m.show(tabTasks)
@@ -252,9 +255,9 @@ func (m model) pressed(key string) (tea.Model, tea.Cmd) {
 		m.move(1)
 	case "up", "k":
 		m.move(-1)
-	case "pgdown", "space", "J":
+	case "pgdown", "space":
 		m.scrollBy(m.layout().detail - 1)
-	case "pgup", "b", "K":
+	case "pgup", "b":
 		m.scrollBy(1 - m.layout().detail)
 	case "enter":
 		return m.open()
@@ -274,7 +277,7 @@ func (m *model) show(t tab) {
 	}
 }
 
-func (m *model) closeRun() { m.opened, m.detail, m.scroll = "", nil, 0 }
+func (m *model) closeRun() { m.opened, m.detail, m.runErr, m.scroll = "", nil, nil, 0 }
 
 func (m *model) move(by int) {
 	ids := m.ids(m.tab)
@@ -298,17 +301,18 @@ func (m *model) pick(id text) {
 func (m model) open() (tea.Model, tea.Cmd) {
 	id := m.selected[m.tab]
 	if t := m.task(); t != nil {
-		if id = m.runOf(t); id == "" {
-			m.notice = "You can't read this task's run."
+		if id = t.run(); id == "" {
+			m.notice = "This task belongs to a conversation, not to a run."
 			return m, nil
 		}
 		m.show(tabRuns)
 		m.pick(id)
 	}
-	if id == "" || id == m.opened {
+	if id == m.opened || m.tab == tabTasks || m.index() < 0 && m.selected[tabRuns] != id {
 		return m, nil
 	}
-	m.opened, m.detail, m.scroll = id, nil, 0
+	m.closeRun()
+	m.opened = id
 	return m, func() tea.Msg {
 		d, err := m.inbox.run(m.ctx, id)
 		return opened{id: id, detail: d, err: err}
@@ -341,35 +345,47 @@ func (m *model) scrollBy(n int) {
 
 // compose starts a message to the run of the selected task, or to the open run.
 func (m *model) compose() {
-	if t := m.task(); t != nil {
-		id := m.runOf(t)
-		if id == "" {
-			m.notice = "You can't read this task's run."
-			return
+	if m.tab == tabTasks {
+		switch t := m.task(); {
+		case t == nil:
+			m.notice = "Select a task first."
+		case t.run() == "":
+			m.notice = "This task belongs to a conversation, not to a run."
+		default:
+			m.draft = &draft{run: t.run(), title: t.Title, closes: t.DiscussWith}
 		}
-		m.draft = &draft{run: id, name: t.Title, closes: t.DiscussWith}
 		return
 	}
 	switch d := m.detail; {
-	case m.tab != tabRuns || m.opened == "" || d == nil:
+	case d == nil:
 		m.notice = "Open a run with Enter first."
 	case d.Close != nil:
 		m.notice = "This run has ended, so it takes no messages."
 	default:
-		m.draft = &draft{run: d.ID, name: d.name()}
-		for _, s := range d.Steps {
-			if s.Status == "running" && s.MessagesTo != "" && (s.Kind == "approval" || s.Kind == "wait_event") {
-				m.draft.closes = s.MessagesTo
-			}
+		m.draft = &draft{run: d.ID, title: d.Title, closes: d.closes()}
+	}
+}
+
+// closes is the agent that gets a message sent now instead of a decision, or "" when the message closes nothing.
+func (d *runDetail) closes() text {
+	for _, s := range d.Steps {
+		if s.Status == "running" && s.MessagesTo != "" && (s.Kind == "approval" || s.Kind == "wait_event") {
+			return s.MessagesTo
 		}
 	}
+	for i := range d.Tasks {
+		if d.Tasks[i].DiscussWith != "" {
+			return d.Tasks[i].DiscussWith
+		}
+	}
+	return ""
 }
 
 // write replaces the draft's text. The draft is copied, because a send that is under way holds the old one.
 func (m *model) write(s string) {
 	d := *m.draft
 	if d.text != s {
-		d.text, d.key, d.err = s, "", nil
+		d.text, d.err = s, nil
 	}
 	m.draft = &d
 }
@@ -391,15 +407,13 @@ func (m model) typed(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		next := *d
-		if next.key == "" {
-			next.key = rand.Text()
-		}
 		next.sending, next.err = true, nil
 		m.draft = &next
-		return m, func() tea.Msg {
-			s, err := m.inbox.send(m.ctx, next.run, next.key, next.text)
-			return delivered{draft: &next, sent: s, err: err}
+		what := message{next.run, next.text}
+		if m.unconfirmed[what] == "" {
+			m.unconfirmed[what] = rand.Text()
 		}
+		return m, m.deliver(&next, m.unconfirmed[what])
 	default:
 		if key.Text != "" {
 			m.write(d.text + string(clean(key.Text)))
@@ -408,27 +422,45 @@ func (m model) typed(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// deliver sends d, unless an approval or a wait opened after the draft last said what it closes.
+func (m model) deliver(d *draft, key string) tea.Cmd {
+	return func() tea.Msg {
+		out := delivered{draft: d}
+		now, err := m.inbox.run(m.ctx, d.run)
+		if err != nil {
+			out.err = unsentError{err}
+			return out
+		}
+		if closes := now.closes(); closes != "" && closes != d.closes {
+			out.closes = closes
+			return out
+		}
+		out.sent, out.err = m.inbox.send(m.ctx, d.run, key, d.text)
+		return out
+	}
+}
+
+// unsentError says why a message was never sent.
+type unsentError struct{ error }
+
 func (m model) wasDelivered(msg delivered) (tea.Model, tea.Cmd) {
 	if m.draft != msg.draft {
 		return m, nil
 	}
-	if msg.err != nil {
+	if msg.err != nil || msg.closes != "" {
 		d := *m.draft
 		d.sending, d.err = false, msg.err
+		if msg.closes != "" {
+			d.closes = msg.closes
+		}
 		m.draft = &d
 		return m, nil
 	}
+	delete(m.unconfirmed, message{m.draft.run, m.draft.text})
 	m.draft = nil
 	m.notice = text(fmt.Sprintf("Sent. It is message %d to this run.", msg.sent.Number))
 	if msg.sent.Discussed {
 		m.notice += " It closed the open approval or wait."
 	}
 	return m.refresh()
-}
-
-func (d *runDetail) name() text {
-	if d.Title != "" {
-		return d.Title
-	}
-	return d.ID
 }

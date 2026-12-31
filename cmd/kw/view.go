@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +64,7 @@ func (m model) tabAt(x int) (tab, bool) {
 func (m model) View() tea.View {
 	l := m.layout()
 	rule := strings.Repeat("─", max(m.width, 0))
-	right := string(m.user) + " "
+	right := oneLine(m.user) + " "
 	head := m.header()
 	if gap := m.width - ansi.StringWidth(head) - ansi.StringWidth(right); gap > 0 {
 		head += strings.Repeat(" ", gap) + right
@@ -70,10 +72,9 @@ func (m model) View() tea.View {
 	lines := append([]string{head, rule}, fill(m.listLines(l), l.list)...)
 	lines = append(lines, rule)
 	below := m.detailLines()
-	last := max(len(below)-l.detail, 0)
-	from := min(m.scroll, last)
+	from := min(m.scroll, max(len(below)-l.detail, 0))
 	if m.draft != nil {
-		from = last
+		from = 0
 	}
 	lines = append(lines, fill(below[from:], l.detail)...)
 	lines = append(lines, rule, m.footer(len(below)-from > l.detail))
@@ -96,12 +97,14 @@ func (m model) footer(more bool) string {
 	switch {
 	case m.draft != nil && m.draft.sending:
 		return " Sending…"
+	case m.draft != nil && m.draft.closes != "":
+		return " enter send and close the approval or wait   esc discard   ctrl+u clear"
 	case m.draft != nil:
-		return " enter send   esc cancel   ctrl+u clear"
+		return " enter send   esc discard   ctrl+u clear"
+	case m.err != nil && m.loaded:
+		return fmt.Sprintf(" Not updated since %s. %s", clock(m.since), oneLine(m.notice+" "+clean(m.err.Error())))
 	case m.notice != "":
 		return " " + oneLine(m.notice)
-	case m.err != nil && m.loaded:
-		return fmt.Sprintf(" Not updated since %s: %s", clock(m.since), oneLine(clean(m.err.Error())))
 	}
 	keys := " ↑↓ select   enter open run   m message   tab switch   r refresh   q quit"
 	if more {
@@ -136,7 +139,7 @@ func (m model) listLines(l layout) []string {
 			continue
 		}
 		r := m.runs[i]
-		lines = append(lines, mark+row(m.width-2, listed(r.Start), string(r.Status), strings.TrimPrefix(string(r.ID), "run/")))
+		lines = append(lines, mark+row(m.width-2, listed(r.Start), oneLine(r.Status), shortID(r.ID)))
 	}
 	return lines
 }
@@ -174,6 +177,21 @@ func (p *page) add(indent int, s string) {
 	}
 }
 
+// quote adds what other people or agents wrote. The bar tells it from kw's own lines
+// (TestServerTextCantPassAsKw).
+func (p *page) quote(indent int, s text) {
+	p.titled(indent, "| ", s)
+}
+
+// titled is quote with a label on the first line.
+func (p *page) titled(indent int, label string, s text) {
+	margin := strings.Repeat(" ", indent+1)
+	for line := range strings.SplitSeq(ansi.Wrap(string(s), max(p.width-indent-2-ansi.StringWidth(label), 1), ""), "\n") {
+		p.lines = append(p.lines, margin+label+line)
+		label = "| "
+	}
+}
+
 func (p *page) gap() {
 	if n := len(p.lines); n > 0 && p.lines[n-1] != "" {
 		p.lines = append(p.lines, "")
@@ -184,15 +202,24 @@ func (m model) detailLines() []string {
 	p := &page{width: m.width}
 	switch {
 	case m.draft != nil:
-		m.draft.draw(p)
+		m.draft.draw(p, m.layout().detail)
 	case m.tab == tabTasks:
 		if t := m.task(); t != nil {
 			t.draw(p)
 			p.gap()
-			p.add(0, "kw can't answer tasks yet. Answer in the run's Slack thread or on the inbox page.")
+			p.add(0, "kw can't answer tasks yet. Answer on the inbox page or in the run's Slack thread.")
 			if t.DiscussWith != "" {
-				p.add(0, fmt.Sprintf("Not ready to decide? A message to the run goes to the %s agent, and closes this task.", t.DiscussWith))
+				p.add(0, fmt.Sprintf("Not ready to decide? A message to the run goes to the %s agent, and closes this task.", oneLine(t.DiscussWith)))
 			}
+		} else if m.selected[tabTasks] != "" {
+			p.add(0, "The task that you selected is no longer open. Select another.")
+		}
+	case m.runErr != nil:
+		p.add(0, "Can't read this run: "+oneLine(clean(m.runErr.Error())))
+		if m.detail != nil {
+			p.add(0, "This is what the inbox said before:")
+			p.gap()
+			m.detail.draw(p)
 		}
 	case m.opened != "" && m.detail == nil:
 		p.add(0, "Reading the run…")
@@ -200,6 +227,8 @@ func (m model) detailLines() []string {
 		m.detail.draw(p)
 	case m.index() >= 0:
 		p.add(0, "Press Enter to open this run.")
+	case m.selected[tabRuns] != "":
+		p.add(0, "The run that you selected is no longer listed. Select another.")
 	}
 	if m.tab == tabRuns && m.cut && m.opened == "" && m.draft == nil {
 		p.gap()
@@ -208,36 +237,49 @@ func (m model) detailLines() []string {
 	return p.lines
 }
 
-func (d *draft) draw(p *page) {
-	p.add(0, "Message to: "+oneLine(d.name))
+// draw fits the draft in height lines. The run and the warning stay, and a long message shows its end.
+func (d *draft) draw(p *page, height int) {
+	p.add(0, "Message to run "+shortID(d.run))
+	if d.title != "" {
+		p.quote(0, text(oneLine(d.title)))
+	}
 	if d.closes != "" {
-		p.gap()
-		p.add(0, fmt.Sprintf("This closes the open approval or wait without a decision, and the %s agent answers.", d.closes))
+		p.add(0, fmt.Sprintf("This closes the open approval or wait without a decision, and the %s agent answers.", oneLine(d.closes)))
 	}
 	p.gap()
-	p.add(0, "> "+d.text+"_")
+	below := &page{width: p.width}
+	below.add(0, "> "+d.text+"_")
 	if d.err != nil {
-		p.gap()
-		p.add(0, "Not confirmed: "+string(clean(d.err.Error())))
-		p.add(0, "Press Enter to try again. The run gets the message once.")
+		below.gap()
+		why := oneLine(clean(d.err.Error()))
+		if _, unsent := errors.AsType[unsentError](d.err); unsent {
+			below.add(0, "Not sent: "+why)
+		} else if r, ok := errors.AsType[refusal](d.err); ok && r.status < http.StatusInternalServerError {
+			below.add(0, "Not sent: "+why)
+		} else {
+			below.add(0, "Not confirmed: "+why)
+			below.add(0, "Press Enter to try again. The run gets the message once.")
+		}
 	}
+	room := max(height-len(p.lines), 1)
+	p.lines = append(p.lines, below.lines[max(len(below.lines)-room, 0):]...)
 }
 
 func (t *task) draw(p *page) {
-	p.add(0, kindName(t.Kind)+": "+oneLine(t.Title))
-	p.add(0, fmt.Sprintf("%s/%s, step %s", t.Namespace, t.Workflow, t.Step))
+	p.titled(0, kindName(t.Kind)+": ", text(oneLine(t.Title)))
+	p.add(0, fmt.Sprintf("%s/%s, step %s", oneLine(t.Namespace), oneLine(t.Workflow), oneLine(t.Step)))
 	if t.DeadlineAt != nil {
 		p.add(0, "Answer before "+clock(*t.DeadlineAt))
 	}
 	if t.Body != "" {
 		p.gap()
-		p.add(0, string(t.Body))
+		p.quote(0, t.Body)
 	}
 	for _, q := range t.Questions {
 		p.gap()
-		p.add(0, string(q.Question))
+		p.quote(0, q.Question)
 		for _, c := range q.Choices {
-			p.add(2, "- "+string(c))
+			p.titled(2, "- ", c)
 		}
 		if q.Multiple {
 			p.add(2, "(more than one may apply)")
@@ -245,15 +287,17 @@ func (t *task) draw(p *page) {
 	}
 	for _, c := range t.Tools {
 		p.gap()
-		p.add(0, "Tool: "+oneLine(c.Name))
-		p.add(2, string(clean(string(c.Args))))
+		p.titled(0, "Tool: ", text(oneLine(c.Name)))
+		p.quote(2, clean(string(c.Args)))
 	}
 }
 
 func (d *runDetail) draw(p *page) {
-	p.add(0, oneLine(d.name()))
-	p.add(0, strings.TrimPrefix(string(d.ID), "run/"))
-	state := string(d.Status) + ", started " + clock(d.Start)
+	if d.Title != "" {
+		p.titled(0, "Run: ", text(oneLine(d.Title)))
+	}
+	p.add(0, shortID(d.ID))
+	state := oneLine(d.Status) + ", started " + clock(d.Start)
 	if d.Close != nil {
 		state += ", ended " + clock(*d.Close)
 	} else if d.Stopping {
@@ -261,11 +305,11 @@ func (d *runDetail) draw(p *page) {
 	}
 	p.add(0, state)
 	if d.FailedStep != "" || d.FailureType != "" {
-		p.add(0, strings.TrimSpace(fmt.Sprintf("Failed at step %s: %s", d.FailedStep, d.FailureType)))
+		p.add(0, strings.TrimSpace(fmt.Sprintf("Failed at step %s: %s", oneLine(d.FailedStep), oneLine(d.FailureType))))
 	}
 	if d.About != "" {
 		p.gap()
-		p.add(0, string(d.About))
+		p.quote(0, d.About)
 	}
 	p.gap()
 	for _, s := range d.Steps {
@@ -273,7 +317,10 @@ func (d *runDetail) draw(p *page) {
 	}
 	p.gap()
 	for i := range d.Tasks {
-		p.add(0, "Waits for you: "+oneLine(d.Tasks[i].Title))
+		p.titled(0, "Waits for you: ", text(oneLine(d.Tasks[i].Title)))
+	}
+	if d.Truncated {
+		p.add(0, "More of its tasks wait for you.")
 	}
 	if d.Elsewhere {
 		p.add(0, "Waits for someone else to answer.")
@@ -283,23 +330,24 @@ func (d *runDetail) draw(p *page) {
 	}
 	if r := d.Result; r != nil {
 		p.gap()
+		p.add(0, "Result:")
 		for _, s := range []text{r.Text, r.Quote} {
 			if s != "" {
-				p.add(0, string(s))
+				p.quote(0, s)
 			}
 		}
 		for _, l := range r.Links {
-			p.add(0, oneLine(l.Text)+": "+oneLine(l.URL))
+			p.quote(0, text(oneLine(l.Text)+": "+oneLine(l.URL)))
 		}
 	}
 }
 
 func (s *step) draw(p *page) {
 	mark := map[text]string{"succeeded": "[x]", "running": "[>]", "pending": "[ ]", "skipped": "[-]"}[s.Status]
-	line := string(s.Name)
+	line := oneLine(s.Name)
 	if mark == "" {
 		mark = "[!]"
-		line += ", " + strings.ReplaceAll(string(s.Status), "_", " ")
+		line += ", " + strings.ReplaceAll(oneLine(s.Status), "_", " ")
 	}
 	if s.Of > 0 {
 		line += fmt.Sprintf(", %d of %d done", s.Done, s.Of)
@@ -313,10 +361,12 @@ func (s *step) draw(p *page) {
 	p.add(0, mark+" "+line)
 	for _, more := range []text{s.Report, s.Now, s.Asks} {
 		if more != "" {
-			p.add(4, string(more))
+			p.quote(4, more)
 		}
 	}
 }
+
+func shortID(id text) string { return strings.TrimPrefix(oneLine(id), "run/") }
 
 // clock is a time that doesn't change while the screen stands still, unlike an age.
 func clock(t time.Time) string {

@@ -7,13 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
 // text is a string from the server that is safe to print: agents and issues write much of it, and an
@@ -30,14 +29,16 @@ func (t *text) UnmarshalJSON(b []byte) error {
 }
 
 func clean(s string) text {
-	s = strings.ReplaceAll(ansi.Strip(s), "\t", "    ")
 	return text(strings.Map(func(r rune) rune {
-		// Cf holds the marks that reorder text. A zero-width joiner is one too, and emoji need it.
-		if r != '\n' && unicode.IsControl(r) || r != '‍' && unicode.Is(unicode.Cf, r) {
+		switch {
+		case r == '\u2028' || r == '\u2029':
+			return '\n'
+		// Cf holds the marks that reorder text. Emoji and Persian need its two joiners.
+		case r != '\n' && unicode.IsControl(r), r != '\u200c' && r != '\u200d' && unicode.Is(unicode.Cf, r):
 			return -1
 		}
 		return r
-	}, s))
+	}, strings.ReplaceAll(s, "\t", "    ")))
 }
 
 // These types have the fields of the inbox's answers that kw reads. TestTypesMatchTheInbox compares them
@@ -73,7 +74,6 @@ type run struct {
 	ID     text `json:"id"`
 	Status text `json:"status"`
 	Start  text `json:"start"`
-	Close  text `json:"close"`
 }
 
 type runDetail struct {
@@ -81,7 +81,6 @@ type runDetail struct {
 	Status      text       `json:"status"`
 	Start       time.Time  `json:"start"`
 	Close       *time.Time `json:"close"`
-	Workflow    text       `json:"workflow"`
 	Title       text       `json:"title"`
 	About       text       `json:"about"`
 	Steps       []step     `json:"steps"`
@@ -92,6 +91,7 @@ type runDetail struct {
 	FailureType text       `json:"failureType"`
 	Stopping    bool       `json:"stopping"`
 	Tasks       []task     `json:"tasks"`
+	Truncated   bool       `json:"truncated"`
 	Elsewhere   bool       `json:"elsewhere"`
 }
 
@@ -100,7 +100,6 @@ type step struct {
 	Kind       text       `json:"kind"`
 	Status     text       `json:"status"`
 	Since      *time.Time `json:"since"`
-	Ended      *time.Time `json:"ended"`
 	Of         int        `json:"of"`
 	Done       int        `json:"done"`
 	Failed     int        `json:"failed"`
@@ -150,13 +149,24 @@ type inboxClient struct {
 	http   *http.Client
 }
 
-func newInboxClient(server, token string) (*inboxClient, error) {
+// refusal is an answer of the inbox that isn't a success.
+type refusal struct {
+	status int
+	reason text
+}
+
+func (r refusal) Error() string { return fmt.Sprintf("the inbox answered %d: %s", r.status, r.reason) }
+
+func newInboxClient(server, token string, allowHTTP bool) (*inboxClient, error) {
 	u, err := url.Parse(server)
 	if err != nil {
 		return nil, fmt.Errorf("read the server's address: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 		return nil, fmt.Errorf("the server's address must be a URL such as https://inbox.example.com, not %q", server)
+	}
+	if host := u.Hostname(); u.Scheme == "http" && !allowHTTP && host != "localhost" && !net.ParseIP(host).IsLoopback() {
+		return nil, fmt.Errorf("http would send your token to %s unencrypted. Use https, or -allow-http on a network that you trust", host)
 	}
 	return &inboxClient{server: u, token: token, http: &http.Client{
 		Timeout: requestTimeout,
@@ -236,7 +246,7 @@ func (c *inboxClient) do(ctx context.Context, method, path string, in, out any) 
 		if json.Unmarshal(b, &refused) != nil || refused.Error == "" {
 			refused.Error = text(http.StatusText(res.StatusCode))
 		}
-		return fmt.Errorf("the inbox answered %d: %s", res.StatusCode, refused.Error)
+		return refusal{status: res.StatusCode, reason: refused.Error}
 	}
 	if err := json.Unmarshal(b, out); err != nil {
 		return fmt.Errorf("the answer isn't the inbox's: %w", err)

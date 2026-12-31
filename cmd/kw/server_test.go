@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ spec:
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
-	kw, err := newInboxClient(srv.URL, "alice-token")
+	kw, err := newInboxClient(srv.URL, "alice-token", false)
 	require.NoError(t, err)
 	var started inbox.Started
 	require.NoError(t, kw.do(t.Context(), http.MethodPost, "v1/runs/team-a/"+wf.Name, json.RawMessage(`{"input":{},"id":"one"}`), &started))
@@ -72,7 +73,7 @@ spec:
 	require.Eventually(t, func() bool {
 		s.press("r")
 		for i := range s.m.tasks {
-			if s.m.runOf(&s.m.tasks[i]) == id {
+			if s.m.tasks[i].run() == id {
 				s.m.selected[tabTasks] = s.m.tasks[i].ID
 				return true
 			}
@@ -98,7 +99,18 @@ spec:
 	require.Equal(t, 2, first.Number)
 	require.Equal(t, first, again)
 
-	stranger, err := newInboxClient(srv.URL, "wrong")
+	for path, keys := range map[string][]string{"v1/tasks": {"user", "tasks"}, "v1/runs": {"runs", "truncated"}} {
+		var answer map[string]any
+		require.NoError(t, kw.do(t.Context(), http.MethodGet, path, nil, &answer))
+		for _, key := range keys {
+			require.Contains(t, answer, key)
+		}
+	}
+	runs, err := kw.runs(t.Context())
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(runs.Runs, func(r run) bool { return r.ID == id }))
+
+	stranger, err := newInboxClient(srv.URL, "wrong", false)
 	require.NoError(t, err)
 	_, err = stranger.tasks(t.Context())
 	require.ErrorContains(t, err, "the inbox answered 401")

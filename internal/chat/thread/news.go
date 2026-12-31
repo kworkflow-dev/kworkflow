@@ -60,11 +60,13 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 			all = append(all, happening{at: *at, says: says, line: l, quote: quote})
 		}
 	}
-	report := func(at *time.Time, says string, from string, of int, well bool, text string) {
+	report := func(at *time.Time, says string, visit, from string, of int, well bool, text string) {
 		add(at, says, reported(run, from, well), text)
 		if last := len(all) - 1; last >= 0 && all[last].says == says {
-			// The post before says which step the run was on. Several parts of a step can speak in one report.
-			all[last].alone = well && of == 0
+			// The post before says which step the run was on. Several parts of a step can speak in one report. A
+			// comment that another step took can stand above it, and then the report names its step
+			// (TestAReportDoesNotAnswerAComment).
+			all[last].alone = well && of == 0 && (visit == "" || !askedOthers(run, visit))
 		}
 	}
 	moved, on := movedOn(run, since, at, told)
@@ -80,7 +82,7 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
 			well := s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0
 			if s.Back.Report != "" {
-				report(s.Since, cameOut(s.Back.Visit), s.Back.From, s.Back.Of, well, s.Back.Report)
+				report(s.Since, cameOut(s.Back.Visit), s.Back.Visit, s.Back.From, s.Back.Of, well, s.Back.Report)
 			}
 			switch {
 			case well && (earlier || s.Asks != ""):
@@ -112,11 +114,11 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 					add(s.Ended, "failed/"+s.Visit(), append(marked(chat.Failed, failed), raw(went)), "")
 				}
 				if s.Report != "" {
-					report(s.Ended, out, s.Name, s.Of, false, s.Report)
+					report(s.Ended, out, s.Visit(), s.Name, s.Of, false, s.Report)
 				}
 			}
 		case s.Report != "" && !s.Unlisted && !repeats(run, s):
-			report(s.Ended, out, s.Name, s.Of, s.Status == engine.StatusSucceeded, s.Report)
+			report(s.Ended, out, s.Visit(), s.Name, s.Of, s.Status == engine.StatusSucceeded, s.Report)
 		}
 	}
 	all = append(all, moved...)
@@ -127,7 +129,7 @@ func news(run inbox.RunDetail, since, at time.Time, told map[string]bool) []post
 	for _, m := range run.MessageReports {
 		// What I read ends in one post, once the approval asks again.
 		if reads(run) == "" {
-			report(&m.At, messageKey(m), m.Step, 0, true, m.Report)
+			report(&m.At, messageKey(m), "", m.Step, 0, true, m.Report)
 		}
 	}
 	for _, a := range run.AgentAnswers {
@@ -231,6 +233,20 @@ func movedOn(run inbox.RunDetail, since, at time.Time, told map[string]bool) (mo
 		on.also = asked
 	}
 	return moved, on
+}
+
+// askedOthers says whether the last comment in run.Shown that a person wrote and the run acts on was taken by another
+// step than visit. The report of visit is then no answer to that comment (TestAReportDoesNotAnswerAComment). The thread
+// passes the events that it showed, the posts in the order of their newest messages.
+func askedOthers(run inbox.RunDetail, visit string) bool {
+	for _, p := range slices.Backward(run.Shown) {
+		for _, e := range slices.Backward(p.Events) {
+			if e.Author != "" && e.Fate != engine.ShownRefused {
+				return e.Took != visit
+			}
+		}
+	}
+	return false
 }
 
 // waited says whether the step called name waits for events.

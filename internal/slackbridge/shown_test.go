@@ -138,7 +138,7 @@ next: [{to: feedback}]
 		send("pull_request_review_comment", githubSaid("created", "comment", id, "alice", map[string]any{"pull_request_review_id": 2, "body": text}))
 	}
 	send("pull_request_review", githubSaid("submitted", "review", 2, "alice", map[string]any{"state": "changes_requested", "body": nil}))
-	line(3, "Use a *map* here.")
+	line(3, "Use a **map**, not `list`, [here](https://evil.example/x) and <@UALICE>.")
 	line(4, "And <here>.")
 	send("issue_comment", githubSaid("created", "comment", 5, "coder", map[string]any{"body": "I did it."}))
 	send("issue_comment", githubSaid("created", "comment", 6, "ci[bot]", map[string]any{"body": "Coverage is 80%."}))
@@ -152,7 +152,7 @@ next: [{to: feedback}]
 	require.Equal(t, []string{
 		"text {b:alice} wrote on " + link + "1>:\n/\nquote Please rebase.\n/\ntext I'm reading your comment now.",
 		"text {b:alice} wrote on " + link + "2>:\n/\nquote Asked for changes.\n/\n" +
-			"text And on " + link + "3>:\n/\nquote Use a {i:map} here.\n/\ntext And on " + link + "4>:\n/\nquote And <here>." + busy,
+			"text And on " + link + "3>:\n/\nquote Use a {b:map}, not {c:list}, here (<evil.example: https://evil.example/x>) and <@UALICE>.\n/\ntext And on " + link + "4>:\n/\nquote And <here>." + busy,
 	}, posts("alice wrote on github"))
 	require.Equal(t, []string{"text {b:mallory} wrote on " + link + "7> (I'm not acting on this):\n/\nquote " + strings.ReplaceAll(hostile, "\n", " ")}, posts("mallory"))
 	require.NotContains(t, p.in(first.TS, "mallory")[0].Text, "<!channel>")
@@ -229,11 +229,11 @@ next: [{to: feedback}]
 func TestRoundsThatNobodyReadInTime(t *testing.T) {
 	const failed = "\n/\ntext 1 of 1 failed in {b:Check the fix}, "
 	t.Run("events that wait", func(t *testing.T) {
-		// The first round has ended, so its comment doesn't say that the run reads it (TestAPostStopsReadingWhenItsStepEnds).
+		// The first round has ended, so its comment says that the run has read it (TestAPostStopsReadingWhenItsStepEnds).
 		link := "text {b:alice} wrote on <github.example: https://github.example/o/r/pull/7#%d>:\n/\nquote Change %[1]d.\n/\ntext I'm reading your comment now."
 		require.Equal(t, []string{
 			"quote Round 1." + failed + "and I went on.\n/\nquote Round 2." + failed + "and I went on.",
-			strings.TrimSuffix(fmt.Sprintf(link, 1), "\n/\ntext I'm reading your comment now."), fmt.Sprintf(link, 2),
+			strings.ReplaceAll(fmt.Sprintf(link, 1), "I'm reading your comment now", "I've read your comment"), fmt.Sprintf(link, 2),
 		}, twoRoundsUnread(t, "feedback"))
 	})
 	t.Run("checks that fail", func(t *testing.T) {

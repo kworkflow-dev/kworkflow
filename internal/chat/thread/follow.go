@@ -390,7 +390,9 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 		if len(read) > 0 {
 			t.answerRead(ctx, run, read, changed)
 		}
-		did = news(run, t.Began, workflow.Now(ctx), t.Told)
+		seen := run
+		seen.Shown = t.shownEvents(run)
+		did = news(seen, t.Began, workflow.Now(ctx), t.Told)
 	}
 	if run.Close == nil || over {
 		together := slices.DeleteFunc(slices.Clone(replies), func(r Reply) bool {

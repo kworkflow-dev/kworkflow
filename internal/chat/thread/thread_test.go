@@ -463,6 +463,54 @@ func TestWhichStepsMakeNews(t *testing.T) {
 	}
 }
 
+// TestAReportDoesNotAnswerAComment: a report stands bare under the comment that its step took, and names its step when
+// the last comment above it, which the run acts on, was taken by another step. That is the last one of a post, and in
+// the second round the one of the second round. A stranger's comment that nobody acts on doesn't count.
+func TestAReportDoesNotAnswerAComment(t *testing.T) {
+	run := with(moves(runs(issueToPR(), "implement", clock(9, 0)), "implement", fixed, "ci"), "implement", func(s *engine.StepState) { s.Times = 2 })
+	visit := run.Steps[slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == "implement" })].Visit()
+	require.Equal(t, "implement/2", visit)
+	remarked := func(author, took string) engine.ShownEvent {
+		return engine.ShownEvent{Author: author, Text: "Look.", Took: took}
+	}
+	posts := func(posts ...[]engine.ShownEvent) inbox.RunDetail {
+		now := run
+		for i, events := range posts {
+			now.Shown = append(now.Shown, engine.ShownPost{Number: i + 1, Events: events})
+		}
+		return now
+	}
+	one := func(events ...engine.ShownEvent) [][]engine.ShownEvent {
+		var out [][]engine.ShownEvent
+		for _, e := range events {
+			out = append(out, []engine.ShownEvent{e})
+		}
+		return out
+	}
+	stranger := remarked("mallory", "")
+	stranger.Fate = engine.ShownRefused
+	named := "✓ Write the fix is done:\n" + fixed
+	for name, tt := range map[string]struct {
+		run  inbox.RunDetail
+		want string
+	}{
+		"no comment":                  {run, fixed},
+		"the comment that it took":    {posts(one(remarked("alice", visit))...), fixed},
+		"another step's comment":      {posts(one(remarked("alice", "ci/7"))...), named},
+		"a comment not yet taken":     {posts(one(remarked("alice", ""))...), named},
+		"a failed check that it took": {posts(one(remarked("", visit))...), fixed},
+		"the second round":            {posts(one(remarked("alice", "implement/1"), remarked("alice", visit))...), fixed},
+		"the first round":             {posts(one(remarked("alice", visit), remarked("alice", "implement/1"))...), named},
+		"a stranger's comment":        {posts(one(remarked("alice", visit), stranger)...), fixed},
+		"the last of a post":          {posts([]engine.ShownEvent{remarked("alice", "ci/7"), remarked("alice", visit)}), fixed},
+		"the first of a post":         {posts([]engine.ShownEvent{remarked("alice", visit), remarked("alice", "ci/7")}), named},
+	} {
+		got := plain(news(tt.run, time.Time{}, time.Time{}, nil))
+		require.Contains(t, got, tt.want, name)
+		require.Equal(t, strings.HasPrefix(got, "✓ Write the fix is done:"), strings.HasPrefix(tt.want, "✓"), name)
+	}
+}
+
 // plain is posts without their formats, but with their marks.
 func plain(posts []post) string {
 	var out []string

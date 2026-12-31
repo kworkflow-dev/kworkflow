@@ -3,7 +3,6 @@ package thread
 import (
 	"cmp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -97,6 +96,7 @@ func (t *thread) queue(ctx workflow.Context, p post, cause string) {
 		t.Told[key] = true
 	}
 	p.Run = t.Run
+	t.Queued++
 	t.Posts = append(t.Posts, Sending{Post: p.Post, Since: workflow.Now(ctx), Cause: cause, Writers: p.writers})
 }
 
@@ -229,9 +229,8 @@ func (t *thread) posted(ctx workflow.Context, p chat.Post, messages []string) {
 			t.Tasks[i].Message = messages[0]
 		}
 	}
-	if n, ok := strings.CutPrefix(p.Key, eventKey); ok {
-		number, _ := strconv.Atoi(n)
-		t.EventPosts[number] = messages[0]
+	if slot, ok := strings.CutPrefix(p.Key, eventKey); ok {
+		t.EventPosts[slot] = messages[0]
 	}
 	if id, ok := strings.CutPrefix(p.Key, heardKey); ok {
 		if a := t.answer(id); a != nil {

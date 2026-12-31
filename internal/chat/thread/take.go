@@ -375,6 +375,7 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 	}
 	if m.At.After(t.Wrote) {
 		t.Wrote = m.At
+		t.Queued++
 	}
 	// The run can have one that the thread took before its writer changed it (TestAnEditAfterALostAnswer).
 	if q.aside() && !q.First {

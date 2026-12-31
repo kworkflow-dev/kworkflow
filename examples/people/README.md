@@ -14,9 +14,10 @@ has the rules.
 - **Bob** is suspended. The inbox refuses him at every sign-in, with a static token, and when the
   Slack bridge acts for him.
 - **Dana** is refused the same way, through `scim.inactive`, which says that an identity provider
-  made her inactive. Nothing in kworkflow serves SCIM yet, so no push writes the block, and an
-  administrator writes it here by hand. Take out `inactive` to let her in again. To
-  take out the whole `scim` block, delete the record.
+  made her inactive. With `people.scim` on, a push writes that block, and her `source` and
+  `externalID` are what hand her record to it. Here an administrator wrote `inactive` by hand. Take
+  it out to let her in again, until the next push writes it. To take out the whole `scim` block,
+  delete the record.
 
 ## Files
 
@@ -37,6 +38,21 @@ has the rules.
   wrong digits. The server then sets `NameMismatch` on the record and refuses the person.
 
 The chart's `people.records` value creates the same records and computes each name.
+
+## Let an identity provider push people
+
+With `people.scim` on, Pocket ID makes a record for each person who isn't here, and refuses the people
+it disables or removes. Hand each record made by hand over first, as Dana's is, then set:
+
+```yaml
+server:
+  oidc: {issuer: https://id.example.com, clientID: <the client's ID>, usernameClaim: sub}
+people:
+  scim: {tokensSecret: scim-tokens, source: pocket-id}
+```
+
+[Take people from an identity provider](../../docs/operations.md#take-people-from-an-identity-provider)
+has the steps in order.
 
 ## Check
 

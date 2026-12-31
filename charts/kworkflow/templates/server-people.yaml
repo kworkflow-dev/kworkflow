@@ -15,6 +15,13 @@ rules:
   - apiGroups: [kworkflow.dev]
     resources: [people/status]
     verbs: [update]
+  {{- if include "kworkflow.scim" . }}
+  # A push is a server-side apply, which creates and patches. The server may not delete a Person, and
+  # the admission policy below holds what it writes.
+  - apiGroups: [kworkflow.dev]
+    resources: [people]
+    verbs: [create, patch]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -30,4 +37,73 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-server
     namespace: {{ .Release.Namespace }}
+{{- if include "kworkflow.scim" . }}
+---
+# What the server may write to a Person: a new record has the user and the one sign-in that the
+# subject gives, and an update changes only the scim block and adds that sign-in. A server that
+# somebody took over can't give a person groups, lift a suspension or touch a record that an
+# operator made. It sees only what the server's own account writes.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-people-scim
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kworkflow.dev]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [people]
+  matchConditions:
+    - name: server
+      expression: request.userInfo.username == {{ printf "system:serviceaccount:%s:%s-server" .Release.Namespace .Release.Name | toJson }}
+  variables:
+    - name: accounts
+      expression: object.spec.?accounts.orValue([])
+    - name: before
+      expression: >-
+        oldObject == null ? [] : oldObject.spec.?accounts.orValue([])
+    - name: signIn
+      expression: >-
+        {{ printf "%s#" .Values.server.oidc.issuer | toJson }} + object.spec.?scim.?externalID.orValue('')
+  validations:
+    - message: the server writes only records of the source that it pushes for
+      expression: has(object.spec.scim) && object.spec.scim.source == {{ .Values.people.scim.source | toJson }}
+    - message: the server gives a new record the user and the one oidc sign-in that the subject gives, and no group or suspension
+      expression: >-
+        oldObject != null || object.spec.user == {{ include "kworkflow.scimUserPrefix" . | toJson }} + object.spec.scim.externalID &&
+        variables.accounts.size() == 1 && variables.accounts[0].system == 'oidc' && variables.accounts[0].id == variables.signIn &&
+        !has(object.spec.groups) && !has(object.spec.suspended) &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)
+    - message: the server may change only the scim block of a record that a push owns, and its oidc sign-in
+      expression: >-
+        oldObject == null || has(oldObject.spec.scim) && oldObject.spec.scim.source == {{ .Values.people.scim.source | toJson }} &&
+        object.spec.user == oldObject.spec.user && object.spec.?groups == oldObject.spec.?groups &&
+        object.spec.?suspended == oldObject.spec.?suspended && object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers
+    - message: the server may add the person's oidc sign-in to a record that has none, and take no account out
+      expression: >-
+        oldObject == null || variables.accounts == variables.before ||
+        variables.before.all(a, a in variables.accounts) && variables.accounts.size() == variables.before.size() + 1 &&
+        !variables.before.exists(a, a.system == 'oidc') && variables.accounts.exists(a, a.system == 'oidc' && a.id == variables.signIn)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-people-scim
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-people-scim
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

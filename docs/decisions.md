@@ -128,3 +128,24 @@ no second one, and an install without one keeps static tokens.
 
 We would look again if the inbox has to accept more than one issuer, or if machines need a
 token exchange that a proxy can't do.
+
+## 7. The server takes people over SCIM, with its own routes
+
+2026-12-31. In use.
+
+An identity provider pushes its people into `Person` records at `/scim/v2/` of the server. The
+routes are our own, about 400 lines, and serve only what Pocket ID sends: `GET`, `POST`, `PUT` and
+`DELETE` of users. The push writes the `scim` block of a record, with a merge patch that fails when somebody else wrote the
+record meanwhile, and one account, the sign-in. It doesn't use server-side apply, because that can't clear a
+field that somebody else also owns. A push that takes access away never checks the sign-in or a clash. An admission policy holds the server's account to that,
+and the chart refuses any `usernameClaim` but `sub`, so a new person's name never depends on an address
+that somebody typed. One source and one Secret of tokens serve the push.
+
+We turned down the library elimity-com/scim. For Pocket ID it adds about 5,700 lines and two
+dependencies, has no release past v0.1, and warns that a minor version can break its users, for
+`PATCH` and filters that Pocket ID never sends. We also turned down a guard against a push that
+removes everybody. In Pocket ID that state means that nobody may use the app, and a guard would let people act
+whom the provider just removed. The next sync undoes it.
+
+We would look again when authentik, Entra or Okta come, which send `PATCH` and filters, or when the
+push needs more than one source.

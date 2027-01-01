@@ -160,7 +160,7 @@ key with such a comment, it leaves out each key without one, so give every key a
 its own comment. Run:
 
 ```shell
-go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
+go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.16.1 --chart-search-root charts --sort-values-order file
 go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
 go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
 ```

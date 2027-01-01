@@ -381,6 +381,20 @@ type RunMessaged struct {
 	Sent inbox.AskedMessage `json:"sent"`
 }
 
+// OpenCall opens a channel for the work of Run, made from Home, a message in a channel. Title names the channel. A
+// repeat with the same Run gives the same channel (TestAnOpenWhoseAnswerGotLost).
+type OpenCall struct {
+	Home  Place  `json:"home"`
+	Run   string `json:"run"`
+	Title string `json:"title"`
+}
+
+// Opened is what became of an OpenCall. Place is the new channel as a whole place.
+type Opened struct {
+	Result
+	Place Place `json:"place"`
+}
+
 // InterruptCall ends the turn of the agent that works in Run, so that it gets the message with the number
 // Message now. Over means that there is nothing to interrupt. A repeat does nothing
 // more (TestInterruptRun).
@@ -453,4 +467,5 @@ type Bridge interface {
 	InterruptRun(ctx context.Context, call InterruptCall) Result
 	MessageAgent(ctx context.Context, call AgentMessageCall) AgentMessaged
 	ReadTurns(ctx context.Context, call TurnsCall) Turns
+	OpenChannel(ctx context.Context, call OpenCall) Opened
 }

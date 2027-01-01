@@ -91,6 +91,11 @@ func (c *Client) MessageAgent(ctx context.Context, call AgentMessageCall) (out A
 	return out
 }
 
+func (c *Client) OpenChannel(ctx context.Context, call OpenCall) (out Opened) {
+	c.call(ctx, "open_channel", call, &out, Result{Outcome: Later, Reason: NoAnswer})
+	return out
+}
+
 func (c *Client) ReadThread(ctx context.Context, call ReadCall) (out Thread) {
 	c.read(ctx, "read_thread", call, &out)
 	return out

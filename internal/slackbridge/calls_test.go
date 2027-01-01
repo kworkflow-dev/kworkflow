@@ -82,7 +82,14 @@ func slackMethods(t *testing.T) []string {
 		args := []reflect.Value{reflect.ValueOf(t.Context())}
 		for i := 1; i < f.Type().NumIn() && (!f.Type().IsVariadic() || i < f.Type().NumIn()-1); i++ {
 			if in := f.Type().In(i); in.Kind() == reflect.Pointer {
-				args = append(args, reflect.New(in.Elem()))
+				// Some methods refuse an empty ID before they call Slack.
+				arg := reflect.New(in.Elem())
+				for _, field := range arg.Elem().Fields() {
+					if field.Kind() == reflect.String && field.CanSet() {
+						field.SetString("x")
+					}
+				}
+				args = append(args, arg)
 			} else {
 				args = append(args, reflect.Zero(in))
 			}
@@ -125,6 +132,10 @@ func (e *traced) journey() {
 	serve(func(ctx context.Context) {
 		c.ReadThread(ctx, chat.ReadCall{Place: chat.Place{Service: service, Workspace: "T1", Channel: "C1"}})
 	})
+	e.slack.Mu.Lock()
+	e.slack.Scopes = append(slices.Clone(e.slack.Scopes), "code_channels:manage", "channels:read")
+	e.slack.Mu.Unlock()
+	serve(func(ctx context.Context) { c.OpenChannel(ctx, chat.OpenCall{Home: place, Run: "r1", Title: "hunter2"}) })
 	e.command("runs", "UALICE")
 
 	ctx, cancel := context.WithCancel(e.Context())

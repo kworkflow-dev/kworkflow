@@ -60,7 +60,8 @@ groups:
         expr: kw_authoring_calls_total{outcome="unavailable"}
       - record: kworkflow:failures:count
         labels: {alert: KworkflowSlackAccessRefused}
-        expr: kw_slack_calls_total{outcome="denied"}
+        # A run whose code channel Slack refuses goes on in its thread.
+        expr: kw_slack_calls_total{outcome="denied", method!~"agents.conversations.create|conversations.info"}
       - record: kworkflow:failures:count
         labels: {alert: KworkflowSlackGaveUp}
         # The worker counts what a thread in Temporal gave up. Nobody misses anything after the kinds left out.

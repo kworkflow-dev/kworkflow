@@ -466,6 +466,16 @@ func (f *Fake) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 	return fault.end()
 }
 
+// OpenChannel opens the channel "C" + call.Run, the same one each time.
+func (f *Fake) OpenChannel(ctx context.Context, call chat.OpenCall) chat.Opened {
+	fault, r, stop := f.begin(ctx, "OpenChannel")
+	if stop {
+		return chat.Opened{Result: r}
+	}
+	channel := "C" + call.Run
+	return chat.Opened{Result: fault.end(), Place: chat.Place{Service: call.Home.Service, Workspace: call.Home.Workspace, Channel: channel, Thread: channel}}
+}
+
 func (f *Fake) Status(ctx context.Context, call chat.StatusCall) chat.Result {
 	fault, r, stop := f.begin(ctx, "Status")
 	if stop {

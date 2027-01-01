@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -933,7 +934,9 @@ func TestAChannelOfAHomeIsServedByTheGrantForItsHome(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, Outcome{Stored: true}, out)
 	require.False(t, has(t, threads.Client, at.ThreadID()))
-	require.Equal(t, 2, signals(t, threads.Client, whole.ThreadID()), "the event of own and this one")
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, 2, signals(t, threads.Client, whole.ThreadID()), "the event of own and this one")
+	}, testutil.Scale(10*time.Second), 20*time.Millisecond, "a signal that comes during a workflow task is in the history only after it")
 	d, err := threads.Client.DescribeWorkflow(t.Context(), whole.ThreadID(), "")
 	require.NoError(t, err)
 	var memo chat.Place

@@ -116,6 +116,9 @@ var slackResults = func() map[string]chat.Result {
 	// Slack answers these while it moves a workspace or a channel, or when a call reached it in part. The first
 	// table has one of them.
 	put(chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, "external_channel_migrating", "org_login_required", "request_timeout", "team_added_to_org")
+	// agents.conversations.create answered open_failed to the second of two calls at once, which got the channel when
+	// it tried again (TestTwoOpensAtOnce). Slack's documentation lists invite_failed beside it.
+	put(chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, "open_failed", "invite_failed")
 	return out
 }()
 

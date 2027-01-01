@@ -1204,6 +1204,20 @@ func TestAGroupNamedWrongCountsForNobody(t *testing.T) {
 	becomes(t, x, kube, "alice")
 }
 
+// A Group that an operator's finalizer keeps after its delete counts for nobody, so that a removal takes the rights away at once.
+func TestAGroupBeingDeletedCountsForNobody(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	held := group("pocket-id", "g1", "Site Team", alice.UID)
+	held.Finalizers = []string{"example.com/hold"}
+	require.NoError(t, kube.Create(t.Context(), &held))
+	becomes(t, x, kube, "alice", "pocket-id:Site Team")
+	require.NoError(t, kube.Delete(t.Context(), &held))
+	becomes(t, x, kube, "alice")
+}
+
 // The name of a pushed group says its source. The source has no colon, so a displayName with one makes
 // no other source's name, and the CRD refuses a source that has one. An own group that equals a pushed
 // name is a grant of its own, and shows once.

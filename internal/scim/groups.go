@@ -88,10 +88,15 @@ func (h *Handler) groupSpec(g group) (v1alpha1.GroupSpec, error) {
 	case len(g.Members) > MaxMembers:
 		return s, invalid("the group has %d members. This server stores at most %d in a group", len(g.Members), MaxMembers)
 	}
+	seen := map[string]bool{}
 	for _, m := range g.Members {
 		if m.Value == "" || len(m.Value) > maxMemberID {
 			return s, invalid("a member's value must be the ID of a user, at most %d characters", maxMemberID)
 		}
+		if seen[m.Value] {
+			return s, invalid("the group lists a member twice. Send each member once")
+		}
+		seen[m.Value] = true
 		s.Members = append(s.Members, types.UID(m.Value))
 	}
 	return s, nil
@@ -99,18 +104,20 @@ func (h *Handler) groupSpec(g group) (v1alpha1.GroupSpec, error) {
 
 // writeGroup handles POST, PUT and DELETE of a group, as writeOnce does for a user. A member that no Person of
 // this source has is kept and sent back, and counts for nobody, so that the rest of the group counts and
-// the provider finds no difference.
+// the provider finds no difference. A PUT that this server won't store deletes the Group and answers the refusal, so
+// that nobody keeps the rights of a name that the provider no longer gives it
+// (TestAPutThatCannotBeStoredDeletesTheGroup).
 func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
 	ctx := r.Context()
 	var spec v1alpha1.GroupSpec
+	var refusal error
 	if r.Method != http.MethodDelete {
 		var g group
 		if err := json.Unmarshal(body, &g); err != nil {
 			return &failure{http.StatusBadRequest, "invalidSyntax", "the body is not a SCIM group in JSON", "invalid"}
 		}
-		var err error
-		if spec, err = h.groupSpec(g); err != nil {
-			return err
+		if spec, refusal = h.groupSpec(g); refusal != nil && r.Method == http.MethodPost {
+			return refusal
 		}
 	}
 	all, err := h.groups(ctx)
@@ -137,6 +144,9 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 	if current != nil && spec.ExternalID != current.Spec.ExternalID {
 		return invalid("externalId can't change. Delete the group and push another")
 	}
+	if refusal != nil {
+		return h.refuseAndDelete(ctx, current, refusal)
+	}
 	q.status = http.StatusOK
 	if r.Method == http.MethodPost {
 		q.status = http.StatusCreated
@@ -154,7 +164,11 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 		for i := range all {
 			if all[i].Spec.DisplayName == spec.DisplayName && all[i].Name != name {
 				h.Logger.WarnContext(ctx, "scim push refused: another group has this name", "audit", true, "source", h.Source, "record", name, "other", all[i].Name)
-				return conflict("another group of this source has this name, and two groups with one name stand for nobody. Rename one at the provider")
+				taken := conflict("another group of this source has this name, and two groups with one name stand for nobody. Rename one at the provider")
+				if r.Method == http.MethodPut {
+					return h.refuseAndDelete(ctx, current, taken)
+				}
+				return taken
 			}
 		}
 	}
@@ -170,6 +184,15 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 	q.record = saved.Name
 	answer(w, q.status, viewGroup(saved))
 	return nil
+}
+
+// refuseAndDelete deletes the group that a PUT refused, with its UID as precondition, and answers the refusal.
+func (h *Handler) refuseAndDelete(ctx context.Context, current *v1alpha1.Group, refusal error) error {
+	if err := h.Kube.Delete(ctx, current, ctrlclient.Preconditions{UID: &current.UID}); err != nil {
+		return err
+	}
+	h.Logger.WarnContext(ctx, "scim group refused and deleted", "audit", true, "source", h.Source, "record", current.Name, "reason", refusal.Error())
+	return refusal
 }
 
 // unknownIn counts the members that no Person of this source has as its UID.

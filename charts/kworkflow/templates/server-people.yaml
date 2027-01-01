@@ -116,7 +116,7 @@ spec:
         kubernetes.io/metadata.name: {{ .Release.Namespace }}
 ---
 # What the server may write to a Group: one of the source that it pushes for, and no label, annotation, owner
-# or finalizer. A server that somebody took over can't touch a Group of another source, which an operator
+# or finalizer of its own. An update keeps those that an operator put there. A server that somebody took over can't touch a Group of another source, which an operator
 # may have written as a grant of their own.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -139,11 +139,14 @@ spec:
     - message: the server writes only Groups of the source that it pushes for
       expression: >-
         (request.operation == 'DELETE' ? oldObject : object).spec.source == {{ .Values.people.scim.source | toJson }}
-    - message: the server writes no label, annotation, owner or finalizer of a Group
+    - message: the server adds no label, annotation, owner or finalizer to a Group
       expression: >-
-        request.operation == 'DELETE' || !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) &&
-        (oldObject == null ? !has(object.metadata.labels) && !has(object.metadata.annotations) :
-        object.metadata.?labels == oldObject.metadata.?labels && object.metadata.?annotations == oldObject.metadata.?annotations)
+        request.operation == 'DELETE' || (oldObject == null ?
+        !has(object.metadata.labels) && !has(object.metadata.annotations) &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) :
+        object.metadata.?labels == oldObject.metadata.?labels && object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers)
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -134,7 +134,7 @@ token exchange that a proxy can't do.
 2026-12-31. In use.
 
 An identity provider pushes its people into `Person` records at `/scim/v2/` of the server. The
-routes are our own, about 400 lines, and serve only what Pocket ID sends: `GET`, `POST`, `PUT` and
+routes are our own and serve only what Pocket ID sends: `GET`, `POST`, `PUT` and
 `DELETE` of users and groups. The push writes the `scim` block of a record, with a merge patch that fails when somebody else wrote the
 record meanwhile, and one account, the sign-in. It doesn't use server-side apply, because that can't clear a
 field that somebody else also owns. A push that takes access away never checks the sign-in or a clash. An admission policy holds the server's account to that,

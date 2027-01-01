@@ -1602,6 +1602,12 @@ finds no difference and writes nothing more at the next sync. It has these effec
 - **A second group with a name that a group of the source has** gets `409`, and the log says which two objects
   (`TestTwoGroupsWithOneNameAreRefused`). A change of members, or a rename to a free name, is never refused for it. Two groups with one name
   that are made by hand or by two writers at once stand for nobody, as above.
+- **A `PUT` that the server won't store deletes the Group** and answers the same `400` or `409`. That is so for a bad name, a taken
+  name and bad members, and not for a body that isn't JSON, is over the limit or changes the `externalId`, nor for a refusal by
+  the API server. Otherwise everybody in the group would keep the rights of a name that the provider no longer gives it, and
+  two groups that swap names would never converge (`TestAPutThatCannotBeStoredDeletesTheGroup`,
+  `TestTwoGroupsThatSwapNamesConverge`). A name that moves between groups can take until the next sync, because the
+  first group is made again then.
 - **A `DELETE` deletes the Group**, and the person has no right from it as soon as the servers' watch brings the
   change. A sync that sends no groups deletes every Group of the source that has the right name, and no other
   (`TestPocketIDSyncsGroups`).
@@ -1610,9 +1616,11 @@ finds no difference and writes nothing more at the next sync. It has these effec
   `TestTwoServersPushTheSameGroupAtOnce`). A source holds at most 10,000 Groups, and a create above that gets `403`
   (`TestTheGroupLimitStopsACreate`).
 
-A second admission policy holds the server to this. It may create, patch and delete Groups of its source, with no label,
-annotation, owner or finalizer, so a server that somebody took over can't change a Group of another source that an operator wrote as a grant of its own
-(`TestTheAdmissionPolicyHoldsTheServerToPushedGroups`). It may not delete a Person. Whoever holds the token can put
+A second admission policy holds the server to this. It may create, patch and delete Groups of its source, and add no
+label, annotation, owner or finalizer. It keeps those that an operator put there, so a server that somebody took over can't
+change a Group of another source that an operator wrote as a grant of its own
+(`TestTheAdmissionPolicyHoldsTheServerToPushedGroups`). A Group that is being deleted counts for nobody
+(`TestAGroupBeingDeletedCountsForNobody`), so an operator's finalizer doesn't keep a right alive. It may not delete a Person. Whoever holds the token can put
 any pushed person into any pushed group, so that the person has its rights: guard a group that has a right like an account with that right.
 
 ### A Slack account by address

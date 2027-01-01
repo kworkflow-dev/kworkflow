@@ -3,15 +3,20 @@ package scim
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -80,6 +85,19 @@ func (p *push) syncGroups(t *testing.T, groups ...pocketGroup) []string {
 	return did
 }
 
+// listsBackwards is a client whose lists of Groups come in the reverse of the API server's order.
+func listsBackwards(kube ctrlclient.WithWatch) ctrlclient.Client {
+	return interceptor.NewClient(kube, interceptor.Funcs{
+		List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+			err := c.List(ctx, list, opts...)
+			if l, ok := list.(*v1alpha1.GroupList); ok {
+				slices.Reverse(l.Items)
+			}
+			return err
+		},
+	})
+}
+
 func getGroup(t *testing.T, admin ctrlclient.Client, externalID string) (g v1alpha1.Group, found bool) {
 	t.Helper()
 	err := admin.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: people.GroupName(source, externalID)}, &g)
@@ -90,7 +108,8 @@ func getGroup(t *testing.T, admin ctrlclient.Client, externalID string) (g v1alp
 // what it sent would make it write at every sync (the second sync here must write nothing).
 func TestPocketIDSyncsGroups(t *testing.T) {
 	admin, kube := cluster(t)
-	p := newPush(t, kube)
+	var writes atomic.Int32
+	p := newPush(t, counted(kube, &writes))
 	ctx := t.Context()
 	p.sync(t, pocketUser{id: "a"}, pocketUser{id: "b"}, pocketUser{id: "c"})
 	uid := func(id string) types.UID { return getPerson(t, admin, recordOf(id)).UID }
@@ -117,8 +136,25 @@ func TestPocketIDSyncsGroups(t *testing.T) {
 		}
 	}
 	require.NotContains(t, p.logs.String(), "Site Team")
+	require.Contains(t, p.logs.String(), "count=2")
+	require.Contains(t, p.logs.String(), "record="+people.GroupName(source, "g1"))
 
+	// The API server may list in any order, and the pages follow the names of the objects.
+	p.h.Kube = listsBackwards(kube)
+	byName := []string{people.GroupName(source, "g1"), people.GroupName(source, "g2")}
+	ids := map[string]string{people.GroupName(source, "g1"): string(g1.UID), people.GroupName(source, "g2"): string(g2.UID)}
+	slices.Sort(byName)
+	for i, name := range byName {
+		page := p.expect(200, "GET", fmt.Sprintf("/scim/v2/Groups?count=1&startIndex=%d", i+1), "")
+		require.Equal(t, ids[name], page["Resources"].([]any)[0].(map[string]any)["id"])
+	}
+	p.h.Kube = counted(kube, &writes)
+
+	// A second sync, and a PUT of what is stored, write nothing to the API server.
+	writes.Store(0)
 	require.Empty(t, p.syncGroups(t, pocketGroup{"g1", "Site Team", []string{"a", "b"}}, pocketGroup{"g2", "Empty", nil}))
+	p.expect(200, "PUT", "/scim/v2/Groups/"+string(g2.UID), `{"externalId":"g2","displayName":"Empty"}`)
+	require.Zero(t, writes.Load())
 
 	// A member goes out, another comes in, the name changes, and the empty group fills.
 	require.Equal(t, []string{"PUT g1 200", "PUT g2 200"}, p.syncGroups(t, pocketGroup{"g1", "Team", []string{"b", "c"}}, pocketGroup{"g2", "Empty", []string{"a"}}))
@@ -147,15 +183,21 @@ func TestAMemberNobodyKnowsIsKeptAndTheRestCount(t *testing.T) {
 	p.sync(t, pocketUser{id: "a"})
 	hand := &v1alpha1.Person{Namespace: namespace, Name: "hand", Spec: v1alpha1.PersonSpec{User: "hand"}}
 	require.NoError(t, admin.Create(t.Context(), hand))
+	other := &v1alpha1.Person{Namespace: namespace, Name: "okta1", Spec: v1alpha1.PersonSpec{User: "okta1", SCIM: &v1alpha1.PersonSCIM{Source: "okta", ExternalID: "o1"}}}
+	require.NoError(t, admin.Create(t.Context(), other))
 	a := getPerson(t, admin, recordOf("a"))
-	body := fmt.Sprintf(`{"externalId":"g1","displayName":"Mixed","members":[{"value":%q},{"value":%q},{"value":"no-such-uid"}]}`, a.UID, hand.UID)
+	body := fmt.Sprintf(`{"externalId":"g1","displayName":"Mixed","members":[{"value":%q},{"value":%q},{"value":%q},{"value":"no-such-uid"}]}`, a.UID, hand.UID, other.UID)
 	out := p.expect(201, "POST", "/scim/v2/Groups", body)
-	require.Len(t, out["members"], 3, "the answer says what was sent")
+	require.Len(t, out["members"], 4, "the answer says what was sent")
 	g, _ := getGroup(t, admin, "g1")
-	require.Equal(t, []types.UID{a.UID, hand.UID, "no-such-uid"}, g.Spec.Members)
+	require.Equal(t, []types.UID{a.UID, hand.UID, other.UID, "no-such-uid"}, g.Spec.Members)
 	require.Contains(t, p.logs.String(), "scim group has members that count for nobody")
-	require.Contains(t, p.logs.String(), "members=2")
+	require.Contains(t, p.logs.String(), "members=3", "a record made by hand, a person of another source and an unknown UID")
 	p.expect(200, "PUT", "/scim/v2/Groups/"+out["id"].(string), body)
+
+	// The answer keeps the order that was sent.
+	out = p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"g2","displayName":"Ordered","members":[{"value":"zz"},{"value":"aa"},{"value":"mm"}]}`)
+	require.Equal(t, []any{map[string]any{"value": "zz"}, map[string]any{"value": "aa"}, map[string]any{"value": "mm"}}, out["members"])
 }
 
 func TestAGroupPushedWrongGetsAClearAnswer(t *testing.T) {
@@ -171,6 +213,7 @@ func TestAGroupPushedWrongGetsAClearAnswer(t *testing.T) {
 		`{"externalId":"g","displayName":"` + long + `"}`:     "are over 256 characters",
 		`{"externalId":"` + long + `","displayName":"G"}`:     "are over 256 characters",
 		`{"externalId":"g","displayName":"G","members":[{}]}`: "a member's value must be the ID of a user",
+		`{"externalId":"g","displayName":"G","members":[{"value":"u"},{"value":"v"},{"value":"u"}]}`:                         "lists a member twice",
 		`{"externalId":"g","displayName":"G","members":[{"value":"` + strings.Repeat("u", 65) + `"}]}`:                       "a member's value must be the ID of a user",
 		`{"externalId":"g","displayName":"G","members":[` + strings.Repeat(`{"value":"u"},`, MaxMembers) + `{"value":"u"}]}`: "at most 10000 in a group",
 	} {
@@ -180,6 +223,11 @@ func TestAGroupPushedWrongGetsAClearAnswer(t *testing.T) {
 	}
 	p.expect(400, "POST", "/scim/v2/Groups", `not json`)
 	p.expect(413, "POST", "/scim/v2/Groups", `{"externalId":"g","displayName":"`+strings.Repeat("u", maxGroupBody)+`"}`)
+	// The limit counts characters: 256 umlauts are 512 bytes and fit, and 257 don't.
+	_, err := p.h.groupSpec(group{ExternalID: "g", Display: strings.Repeat("ü", maxName)})
+	require.NoError(t, err)
+	_, err = p.h.groupSpec(group{ExternalID: "g", Display: strings.Repeat("ü", maxName+1)})
+	require.ErrorContains(t, err, "over 256 characters")
 }
 
 // Ten thousand members are stored and sent back whole, and one more is refused, not cut.
@@ -344,6 +392,9 @@ func TestTheAdmissionPolicyHoldsTheServerToPushedGroups(t *testing.T) {
 		"a label":       func(g *v1alpha1.Group) { g.Labels = map[string]string{"a": "b"} },
 		"an annotation": func(g *v1alpha1.Group) { g.Annotations = map[string]string{"a": "b"} },
 		"a finalizer":   func(g *v1alpha1.Group) { g.Finalizers = []string{"example.com/x"} },
+		"an owner that doesn't exist": func(g *v1alpha1.Group) {
+			g.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "gone", UID: "00000000-0000-0000-0000-000000000000"}}
+		},
 	} {
 		changed := own.DeepCopy()
 		change(changed)
@@ -352,6 +403,22 @@ func TestTheAdmissionPolicyHoldsTheServerToPushedGroups(t *testing.T) {
 	changed := own.DeepCopy()
 	changed.Spec.Members = []types.UID{"m"}
 	require.NoError(t, kube.Patch(ctx, changed, ctrlclient.MergeFrom(own)))
+
+	// An operator's finalizer stays, and the server may still change the Group, but not add or take one out.
+	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(own), own))
+	own.Finalizers = []string{"example.com/hold"}
+	require.NoError(t, admin.Update(ctx, own))
+	held := own.DeepCopy()
+	own.Spec.Members = []types.UID{"n"}
+	require.NoError(t, kube.Patch(ctx, own, ctrlclient.MergeFrom(held)))
+	kept := own.DeepCopy()
+	own.Finalizers = nil
+	require.ErrorContains(t, kube.Patch(ctx, own, ctrlclient.MergeFrom(kept)), "ValidatingAdmissionPolicy", "the server takes no finalizer out")
+	own.Finalizers = []string{"example.com/hold", "example.com/more"}
+	require.ErrorContains(t, kube.Patch(ctx, own, ctrlclient.MergeFrom(kept)), "ValidatingAdmissionPolicy", "the server puts no finalizer in")
+	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(own), own))
+	own.Finalizers = nil
+	require.NoError(t, admin.Update(ctx, own))
 
 	// It can't change or delete a Group of another source, which an operator may have written as a grant.
 	theirs := mk("x", func(g *v1alpha1.Group) { g.Spec.Source = "okta"; g.Name = "g-" + strings.Repeat("a", 32) })
@@ -375,4 +442,124 @@ func TestTheLongestGroupNamesFitAResponse(t *testing.T) {
 	require.Less(t, r.Size(), engine.MaxResponseSize)
 	r.Groups[0] = strings.Repeat("<", maxName)
 	require.Greater(t, r.Size(), engine.MaxResponseSize, "docs/auth.md says a name with < takes more")
+}
+
+func groupIn(t *testing.T, admin ctrlclient.Client, externalID string) bool {
+	t.Helper()
+	_, found := getGroup(t, admin, externalID)
+	return found
+}
+
+// A PUT that this server won't store deletes the Group and answers the refusal, so that nobody keeps the rights of
+// a name that the provider no longer gives it. A body that isn't JSON, is too big, changes the externalId or is a
+// POST leaves the Group as it is.
+func TestAPutThatCannotBeStoredDeletesTheGroup(t *testing.T) {
+	admin, kube := cluster(t)
+	p := newPush(t, kube)
+	tooMany := make([]string, MaxMembers+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf(`{"value":"%08d-0000-4000-8000-000000000000"}`, i)
+	}
+	for what, body := range map[string]string{
+		"a blank at the end":  `{"externalId":"g1","displayName":"Ops "}`,
+		"an empty name":       `{"externalId":"g1","displayName":""}`,
+		"a control character": `{"externalId":"g1","displayName":"O\u0000ps"}`,
+		"a name too long":     `{"externalId":"g1","displayName":"` + strings.Repeat("n", maxName+1) + `"}`,
+		"a member twice":      `{"externalId":"g1","displayName":"Ops","members":[{"value":"u"},{"value":"u"}]}`,
+		"a bad member":        `{"externalId":"g1","displayName":"Ops","members":[{"value":""}]}`,
+		"too many members":    `{"externalId":"g1","displayName":"Ops","members":[` + strings.Join(tooMany, ",") + `]}`,
+	} {
+		id := p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"g1","displayName":"Ops","members":[{"value":"u"}]}`)["id"].(string)
+		status, out := p.call("PUT", "/scim/v2/Groups/"+id, body)
+		require.Equal(t, 400, status, what)
+		require.NotEmpty(t, out["detail"], what)
+		require.False(t, groupIn(t, admin, "g1"), what)
+		p.expect(404, "PUT", "/scim/v2/Groups/"+id, body)
+	}
+	require.Equal(t, 7, strings.Count(p.logs.String(), "scim group refused and deleted"))
+	require.NotContains(t, p.logs.String(), "Ops")
+
+	id := p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"g1","displayName":"Ops"}`)["id"].(string)
+	for what, c := range map[string][3]string{
+		"a body that isn't JSON":  {"PUT", id, `not json`},
+		"a body over the limit":   {"PUT", id, `{"externalId":"g1","displayName":"` + strings.Repeat("u", maxGroupBody) + `"}`},
+		"another externalId":      {"PUT", id, `{"externalId":"g2","displayName":"Ops"}`},
+		"no externalId":           {"PUT", id, `{"displayName":"Ops"}`},
+		"a POST with a bad name":  {"POST", "", `{"externalId":"g1","displayName":"Ops "}`},
+		"a POST with a taken one": {"POST", "", `{"externalId":"g3","displayName":"Ops"}`},
+	} {
+		path := "/scim/v2/Groups"
+		if c[1] != "" {
+			path += "/" + c[1]
+		}
+		status, _ := p.call(c[0], path, c[2])
+		require.Contains(t, []int{400, 409, 413}, status, what)
+		require.True(t, groupIn(t, admin, "g1"), what)
+	}
+	require.Equal(t, 7, strings.Count(p.logs.String(), "scim group refused and deleted"))
+
+	// A name that another group has: the group that asked is deleted, and the holder stays.
+	other := p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"g2","displayName":"Dev","members":[{"value":"u"}]}`)["id"].(string)
+	out := p.expect(409, "PUT", "/scim/v2/Groups/"+other, `{"externalId":"g2","displayName":"Ops","members":[{"value":"u"}]}`)
+	require.Equal(t, "uniqueness", out["scimType"])
+	require.False(t, groupIn(t, admin, "g2"))
+	require.True(t, groupIn(t, admin, "g1"))
+	require.Contains(t, p.logs.String(), "scim group refused and deleted")
+	require.Contains(t, p.logs.String(), "record="+people.GroupName(source, "g2"))
+}
+
+// Two groups that swap their names at the provider meet the name that the other still has. The first is deleted,
+// and the second takes the free name at once. The next sync makes the first again, so it takes two syncs.
+func TestTwoGroupsThatSwapNamesConverge(t *testing.T) {
+	admin, kube := cluster(t)
+	p := newPush(t, kube)
+	p.sync(t, pocketUser{id: "a"}, pocketUser{id: "b"}, pocketUser{id: "c"})
+	require.Equal(t, []string{"POST g1 201", "POST g2 201"}, p.syncGroups(t, pocketGroup{"g1", "Admins", []string{"a", "b"}}, pocketGroup{"g2", "Interns", []string{"c"}}))
+	swapped := []pocketGroup{{"g1", "Interns", []string{"a", "b"}}, {"g2", "Admins", []string{"c"}}}
+	require.Equal(t, []string{"PUT g1 409", "PUT g2 200"}, p.syncGroups(t, swapped...))
+	require.Equal(t, []string{"POST g1 201"}, p.syncGroups(t, swapped...))
+	require.Empty(t, p.syncGroups(t, swapped...))
+	for id, name := range map[string]string{"g1": "Interns", "g2": "Admins"} {
+		g, found := getGroup(t, admin, id)
+		require.True(t, found)
+		require.Equal(t, name, g.Spec.DisplayName)
+		require.NotEmpty(t, g.Spec.Members)
+	}
+}
+
+// A refusal by the API server is a 400 that names the fields and not their values, and deletes nothing.
+func TestTheAPIServersRefusalOfAGroupDeletesNothing(t *testing.T) {
+	admin, kube := cluster(t)
+	p := newPush(t, kube)
+	id := p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"g1","displayName":"Ops","members":[{"value":"u"}]}`)["id"].(string)
+	p.h.Kube = interceptor.NewClient(kube, interceptor.Funcs{
+		Patch: func(context.Context, ctrlclient.WithWatch, ctrlclient.Object, ctrlclient.Patch, ...ctrlclient.PatchOption) error {
+			return apierrors.NewInvalid(schema.GroupKind{Group: "kworkflow.dev", Kind: "Group"}, "g",
+				field.ErrorList{field.Invalid(field.NewPath("spec", "displayName"), "SECRETVALUE", "bad")})
+		},
+	})
+	out := p.expect(400, "PUT", "/scim/v2/Groups/"+id, `{"externalId":"g1","displayName":"Ops","members":[{"value":"v"}]}`)
+	require.Contains(t, out["detail"], "Fields: spec.displayName")
+	require.NotContains(t, out["detail"], "SECRETVALUE")
+	require.NotContains(t, p.logs.String(), "SECRETVALUE")
+	g, found := getGroup(t, admin, "g1")
+	require.True(t, found)
+	require.Equal(t, []types.UID{"u"}, g.Spec.Members)
+	require.NotContains(t, p.logs.String(), "refused and deleted")
+}
+
+// A write that meets a conflict at each try stops after five and says to try again later.
+func TestAGroupWriteStopsAfterFiveConflicts(t *testing.T) {
+	_, kube := cluster(t)
+	p := newPush(t, kube)
+	id := p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"g1","displayName":"Ops"}`)["id"].(string)
+	var patches atomic.Int32
+	p.h.Kube = interceptor.NewClient(kube, interceptor.Funcs{
+		Patch: func(context.Context, ctrlclient.WithWatch, ctrlclient.Object, ctrlclient.Patch, ...ctrlclient.PatchOption) error {
+			patches.Add(1)
+			return apierrors.NewConflict(schema.GroupResource{Group: "kworkflow.dev", Resource: "groups"}, "g", errors.New("taken"))
+		},
+	})
+	p.expect(503, "PUT", "/scim/v2/Groups/"+id, `{"externalId":"g1","displayName":"Ops","members":[{"value":"u"}]}`)
+	require.EqualValues(t, 5, patches.Load())
 }

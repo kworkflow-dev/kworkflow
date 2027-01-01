@@ -50,7 +50,8 @@ spec:
 # of that source. The two UIDs below are placeholders that no Person has, so they give nobody the group. Replace
 # each with the UID that `kubectl get people -o custom-columns=NAME:.metadata.name,UID:.metadata.uid` prints.
 # With people.scim on for this source, the provider's push writes its groups as Groups, and deletes one that a sync lacks,
-# so write one by hand only for a source that no push uses. # A member who is inactive, such as Dana, gets nothing from it. A member has the group pocket-id:Site Team, which a policy names.
+# so write one by hand only for a source that no push uses.
+# A member who is inactive, such as Dana, gets nothing from it. A member has the group pocket-id:Site Team, which a policy names.
 # The name is g- and the first 32 hex digits of the SHA-256 of the source, a NUL byte and the externalID:
 #   printf '%s\0%s' pocket-id s1 | shasum -a 256 | cut -c1-32
 apiVersion: kworkflow.dev/v1alpha1

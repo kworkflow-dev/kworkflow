@@ -581,6 +581,10 @@ func counted(kube ctrlclient.WithWatch, writes *atomic.Int32) ctrlclient.Client 
 			writes.Add(1)
 			return c.Patch(ctx, obj, patch, opts...)
 		},
+		Delete: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
+			writes.Add(1)
+			return c.Delete(ctx, obj, opts...)
+		},
 	})
 }
 

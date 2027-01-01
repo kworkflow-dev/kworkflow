@@ -224,7 +224,7 @@ func TestABodyOrANameTooLongGetsAClearAnswer(t *testing.T) {
 	// The API server's refusal of a person is logged, with the fields and no address.
 	out := p.expect(400, "POST", "/scim/v2/Users", `{"externalId":"a\u0001b","userName":"u","emails":[{"value":"secret@example.com"}]}`)
 	require.Contains(t, out["detail"], "spec.accounts")
-	require.Contains(t, p.logs.String(), "the API server refused a pushed person")
+	require.Contains(t, p.logs.String(), "the API server refused a pushed record")
 	require.NotContains(t, p.logs.String(), "secret@example.com")
 }
 

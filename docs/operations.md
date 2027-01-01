@@ -1484,7 +1484,7 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | A person lacks a group of the provider | Their record was made by hand and not handed over, so the push never lists it. The log line `scim group has members that count for nobody` counts such members |
 | A person lacks a group that a Group lists | The UID is of another record, or of a person of another source, or two Groups have the name, or the record is refused. See [Groups of people](auth.md#groups-of-people) |
 | A person is removed at the provider and can still act | Their record was made by hand, or the push stopped. See the metric |
-| A server logs `the API server refused a pushed person` or `group` | The policy or the CRD refused a write, and the Group stays as it was, and the log says why. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
+| A server logs `the API server refused a pushed record` | The policy or the CRD refused a write, and the record stays as it was. The log line says why, and `kind` says if it is a person or a group. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
 
 A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
 its name. Delete it to free the name. The next push of that person then makes it again.

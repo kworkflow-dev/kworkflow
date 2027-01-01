@@ -473,6 +473,6 @@ func (h *Handler) refused(ctx context.Context, err error, kind, record string) e
 	if len(fields) > 0 {
 		reason = "Fields: " + strings.Join(fields, ", ")
 	}
-	h.Logger.WarnContext(ctx, "the API server refused a pushed "+kind, "audit", true, "source", h.Source, "record", record, "reason", reason)
+	h.Logger.WarnContext(ctx, "the API server refused a pushed record", "audit", true, "source", h.Source, "kind", kind, "record", record, "reason", reason)
 	return invalid("the API server refused the %s. %s", kind, reason)
 }

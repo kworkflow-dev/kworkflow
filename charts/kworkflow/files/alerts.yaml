@@ -64,8 +64,9 @@ groups:
         expr: kw_slack_calls_total{outcome="denied", method!~"agents.conversations.create|conversations.info"}
       - record: kworkflow:failures:count
         labels: {alert: KworkflowSlackGaveUp}
-        # The worker counts what a thread in Temporal gave up. Nobody misses anything after the kinds left out.
-        expr: '{__name__=~"kw_slack_gave_up_total|kw_chat_gave_up_total", kind!~"checklist|buttons|change|order"}'
+        # The worker counts what a thread in Temporal gave up. Nobody misses anything after the kinds left out: a run
+        # without a channel of its own shows in its thread.
+        expr: '{__name__=~"kw_slack_gave_up_total|kw_chat_gave_up_total", kind!~"checklist|buttons|change|order|channel"}'
       - record: kworkflow:up:max
         expr: max by (job, instance, pod) (up{job="kworkflow"})
       - record: kworkflow:failures:new15m

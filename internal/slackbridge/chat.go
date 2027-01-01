@@ -539,7 +539,7 @@ func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text strin
 	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
 		msg = thread[i].Msg
 	}
-	around, known, elsewhere, err := c.around(ctx, at.Workspace, at.Channel, msg, thread, unread, requests)
+	around, known, elsewhere, err := c.around(ctx, at.Workspace, in, msg, thread, unread, requests)
 	return withNames(text, func(user string) string { return known[user].user }), around, elsewhere, err
 }
 

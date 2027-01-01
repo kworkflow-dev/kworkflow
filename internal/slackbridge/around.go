@@ -91,13 +91,13 @@ const maxMentions = 20
 const maxRequests = 20
 
 // around is the context of msg, a message from a mapped person in team. thread is what the
-// bridge read of msg's thread, or unread is why it couldn't. elsewhere says that the person
+// bridge read at at, msg's thread or its whole channel, or unread is why it couldn't. elsewhere says that the person
 // linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel). requests
 // are the phrases by which the person can start a run. known is who wrote in the threads it read,
 // and whom the bridge's own posts there mention. It fails when the inbox doesn't say who one of them is (TestAnAgentSeesAPersonByTheirRecord).
-func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, known map[string]writer, elsewhere bool, err error) {
+func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, known map[string]writer, elsewhere bool, err error) {
 	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files), Requests: requests[:min(len(requests), maxRequests)]}
-	root := cmp.Or(msg.ThreadTimestamp, msg.Timestamp)
+	channel, root := at.channel, at.ts
 	missing := func(what string, err error) {
 		if err != nil {
 			b.logger.WarnContext(ctx, "read context", "channel", channel, "thread", root, "missing", what, "error", err)
@@ -141,7 +141,7 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 	}
 	maps.DeleteFunc(mentions, func(user string, _ bool) bool { return slices.Contains(ids, user) })
 	ids = append(ids, slices.Sorted(maps.Keys(mentions))[:min(len(mentions), maxMentions)]...)
-	place := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: root}
+	place := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: cmp.Or(root, channel)}
 	if known, err = b.writers(ctx, place, spotOf(place, ""), ids); err != nil {
 		return nil, nil, false, err
 	}
@@ -212,11 +212,11 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 	}
 	take(targets, 0)
 	for _, thread := range linked {
-		take(byWorth(thread), engine.MaxContextSize/2)
+		take(byWorth(thread, true), engine.MaxContextSize/2)
 	}
 	// The bridge's own long posts don't push out what others said.
-	take(byWorth(others), room/2)
-	take(byWorth(own), 0)
+	take(byWorth(others, root != ""), room/2)
+	take(byWorth(own, root != ""), 0)
 	all := append(slices.Concat(linked...), own...)
 	for _, m := range all {
 		switch {
@@ -235,14 +235,16 @@ func (b *apis) around(ctx context.Context, team, channel string, msg slack.Msg, 
 	return around, known, elsewhere, nil
 }
 
-// byWorth orders a thread's messages as the bridge keeps them: the newest decision, the first
-// message, then the newest. That decision is in the list twice, and a
-// message is kept once.
-func byWorth(msgs []*engine.ContextMessage) []*engine.ContextMessage {
+// byWorth orders msgs as the bridge keeps them: the newest decision, the first message when first says so, then
+// the newest. A whole channel has no first message (TestAWholeChannelsContext). That decision is in the list
+// twice, and a message is kept once.
+func byWorth(msgs []*engine.ContextMessage, first bool) []*engine.ContextMessage {
 	out := slices.Clone(msgs)
-	if len(out) > 1 {
-		slices.Reverse(out[1:])
+	skip := 0
+	if first {
+		skip = min(1, len(out))
 	}
+	slices.Reverse(out[skip:])
 	for _, m := range slices.Backward(msgs) {
 		if m.Kind == engine.KindDecision {
 			return append([]*engine.ContextMessage{m}, out...)

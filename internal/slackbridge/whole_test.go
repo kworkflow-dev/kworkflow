@@ -194,3 +194,27 @@ func TestAWholeChannelHasNoThread(t *testing.T) {
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}, c.Status(t.Context(), chat.StatusCall{Place: whole, Text: "is reading"}))
 	require.Equal(t, chat.Done, c.Status(t.Context(), chat.StatusCall{Place: place, Text: "is reading"}).Outcome)
 }
+
+// In a whole channel the agent reads what came before it in the channel. When that is long, it keeps the newest.
+func TestAWholeChannelsContext(t *testing.T) {
+	e := newTraced(t)
+	fs := e.slack
+	for i := range 100 {
+		adds(fs, "", "UBOB", fmt.Sprintf("m%d %s", i, strings.Repeat("x", 900)))
+	}
+	ask := adds(fs, "", "UALICE", "and?")
+	adds(fs, "", "UBOB", "later")
+	place := chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "C1"}
+	out := e.Chat().MessageAgent(e.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: ask, Text: "and?"})
+	require.Equal(t, chat.Done, out.Outcome)
+	c := e.talks.last()
+	var kept []string
+	for _, m := range c.Messages {
+		name, _, _ := strings.Cut(m.Text, " ")
+		kept = append(kept, name)
+	}
+	require.Equal(t, "m99", kept[len(kept)-1])
+	require.Equal(t, fmt.Sprint("m", 100-len(kept)), kept[0], "the newest, with no gap and no first message")
+	require.Equal(t, 100-len(kept), c.Omitted)
+	require.Greater(t, len(kept), 12)
+}

@@ -162,7 +162,7 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 	name := people.GroupName(h.Source, spec.ExternalID)
 	if current == nil || current.Spec.DisplayName != spec.DisplayName {
 		for i := range all {
-			if all[i].Spec.DisplayName == spec.DisplayName && all[i].Name != name {
+			if all[i].Spec.DisplayName == spec.DisplayName && all[i].Name != name && all[i].DeletionTimestamp == nil {
 				h.Logger.WarnContext(ctx, "scim push refused: another group has this name", "audit", true, "source", h.Source, "record", name, "other", all[i].Name)
 				taken := conflict("another group of this source has this name, and two groups with one name stand for nobody. Rename one at the provider")
 				if r.Method == http.MethodPut {

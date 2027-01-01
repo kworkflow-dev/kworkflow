@@ -276,6 +276,16 @@ func TestTwoGroupsWithOneNameAreRefused(t *testing.T) {
 	p.expect(200, "PUT", "/scim/v2/Groups/"+first["id"].(string), `{"externalId":"g1","displayName":"Ops","members":[{"value":"u"}]}`)
 	out = p.expect(400, "PUT", "/scim/v2/Groups/"+first["id"].(string), `{"externalId":"g9","displayName":"Ops"}`)
 	require.Contains(t, out["detail"], "externalId can't change")
+
+	// A group that an operator's finalizer holds stands for nobody, so its name is free.
+	held := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "g5"), Finalizers: []string{"example.com/hold"}, Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "g5", DisplayName: "Held"}}
+	require.NoError(t, admin.Create(t.Context(), held))
+	p.expect(204, "DELETE", "/scim/v2/Groups/"+string(held.UID), "")
+	require.True(t, groupIn(t, admin, "g5"))
+	p.expect(200, "PUT", "/scim/v2/Groups/"+first["id"].(string), `{"externalId":"g1","displayName":"Held"}`)
+	require.NoError(t, admin.Get(t.Context(), ctrlclient.ObjectKeyFromObject(held), held))
+	held.Finalizers = nil
+	require.NoError(t, admin.Update(t.Context(), held))
 }
 
 func TestTheGroupLimitStopsACreate(t *testing.T) {
@@ -317,19 +327,20 @@ func TestAGroupWriteDecidesAgainAfterAConflict(t *testing.T) {
 		require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r2")}))
 	})
 	p.expect(404, "PUT", "/scim/v2/Groups/"+id, `{"externalId":"r2","displayName":"Two","members":[{"value":"m"}]}`)
-	// The group is deleted and made again in between. A DELETE for the old group deletes nothing of the new one.
-	id = made("r6", "Six")
-	var once sync.Once
-	p.h.Kube = interceptor.NewClient(kube, interceptor.Funcs{Delete: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
-		once.Do(func() {
-			require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6")}))
-			require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "r6", DisplayName: "Six"}}))
-		})
-		return c.Delete(ctx, obj, opts...)
-	}})
-	p.expect(404, "DELETE", "/scim/v2/Groups/"+id, "")
-	_, found := getGroup(t, admin, "r6")
-	require.True(t, found)
+	// The group is deleted and made again in between. A DELETE or a refused PUT for the old group deletes nothing of the new one.
+	for method, body := range map[string]string{"DELETE": "", "PUT": `{"externalId":"r6","displayName":"Six "}`} {
+		id = made("r6", "Six")
+		var once sync.Once
+		p.h.Kube = interceptor.NewClient(kube, interceptor.Funcs{Delete: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
+			once.Do(func() {
+				require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6")}))
+				require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "r6", DisplayName: "Six"}}))
+			})
+			return c.Delete(ctx, obj, opts...)
+		}})
+		p.expect(404, method, "/scim/v2/Groups/"+id, body)
+		require.True(t, groupIn(t, admin, "r6"), method)
+	}
 	p.h.Kube = between(kube, func() {
 		require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r3"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "r3", DisplayName: "Three"}}))
 	})

@@ -1584,7 +1584,9 @@ the person's sign-in. The server's own account is held to that by an admission p
 somebody took over is held to the same writes (`TestTheAdmissionPolicyHoldsTheServerToAPush`). The policy
 also refuses `ownerReferences` and `finalizers`, which would let the garbage collector delete a record.
 The server may create and patch Person objects with SCIM on, and never delete one. Keep the path off the public
-host: inside a cluster Pocket ID calls the Service directly. The people who may edit their own address
+host: inside a cluster Pocket ID calls the Service directly. The server answers a request with a `filter` with `400`
+`invalidFilter`, because a client that searches for one person would take the first of a full list for them
+(`TestAFilterIsRefused`). The people who may edit their own address
 at the provider matter too, as the [runbook](operations.md#take-people-from-an-identity-provider) says.
 
 The same token also writes the Groups of its source: `GET`, `POST`, `PUT` and `DELETE` of `/Groups`, and no

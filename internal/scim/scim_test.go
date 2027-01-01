@@ -139,6 +139,21 @@ func TestTheListOfUsersIsTimed(t *testing.T) {
 	require.InDelta(t, time.Now().Unix(), listed(), 5)
 }
 
+// TestAFilterIsRefused answers a search with 400 and not with everybody, asks the API server nothing, and keeps the
+// filter out of the log.
+func TestAFilterIsRefused(t *testing.T) {
+	p := newPush(t, nil)
+	usersListedAt.Record(t.Context(), 0)
+	for _, path := range []string{"/scim/v2/Users?filter=userName+eq+%22carol%22", "/scim/v2/Groups?count=100&filter=displayName%20eq%20%22carol%22", "/scim/v2/Users?filter=", "/scim/v2/Users?Filter=carol", "/scim/v2/Users?%66ilter=carol"} {
+		require.Equal(t, "invalidFilter", p.expect(400, "GET", path, "")["scimType"], path)
+	}
+	p.expect(400, "GET", "/scim/v2/Users?filter=carol%zz", "")
+	p.expect(400, "GET", "/scim/v2/Users?count=1;filter=carol", "")
+	p.callWith("", "GET", "/scim/v2/Users?filter=userName+eq+%22carol%22", "")
+	require.Zero(t, metricstest.Value(t, "kw_scim_users_listed_timestamp_seconds", nil))
+	require.NotContains(t, p.logs.String(), "carol")
+}
+
 func TestTheTokens(t *testing.T) {
 	p := newPush(t, nil)
 	// No call here may ask the API server, whose client is nil. A wrong token is refused before anything is read.

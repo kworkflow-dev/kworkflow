@@ -2770,7 +2770,8 @@ Every process exports spans over OTLP gRPC when `OTEL_EXPORTER_OTLP_ENDPOINT` or
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set, and makes no connection otherwise. The other
 standard `OTEL_*` variables apply. The service name is `kworkflow-<component>` unless
 `OTEL_SERVICE_NAME` is set. The chart sets the endpoint from its `otlpEndpoint` value, empty
-by default.
+by default. The span of a request to a kworkflow server has `url.query` as `REDACTED`, because a query can
+name a person or hold a signed link.
 
 An event has a trace, which spans the server and the worker:
 

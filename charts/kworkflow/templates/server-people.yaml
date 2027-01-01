@@ -1,4 +1,6 @@
 {{- if .Values.server.enabled }}
+{{- $scim := include "kworkflow.scim" . }}
+{{- $link := include "kworkflow.connectByLink" . }}
 ---
 # The Person and Group records, which live in the release namespace only. The server reads
 # them and writes the conditions of the Persons.
@@ -15,7 +17,7 @@ rules:
   - apiGroups: [kworkflow.dev]
     resources: [people/status]
     verbs: [update]
-  {{- if include "kworkflow.scim" . }}
+  {{- if $scim }}
   # A push creates a record, and a push or a connect by address patches one. The server may not delete a
   # Person, and the admission policies below hold what it writes. It creates, patches and deletes the Groups
   # of a push.
@@ -25,6 +27,11 @@ rules:
   - apiGroups: [kworkflow.dev]
     resources: [groups]
     verbs: [create, patch, delete]
+  {{- else if $link }}
+  # A link adds a Slack account to a Person, and the admission policy below holds what it writes.
+  - apiGroups: [kworkflow.dev]
+    resources: [people]
+    verbs: [patch]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -41,13 +48,19 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-server
     namespace: {{ .Release.Namespace }}
-{{- if include "kworkflow.scim" . }}
+{{- if or $scim $link }}
 ---
+{{- if $scim }}
 # What the server may write to a Person: a new record has the user and the one sign-in that the
 # subject gives, and an update changes only the scim block and adds that sign-in. With
-# people.connect.byEmail it may also add one slack account to a record that has none and is on. A server that
+# people.connect.byEmail or byLink it may also add one slack account to a record that has none and is on. A server that
 # somebody took over can't give a person groups, lift a suspension or touch a record that an
 # operator made. It sees only what the server's own account writes.
+{{- else }}
+# What the server may write to a Person with people.connect.byLink and no SCIM: one slack account, added to a record
+# that has none and is on, and nothing else. A server that somebody took over can't give a person groups, lift a
+# suspension or take an account out. It sees only what the server's own account writes.
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -60,7 +73,7 @@ spec:
     resourceRules:
       - apiGroups: [kworkflow.dev]
         apiVersions: [v1alpha1]
-        operations: [CREATE, UPDATE]
+        operations: [{{ if $scim }}CREATE, {{ end }}UPDATE]
         resources: [people]
   matchConditions:
     - name: server
@@ -71,10 +84,13 @@ spec:
     - name: before
       expression: >-
         oldObject == null ? [] : oldObject.spec.?accounts.orValue([])
+    {{- if $scim }}
     - name: signIn
       expression: >-
         {{ printf "%s#" .Values.server.oidc.issuer | toJson }} + object.spec.?scim.?externalID.orValue('')
+    {{- end }}
   validations:
+    {{- if $scim }}
     - message: the server writes only records of the source that it pushes for
       expression: has(object.spec.scim) && object.spec.scim.source == {{ .Values.people.scim.source | toJson }}
     - message: the server gives a new record the user and the one oidc sign-in that the subject gives, and no group or suspension
@@ -91,15 +107,28 @@ spec:
         object.metadata.?annotations == oldObject.metadata.?annotations &&
         object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
         object.metadata.?finalizers == oldObject.metadata.?finalizers
-    - message: the server may add the person's oidc sign-in to a record that has none{{ if include "kworkflow.connectByEmail" . }}, or one slack account to a record that has none and isn't inactive or suspended,{{ end }} and take no account out
+    - message: the server may add the person's oidc sign-in to a record that has none{{ if or (include "kworkflow.connectByEmail" .) $link }}, or one slack account to a record that has none and isn't inactive or suspended,{{ end }} and take no account out
       expression: >-
         oldObject == null || variables.accounts == variables.before ||
         variables.before.all(a, a in variables.accounts) && variables.accounts.size() == variables.before.size() + 1 &&
         (!variables.before.exists(a, a.system == 'oidc') && variables.accounts.exists(a, a.system == 'oidc' && a.id == variables.signIn)
-        {{- if include "kworkflow.connectByEmail" . }} ||
+        {{- if or (include "kworkflow.connectByEmail" .) $link }} ||
         !variables.before.exists(a, a.system == 'slack') && variables.accounts.exists(a, a.system == 'slack') &&
         !oldObject.spec.?suspended.orValue(false) && oldObject.spec.scim.?inactive.orValue('') == ''
         {{- end }})
+    {{- else }}
+    - message: the server may add one slack account to a record that has none and isn't inactive or suspended, and change nothing else
+      expression: >-
+        variables.before.all(a, a in variables.accounts) && variables.accounts.size() == variables.before.size() + 1 &&
+        !variables.before.exists(a, a.system == 'slack') && variables.accounts.exists(a, a.system == 'slack') &&
+        !oldObject.spec.?suspended.orValue(false) && oldObject.spec.?scim.?inactive.orValue('') == '' &&
+        object.spec.user == oldObject.spec.user && object.spec.?groups == oldObject.spec.?groups &&
+        object.spec.?suspended == oldObject.spec.?suspended && object.spec.?scim == oldObject.spec.?scim &&
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers
+    {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -114,6 +143,7 @@ spec:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- if $scim }}
 ---
 # What the server may write to a Group: a pushed one of the source that it pushes for, with no label, annotation, owner
 # or finalizer of its own. An update keeps those that an operator put there. A server that somebody took
@@ -162,5 +192,6 @@ spec:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}
 {{- end }}

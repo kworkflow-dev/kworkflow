@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -143,7 +142,7 @@ func (h *Handler) Routes() http.Handler {
 	h.transport, h.out = newTransport(), map[string]int{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+Path, h.serve)
-	return otelhttp.NewHandler(mux, "tools")
+	return httpx.Traced(mux, "tools")
 }
 
 var (

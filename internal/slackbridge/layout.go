@@ -110,6 +110,10 @@ func smallLine(l bits) chunk {
 func (b *apis) line(pieces []chat.Piece) bits {
 	out := slices.Clone(pieces)
 	for i, p := range out {
+		if p.Link != nil && p.Link.Place.Whole() {
+			// A channel shows as its name, which only Slack knows (TestALinkToAChannel).
+			continue
+		}
 		if p.Link != nil {
 			thread := p.Link.Place.Thread
 			message := p.Link.Message

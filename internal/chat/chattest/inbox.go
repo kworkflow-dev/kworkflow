@@ -25,7 +25,7 @@ func (f *Fake) ReadRun(ctx context.Context, call chat.RunCall) chat.RunRead {
 	}
 	place := f.Channel()
 	place.Thread = run.Thread
-	return chat.RunRead{Result: fault.end(), Place: place, Run: run}
+	return chat.RunRead{Result: fault.end(), Place: place, Run: run, Asker: f.askers[call.Run]}
 }
 
 func (f *Fake) Requests(ctx context.Context, _ chat.RequestsCall) chat.Requests {
@@ -58,7 +58,7 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 		var run inbox.RunDetail
 		run.ID, run.Workflow, run.Status = id, call.Workflow, string(engine.ExecutionRunning)
 		run.Title = fmt.Sprint(call.Input)
-		f.runs[id] = run
+		f.runs[id], f.askers[id] = run, call.Person
 	}
 	return chat.Started{Result: fault.end(), Run: inbox.Started{ID: id}}
 }

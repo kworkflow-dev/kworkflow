@@ -204,6 +204,9 @@ func (b *apis) permalink(channel, thread, ts string) string {
 	return fmt.Sprintf("%sarchives/%s/p%s?thread_ts=%s&cid=%s", b.me.Load().URL, channel, strings.ReplaceAll(ts, ".", ""), thread, channel)
 }
 
+// channelLink leads to a channel.
+func (b *apis) channelLink(channel string) string { return b.me.Load().URL + "archives/" + channel }
+
 func bold(text string) string { return "*" + escape(text) + "*" }
 
 // noPreviews keeps Slack from fetching a URL in a post's text or blocks to show a preview.

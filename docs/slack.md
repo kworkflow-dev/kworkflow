@@ -1761,7 +1761,7 @@ arrive either.
   Marketplace 1 call a minute and 15 messages a call. The bridge reads a thread a page at a time and waits as long as
   Slack asks after a refused call, so with such an app a long thread takes many minutes to read. Use the manifest's
   app for one workspace.
-- **A code channel.** The bridge can open a channel for a run's work, made from a message in a public channel of this workspace alone, and nothing calls it yet. Slack's refusal of one doesn't fire `KworkflowSlackAccessRefused`.
+- **A code channel.** The bridge can open a channel for a run's work, made from a message in a public channel of this workspace alone, and nothing calls it yet. Slack's refusal of one doesn't fire `KworkflowSlackAccessRefused`. A run keeps the ID of the person who asked for it, so that the questions in its channel can mention them. For a person from another workspace, the ID names that workspace too. A link to a channel shows the channel's name.
 - **A whole channel.** No release opens one yet. When a channel has a thread for the whole channel, the server gives
   that thread every event of the channel. The bridge reads and writes there like this:
   - The bot takes every message at the top of the channel, as in a thread that began with a mention. It doesn't answer

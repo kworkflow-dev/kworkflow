@@ -19,7 +19,7 @@
 {{- fail "set slack.channels, slack.agents or both: the bridge posts runs only to the channels it names, and agents answer only where it names them" }}
 {{- end }}
 {{- if not (and (kindIs "invalid" $slack.serveWorker) (kindIs "invalid" $slack.pollInterval)) }}
-{{- fail "slack.serveWorker and slack.pollInterval are gone, because Temporal now keeps every Slack thread. Take both out of your values, or add --set slack.serveWorker=null,slack.pollInterval=null if you use --reuse-values. First read \"Upgrading\" in docs/operations.md, because Slack threads that are open need a step before the upgrade" }}
+{{- fail "slack.serveWorker and slack.pollInterval are gone, because Temporal now keeps every Slack thread. Take both out of your values, or, if you reuse the last release's values, use --reset-then-reuse-values --set slack.serveWorker=null,slack.pollInterval=null. First read \"Upgrading\" in docs/operations.md, because Slack threads that are open need a step before the upgrade" }}
 {{- end }}
 {{- if not (and .Values.worker.enabled .Values.server.enabled) }}
 {{- fail "slack.enabled needs worker.enabled and server.enabled: the server takes what people do in Slack, and the worker keeps the threads" }}
@@ -32,36 +32,8 @@
 {{- fail (printf "slack.agents.%s.context must be thread or none" $where) }}
 {{- end }}
 {{- end }}
-{{- $holders := dict }}
-{{- $granted := dict }}
-{{- range $record := (.Values.people | default dict).records }}
-{{- $_ := set $granted (toString ($record | default dict).user) ($record | default dict).groups }}
-{{- range $account := ($record | default dict).accounts }}
-{{- with $account }}
-{{- $key := printf "%v:%v" .system .id }}
-{{- $_ := set $holders $key (append (get $holders $key | default list) $record.user) }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- $users := list }}
-{{- range $key, $person := $slack.people }}
-{{- $user := ($person | default dict).user }}
-{{- if not $user }}
-{{- fail (printf "slack.people.%s needs a user" $key) }}
-{{- end }}
-{{- $held := get $holders $key | default list }}
-{{- if without $held $user }}
-{{- fail (printf "slack.people names %s as %s, and people.records gives that account to %s. slack.people lets nobody act any more, and an account stands for one person. Leave it in the record of the person whose account it is, and take it out of any other. If that person isn't %s, delete the entry from slack.people." $key $user (join " and " ($held | sortAlpha)) $user) }}
-{{- end }}
-{{- if not $held }}
-{{- fail (printf "slack.people names %s as %s, and no entry of people.records gives %s that account. slack.people lets nobody act any more. Add the account to %s's record, spelled as it is here. If you keep their record outside this chart, delete the entry from slack.people." $key $user $user $user) }}
-{{- end }}
-{{- range $group := $person.groups }}
-{{- if not (has $group (get $granted $user | default list)) }}
-{{- fail (printf "slack.people gives %s the group %s, and their record in people.records doesn't. The groups in slack.people count for nothing any more. Add the group to the record, or take it out of slack.people if %s shouldn't have it." $user $group $user) }}
-{{- end }}
-{{- end }}
-{{- $users = append $users $user }}
+{{- if $slack.people }}
+{{- fail "slack.people is gone and lets nobody act. First list each person's Slack account in their Person record (people.records), and have them check it with /kw whoami. Then delete slack.people from your values, or, if you reuse the last release's values, use --reset-then-reuse-values --set slack.people=null. Coming from 0.39.0-alpha.12 or older, don't upgrade to this release yet. \"Records in place of slack.people\" in docs/operations.md has the releases to go through" }}
 {{- end }}
 {{- $seen := dict }}
 {{- $readers := list }}
@@ -95,11 +67,9 @@ data:
     {{- $config | nindent 4 }}
 ---
 # The bridge may read in the inbox as the readers that its config names, and act for whoever's record lists a
-# Slack account. While slack.people has entries, it also gets a people rule for the users in them. The chart tests
-# "grants impersonate only on the readers, their groups and the accounts of Slack" and "keeps the people rule of
-# slack.people through the upgrade, without groups and readers" show the whole role. An
-# empty resourceNames would grant every name, so the chart leaves out a rule with no names,
-# as "grants no groups when the config names none" and "grants no person when the config names nobody" show.
+# Slack account. The chart test "grants impersonate only on the readers, their groups and the accounts of Slack"
+# shows the whole role. An empty resourceNames would grant every name, so the chart leaves out a rule with no names,
+# as "grants no groups when the config names none" and "grants no reader when the config names nobody" show.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -107,10 +77,7 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 rules:
-  {{- /* During an upgrade, a server of 0.39.0-alpha.12 refuses each event that a bridge of that release sends with the name
-  of someone in slack.people, without the people rule. The bridge of this release sends no name. The rule gives nobody
-  whom chataccounts doesn't, because their record has the same user. */}}
-  {{- range $rule := list (list "people" $users) (list "readers" $readers) (list "readergroups" $readerGroups) }}
+  {{- range $rule := list (list "readers" $readers) (list "readergroups" $readerGroups) }}
   {{- with last $rule | compact | uniq | sortAlpha }}
   - apiGroups: [inbox.kworkflow.dev]
     resources: [{{ first $rule }}]

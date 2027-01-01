@@ -44,120 +44,6 @@ tests:
           path: $[?(@.kind == "ClusterRole")].metadata.name
           value: kw-slack-impersonator
 
-  # A server of 0.39.0-alpha.12 refuses an event that names someone without the people rule.
-  - it: keeps the people rule of slack.people through the upgrade, without groups and readers
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: alice@example.com, groups: ["oidc:eng", "oidc:qa"]}
-        slack:T2/U7: {user: alice@example.com}
-        slack:T1/U2: {user: bob@example.com}
-      people.records:
-        - user: alice@example.com
-          groups: ["oidc:qa", "oidc:eng", "oidc:ops"]
-          accounts: [{system: slack, id: T1/U1}, {system: github, id: "583231"}, {system: slack, id: T2/U7}]
-        - user: bob@example.com
-          suspended: true
-          accounts: [{system: slack, id: T1/U2}]
-        - user: carol@example.com
-    asserts:
-      - equal:
-          path: rules
-          value:
-            - apiGroups: [inbox.kworkflow.dev]
-              resources: [people]
-              verbs: [impersonate]
-              resourceNames: [alice@example.com, bob@example.com]
-            - apiGroups: [inbox.kworkflow.dev]
-              resources: [readers]
-              verbs: [impersonate]
-              resourceNames: [watcher@example.com]
-            - apiGroups: [inbox.kworkflow.dev]
-              resources: [readergroups]
-              verbs: [impersonate]
-              resourceNames: ["oidc:eng", "oidc:ops"]
-            - apiGroups: [inbox.kworkflow.dev]
-              resources: [chatevents]
-              verbs: [create]
-              resourceNames: [slack/C1]
-            - apiGroups: [inbox.kworkflow.dev]
-              resources: [chataccounts]
-              verbs: [impersonate]
-              resourceNames: [slack]
-        documentSelector: *role
-
-  - it: refuses an entry of slack.people without any record
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: alice}
-    asserts:
-      - failedTemplate: &forgotten
-          errorMessage: "slack.people names slack:T1/U1 as alice, and no entry of people.records gives alice that account. slack.people lets nobody act any more. Add the account to alice's record, spelled as it is here. If you keep their record outside this chart, delete the entry from slack.people."
-
-  - it: refuses an entry of slack.people whose person has a record without the account
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: alice}
-      people.records:
-        - user: alice
-          accounts: [{system: slack, id: T2/U1}, {system: oidc, id: T1/U1}]
-    asserts:
-      - failedTemplate: *forgotten
-
-  - it: refuses an entry of slack.people whose account another record lists
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: al}
-      people.records:
-        - user: al
-        - user: alice
-          accounts: [{system: slack, id: T1/U1}]
-    asserts:
-      - failedTemplate:
-          errorMessage: "slack.people names slack:T1/U1 as al, and people.records gives that account to alice. slack.people lets nobody act any more, and an account stands for one person. Leave it in the record of the person whose account it is, and take it out of any other. If that person isn't al, delete the entry from slack.people."
-
-  - it: refuses an entry of slack.people whose account two records list
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: al}
-      people.records:
-        - user: alice
-          accounts: [{system: slack, id: T1/U1}]
-        - user: al
-          accounts: [{system: slack, id: T1/U1}]
-    asserts:
-      - failedTemplate:
-          errorMessage: "slack.people names slack:T1/U1 as al, and people.records gives that account to al and alice. slack.people lets nobody act any more, and an account stands for one person. Leave it in the record of the person whose account it is, and take it out of any other. If that person isn't al, delete the entry from slack.people."
-
-  - it: refuses a group of slack.people that the record lacks
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: alice, groups: [dev, ops]}
-      people.records:
-        - user: alice
-          groups: [dev]
-          accounts: [{system: slack, id: T1/U1}]
-    asserts:
-      - failedTemplate:
-          errorMessage: "slack.people gives alice the group ops, and their record in people.records doesn't. The groups in slack.people count for nothing any more. Add the group to the record, or take it out of slack.people if alice shouldn't have it."
-
-  - it: refuses a group of slack.people when the record has none
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: alice, groups: [dev]}
-      people.records:
-        - user: alice
-          accounts: [{system: slack, id: T1/U1}]
-    asserts:
-      - failedTemplate:
-          errorPattern: gives alice the group dev
-
   - it: takes records alone
     set:
       slack.enabled: true
@@ -170,7 +56,16 @@ tests:
           value: *rules
         documentSelector: *role
 
-  - it: doesn't compare slack.people while the bridge is off
+  - it: refuses an entry of slack.people, which lets nobody act any more
+    set:
+      slack.enabled: true
+      slack.people:
+        slack:T1/U1: {user: alice}
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.people is gone and lets nobody act.*whoami.*don't upgrade to this release yet
+
+  - it: doesn't refuse slack.people while the bridge is off
     set:
       slack.enabled: false
       slack.people:
@@ -178,6 +73,26 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  - it: takes an empty slack.people
+    set:
+      slack.enabled: true
+      slack.people: ""
+    asserts:
+      - equal:
+          path: rules
+          value: *rules
+        documentSelector: *role
+
+  - it: takes a slack.people with no entries
+    set:
+      slack.enabled: true
+      slack.people: {}
+    asserts:
+      - equal:
+          path: rules
+          value: *rules
+        documentSelector: *role
 
   - it: grants no groups when the config names none
     set:
@@ -204,7 +119,7 @@ tests:
           path: $[?(@.kind == "ClusterRole")].metadata.name
           value: kw-slack-impersonator
 
-  - it: grants no person when the config names nobody
+  - it: grants no reader when the config names nobody
     set:
       slack.enabled: true
       slack.channels: null
@@ -252,29 +167,6 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
-
-  - it: leaves slack.people out of the bridge's config, which refuses a people key
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: {user: alice@example.com, groups: ["oidc:eng", "oidc:qa"]}
-      people.records:
-        - user: alice@example.com
-          groups: ["oidc:eng", "oidc:qa"]
-          accounts: [{system: slack, id: T1/U1}]
-    asserts:
-      - notMatchRegex:
-          path: data["config.json"]
-          pattern: '"people"|alice@example.com'
-        documentSelector:
-          path: kind
-          value: ConfigMap
-      - matchRegex:
-          path: data["config.json"]
-          pattern: '"channels"'
-        documentSelector:
-          path: kind
-          value: ConfigMap
 
   - it: refuses to run without ServiceAccount sign-in at the inbox
     set:
@@ -405,15 +297,6 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: slack.channels has two items for namespace "team-a" and name ""
-
-  - it: refuses a person without a user
-    set:
-      slack.enabled: true
-      slack.people:
-        slack:T1/U1: null
-    asserts:
-      - failedTemplate:
-          errorPattern: "slack.people.slack:T1/U1 needs a user"
 
   - it: serves the worker alone
     set:

@@ -243,15 +243,22 @@ changes, and fails when it can't find the merge base. Every run does these:
 - deadcode.
 - `go mod tidy`, controller-gen, helm-docs, crd-ref-docs and the flag table. The step after
   them fails if any of them changed a file.
-- `go test -race` on the packages the change touches, every package that imports one of
-  them, and `test/docnames`, `internal/compiler`, `internal/metrics` and `internal/expr`,
-  whose tests read files across the repository. A change under `api/`, `deploy/`,
-  `examples/`, `internal/engine/testdata/`, `charts/`, `skills/` or `test/crds/`,
-  or to `go.mod` or `go.sum`, tests every package. Like CI, it passes `-short` unless the
-  change touches `internal/engine/`, `go.mod`, `go.sum`, a Go file under `test/`,
-  `.github/workflows/ci.yaml` or `.github/actions/`. It runs `internal/engine` in a
-  step of its own with `-parallel 16`, as CI's `test-engine` job does. Beside other packages
-  its tests take longer than the 20-minute limit on 4 CPUs. Then `internal/expr` without `-race`.
+- `go test -race` on these packages. A change to `go.mod` or `go.sum` tests every package.
+  - The packages the change touches, and every package that imports one of them.
+  - The packages whose Go files name a changed file in a `"../"` path, such as a test that
+    renders the chart. Write such a path as string literals on one line, in one string or in
+    `filepath.Join`, or the script doesn't find it. A variable ends the path that the script
+    sees, so put as much of it as you can before the variable.
+  - `test/docnames`, `internal/compiler`, `internal/metrics` and `internal/expr`, whose tests
+    read files across the repository.
+
+  Like CI, it passes `-short` unless the change touches `internal/engine/`, `go.mod`, `go.sum`,
+  a Go file under `test/`, `.github/workflows/ci.yaml` or `.github/actions/`.
+- `go test -race -parallel 16` on `internal/engine`, only when the change touches
+  `internal/engine/`, `go.mod` or `go.sum`. These tests take 11 to 17 minutes. When
+  another change affects the engine, the script skips them and says so. CI runs them on every
+  pull request and in the merge queue.
+- `internal/expr` again without `-race`.
 - `helm unittest`, the hack script tests, and lychee on every Markdown file.
 
 It runs actionlint on the workflows the change adds or edits. It starts a Temporal dev

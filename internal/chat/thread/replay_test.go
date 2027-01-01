@@ -43,7 +43,7 @@ func TestReplayRecordedThreads(t *testing.T) {
 // TestNoServiceByName keeps the chat packages free of any one service, because each has a bridge of its
 // own.
 func TestNoServiceByName(t *testing.T) {
-	require.NoError(t, filepath.WalkDir("..", func(path string, d os.DirEntry, err error) error {
+	require.NoError(t, filepath.WalkDir("../../chat", func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}

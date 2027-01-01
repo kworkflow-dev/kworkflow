@@ -226,7 +226,7 @@ func (t *thread) sayMoved(ctx workflow.Context, run inbox.RunDetail) {
 	}
 }
 
-// lostChannel tells home that the bot can't write in this channel, when Slack refused a post for access.
+// lostChannel tells home that the bot can't write in this channel, when the chat service refused a post for access.
 func (t *thread) lostChannel(ctx workflow.Context, r chat.Result) {
 	if r.Outcome == chat.Refused && r.Reason == chat.Access {
 		t.tellGone(ctx)

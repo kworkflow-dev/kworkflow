@@ -77,7 +77,7 @@ func TestAPostWhoseBlocksSlackRefuses(t *testing.T) {
 	}{
 		"a decision goes to the inbox":          {approve("Merge it?"), anyBlocks, chat.Result{Outcome: chat.Done}, "Merge it?\nAnswer this in the inbox.", nil},
 		"a run keeps its Stop button":           {stop, rich, chat.Result{Outcome: chat.Done}, "A run", []string{"Stop"}},
-		"a run says how to stop it":             {stop, anyBlocks, chat.Result{Outcome: chat.Done}, "A run\nTo stop this run, write stop in this thread.", nil},
+		"a run says how to stop it":             {stop, anyBlocks, chat.Result{Outcome: chat.Done}, "A run\nTo stop this run, write stop here.", nil},
 		"a card keeps its buttons":              {card(), rich, chat.Result{Outcome: chat.Done}, "Shall I start this?\n&gt; team-a/w", []string{"Start", "Cancel"}},
 		"a card without its buttons is no good": {card(), anyBlocks, chat.Result{Outcome: chat.Refused, Reason: chat.Content}, "", nil},
 		"a link shows its page":                 {link, anyBlocks, chat.Result{Outcome: chat.Done}, "Done.\nView it: https://example.com/4", nil},

@@ -352,7 +352,7 @@ func (h *Handler) takeEvent(w http.ResponseWriter, r *http.Request) error {
 }
 
 var (
-	kinds = []chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked}
+	kinds = []chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked, chat.Closed}
 	// reasons are why the server refuses an event, by status.
 	reasons = map[int]string{
 		http.StatusBadRequest: "invalid", http.StatusRequestTimeout: "invalid", http.StatusRequestEntityTooLarge: "too_large",
@@ -387,7 +387,7 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 	}
 	switch {
 	case !slices.Contains(kinds, e.Kind), (e.Kind == chat.Clicked) != (e.Click != nil), e.Place.Thread == "", e.Message.ID == "", len(e.Message.ID) > maxID,
-		e.Kind != chat.Deleted && (who == nil || who.ID == ""):
+		e.Kind != chat.Deleted && e.Kind != chat.Closed && (who == nil || who.ID == ""):
 		return "", "", errInvalid
 	}
 	if e.Place, err = h.admit(ctx, bridge, e.Place, e.Direct); errors.Is(err, errNotOurs) {

@@ -139,8 +139,8 @@ func TestRepliesInAWholeChannel(t *testing.T) {
 	require.Equal(t, "1700000000.000400", only(t, r.event(top)).Place.Thread, "the server makes it the whole channel's")
 	gone := map[string]any{"subtype": "message_deleted", "channel": "C9", "deleted_ts": "1700000000.000400", "previous_message": top}
 	require.Equal(t, chat.Deleted, only(t, r.event(gone)).Kind)
-	archived := map[string]any{"subtype": "channel_archive", "channel": "C9", "user": fakeslack.BotUser, "bot_id": fakeslack.Bot, "ts": "1700000000.000500", "text": "archived the channel"}
-	require.Empty(t, r.event(archived))
+	archived := map[string]any{"subtype": "channel_archive", "channel": "C9", "user": fakeslack.BotUser, "ts": "1700000000.000500", "text": "archived the channel"}
+	require.Equal(t, chat.Closed, only(t, r.event(archived)).Kind, "TestAnArchiveIsNobodysMessage has the rest")
 }
 
 func with(m map[string]any, key string, value any) map[string]any {

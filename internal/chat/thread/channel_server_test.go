@@ -166,3 +166,26 @@ func TestTheFirstMessageAtOnce(t *testing.T) {
 	t.Logf("the first message came %v after the ask", time.Since(began))
 	require.Less(t, time.Since(began), testutil.Scale(2*time.Second), "main took 0.1 s")
 }
+
+// TestAnArchiveStartsNoThread: an archive of a channel whose thread isn't there, or ended, starts no thread.
+func TestAnArchiveStartsNoThread(t *testing.T) {
+	t.Parallel()
+	s := newService(t, 0)
+	at := chat.Place{Service: "fake", Workspace: "T1", Channel: "C" + s.Queue, Thread: "C" + s.Queue, Home: chat.Home{Channel: "C1", Message: "1.1"}}
+	archive := func(p chat.Place) {
+		require.NoError(t, s.Deliver(t.Context(), chat.Event{Kind: chat.Closed, Place: p, Message: chat.Message{ID: "1798736139.767139", At: time.Now()}}))
+	}
+	archive(at)
+	_, err := s.Client.DescribeWorkflow(t.Context(), at.ThreadID(), "")
+	require.ErrorContains(t, err, "not found")
+
+	ended := s.begin(fixing())
+	s.close(ended)
+	s.ends(ended)
+	before, err := s.Client.DescribeWorkflow(t.Context(), ended.ThreadID(), "")
+	require.NoError(t, err)
+	archive(ended)
+	after, err := s.Client.DescribeWorkflow(t.Context(), ended.ThreadID(), "")
+	require.NoError(t, err)
+	require.Equal(t, before.WorkflowExecution.RunID, after.WorkflowExecution.RunID, "no new execution")
+}

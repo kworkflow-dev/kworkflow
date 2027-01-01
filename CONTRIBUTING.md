@@ -166,7 +166,7 @@ types against the Kubernetes API conventions. `.custom-gcl.yml` pins both versio
 Build it once into `bin/`, then run it the way CI does:
 
 ```shell
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 custom
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 custom
 ./bin/golangci-lint-custom run --build-tags e2e,load ./...
 ```
 

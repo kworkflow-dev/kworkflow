@@ -22,7 +22,7 @@ import (
 
 var repo = os.DirFS("../..")
 
-const alertsFile = "charts/kworkflow/files/alerts.yaml"
+var alertsFiles = []string{"charts/kworkflow/files/alerts.yaml", "charts/kworkflow/files/alerts-scim.yaml"}
 
 // external lists, by owner, the names the docs give that neither the Go code nor the alert
 // rules define.
@@ -199,7 +199,8 @@ func docFiles(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	files = slices.DeleteFunc(files, func(f string) bool { return f == "CHANGELOG.md" })
-	files = append(files, ".github/pull_request_template.md", alertsFile)
+	files = append(files, ".github/pull_request_template.md")
+	files = append(files, alertsFiles...)
 	for _, dir := range []string{"docs", "skills", "examples", "test", "charts"} {
 		err := fs.WalkDir(repo, dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -317,24 +318,26 @@ func unquote(lit *ast.BasicLit) string {
 // alertNames returns the alerts in the chart's PrometheusRule.
 func alertNames(t *testing.T) map[string]bool {
 	t.Helper()
-	src, err := fs.ReadFile(repo, alertsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules struct {
-		Groups []struct {
-			Rules []struct {
-				Alert string `json:"alert"`
-			} `json:"rules"`
-		} `json:"groups"`
-	}
-	if err := yaml.Unmarshal(src, &rules); err != nil {
-		t.Fatal(err)
-	}
 	names := map[string]bool{}
-	for _, g := range rules.Groups {
-		for _, r := range g.Rules {
-			names[r.Alert] = true
+	for _, file := range alertsFiles {
+		src, err := fs.ReadFile(repo, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rules struct {
+			Groups []struct {
+				Rules []struct {
+					Alert string `json:"alert"`
+				} `json:"rules"`
+			} `json:"groups"`
+		}
+		if err := yaml.Unmarshal(src, &rules); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range rules.Groups {
+			for _, r := range g.Rules {
+				names[r.Alert] = true
+			}
 		}
 	}
 	return names

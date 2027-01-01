@@ -379,7 +379,8 @@ people:
   # record made by hand or a Group of another source. Whoever holds the token can still put any pushed
   # person into any pushed group. A push never touches `suspended`, the groups of a record, other
   # accounts, or a record of another source. Roll out every
-  # server of this release before the first push. Pocket ID needs ALLOW_OWN_ACCOUNT_EDIT=false.
+  # server of this release before the first push. Pocket ID needs ALLOW_OWN_ACCOUNT_EDIT=false. With
+  # prometheusRule.enabled, the alert KworkflowPeoplePushStopped fires when no list of users has come for 3 hours.
   scim:
     # -- A Secret in the release namespace with key `tokens`: one token a line, each at least 32
     # characters, such as the output of `openssl rand -hex 32`. More than one line lets an old and a

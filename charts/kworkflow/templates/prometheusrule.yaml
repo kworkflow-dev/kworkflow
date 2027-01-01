@@ -28,4 +28,7 @@ spec:
   {{- $rules = regexReplaceAll `up\{job="kworkflow", container="slack"\}(\s+unless)` $rules `up{job="kworkflow", container="slack"} == 1${1}` }}
   {{- end }}
   {{- regexReplaceAll `(\n +or absent\(up.*\))+` $rules $absent | nindent 2 }}
+  {{- if $v.people.scim.tokensSecret }}
+  {{- .Files.Get "files/alerts-scim.yaml" | trimPrefix "groups:" | trimPrefix "\n" | nindent 2 }}
+  {{- end }}
 {{- end }}

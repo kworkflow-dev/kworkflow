@@ -1,0 +1,21 @@
+groups:
+  # The rule of an identity provider's push. templates/prometheusrule.yaml adds this group only when
+  # people.scim.tokensSecret is set, so a release without SCIM has no rule and no series to read.
+  - name: kworkflow-scim
+    rules:
+      - alert: KworkflowPeoplePushStopped
+        # Each server sets the gauge when it starts and when it answers a list of users, and any server
+        # may answer, so the newest over all servers is the last list that anybody got. A push that
+        # never came fires 3 hours after the servers started, and so does one that stopped before a
+        # restart. Pocket ID lists every hour. A list with a wrong token sets nothing.
+        expr: time() - max(kw_scim_users_listed_timestamp_seconds{job="kworkflow"}) > 10800
+        labels:
+          severity: warning
+        annotations:
+          summary: "No list of users has come from the identity provider for 3 hours"
+          description: >-
+            A person who was disabled or removed at the provider can still act here until a push says
+            so. Look at the provider's sync for an error, at its token, and at its endpoint.
+            kw_scim_requests_total by outcome shows whether calls arrive and what is refused. Turning
+            off "Sync groups" doesn't fire this, and freezes the rights of groups. See "Alerts" in
+            docs/operations.md and "Take people from an identity provider".

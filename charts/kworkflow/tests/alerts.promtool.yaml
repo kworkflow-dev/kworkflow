@@ -3,6 +3,7 @@
 # 0 is a scrape that failed, and stale is what Prometheus writes when a series is gone.
 rule_files:
   - ../files/alerts.yaml
+  - ../files/alerts-scim.yaml
 evaluation_interval: 1m
 tests:
   # Each alert on a first failure reads kworkflow:failures:new15m, so its cases use one alert.
@@ -1739,3 +1740,87 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical}
             exp_annotations: {summary: "The Slack bridge answers most of Slack's requests with a 503", description: "Messages reach nobody until Slack sends them again, and Slack gives up after 6 minutes. Above 1,000 events an hour, Slack switches an app's events off when over 95 % fail. The reason label of kw_slack_requests_total says why. With not_stored, the server is away or slow. See \"Slack alerts\" in docs/operations.md."}
+  # The push of an identity provider. Each server's gauge holds the time of its last list of users, or of
+  # its start, and the alert reads the newest over both. Pocket ID lists every hour, and one server
+  # may get all the calls: the gauge of the other stays at its start.
+  - interval: 1m
+    input_series:
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x59 3600x59 7200x59 10800x59 14400x59'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0x299'
+    alert_rule_test:
+      - {eval_time: 150m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - {eval_time: 290m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+  # The push stops after the list at minute 60, and the other server never got one.
+  - interval: 1m
+    input_series:
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x59 3600x399'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0x459'
+    alert_rule_test:
+      - {eval_time: 240m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - eval_time: 241m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: &pushstopped {summary: "No list of users has come from the identity provider for 3 hours", description: "A person who was disabled or removed at the provider can still act here until a push says so. Look at the provider's sync for an error, at its token, and at its endpoint. kw_scim_requests_total by outcome shows whether calls arrive and what is refused. Turning off \"Sync groups\" doesn't fire this, and freezes the rights of groups. See \"Alerts\" in docs/operations.md and \"Take people from an identity provider\"."}
+      - eval_time: 400m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: *pushstopped
+  # Nothing was ever listed, and the calls that arrive all carry a wrong token.
+  - interval: 1m
+    input_series:
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x459'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0x459'
+      - series: 'kw_scim_requests_total{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server",resource="users",method="GET",outcome="unauthorized"}'
+        values: '1+1x459'
+    alert_rule_test:
+      - {eval_time: 180m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - eval_time: 181m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: *pushstopped
+  # Both servers restart at minute 300 in new pods, 4 hours after the last list. A started server counts
+  # as a list, so the alert waits 3 hours after the start.
+  - interval: 1m
+    input_series:
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x59 3600x239 stale'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0x299 stale'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.4:9090",namespace="kw",pod="kw-server-c",container="server"}'
+        values: '_x300 18000x190'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.5:9090",namespace="kw",pod="kw-server-d",container="server"}'
+        values: '_x300 18000x190'
+    alert_rule_test:
+      - eval_time: 250m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: *pushstopped
+      - eval_time: 299m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: *pushstopped
+      - {eval_time: 301m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - {eval_time: 480m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - eval_time: 481m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: *pushstopped
+  # SCIM is off, so no server has the gauge.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '1x600'
+    alert_rule_test:
+      - {eval_time: 600m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}

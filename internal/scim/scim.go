@@ -49,6 +49,11 @@ const (
 var requests, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_scim_requests_total",
 	metric.WithDescription("SCIM requests, by resource, method and outcome."))
 
+// usersListedAt is when this server last answered a list of users, or started, as long as none has come.
+// KworkflowPeoplePushStopped reads the newest over all servers (TestTheListOfUsersIsTimed).
+var usersListedAt, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_scim_users_listed_timestamp_seconds",
+	metric.WithDescription("When this server last answered a list of users from the identity provider, or started, if none has come."))
+
 // Handler serves /scim/v2/ for one source.
 type Handler struct {
 	Kube      ctrlclient.Client
@@ -69,7 +74,10 @@ type Handler struct {
 }
 
 // Routes adds the handler's route to mux.
-func (h *Handler) Routes(mux *http.ServeMux) { mux.HandleFunc("/scim/v2/", h.serve) }
+func (h *Handler) Routes(mux *http.ServeMux) {
+	usersListedAt.Record(context.Background(), time.Now().Unix())
+	mux.HandleFunc("/scim/v2/", h.serve)
+}
 
 // failure is an answer that says no. outcome is its label in the metric.
 type failure struct {
@@ -236,6 +244,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, q *request) error
 	}
 	q.count = len(users)
 	answer(w, http.StatusOK, page(r, users))
+	usersListedAt.Record(r.Context(), time.Now().Unix())
 	return nil
 }
 

@@ -684,11 +684,91 @@
       "description": "Restarts in the same pod, per hour. The end of the last container's log and the pod's last state have the cause."
     },
     {
+      "type": "stat",
+      "title": "Time since the last list of users",
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "time() - max(kw_scim_users_listed_timestamp_seconds{job=\"kworkflow\"})",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Since the identity provider last asked a server for its users, or since the servers started. Empty without SCIM. KworkflowPeoplePushStopped fires at 3 hours, and a disabled person may still act until then.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 10800
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "SCIM requests",
+      "gridPos": {
+        "x": 6,
+        "y": 66,
+        "w": 18,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (resource, method, outcome) ((last_over_time(kw_scim_requests_total[1h]) unless last_over_time(kw_scim_requests_total[1d] offset 1h)) or (kw_scim_requests_total unless kw_scim_requests_total offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_scim_requests_total[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{resource}} {{method}} {{outcome}}"
+        }
+      ],
+      "description": "Per hour. Anything but ok is refused: unauthorized is a wrong token, no_tokens a tokens file that can't be read, and conflict, invalid, limit and unsupported are pushes that the server won't store."
+    },
+    {
       "type": "logs",
       "title": "Warnings and errors",
       "gridPos": {
         "x": 0,
-        "y": 66,
+        "y": 74,
         "w": 24,
         "h": 10
       },

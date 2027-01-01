@@ -1729,8 +1729,9 @@ too early and then got another event. It stays Running with [TMPRL1100]. Finish 
 wait on it, then terminate it. That drops the events that it holds.
 
 The first release in which Temporal keeps every Slack thread has no `slack.serveWorker` and no
-`slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. With
-`helm upgrade --reuse-values`, add `--set slack.serveWorker=null,slack.pollInterval=null`. If `slack.serveWorker`
+`slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. To
+reuse the values of the last release, use `--reset-then-reuse-values --set slack.serveWorker=null,slack.pollInterval=null`,
+because `helm upgrade --reuse-values` keeps a value that you set to null. If `slack.serveWorker`
 was `true`, end the open threads before the upgrade, because this release can't replay them. To go on in such a
 thread afterwards, mention the bot in it:
 
@@ -1912,8 +1913,19 @@ the login under `github` until every run without an ID has ended and you plan no
 
 The first release after 0.39.0-alpha.12 lets a person act in Slack only when a
 [Person record](auth.md#people-and-their-records) lists their Slack account. `slack.people` lets nobody act any more.
-Upgrade to 0.39.0-alpha.12 first. If you skip it, channels get no news until the new servers are ready, because an older
-server doesn't know the grant for a channel's reader. Open runs replay and go on.
+The first release after 0.39.0-alpha.15 removes the value, and its chart fails while `slack.people` has entries. If you run
+0.39.0-alpha.12 or older, upgrade to 0.39.0-alpha.12 first, then to 0.39.0-alpha.14, and only then to a newer release.
+If you skip 0.39.0-alpha.12, channels get no news until the new servers are ready, because an older
+server doesn't know the grant for a channel's reader. Open runs replay and go on. If you skip 0.39.0-alpha.14, two
+things that its chart does are missing:
+
+- It fails when an entry of `slack.people` has no record in `people.records` with that account and its groups, or
+  another record lists the account. The old release goes on then. The chart of the later release can't tell that a
+  person lacks a record, so each person without one loses Slack, and the upgrade doesn't say so. The chart can't see records that
+  you apply yourself, so delete the entries of those people.
+- It grants the bridge `impersonate` on `people` for the users in `slack.people`, because a bridge of
+  0.39.0-alpha.12 sends their names, and a server of that release refuses a chat event that names someone without that
+  grant. The later chart grants none, so an old bridge pod that still runs during the rollout has its events refused.
 
 1. On 0.39.0-alpha.12, give each person in `slack.people` a record with the same `user`, their groups and their Slack
    account. This prints them as `people.records` for your values, and needs `jq`:
@@ -1930,12 +1942,9 @@ server doesn't know the grant for a channel's reader. Open runs replay and go on
    A person with two entries gets the groups of both. If you have records already, merge the two lists, with one record
    for each `user`.
 2. Ask each person to type `/kw whoami` in Slack. It says "I know this from your Person record" once the record counts.
-3. Upgrade. The chart fails, and the old release goes on, while an entry of `slack.people` has no record in
-   `people.records` with that account and its groups, or another record lists the account. The chart can't see records that you apply
-   yourself, so delete the entries of those people.
-4. Once every pod runs the new release, delete `slack.people` from your values. Until then the chart grants the bridge
-   `impersonate` on `people` for the users in it, because a bridge of 0.39.0-alpha.12 sends their names, and a server
-   of that release refuses a chat event that names someone without that grant. The new bridge sends no names. Its
+3. Upgrade to 0.39.0-alpha.14.
+4. Once every pod runs 0.39.0-alpha.14, delete `slack.people` from your values, and upgrade to the newer release. To reuse
+   the values of the last release, use `--reset-then-reuse-values --set slack.people=null`. The new bridge sends no names. Its
    `--slack-config` has no `people` any more, and a bridge that reads one stops with `unknown field "people"`. The
    chart leaves it out.
 

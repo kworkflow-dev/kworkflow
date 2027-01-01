@@ -318,6 +318,9 @@ type RunRead struct {
 	Result
 	Place Place           `json:"place,omitzero"`
 	Run   inbox.RunDetail `json:"run"`
+	// Asker is the Person.ID of who asked for the run, or "" when nobody knows. It has the workspace of a person from
+	// another one, as Person.ID does.
+	Asker string `json:"asker,omitempty"`
 }
 
 // RequestsCall asks what a person can start in a channel. A channel that shows no runs and has no agent is

@@ -206,7 +206,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
 | "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
 | "I've stopped taking messages." | The run is stopping, or it has taken its 200 messages |
-| "This is over. I'm not reading here any more. Mention me somewhere else if you need something new." | The run ended before the message came |
+| "This is over. I'm not reading here any more. Mention me in another thread or channel if you need something new." | The run ended before the message came |
 | "I can't take messages from you here. Ask an operator if you need to write to me." | `allowedSenders` doesn't let Eve send. Only Eve sees it, as a private note, once for each thread (`TestARefusedWriterHearsOnceInPrivate`). It comes again after the run took a message from her. The thread tries for a few minutes and then gives up, and Eve hears it with her next message. It holds up no post. If the thread said in public that a message of hers waits, she gets a note after that line, even when she had one before (`TestALateLineComesBeforeTheNote`) |
 | "I couldn't take your message: this is long over, or you don't have access to it." | Eve has no access to the run. A private note, as above (`TestAReplyAfterTheEnd`) |
 | "I can't match your account here to a kworkflow user" or "I can't act for you right now" | Eve's account has no [Person record](auth.md#people-and-their-records), or the record is suspended. A private note, but it comes for each message |

@@ -23,7 +23,7 @@ const (
 
 	noText        = "I can only read text, so I didn't get your file."
 	noMore        = "I've stopped taking messages."
-	noReader      = "I'm not reading here any more. Mention me somewhere else if you need something new."
+	noReader      = "I'm not reading here any more. Mention me in another thread or channel if you need something new."
 	noStatus      = "I can't see where this run is right now. Try again in a minute."
 	noNote        = "I couldn't answer you in private."
 	noAsk         = "I couldn't ask you in private whether to stop, so I'm going on. Write "

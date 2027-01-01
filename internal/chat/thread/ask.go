@@ -31,14 +31,14 @@ const (
 	askNoCard   = "I can't show my question here, so I started nothing. To start this, write "
 	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up soon, here or in a channel of its own. Give it a few minutes before you ask again."
 	askOver     = "This is already settled. To start something, ask again."
-	askTaken    = "A run works here already, so I started nothing. To start another, ask somewhere else."
+	askTaken    = "A run works here already, so I started nothing. To start another, ask in another thread or channel."
 	cardOver    = "This can't be started any more."
 	cardGone    = "The message that asked for this was changed or deleted, so I took my question back. To start something, ask again."
 	notHere     = "This channel no longer shows this workflow's runs, so I started nothing."
 	askNoThread = "I couldn't read the messages here, so I did nothing. Try again in a minute."
 	threadGone  = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to me."
 	// askOther answers a request in a run's thread.
-	askOther = "I started nothing for that, because a run works here already. To start something new, ask somewhere else. I didn't take your message for the work here either. If you meant it for that, say it in other words."
+	askOther = "I started nothing for that, because a run works here already. To start something new, ask in another thread or channel. I didn't take your message for the work here either. If you meant it for that, say it in other words."
 	joined   = "From now on, replies here are about this run."
 )
 

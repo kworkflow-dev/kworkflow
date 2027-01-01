@@ -24,9 +24,9 @@ finish() {
   local status=$?
   [ -z "$temporal_pid" ] || kill "$temporal_pid" 2>/dev/null || true
   rm -rf "$tmp"
-  $plan && return 0
   local s
   for s in ${skipped[@]+"${skipped[@]}"}; do echo "SKIPPED: $s"; done
+  $plan && return 0
   if [ "$status" -eq 0 ]; then
     echo "OK: $ran steps passed in $((SECONDS - started))s"
   else
@@ -60,13 +60,14 @@ readers() {
   python3 -c '
 import posixpath, re, subprocess, sys
 changed = sys.stdin.read().splitlines()
-found = subprocess.run(["git", "grep", "-E", r"\"\.\.[\"/]", "--", "*.go"], stdout=subprocess.PIPE, text=True)
+found = subprocess.run(["git", "-c", "core.quotePath=false", "grep", "-E", r"\"\.\.[\"/]", "--", "*.go"], stdout=subprocess.PIPE, text=True)
 if found.returncode > 1:
     sys.exit("git grep failed")
 for line in found.stdout.splitlines():
     file, code = line.split(":", 1)
     package = posixpath.dirname(file)
-    for path in re.findall(r"\"(\.\./[^\"*?\[]*)", re.sub(r"\", *\"", "/", code)):
+    code = re.sub(r"\"[./]*\.\.\"(, *\"[^\"]*\")+", lambda join: re.sub(r"\", *\"", "/", join[0]), code)
+    for path in re.findall(r"\"(\.\./[^\"*?\[]*)", code):
         path = posixpath.normpath(posixpath.join(package, path))
         if path != "." and any(f.startswith(path) for f in changed):
             print(package)

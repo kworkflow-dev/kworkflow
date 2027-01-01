@@ -246,8 +246,8 @@ changes, and fails when it can't find the merge base. Every run does these:
 - `go test -race` on these packages. A change to `go.mod` or `go.sum` tests every package.
   - The packages the change touches, and every package that imports one of them.
   - The packages whose Go files name a changed file in a `"../"` path, such as a test that
-    renders the chart. Write such a path as string literals on one line, in one string or in
-    `filepath.Join`, or the script doesn't find it. A variable ends the path that the script
+    renders the chart. Write such a path in one string, or as `filepath.Join("..", "a")` on
+    one line, or the script doesn't find it. A variable ends the path that the script
     sees, so put as much of it as you can before the variable.
   - `test/docnames`, `internal/compiler`, `internal/metrics` and `internal/expr`, whose tests
     read files across the repository.

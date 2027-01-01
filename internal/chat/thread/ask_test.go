@@ -73,6 +73,12 @@ func TestWhatAnAskGets(t *testing.T) {
 		"two workflows take it": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "repair", Text: "fix issue <n>"})...)
 		}, note: "More than one workflow takes that, so I started nothing. Start the one you mean:\n{c:/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}}\n{c:/kw start team-a/repair {\"n\":\"78\"}}"},
+		"two workflows take it, and one reads the thread": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "repair", Text: "fix <what> 78", ThreadInput: "talk"})...)
+		}, note: "More than one workflow takes that, so I started nothing. Start the one you mean:\n{c:/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}}\nWrite {c:fix <what> 78} here for team-a/repair, which reads this thread."},
+		"two workflows take the same phrase, and one reads the thread": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "repair", Text: "fix issue <issue:number>", ThreadInput: "talk"})...)
+		}, note: "More than one workflow takes that, and one of them reads this thread, so I started nothing. An operator has to change one of their phrases."},
 		"too long for a card": {text: "could you audit " + strings.Repeat("a", maxCard), note: askTooLong},
 		"a stranger":          {text: "fix issue 78", change: func(_ *world, e *chat.Event) { e.Message.Person.User = "" }, note: unmapped},
 		"a channel that isn't the bot's": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
@@ -319,4 +325,14 @@ func TestAPhraseThatReadsTheThreadStartsWithIt(t *testing.T) {
 	})
 	w.after(2*time.Minute, w.endAsked)
 	w.lives()
+}
+
+// TestACardForAThreadThatTheServiceRefuses tells the person to write the phrase, because a command reads no thread.
+func TestACardForAThreadThatTheServiceRefuses(t *testing.T) {
+	w, e := newAsk(t, bot+"can you build this?")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+	w.Always("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Content}})
+	w.after(0, func() { w.deliver(e) })
+	w.lives()
+	require.Equal(t, []string{askNoCardThread}, w.told(alice))
 }

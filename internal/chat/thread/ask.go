@@ -28,15 +28,17 @@ const (
 	askUnread  = "I couldn't look up what I can start, so I did nothing with your message. Send it again in a minute."
 	askTooLong = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
 	// askNoCard goes before the command that starts what the card would have.
-	askNoCard   = "I can't show my question here, so I started nothing. To start this, write "
-	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
-	askOver     = "This is already settled. To start something, ask again."
-	askTaken    = "This thread already has a run, so I started nothing. To start another, ask outside this thread."
-	cardOver    = "This can't be started any more."
-	cardGone    = "The message that asked for this was changed or deleted, so I took my question back. To start something, ask again."
-	notHere     = "This channel no longer shows this workflow's runs, so I started nothing."
-	askNoThread = "I couldn't read this thread, so I did nothing. Try again in a minute."
-	threadGone  = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to me."
+	askNoCard = "I can't show my question here, so I started nothing. To start this, write "
+	// askNoCardThread is askNoCard for a run that reads the thread, which a command doesn't.
+	askNoCardThread = "I can't show my question here, so I started nothing. To start this, write just the phrase in this thread, so that the run can read it."
+	askUnsure       = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
+	askOver         = "This is already settled. To start something, ask again."
+	askTaken        = "This thread already has a run, so I started nothing. To start another, ask outside this thread."
+	cardOver        = "This can't be started any more."
+	cardGone        = "The message that asked for this was changed or deleted, so I took my question back. To start something, ask again."
+	notHere         = "This channel no longer shows this workflow's runs, so I started nothing."
+	askNoThread     = "I couldn't read this thread, so I did nothing. Try again in a minute."
+	threadGone      = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to me."
 	// askOther answers a request in a run's thread.
 	askOther = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread. I didn't take your message for the work here either. If you meant it for that, say it in other words."
 	joined   = "From now on, replies here are about this run."
@@ -145,11 +147,7 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	attached := len(m.Files) > 0 || m.Forwarded
 	switch {
 	case len(asked.Fits) > 1:
-		said := words("More than one workflow takes that, so I started nothing. Start the one you mean:")
-		for _, f := range asked.Fits {
-			said = append(said, raw("\n"), f.command())
-		}
-		return refuse(said, "several_workflows")
+		return refuse(several(asked.Fits), "several_workflows")
 	case len(asked.Fits) == 1:
 		f := asked.Fits[0]
 		switch {
@@ -321,5 +319,32 @@ func (t *thread) noCard(ctx workflow.Context, id string) {
 	}
 	card := *c
 	t.Cards = slices.DeleteFunc(t.Cards, func(c Card) bool { return c.ID == id })
+	if card.ThreadInput != "" {
+		t.tellOne(ctx, card.Person, words(askNoCardThread), "")
+		return
+	}
 	t.tellOne(ctx, card.Person, line{raw(askNoCard), card.command()}, "")
+}
+
+// several is the note for phrases of several Workflows. A command reads no thread, so for a Workflow that
+// reads it the note names the phrase to write, or says that an operator has to tell the phrases apart.
+func several(fits []Fit) line {
+	said := words("More than one workflow takes that, so I started nothing. Start the one you mean:")
+	var phrases []string
+	for _, f := range fits {
+		if !slices.Contains(phrases, f.Phrase) {
+			phrases = append(phrases, f.Phrase)
+		}
+	}
+	for _, f := range fits {
+		switch {
+		case f.ThreadInput == "":
+			said = append(said, raw("\n"), f.command())
+		case len(phrases) == len(fits):
+			said = append(said, raw("\nWrite "), code(f.Phrase), raw(" here for "+f.Namespace+"/"+f.Workflow+", which reads this thread."))
+		default:
+			return words("More than one workflow takes that, and one of them reads this thread, so I started nothing. An operator has to change one of their phrases.")
+		}
+	}
+	return said
 }

@@ -44,6 +44,9 @@ type Fit struct {
 	// Elsewhere is a link in the message to something that the run doesn't work on.
 	Elsewhere string `json:",omitempty"`
 
+	// Phrase is the phrase that the message fits.
+	Phrase string `json:",omitempty"`
+
 	match phrase.Match
 	// said are the values that the message gave.
 	said map[string]any
@@ -101,7 +104,7 @@ func match(requests []chat.Request, text string) Asked {
 			continue
 		}
 		f := Fit{Namespace: item.Namespace, Workflow: item.Workflow, Version: item.Version, ThreadInput: item.ThreadInput, Input: m.Values, Whole: m.Fit == phrase.Whole, Rest: m.Rest,
-			match: m, said: maps.Clone(m.Values)}
+			match: m, Phrase: p.String(), said: maps.Clone(m.Values)}
 		for name, v := range item.Input {
 			f.Input[name] = v
 		}

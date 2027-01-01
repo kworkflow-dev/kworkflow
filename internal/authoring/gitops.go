@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -344,8 +344,7 @@ func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, e
 // (TestGitOpsListDoesNotCacheAFileChangedBetweenTreeAndContents).
 func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
 	dir := strings.Trim(path.Clean("/"+s.dir), "/")
-	// GetTree doesn't escape its argument, and a directory's name may have # or %.
-	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, (&url.URL{Path: g.repo.Branch + ":" + dir}).EscapedPath(), false)
+	tree, resp, err := g.gh.Git.GetTree(lookup(ctx), g.repo.Owner, g.repo.Repo, g.repo.Branch+":"+dir, false)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict) {
 			tree = &github.Tree{}

@@ -519,6 +519,7 @@ for (const status of [503, 403]) {
 cases['the general line to send an operator hides while the card is open'] = async () => {
   const page = await opened(linkAnswer('connected'));
   assert.equal(page.elements.unlisted.hidden, true, 'the tasks answer says no record lists the sign-in');
+  assert.doesNotMatch(page.elements.who.textContent, /no record/i);
 };
 
 (async () => {

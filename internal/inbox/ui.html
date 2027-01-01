@@ -203,9 +203,10 @@ async function refresh() {
     // name (TestThePageSignsInWithAProxyAndWithAToken).
     const user = data.user.user;
     unlisted = data.user.source === 'sign-in' && data.user.signIn || '';
-    $('who').textContent = user !== unlisted ? 'Signed in as ' + user + (unlisted ? '. No record lists you yet.' : '')
-      : "You're signed in, but no record lists you yet.";
-    $('unlisted').hidden = !unlisted || linkText !== null;
+    const tell = unlisted && linkText === null;
+    $('who').textContent = user !== unlisted ? 'Signed in as ' + user + (tell ? '. No record lists you yet.' : '')
+      : tell ? "You're signed in, but no record lists you yet." : "You're signed in.";
+    $('unlisted').hidden = !tell;
     $('sign-in').textContent = unlisted;
     // Leave the forms alone unless the list changed, so polling can't clear a half-typed answer.
     const snapshot = JSON.stringify(data.tasks);

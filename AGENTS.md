@@ -175,7 +175,7 @@ TEMPORAL_ADDRESS=localhost:7233 go test ./... -race -count=1 -timeout 20m -cover
 go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out && tail -n +2 expr.out >> coverage.out
 TEMPORAL_ADDRESS=localhost:7233 go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 hack/coverage.sh coverage.out
-go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 python3 -B -m unittest discover -s hack
 ```
 

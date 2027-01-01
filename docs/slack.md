@@ -1745,15 +1745,15 @@ arrive either.
   - When its first event comes, the thread reads the channel once from its oldest message. So it has what people
     wrote before the thread began.
   - For each message that it answers, the agent reads one page of the channel: up to 999 of the newest messages, up
-    to the one it answers. Slack's copy of the message that the channel was made for stays in what the agent reads
-    while it is on that page.
+    to the one it answers. Slack's copy of the message that the channel was made for is one of them until newer
+    messages fill the page.
   - In a thread inside the channel, the bot takes a reply under its own message and a reply that mentions it. It
     answers in the channel.
   - The bot ignores a reply without a mention under a person's message. It also ignores one under Slack's copy of the
     message that the channel was made for, because Slack names that person as the copy's writer.
   - The bot doesn't take Slack's copy of that message as a message from a person.
-  - Posts and private notes go into the channel. So do the answers to a click on a message at the top of the
-    channel. A click on a message in a thread inside the channel is answered in that thread.
+  - Posts and private notes go into the channel. Only the answers and notes for a click on a message in a thread
+    inside the channel go into that thread.
   - The bot shows no status line in a whole channel.
   - When the bridge was down, the thread finds what was written at the top of the channel. It doesn't find a reply
     that was written in a thread inside the channel then.

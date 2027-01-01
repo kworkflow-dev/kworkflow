@@ -58,15 +58,11 @@ func (s Threads) Deliver(ctx context.Context, e chat.Event) error {
 	return s.signal(ctx, e.Place, eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
 }
 
-// tellRunning gives e to its thread only while the thread runs. A channel that somebody archives after its thread
-// ended starts nothing (TestAnArchivedChannel).
+// tellRunning gives e to its thread only while the thread runs. Temporal answers NotFound for a thread that isn't
+// there or ended, so an archive of its channel starts nothing (TestAnArchiveStartsNoThread).
 func (s Threads) tellRunning(ctx context.Context, e chat.Event) error {
-	d, err := s.describe(ctx, e.Place.ThreadID())
-	if d == nil || err != nil || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-		return err
-	}
-	err = s.Client.SignalWorkflow(ctx, e.Place.ThreadID(), "", eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
-	if _, ended := errors.AsType[*serviceerror.NotFound](err); ended {
+	err := s.Client.SignalWorkflow(ctx, e.Place.ThreadID(), "", eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
 		return nil
 	}
 	return err

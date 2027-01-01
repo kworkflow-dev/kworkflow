@@ -233,10 +233,11 @@ func (t *thread) lostChannel(ctx workflow.Context, r chat.Result) {
 	}
 }
 
-// tellGone tells the thread where somebody asked for the run, once, that the bot can't write in this channel. After
-// the run's ending it tells nothing, as when the bot archives the channel itself (TestAnArchivedChannel).
+// tellGone tells the thread where somebody asked for the run, once, that the bot can't write in this channel. Once the
+// thread read that the run ended it tells nothing, before the ending is posted and after, as when the bot archives
+// the channel itself (TestAnArchivedChannel).
 func (t *thread) tellGone(ctx workflow.Context) {
-	if !t.in.Place.Whole() || t.in.Place.Home.Channel == "" || t.Run == "" || t.Told[goneKey] || t.over() {
+	if !t.in.Place.Whole() || t.in.Place.Home.Channel == "" || t.Run == "" || t.Told[goneKey] || !t.Closed.IsZero() {
 		return
 	}
 	var a *Activities

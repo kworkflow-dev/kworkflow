@@ -323,7 +323,7 @@ func TestAWorkflowThatLoadsLate(t *testing.T) {
 // TestAnArchivedChannel has somebody archive the run's channel. Its thread tells the thread where somebody asked, once.
 // After the run's ending it tells nothing, as when the bot archives the channel itself.
 func TestAnArchivedChannel(t *testing.T) {
-	for name, ended := range map[string]bool{"while the run works": false, "after the ending": true} {
+	for name, ended := range map[string]bool{"while the run works": false, "after the ending": true, "before the ending is posted": true} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, wantsAChannel())
 			at := w.channelIn()
@@ -331,8 +331,13 @@ func TestAnArchivedChannel(t *testing.T) {
 			told := w.shownRuns()
 			archived := chat.Event{Kind: chat.Closed, Place: at, Message: chat.Message{ID: "1798736139.767139", At: w.env.Now()}}
 			if ended {
-				// The thread told how the run ended, and still has a read of the channel to come.
-				w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(State{Run: stubRun, At: at, Told: map[string]bool{closedKey: true}, Missed: w.env.Now().Add(time.Hour), Read: w.env.Now()}, nil)
+				// The thread knows that the run ended, has told that or not yet, and still has a read of the channel to
+				// come.
+				done := State{Run: stubRun, At: at, Closed: w.env.Now(), Missed: w.env.Now().Add(time.Hour), Read: w.env.Now()}
+				if name == "after the ending" {
+					done.Told = map[string]bool{closedKey: true}
+				}
+				w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(done, nil)
 			} else {
 				// A message that the run can't take yet waits before the archive, which doesn't wait for it.
 				w.Fail("MessageRun", slices.Repeat([]chattest.Fault{{Result: chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}}}, 20)...)

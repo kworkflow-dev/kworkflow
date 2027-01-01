@@ -1618,8 +1618,7 @@ names the person's Slack account, and [their record](auth.md#a-slack-account-and
 - **The grant.** The chart renders a ClusterRole that grants `impersonate` in `inbox.kworkflow.dev` on
   `chataccounts` named `slack`, which lets the bridge act for the people whose records list a Slack
   account. It also grants the channels' readers and their groups on `readers` and
-  `readergroups`, [for reading](auth.md#a-grant-for-reading) alone, each by its name. While `slack.people` has
-  entries, it grants the users in it on `people` too, [for the upgrade](operations.md#records-in-place-of-slackpeople).
+  `readergroups`, [for reading](auth.md#a-grant-for-reading) alone, each by its name.
   It grants nothing in the cluster.
 
 A task that sets `excludeInitiator` refuses the answer of a person whose record has no GitHub ID when the

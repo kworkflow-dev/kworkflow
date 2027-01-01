@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -817,7 +816,7 @@ func TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary(t *testing.T) {
 	}
 	api := slack.New("xoxb-e2e", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(slackbridge.SlackClient(time.Minute)))
 	ib := &slackbridge.Inbox{URL: l.base, TokenFile: tokenFile, HTTP: slackbridge.HTTPClient(time.Minute)}
-	bridge := slackbridge.New(api, ib, slackbridge.Config{Connect: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	bridge := slackbridge.New(api, ib, slackbridge.Config{Connect: true}, slog.New(slog.DiscardHandler))
 	use := func(verb string) (said string, button slack.BlockElement) {
 		before := len(fs.CommandReplies())
 		bridge.HandleCommand(t.Context(), slack.SlashCommand{TeamID: "T1", UserID: "UPIA", Text: verb, Command: "/kw", ChannelID: "C1", ResponseURL: fs.URL + "/response"})

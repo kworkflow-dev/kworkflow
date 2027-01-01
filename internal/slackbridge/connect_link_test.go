@@ -246,7 +246,7 @@ func TestNoLinkGetsIntoALogOrATrace(t *testing.T) {
 	for _, span := range rec.Ended() {
 		require.NotContains(t, span.Name()+span.Status().Description, "secret")
 		for _, a := range span.Attributes() {
-			require.NotContains(t, a.Value.Emit(), "secret", "%s %s", span.Name(), a.Key)
+			require.NotContains(t, a.Value.String(), "secret", "%s %s", span.Name(), a.Key)
 		}
 	}
 	families, err := metrics.Registry.Gather()

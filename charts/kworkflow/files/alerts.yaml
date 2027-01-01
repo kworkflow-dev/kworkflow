@@ -160,27 +160,30 @@ groups:
       - alert: KworkflowRunsStuck
         # Temporal tries a failed workflow task again, a few times in the first minutes and then every
         # 10 minutes. One failure for another reason can be a lost connection, so those need a few.
-        # A read of a finished run that this release can't replay fails one workflow task, so
-        # NonDeterminismError needs two in 15 minutes. keep_firing_for holds the alert through the 10
-        # minutes between tries. The SDK's metric has no label that tells a query task from a
-        # workflow task. The promtool cases "Three reads of finished runs" and "A stuck run" test this.
+        # A read of a finished run that this release can't replay fails one workflow task, and
+        # new15m stays above 0 for 15 minutes after it. A stuck run fails at most 10m10s apart, so
+        # new15m has no gap, and `for` waits out reads less than 15 minutes apart. The SDK's metric
+        # has no label that tells a query task from a workflow task. The promtool cases "One look at
+        # a finished run", "Two looks 14 minutes apart" and "A stuck run with the tries that were
+        # measured" test this.
         expr: >-
-          sum by (workflow_type, failure_reason) (kworkflow:failures:new15m{alert="KworkflowRunsStuck", failure_reason="NonDeterminismError"}) > 1
-          or sum by (workflow_type, failure_reason) (kworkflow:failures:new15m{alert="KworkflowRunsStuck", failure_reason!="NonDeterminismError"}) > 0
+          sum by (workflow_type, failure_reason) (kworkflow:failures:new15m{alert="KworkflowRunsStuck"}) > 0
           or sum by (workflow_type, failure_reason) (
             increase(temporal_workflow_task_execution_failed_total{job="kworkflow", failure_reason!="NonDeterminismError"}[1h])
           ) > 3
-        keep_firing_for: 15m
+        for: 30m
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.workflow_type }} workflows can't go on ({{ $labels.failure_reason }})"
           description: >-
-            They stay open and do nothing, and no run fails. NonDeterminismError means that this
-            release can't replay a run from another one. Roll back, or terminate the runs and start
-            them again. The worker's lines "Workflow panic" and "Failed to process workflow task." have
-            each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once.
-            See "Upgrading" and "Alerts" in docs/operations.md.
+            They stay open and do nothing, and no run fails. The worker's lines "Workflow panic" and
+            "Failed to process workflow task." have each run's WorkflowID. First look whether that run is
+            still open. A finished run needs nothing. A read of it made the worker replay it. For an open
+            run, NonDeterminismError means that this release can't replay a run from another one, so roll
+            back, or terminate the runs and start them again. The alert fires after 30 minutes of
+            failures, so a read of a finished run doesn't fire it. See "Upgrading" and "Alerts" in
+            docs/operations.md.
 
       - alert: KworkflowPayloadUndecryptable
         expr: sum by (container) (kworkflow:failures:new15m{alert="KworkflowPayloadUndecryptable"}) > 0

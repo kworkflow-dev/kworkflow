@@ -51,7 +51,7 @@ func (h *Handler) connectOnce(ctx context.Context, account v1alpha1.Account, add
 		}
 	}
 	no := func(outcome, reason string, about ...any) (string, string, error) {
-		h.Logger.InfoContext(ctx, "slack account not connected by address", append([]any{"audit", true, "source", h.Source, "reason", reason}, about...)...)
+		h.Logger.InfoContext(ctx, "slack account not connected by address", append([]any{"audit", true, "source", h.Source, "account", account.ID, "reason", reason}, about...)...)
 		return "", outcome, nil
 	}
 	switch len(found) {
@@ -67,7 +67,7 @@ func (h *Handler) connectOnce(ctx context.Context, account v1alpha1.Account, add
 	}
 	for i := range all {
 		if other := &all[i]; other.UID != record.UID && slices.Contains(other.Spec.Accounts, account) {
-			h.Logger.WarnContext(ctx, "slack account not connected by address: another record lists it", "audit", true, "source", h.Source, "record", record.Name, "other", other.Name)
+			h.Logger.WarnContext(ctx, "slack account not connected by address: another record lists it", "audit", true, "source", h.Source, "account", account.ID, "record", record.Name, "other", other.Name)
 			return "", "taken", nil
 		}
 	}

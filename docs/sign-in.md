@@ -405,9 +405,8 @@ is added, disabled or deleted there is added, refused or removed here with no op
 the person of their record from the first sign-in. This is why the chart needs `usernameClaim: sub`.
 [Take people from an identity provider](operations.md#take-people-from-an-identity-provider) has the steps,
 and the setting `ALLOW_OWN_ACCOUNT_EDIT=false` that Pocket ID needs before you turn it on. With
-`people.connect.byEmail`, a pushed person's Slack account also connects by the address that Pocket ID pushed, when it is
-the address that Slack has confirmed for the account: whoever has an account at Pocket ID writes to kworkflow in Slack with no
-operator. [Connect Slack by address](operations.md#connect-slack-by-address) has the steps, and why that setting must be off for editing one's own account.
+`people.connect.byEmail`, a pushed person's Slack account also connects by the address that Pocket ID pushed, when Slack has confirmed
+that address for the account. That person then writes to kworkflow in Slack with no operator. [Connect Slack by address](operations.md#connect-slack-by-address) has the steps, and why that setting must be off for editing one's own account.
 
 ## Sign out
 

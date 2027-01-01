@@ -1488,7 +1488,8 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
 | `Slack refuses users.info, so nobody connects by address` (ERROR) or `Slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
 | `couldn't ask Slack who a user is`, `couldn't connect a Slack account by address` (WARN, the bridge) | Slack or the server didn't answer. The bridge tries that account again after 30 seconds |
 
-An account that an operator took out of a record is added again with the next message while the address
+A person who was deleted at the provider and made again stays unconnected: the old record, which is `inactive: Removed`, keeps the Slack
+account, and a record that lists it blocks the new one. Delete the old record. An account that an operator took out of a record is added again with the next message while the address
 matches. Correct the address at the provider, or set `suspended`, to keep somebody out. The metric
 `kw_people_connected_total` counts what the server decided, and `kw_slack_connect_total` what the bridge tried,
 both by outcome and with no address, name or account in a label.

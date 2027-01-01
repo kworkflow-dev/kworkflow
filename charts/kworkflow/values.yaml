@@ -390,8 +390,9 @@ people:
     source: scim
   connect:
     # -- Has the Slack bridge connect a Slack account that no Person lists to the pushed person whose
-    # address Slack has confirmed for it, the first time that account writes, clicks or uses /kw. The
-    # first message does nothing else: I tell the person whom I connected, and they ask again. The
+    # address Slack has confirmed for it. The bridge tries at each message, click or /kw command of an account that no
+    # Person lists, and not more than once in 30 seconds for one account. The message that connects does nothing
+    # else: I tell the person whom I connected, and they ask again. The
     # server adds one `slack` account to a pushed record that has none and is on, and nothing more.
     # Needs people.scim.tokensSecret. The Slack app needs the scopes users:read and users:read.email,
     # so add them and reinstall it. Whoever may change an address at the identity provider can then

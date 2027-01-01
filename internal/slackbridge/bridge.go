@@ -73,7 +73,7 @@ type spot struct{ run, channel, ts string }
 
 // New returns a bridge.
 func New(api *slack.Client, ib *Inbox, config Config, logger *slog.Logger) *Bridge {
-	return &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger, notOurs: cache.NewLRUExpireCache(maxNotOurs)}, gaps: make(wake, 1), incoming: make(chan delivery), lookEvery: time.Hour}
+	return &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger, notOurs: cache.NewLRUExpireCache(maxNotOurs), addressTries: addressTries{tried: cache.NewLRUExpireCache(maxTried)}}, gaps: make(wake, 1), incoming: make(chan delivery), lookEvery: time.Hour}
 }
 
 // self is the bridge's own bot.

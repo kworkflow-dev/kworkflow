@@ -38,7 +38,8 @@ oauth_config:
       # The /kw command.
       - commands
       # Only with people.connect.byEmail: read a member's address, which Slack has confirmed, to connect their
-      # account to the person that an identity provider pushed with that address. Leave both out otherwise.
+      # account to the person that an identity provider pushed with that address. Nothing else needs them, so delete both
+      # lines when people.connect.byEmail stays off.
       - users:read
       - users:read.email
 settings:

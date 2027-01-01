@@ -1206,7 +1206,8 @@ subjects:
 ```
 
 The first rule lets the bridge act for every person whose record lists a Slack account. The
-records, and not this rule, then say whom. Keep the `resourceNames` of each rule, because a rule without
+records, and not this rule, then say whom. With `people.connect.byEmail`, a pushed person whose record lists no Slack
+account counts too, because the bridge can connect one to it ([below](#a-slack-account-by-address)). Keep the `resourceNames` of each rule, because a rule without
 names grants every name. The other two are [a grant for reading](#a-grant-for-reading).
 
 A caller that knows no chat accounts, such as a script or another front end, gets `impersonate` on `people` for
@@ -1233,7 +1234,7 @@ another event, list them in `users` or in a policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as everyone whose record lists a Slack account, in any workspace, wherever those people may and with exactly the record's groups. So it can start a run as one person and approve it as another. As a channel's [reader](#a-grant-for-reading) it can only read. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | The records name everyone the holder can act as, and suspending a record stops that. `resourceNames` on the grant, without which the holder could act as anyone with a record. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as everyone whose record lists a Slack account, in any workspace, wherever those people may and with exactly the record's groups. So it can start a run as one person and approve it as another. As a channel's [reader](#a-grant-for-reading) it can only read. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | The records name everyone the holder can act as, and suspending a record stops that. With `people.connect.byEmail` the holder can also connect a Slack account of its choice to any active pushed person who has none, by naming that person's address, an administrator included, and act as them. The link stays in the record after the token is gone, so find `slack account connected by address` in the log and [take those accounts out](#a-slack-account-by-address). `resourceNames` on the grant, without which the holder could act as anyone with a record. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
 | A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
 | A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 34 reviews for a GET and one for any other request, and a kept answer costs none. A caller that sends new names on each request still costs that many, and a caller with no grant costs two reviews for each new user name on a GET and one otherwise. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
 | A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone with a record and reads as any name, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
@@ -1546,10 +1547,12 @@ answers nothing and reaches no agent, also after an edit and when the thread is 
 | Somebody | Can | Answer |
 |---|---|---|
 | Edits their own address at the provider to Jane's | Jane's first message connects Jane's Slack to their record. They gain no right, but what Jane asks for then runs as them | `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID, and say so before you turn the setting on |
-| Types Bob's address into Jane's account, as an administrator | Bob's Slack gets Jane's rights | The log line `slack account connected by address` names the record and the account. Take the account out and correct the address |
+| Types Bob's address into Jane's account, as an administrator | Bob's Slack gets Jane's rights | Correct the address at the provider first, then take the account out of the record. Otherwise the next message connects it again. The log line `slack account connected by address` names the record and the account |
 | Has an address Slack never confirmed, or is a guest or a stranger | Nothing | Slack's flags decide, as above |
-| Has the bridge's token | Can claim an address for a pushed record without Slack | As for every bridge grant |
-| Took over the server | Can add one `slack` account to a pushed record that has none, and nothing else | The policy |
+| Has the bridge's token | Can connect a Slack account of its choice to any active pushed person who has none, by naming an address, an administrator included, and act as that person. The link stays in the record after the token is gone | The clean-up below, and the protection of the token as for every bridge grant |
+| Took over the server | Can clear `inactive` in the `scim` block of a pushed record, as a push does, and then add one `slack` account to it. It writes no group, suspension or other account | The policy (`TestThePolicyAllowsOneSlackAccount`) |
+
+To undo connects, find `slack account connected by address` in the server's log, and take each of those accounts out of its record, after you have corrected the address that led to it. A link stays in the record until somebody takes it out, whatever happens to the token or to the setting.
 
 A removed person's address is dropped, so a new person who gets it makes a new record. Setting `inactive` keeps the Slack account in
 the record, and it is refused until the person is back.
@@ -1656,7 +1659,7 @@ ends within those 10 seconds. It is also lost when the worker was down for longe
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone whose Person record lists a Slack account: start runs, send messages, answer tasks and read runs. They could also read runs as each channel's reader. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
+| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone whose Person record lists a Slack account: start runs, send messages, answer tasks and read runs. They could also read runs as each channel's reader. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else With `people.connect.byEmail` it can also connect a Slack account to any active pushed person who has none, by naming an address, and the link stays in the record. | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### Who may have a tool called
 

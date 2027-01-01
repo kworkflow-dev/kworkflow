@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
+	"k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
@@ -25,6 +26,8 @@ const (
 	// triedFor is how long the bridge leaves an account alone that it didn't connect, so that a person who
 	// writes again and again costs one call to Slack and one to the server (TestAnAccountThatIsNotConnectedCostsOneCall).
 	triedFor = 30 * time.Second
+	// maxTried is how many accounts tried keeps.
+	maxTried = 10000
 )
 
 var connects, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_connect_total",
@@ -51,9 +54,9 @@ type attempt struct {
 	outcome string
 }
 
-// unknown is what the Slack user of team hears when no Person lists their account: today, or with
-// ConnectByEmail that the bridge connected them. Every "I don't know you" says it, and the message or click behind
-// it does nothing else.
+// unknown is what the Slack user of team hears when no Person lists their account: today's note, or with
+// ConnectByEmail that the bridge connected them. A first message, a click, /kw and whoami say it. The message or click
+// behind it does nothing else.
 func (b *apis) unknown(ctx context.Context, team, user, today string) string {
 	if name, ok := b.connect(ctx, team, user); ok {
 		return fmt.Sprintf(connectedNote, escape(name))
@@ -62,40 +65,48 @@ func (b *apis) unknown(ctx context.Context, team, user, today string) string {
 }
 
 // connect connects the account of the Slack user of team to the person that Slack's confirmed address names, and says
-// their name. Concurrent calls for one account share one try.
+// their name. Concurrent calls for one account share one try (TestOneTryServesEveryWaitingCall), and each waits
+// no longer than its own context lives.
 func (b *apis) connect(ctx context.Context, team, user string) (name string, ok bool) {
 	if !b.config.ConnectByEmail {
 		return "", false
 	}
 	p := account(team + "/" + user)
-	if at, hit := b.tried.Load(p); hit && time.Since(at.(time.Time)) < triedFor {
+	if _, hit := b.tried.Get(p); hit {
 		connects.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", skipped)))
 		return "", false
 	}
-	got, _, _ := b.connecting.Do(string(p), func() (any, error) {
+	flight := b.connecting.DoChan(string(p), func() (any, error) {
 		ctx, span := start(ctx, "slack connect", attribute.String("slack.team", team), attribute.String("slack.user", user))
 		defer span.End()
 		c := b.connectOnce(ctx, p, team, user)
 		span.SetAttributes(attribute.String("slack.outcome", c.outcome))
 		connects.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", c.outcome)))
-		if c.outcome == didConnect {
+		switch {
+		case ctx.Err() != nil:
+			// A try that its caller cut off says nothing about the account (TestACancelledTryIsNotRemembered).
+		case c.outcome == didConnect:
 			b.known.Store(p, lookup{known: true, at: time.Now()})
-			b.tried.Delete(p)
-		} else {
-			b.tried.Store(p, time.Now())
+			b.tried.Remove(p)
+		default:
+			b.tried.Add(p, true, triedFor)
 		}
 		return c, nil
 	})
-	c := got.(attempt)
-	return c.name, c.outcome == didConnect
+	select {
+	case r := <-flight:
+		c := r.Val.(attempt)
+		return c.name, c.outcome == didConnect
+	case <-ctx.Done():
+		return "", false
+	}
 }
 
 func (b *apis) connectOnce(ctx context.Context, p account, team, user string) attempt {
 	me, err := b.self(ctx)
 	if err != nil {
-		return b.couldNot(ctx, "ask Slack who the bridge is", err)
+		return b.couldNot(ctx, p, "ask Slack who the bridge is", err)
 	}
-	// A message event gives the team of the bridge when it has none of its own, so the user's own record decides.
 	if team != me.TeamID {
 		return attempt{outcome: notMember}
 	}
@@ -107,7 +118,7 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 		return attempt{outcome: noScope}
 	}
 	if err != nil {
-		return b.couldNot(ctx, "ask Slack who a user is", err)
+		return b.couldNot(ctx, p, "ask Slack who a user is", err)
 	}
 	// Slack leaves is_stranger out for a member, so a missing flag is no stranger. TeamID has to be the workspace.
 	if u.TeamID != me.TeamID || u.Deleted || u.IsBot || u.IsRestricted || u.IsUltraRestricted || u.IsStranger {
@@ -126,25 +137,23 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 		if reasonOf(err) == inbox.NoRecord {
 			return attempt{outcome: notAsked}
 		}
-		return b.couldNot(ctx, "connect a Slack account by address", err)
+		return b.couldNot(ctx, p, "connect a Slack account by address", err)
 	}
 	b.logger.InfoContext(ctx, "connected a Slack account by address", "audit", true, "account", string(p))
 	return attempt{name: out.Name, outcome: didConnect}
 }
 
-// couldNot logs a failure that says nothing of the person, and has the next try wait.
-func (b *apis) couldNot(ctx context.Context, what string, err error) attempt {
+// couldNot logs a failure with the account it was for and never its address, and has the next try wait.
+func (b *apis) couldNot(ctx context.Context, p account, what string, err error) attempt {
 	fail(trace.SpanFromContext(ctx), causeOf(err))
-	b.logger.WarnContext(ctx, "couldn't "+what, "cause", causeOf(err))
+	b.logger.WarnContext(ctx, "couldn't "+what, "account", string(p), "cause", causeOf(err))
 	return attempt{outcome: trouble}
 }
 
 // addressTries holds the state that connect keeps.
 type addressTries struct {
-	// tried has the time of the last try for each Slack account that the bridge didn't connect.
-	// shortcut: an entry stays for the life of the process, one for each account that wrote. Evict old ones if a
-	// workspace ever has more members than fit in memory.
-	tried      sync.Map
+	// tried holds each Slack account that the bridge didn't connect, for triedFor.
+	tried      *cache.LRUExpireCache
 	connecting singleflight.Group
 	// noScope and noAddress keep a log line about a missing scope to one in a process.
 	noScope, noAddress sync.Once

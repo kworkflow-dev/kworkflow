@@ -52,7 +52,8 @@ func TestABridgeConnectsAnAccountByAddress(t *testing.T) {
 			Impersonation: &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 				Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
 					review := obj.(*authorizationv1.SubjectAccessReview)
-					review.Status.Allowed = review.Spec.User == "system:serviceaccount:kw:slack" && grants[review.Spec.ResourceAttributes.Name]
+					// alice, a person, holds the grant too, so that only the route's own check keeps her out.
+					review.Status.Allowed = (review.Spec.User == "system:serviceaccount:kw:slack" || review.Spec.User == "alice") && grants[review.Spec.ResourceAttributes.Name]
 					return nil
 				},
 			}).Build()}}
@@ -74,6 +75,9 @@ func TestABridgeConnectsAnAccountByAddress(t *testing.T) {
 	c = &connects{err: errors.New("the API server is down")}
 	require.Equal(t, 503, ask(inbox(c), "bridge", "slack:T1/U1", body).Code)
 
+	person := &connects{ok: true}
+	require.Equal(t, http.StatusForbidden, ask(inbox(person), "alice", "slack:T1/U1", body).Code, "a person with the grant")
+	require.Empty(t, person.address, "a person connects nothing")
 	for what, w := range map[string]*httptest.ResponseRecorder{
 		"a person":                   ask(inbox(&connects{ok: true}), "alice", "slack:T1/U1", body),
 		"a bridge without the grant": ask(inbox(&connects{ok: true}), "other", "slack:T1/U1", body),
@@ -89,6 +93,19 @@ func TestABridgeConnectsAnAccountByAddress(t *testing.T) {
 	require.Equal(t, 400, ask(inbox(c), "bridge", "slack:T1/U1", `nope`).Code)
 	require.Equal(t, 413, ask(inbox(c), "bridge", "slack:T1/U1", `{"address":"`+strings.Repeat("a", 2000)+`"}`).Code)
 	require.Empty(t, c.address, "none of these reached the connector")
+
+	cross := &connects{ok: true}
+	mux := http.NewServeMux()
+	inbox(cross).Routes(mux)
+	r := httptest.NewRequest(http.MethodPost, "https://inbox.example/v1/connect", strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer bridge")
+	r.Header.Set(AccountHeader, "slack:T1/U1")
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Equal(t, CrossSite, w.Header().Get(httpx.ReasonHeader))
+	require.Empty(t, cross.address)
 
 	require.Equal(t, 404, ask(inbox(nil), "bridge", "slack:T1/U1", body).Code, "a server without the setting")
 }

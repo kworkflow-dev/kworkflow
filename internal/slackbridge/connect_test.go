@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,13 +17,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // member is what Slack's users.info gives a bot for a member of the workspace with a confirmed address.
@@ -77,7 +81,7 @@ func newConnecting(t *testing.T, scopes ...string) *connecting {
 	}
 	srv := httptest.NewServer(c.dir)
 	t.Cleanup(srv.Close)
-	c.b = &apis{slack: c.fs.web(), inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: Config{ConnectByEmail: true},
+	c.b = &apis{slack: c.fs.web(), inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: Config{ConnectByEmail: true}, addressTries: addressTries{tried: cache.NewLRUExpireCache(maxTried)},
 		logger: slog.New(slog.NewJSONHandler(c.log, nil))}
 	return c
 }
@@ -160,7 +164,7 @@ func TestAMissingScopeIsSaidOnce(t *testing.T) {
 	c := newConnecting(t, "chat:write")
 	c.fs.SetUser("UJANE", member("jane@example.com"))
 	require.Equal(t, runUnmapped, c.say(t, "T1", "UJANE"))
-	c.b.tried.Clear()
+	c.b.tried.RemoveAll(func(any) bool { return true })
 	require.Equal(t, runUnmapped, c.say(t, "T1", "UJANE"))
 	require.Equal(t, 1, strings.Count(c.log.String(), "Add the scopes users:read and users:read.email"), c.log.String())
 
@@ -182,7 +186,7 @@ func TestAnAccountThatIsNotConnectedCostsOneCall(t *testing.T) {
 	}
 	require.Equal(t, 1, c.fs.Methods["users.info"])
 	require.Equal(t, 1, c.dir.calls())
-	c.b.tried.Store(account("T1/UOTHER"), time.Now().Add(-triedFor-time.Second))
+	c.b.tried.Remove(account("T1/UOTHER"))
 	require.Equal(t, runUnmapped, c.say(t, "T1", "UOTHER"))
 	require.Equal(t, 2, c.fs.Methods["users.info"])
 
@@ -199,6 +203,89 @@ func TestAnAccountThatIsNotConnectedCostsOneCall(t *testing.T) {
 		require.Equal(t, runUnmapped, c.say(t, "T1", "ULIMIT"))
 	}
 	require.Equal(t, before+1, c.fs.Methods["users.info"], "one call that Slack limited, and no more")
+	require.Contains(t, c.log.String(), `"account":"T1/ULIMIT"`, "the log says whose account it was")
+	require.NotContains(t, c.log.String(), "jane@example.com", "and never the address")
+}
+
+// TestACancelledTryIsNotRemembered has a caller give up before the try ends. The next message of the account tries again.
+func TestACancelledTryIsNotRemembered(t *testing.T) {
+	c := newConnecting(t)
+	c.fs.SetUser("UJANE", member("jane@example.com"))
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, ok := c.b.connect(gone, "T1", "UJANE")
+	require.False(t, ok)
+	// A message that joins the cut-off try gets no answer either, and only a remembered try would keep it that way.
+	require.Eventually(t, func() bool { return c.say(t, "T1", "UJANE") == connectedFor }, testutil.Scale(10*time.Second), 10*time.Millisecond)
+}
+
+// TestOneTryServesEveryWaitingCall has many messages of one account wait for one call to Slack and one to the server,
+// while another account's try goes on beside it, and has a waiter that gave up leave at once.
+func TestOneTryServesEveryWaitingCall(t *testing.T) {
+	c := newConnecting(t)
+	c.fs.SetUser("UJANE", member("jane@example.com"))
+	c.fs.SetUser("UOTHER", member("other@example.com"))
+	gate, reached := make(chan struct{}), make(chan struct{}, 8)
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release) // so that a failed test doesn't leave the fake Slack waiting
+	c.fs.Broken = func(method string, _ http.ResponseWriter, _ *http.Request) bool {
+		if method == "users.info" {
+			reached <- struct{}{}
+			<-gate
+		}
+		return false
+	}
+	var wg sync.WaitGroup
+	said := make([]string, 5)
+	for i := range said {
+		wg.Go(func() { said[i] = c.say(t, "T1", "UJANE") })
+	}
+	<-reached
+	other := make(chan string, 1)
+	go func() { other <- c.say(t, "T1", "UOTHER") }()
+	select {
+	case <-reached:
+	case <-time.After(testutil.Scale(10 * time.Second)):
+		t.Fatal("a try for another account waits for the first")
+	}
+	left, cancel := context.WithCancel(t.Context())
+	done := make(chan bool)
+	go func() { _, ok := c.b.connect(left, "T1", "UJANE"); done <- ok }()
+	cancel()
+	select {
+	case ok := <-done:
+		require.False(t, ok)
+	case <-time.After(testutil.Scale(10 * time.Second)):
+		t.Fatal("a waiter that gave up stays")
+	}
+	release()
+	wg.Wait()
+	require.Equal(t, runUnmapped, <-other)
+	for _, got := range said {
+		require.Equal(t, connectedFor, got)
+	}
+	require.Equal(t, 2, c.fs.Methods["users.info"], "one call for each account")
+	require.Equal(t, 2, c.dir.calls())
+}
+
+// TestOnlyAnUnmappedNoteTriesToConnect has the chat service connect an account for the note that says nobody lists it,
+// and for no other note to a person.
+func TestOnlyAnUnmappedNoteTriesToConnect(t *testing.T) {
+	c := newConnecting(t)
+	c.fs.SetUser("UJANE", member("jane@example.com"))
+	c.b.config.Agents = map[string]Agent{"C1": {Namespace: "team-a", Name: "w"}}
+	ch := &Chat{c.b}
+	place := chatPlace(c.fs.Add(fakeslack.Post{Channel: "C1", User: "UJANE", Text: "hi", Bot: fakeslack.Human}))
+	ch.Tell(t.Context(), chatTell(place, false))
+	require.Zero(t, c.fs.Methods["users.info"], "a note that isn't about an unknown account")
+	require.Zero(t, c.dir.calls())
+	ch.Tell(t.Context(), chatTell(place, true))
+	require.Equal(t, 1, c.fs.Methods["users.info"])
+	require.Equal(t, 1, c.dir.calls())
+	told := c.fs.Sent(func(q fakeslack.Post) bool {
+		return q.Method == "chat.postEphemeral" && strings.Contains(q.Text, "you are *Jane Doe*")
+	})
+	require.Len(t, told, 1)
 }
 
 // TestAConnectedNameCantMarkUpAMessage has what a push gave as a name show as text.
@@ -215,9 +302,11 @@ func TestAConnectedNameCantMarkUpAMessage(t *testing.T) {
 // byAddress is the server's connector in a whole path: it adds the account to the record of the person whose address it
 // is, and says their name.
 type byAddress struct {
-	p     *wholePath
-	by    map[string]string // address to the user of a record
-	name  string
+	p    *wholePath
+	by   map[string]string // address to the user of a record
+	name string
+	// extra are the accounts that each connected record lists besides the Slack one.
+	extra []v1alpha1.Account
 	mu    sync.Mutex
 	calls atomic.Int32
 }
@@ -234,7 +323,7 @@ func (c *byAddress) Connect(_ context.Context, account v1alpha1.Account, address
 	if now := c.p.accounts.Load(); now != nil {
 		maps.Copy(next, *now)
 	}
-	next[account] = record(user, account)
+	next[account] = record(user, append([]v1alpha1.Account{account}, c.extra...)...)
 	c.p.accounts.Store(&next)
 	return c.name, true, nil
 }
@@ -304,8 +393,17 @@ func TestAFirstMessageOnlyConnects(t *testing.T) {
 func TestAClickAndACommandOnlyConnect(t *testing.T) {
 	p := newWholePath(t)
 	c := p.connectsBy("dora@example.com", "dora")
+	c.extra = []v1alpha1.Account{githubID("1")} // so that the engine lets her approve, when she asks again
 	p.fs.SetUser("UDORA", member("dora@example.com"))
 	p.fs.SetUser("UEMMA", member("emma@example.com"))
+	var approvals atomic.Int32
+	inner := p.server
+	p.server = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/tasks/respond" {
+			approvals.Add(1)
+		}
+		inner.ServeHTTP(w, r)
+	})
 	defer p.serve()()
 	bridge, stopBridge := p.connect()
 	defer stopBridge()
@@ -315,8 +413,9 @@ func TestAClickAndACommandOnlyConnect(t *testing.T) {
 	p.pressAs("UDORA", task, "Approve")
 	p.soon("the note", func() bool { return p.told("UDORA", doraConnected) == 1 })
 	p.stillOpen(run.GetID())
+	require.Zero(t, approvals.Load(), "the click went no further than the connect")
 	require.Equal(t, 0, p.told("UDORA", runUnmapped))
-	require.Equal(t, "You are *dora* in kworkflow. You are in no group. Your accounts: Slack T1/UDORA. I know this from your Person record.", p.whoami("UDORA"))
+	require.Equal(t, "You are *dora* in kworkflow. You are in no group. Your accounts: GitHub user ID 1, Slack T1/UDORA. I know this from your Person record.", p.whoami("UDORA"))
 
 	// Somebody whose address no pushed person has reads today's note, from a click and from a command, once for both.
 	p.pressAs("UEMMA", task, "Approve")
@@ -325,6 +424,14 @@ func TestAClickAndACommandOnlyConnect(t *testing.T) {
 	require.EqualValues(t, 1, c.calls.Load()-1, "the server heard of her once, after it heard of Dora")
 	p.stillOpen(run.GetID())
 
+	// A reply in the run's thread from somebody with no record connects too, and is no message to the run.
+	p.fs.SetUser("UHAL", member("hal@example.com"))
+	c.by["hal@example.com"] = "hal"
+	thread := cmp.Or(task.Thread, task.TS)
+	p.untilAcked(p.sayIn("CREVIEW", thread, "UHAL", "looks fine to me"))
+	p.soon("a note to a writer in a run's thread", func() bool { return p.told("UHAL", doraConnected) == 1 })
+	require.Equal(t, 0, p.told("UHAL", runUnmapped))
+
 	// A command connects too, and so does whoami.
 	p.fs.SetUser("UFAY", member("fay@example.com"))
 	c.by["fay@example.com"] = "fay"
@@ -332,4 +439,17 @@ func TestAClickAndACommandOnlyConnect(t *testing.T) {
 	p.fs.SetUser("UGUS", member("gus@example.com"))
 	c.by["gus@example.com"] = "gus"
 	require.Equal(t, doraConnected, p.whoami("UGUS"))
+
+	// Asked again, the same click approves.
+	p.pressAs("UDORA", task, "Approve")
+	require.NoError(t, run.Get(t.Context(), nil))
+	require.EqualValues(t, 1, approvals.Load())
+}
+
+func chatPlace(thread string) chat.Place {
+	return chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: thread}
+}
+
+func chatTell(place chat.Place, unmapped bool) chat.TellCall {
+	return chat.TellCall{Place: place, Person: "UJANE", Post: chat.Post{Key: "note/1", Parts: []chat.Part{lineOf("I can't match your account.")}}, Unmapped: unmapped}
 }

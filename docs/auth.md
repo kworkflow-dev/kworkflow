@@ -1658,6 +1658,41 @@ To undo connects, find `slack account connected by address` in the server's log,
 A removed person's address is dropped, so a new person who gets it makes a new record. Setting `inactive` keeps the Slack account in
 the record, and it is refused until the person is back.
 
+### A Slack account by a link
+
+With `people.connect.byLink`, a person whose Person record lists their sign-in, or lists no sign-in and has their name, connects their own
+Slack account to it. It works with or without SCIM. The link adds one Slack account to a record that exists. It makes no record, group or
+sign-in. The bridge asks `POST /v1/connect` with the address, the handle and the workspace, and gets `{url}` when connecting by address
+added nothing, no record lists the account, and it sent a handle. The link holds the account, the handle, the workspace, the time
+and a keyed hash of the address that Slack confirmed. The inbox signs it with its key under its own prefix, it works for 30 minutes, and it is
+stored nowhere, so each copy of the server takes any link (`TestTwoServersTakeOneLink`, `TestAnOldOrChangedLinkIsRefused`).
+
+The person opens the link and signs in. `POST /v1/connect/link` takes only an ID token, and not a static token, a ServiceAccount or a
+person acted for (`TestOnlyASignInTakesALink`). It shows both accounts and whether they match, and with `connect: true` decides
+everything again from the live records. A match is `email_verified` of exactly `true` and the same ASCII address in lower case
+(`TestALinkNeedsTheSameVerifiedAddress`). The record is the one that lists the sign-in. Without one, it is the record whose `user` is the
+token's name and that lists no sign-in, only with `usernameClaim` of `sub` or `email`. Each case needs a match, except where nothing helps:
+
+| The record of the sign-in | The link |
+|---|---|
+| Pushed or made by hand, with no Slack account | Adds the Slack account |
+| Slack's address differs from the token's | No match, adds nothing. An operator corrects the address, or adds the account |
+| Another Slack account | Nothing. Ask an operator |
+| Another record lists the Slack account | Nothing |
+| Hand-made, with SCIM on | Nothing. Hand it over with the `scim` block first |
+| Inactive, suspended or broken | Nothing. The sign-in gets `403` |
+| No record | Nothing. The page shows the sign-in to copy |
+
+A test has each row (`TestALinkAddsOneSlackAccount`), and none makes a record or changes a group (`TestALinkMakesNoRecordAndNoGroup`).
+To undo a link, take the account out of the record. Nothing brings it back without a new OK, unless `people.connect.byEmail` finds it again. No
+address, link or token goes into a log, trace, metric or answer (`TestNoAddressGetsIntoALogOrAnAnswer`). The link is in proxies' access logs, where it
+opens nothing for anybody else, because the reader needs a sign-in with the same verified address.
+
+| Somebody | Can | Answer |
+|---|---|---|
+| Has the bridge's token | Can ask for a link with any address. It gets less than from `byEmail`: the person must still open it, match and press OK | The protection of the token, as for every bridge grant |
+| Took over the server, without SCIM | Can add a Slack account of its choice to a record that has none and is on. The access outlives the takeover. It can't create, delete or change anything else | The policy (`TestThePolicyLetsALinkAddOneSlackAccount`). Look for `slack account connected by link` in the log, and look at every record that lists a Slack account |
+
 ### Who may call the Slack bridge
 
 Temporal keeps the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in

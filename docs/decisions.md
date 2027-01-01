@@ -181,3 +181,22 @@ the account of each connect. We did not add `status.connected` or a time window,
 push, because the provider drops a removed person's address.
 
 We would look again when people without a provider want the same, which needs an address written by an operator.
+
+## 10. A signed link connects a Slack account to a record that exists
+
+2027-01-01. In use.
+
+With `people.connect.byLink`, a person who signs in with OIDC connects their Slack account to their own Person record by a private link,
+with or without SCIM. The link holds the Slack account and a keyed hash of the address that Slack confirmed. The inbox signs it with its own key and
+stores nothing, so any copy of the server takes it, and it works for 30 minutes. The person signs in, sees both accounts, and the
+server connects them only when the token's verified address is the same ASCII address. It adds one account to a record that exists, and makes no
+record, group or sign-in.
+
+We chose it over a code to type in Slack, because a forwarded link fails at the address and a forwarded code would not. We also left out
+making a record for a new person. Whoever gives records, an operator or the provider, still decides who has rights, and the server
+needs no `create` on `people` without SCIM.
+
+The cost is that a server that somebody took over, without SCIM, can add a Slack account of its choice to a record that has none. The admission
+policy allows nothing else, and [auth](auth.md#a-slack-account-by-a-link) says what to look at after such a takeover.
+
+We would look again when people ask for a record to be made for them.

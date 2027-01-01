@@ -5,17 +5,9 @@ import (
 	"context"
 	"strings"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
-
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
-	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
-
-var connected, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_people_connected_total",
-	metric.WithDescription("Requests to connect a chat account to a pushed person by address, by outcome."))
 
 // Connect adds the chat account to the one pushed record that has address, and says whom it is. ok is false when
 // it adds nothing, and the log says why without the address. A second call for the same account and record says
@@ -44,8 +36,7 @@ func (h *Handler) Connect(ctx context.Context, account v1alpha1.Account, address
 			h.Logger.InfoContext(ctx, "slack account connected by address", "audit", true, "source", h.Source, "record", record.Name, "system", account.System, "account", account.ID)
 		}
 	}
-	connected.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("people.connect.outcome", outcome))
+	people.CountConnect(ctx, "address", outcome)
 	return name, name != "", err
 }
 
@@ -54,7 +45,7 @@ func (h *Handler) byAddress(ctx context.Context, account v1alpha1.Account, all [
 	// Both sides ASCII, so that no letter folds to another, such as the Kelvin sign to k (TestTheRuleOfAConnect).
 	var found []*v1alpha1.Person
 	for i := range all {
-		if p := &all[i]; address != "" && h.mine(p) && ascii(address) && ascii(p.Spec.SCIM.Email) && strings.EqualFold(p.Spec.SCIM.Email, address) {
+		if p := &all[i]; address != "" && h.mine(p) && sameAddress(p.Spec.SCIM.Email, address) {
 			found = append(found, p)
 		}
 	}
@@ -72,6 +63,8 @@ func (h *Handler) byAddress(ctx context.Context, account v1alpha1.Account, all [
 	return found[0], ""
 }
 
-func ascii(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 })
+func sameAddress(a, b string) bool {
+	a, okA := people.LowerASCII(a)
+	b, okB := people.LowerASCII(b)
+	return okA && okB && a == b
 }

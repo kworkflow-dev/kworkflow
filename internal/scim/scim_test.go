@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -128,6 +129,7 @@ func TestTheTokens(t *testing.T) {
 		require.Equal(t, "401", out["status"])
 		require.Contains(t, out["schemas"], "urn:ietf:params:scim:api:messages:2.0:Error")
 	}
+	p.h.Kube = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).Build()
 	status, _ := p.callWith("Bearer "+token, "GET", "/scim/v2/Groups", "")
 	require.Equal(t, 200, status)
 
@@ -170,9 +172,10 @@ func TestWhatPocketIDDoesNotSendGetsAClearAnswer(t *testing.T) {
 		{"PATCH", "/scim/v2/Users/u1", "PUT, DELETE", 405},
 		{"GET", "/scim/v2/Users/u1", "PUT, DELETE", 405},
 		{"PUT", "/scim/v2/Users", "GET, POST", 405},
-		{"POST", "/scim/v2/Groups", "GET", 405},
+		{"PUT", "/scim/v2/Groups", "GET, POST", 405},
+		{"PATCH", "/scim/v2/Groups/g1", "PUT, DELETE", 405},
+		{"GET", "/scim/v2/Groups/g1", "PUT, DELETE", 405},
 		{"GET", "/scim/v2/ServiceProviderConfig", "", 404},
-		{"GET", "/scim/v2/Groups/g1", "", 404},
 		{"GET", "/scim/v2/Users/a/b", "", 404},
 		{"GET", "/scim/v2/", "", 404},
 	} {
@@ -185,6 +188,7 @@ func TestWhatPocketIDDoesNotSendGetsAClearAnswer(t *testing.T) {
 		require.Contains(t, w.Body.String(), `"detail"`)
 	}
 	// Pocket ID asks for groups, and this server has none.
+	p.h.Kube = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).Build()
 	out := p.expect(200, "GET", "/scim/v2/Groups?count=1000&startIndex=1", "")
 	require.EqualValues(t, 0, out["totalResults"])
 	require.Equal(t, []any{}, out["Resources"])

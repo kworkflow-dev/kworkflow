@@ -26,6 +26,11 @@ tests:
           content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [create, patch]}
         template: templates/server-people.yaml
         documentSelector: {path: kind, value: Role}
+      - notContains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [groups], verbs: [create, patch, delete]}
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: Role}
       - hasDocuments: {count: 2}
         template: templates/server-people.yaml
 
@@ -67,15 +72,34 @@ tests:
       - equal:
           path: spec.matchConditions[0].expression
           value: 'request.userInfo.username == "system:serviceaccount:kworkflow:kw-server"'
-        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+        documentIndex: 2
       - equal:
           path: spec.matchResources.namespaceSelector.matchLabels
           value: {kubernetes.io/metadata.name: kworkflow}
-        documentSelector: {path: kind, value: ValidatingAdmissionPolicyBinding}
+        documentIndex: 3
+
+  - it: lets the server write pushed groups, and holds it to the groups of its source
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+    template: templates/server-people.yaml
+    asserts:
+      - contains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [groups], verbs: [create, patch, delete]}
+        documentSelector: {path: kind, value: Role}
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: 'spec.source == "pocket-id"'
+        documentIndex: 4
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: 'request.userInfo.username == "system:serviceaccount:kworkflow:kw-server"'
+        documentIndex: 4
 
   - it: gives the policy the username prefix that the server resolves
     template: templates/server-people.yaml
-    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    documentIndex: 2
     set:
       server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub, usernamePrefix: "oidc-"}
       people.scim: {tokensSecret: scim-tokens}
@@ -170,7 +194,7 @@ tests:
           path: spec.validations[3].expression
           pattern: slack
         template: templates/server-people.yaml
-        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+        documentIndex: 2
 
   - it: with people.connect.byEmail, tells the server and has the policy allow one slack account
     set:
@@ -187,4 +211,4 @@ tests:
           path: spec.validations[3].expression
           pattern: "a.system == 'slack'"
         template: templates/server-people.yaml
-        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+        documentIndex: 2

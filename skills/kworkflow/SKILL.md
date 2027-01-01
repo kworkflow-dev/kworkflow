@@ -22,7 +22,7 @@ sign-in or Slack account, they act as its `user`, with its `groups` and GitHub I
 must name that `user`. `/kw whoami` in Slack tells a person whom kworkflow takes them for. The
 inbox refuses a person whose record has `suspended: true`. A fifth kind, `Group`, lists pushed
 people of one `source` by the UID of their `Person`, and a member has the group
-`<source>:<displayName>` beside the record's groups, such as `pocket-id:Site Team`. Name that in a policy. When it can't check the records for 5
+`<source>:<displayName>` beside the record's groups, such as `pocket-id:Site Team`, which the identity provider's push writes from its groups. Name that in a policy, and know that renaming the group at the provider changes the name. When it can't check the records for 5
 minutes, it refuses everyone until it can.
 
 [references/schema.md](references/schema.md) lists every field with its type and rules.

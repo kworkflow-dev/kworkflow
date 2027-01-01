@@ -1,5 +1,5 @@
 // Package scim serves the SCIM routes that Pocket ID calls, and writes what an identity provider pushes
-// into Person records. It serves users only, and a provider may push GET, POST, PUT and DELETE.
+// into Person and Group records. A provider may push GET, POST, PUT and DELETE, for users and groups.
 package scim
 
 import (
@@ -34,6 +34,7 @@ const (
 	MaxPeople = 10000
 
 	maxBody       = 64 << 10
+	maxGroupBody  = 1 << 20 // 10,000 members at about 55 bytes each
 	maxPage       = 1000
 	maxName       = 256 // the CRD's limit of a name
 	maxEmail      = 320 // the CRD's limit of an address
@@ -91,10 +92,10 @@ func conflict(format string, a ...any) *failure {
 // request is what the log line of one request says.
 type request struct {
 	resource, method string // the labels of the metric, from a short list
-	// person is the record that the request changed, or read by its ID.
-	person string
-	// people counts the records that a list answered.
-	people int
+	// record is the name of the record that the request changed, or read by its ID.
+	record string
+	// count counts the records that a list answered.
+	count int
 	// status is the success status, when it is not 200.
 	status int
 }
@@ -126,7 +127,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("scim.resource", q.resource), attribute.String("scim.outcome", outcome))
 	if outcome != "unauthorized" && outcome != "no_tokens" {
 		h.Logger.InfoContext(ctx, "scim request", "audit", true, "source", h.Source, "resource", q.resource, "method", q.method,
-			"outcome", outcome, "status", status, "person", q.person, "people", q.people)
+			"outcome", outcome, "status", status, "record", q.record, "count", q.count)
 	}
 }
 
@@ -146,23 +147,26 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, q *request) err
 	if id != "" {
 		resource += "/{id}"
 	}
-	allow, ok := map[string]string{"Users": "GET, POST", "Users/{id}": "PUT, DELETE", "Groups": "GET"}[resource]
+	allow, ok := map[string]string{"Users": "GET, POST", "Users/{id}": "PUT, DELETE", "Groups": "GET, POST", "Groups/{id}": "PUT, DELETE"}[resource]
 	if !ok || strings.Contains(id, "/") {
-		return &failure{http.StatusNotFound, "", "this server serves /Users and, with no groups in it, /Groups", "unsupported"}
+		return &failure{http.StatusNotFound, "", "this server serves /Users and /Groups", "unsupported"}
 	}
 	q.resource = strings.ToLower(strings.TrimSuffix(resource, "/{id}"))
 	if !slices.Contains(strings.Split(allow, ", "), r.Method) {
 		w.Header().Set("Allow", allow)
 		return &failure{http.StatusMethodNotAllowed, "", "this server takes " + allow + " here", "unsupported"}
 	}
-	switch {
-	case q.resource == "groups":
-		answer(w, http.StatusOK, page(r, nil))
-		return nil
-	case r.Method == http.MethodGet:
+	if r.Method == http.MethodGet {
+		if q.resource == "groups" {
+			return h.listGroups(w, r, q)
+		}
 		return h.list(w, r, q)
 	}
-	body, err := httpx.ReadBody(w, r, maxBody, &failure{http.StatusRequestEntityTooLarge, "", "the body is over 64 KiB", "invalid"})
+	limit := int64(maxBody)
+	if q.resource == "groups" {
+		limit = maxGroupBody
+	}
+	body, err := httpx.ReadBody(w, r, limit, &failure{http.StatusRequestEntityTooLarge, "", fmt.Sprintf("the body is over %d KiB", limit>>10), "invalid"})
 	if err != nil {
 		return err
 	}
@@ -194,7 +198,7 @@ func (h *Handler) authorize(r *http.Request) error {
 	return nil
 }
 
-func page(r *http.Request, all []user) map[string]any {
+func page[T any](r *http.Request, all []T) map[string]any {
 	n := len(all)
 	start, _ := strconv.Atoi(cmp.Or(r.URL.Query().Get("startIndex"), "1"))
 	count, err := strconv.Atoi(r.URL.Query().Get("count"))
@@ -202,7 +206,7 @@ func page(r *http.Request, all []user) map[string]any {
 		count = maxPage
 	}
 	from := min(max(start-1, 0), n)
-	out := append([]user{}, all[from:min(from+count, n)]...)
+	out := append([]T{}, all[from:min(from+count, n)]...)
 	return map[string]any{"schemas": []string{listSchema}, "totalResults": n, "startIndex": from + 1, "itemsPerPage": len(out), "Resources": out}
 }
 
@@ -230,7 +234,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, q *request) error
 	for i := range all {
 		users[i] = h.view(&all[i])
 	}
-	q.people = len(users)
+	q.count = len(users)
 	answer(w, http.StatusOK, page(r, users))
 	return nil
 }
@@ -312,8 +316,12 @@ func (h *Handler) signIn(externalID string) v1alpha1.Account {
 // write handles POST, PUT and DELETE. When somebody else wrote the record meanwhile, it decides again from the
 // list on, up to five times (TestAWriteDecidesAgainAfterAConflict).
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
+	once := h.writeOnce
+	if q.resource == "groups" {
+		once = h.writeGroup
+	}
 	for try := 1; ; try++ {
-		err := h.writeOnce(w, r, q, id, body)
+		err := once(w, r, q, id, body)
 		if try == 5 || !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) && !apierrors.IsNotFound(err) {
 			return err
 		}
@@ -339,7 +347,7 @@ func (h *Handler) writeOnce(w http.ResponseWriter, r *http.Request, q *request, 
 			return &failure{http.StatusNotFound, "", "no such user", "not_found"}
 		}
 		current = &all[i]
-		q.person = current.Name
+		q.record = current.Name
 	}
 	if r.Method == http.MethodDelete {
 		c := *current.Spec.SCIM
@@ -374,7 +382,7 @@ func (h *Handler) writeOnce(w http.ResponseWriter, r *http.Request, q *request, 
 	if err != nil {
 		return err
 	}
-	q.person = saved.Name
+	q.record = saved.Name
 	answer(w, q.status, h.view(saved))
 	return nil
 }
@@ -445,23 +453,26 @@ func (h *Handler) store(ctx context.Context, current *v1alpha1.Person, c v1alpha
 		err = h.Kube.Patch(ctx, saved, ctrlclient.MergeFromWithOptions(current, ctrlclient.MergeFromWithOptimisticLock{}))
 	}
 	if apierrors.IsInvalid(err) {
-		// A field's own error can quote the value, an address for one. The policy's message names none.
-		var fields []string
-		reason := ""
-		if status, ok := err.(apierrors.APIStatus); ok && status.Status().Details != nil {
-			for _, cause := range status.Status().Details.Causes {
-				if cause.Field != "" {
-					fields = append(fields, cause.Field)
-				}
-			}
-		}
-		if len(fields) > 0 {
-			reason = "Fields: " + strings.Join(fields, ", ")
-		} else {
-			reason = err.Error()
-		}
-		h.Logger.WarnContext(ctx, "the API server refused a pushed person", "audit", true, "source", h.Source, "record", saved.Name, "reason", reason)
-		return nil, invalid("the API server refused the person. %s", reason)
+		return nil, h.refused(ctx, err, "person", saved.Name)
 	}
 	return saved, err
+}
+
+// refused tells the provider which fields of a pushed record the API server refused, and not their values: a
+// field's own error can quote one, an address for example. The policy's message names none.
+func (h *Handler) refused(ctx context.Context, err error, kind, record string) error {
+	var fields []string
+	if status, ok := err.(apierrors.APIStatus); ok && status.Status().Details != nil {
+		for _, cause := range status.Status().Details.Causes {
+			if cause.Field != "" {
+				fields = append(fields, cause.Field)
+			}
+		}
+	}
+	reason := err.Error()
+	if len(fields) > 0 {
+		reason = "Fields: " + strings.Join(fields, ", ")
+	}
+	h.Logger.WarnContext(ctx, "the API server refused a pushed "+kind, "audit", true, "source", h.Source, "record", record, "reason", reason)
+	return invalid("the API server refused the %s. %s", kind, reason)
 }

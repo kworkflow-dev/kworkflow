@@ -25,7 +25,6 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
-	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -467,11 +466,11 @@ func TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary(t *testing.T) {
 	}
 }
 
-// TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary starts the server binary against an API server
-// that holds jan, a pushed person who signs in, and a Group of his source with him in it. A run waits for
-// the group pocket-id:Site Team alone. Jan sees the task and a person who isn't in the group doesn't.
-// Once the Group drops him, his list is empty and his approval is refused. Once the Group lists him
-// again, he approves and the run completes.
+// TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary starts the server binary with SCIM against an API server
+// that holds jan and ida, pushed people who sign in. Pocket ID's POST makes the group Site Team with jan in it.
+// A run waits for the group pocket-id:Site Team alone. Jan sees the task and ida doesn't. Once a PUT drops him,
+// his list is empty and his approval is refused. Once a PUT lists him again, he approves and the run
+// completes. A DELETE removes the group.
 func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 	kube, kubeconfig := testCluster(t)
 	tc := dial(t)
@@ -484,21 +483,45 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 	ida := &v1alpha1.Person{Namespace: testNS, Name: "ida", Spec: v1alpha1.PersonSpec{User: "ida",
 		Accounts: []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: issuer + "#i1"}}, SCIM: &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "i1"}}}
 	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, jan, ida)
-	site := &v1alpha1.Group{Namespace: testNS, Name: people.GroupName("pocket-id", "s1"),
-		Spec: v1alpha1.GroupSpec{Source: "pocket-id", ExternalID: "s1", DisplayName: "Site Team", Members: []types.UID{jan.UID}}}
-	apply(t, t.Context(), kube, site)
 
 	dir := t.TempDir()
-	inboxTokens := filepath.Join(dir, "tokens.json")
-	if err := os.WriteFile(inboxTokens, []byte(`{"e2e-admin": {"user": "admin"}}`), 0o600); err != nil {
-		t.Fatal(err)
+	inboxTokens, scimTokens := filepath.Join(dir, "tokens.json"), filepath.Join(dir, "scim-tokens")
+	const scimToken = "e2e-scim-token-0123456789abcdef0123456789"
+	for file, content := range map[string]string{inboxTokens: `{"e2e-admin": {"user": "admin"}}`, scimTokens: scimToken + "\n"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-groups-server.log"),
 		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", inboxTokens, "--event-namespaces", testNS, "--oidc-issuer", issuer,
-			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub"}}
+			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub", "--scim-tokens", scimTokens, "--scim-source", "pocket-id"}}
 	server.start()
 	t.Cleanup(server.crash)
 	base := "http://" + server.addr("http")
+	group := func(method, path string, members ...types.UID) string {
+		var list []string
+		for _, m := range members {
+			list = append(list, `{"value":"`+string(m)+`"}`)
+		}
+		body := `{"externalId":"s1","schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"Site Team","members":[` + strings.Join(list, ",") + `]}`
+		req, err := http.NewRequestWithContext(t.Context(), method, base+"/scim/v2/Groups"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+scimToken)
+		req.Header.Set("Content-Type", "application/scim+json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct{ ID string }
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode/100 != 2 {
+			t.Fatalf("%s /Groups%s: status %d", method, path, resp.StatusCode)
+		}
+		return out.ID
+	}
 	call := func(method, path, subject, body string) (int, map[string]any) {
 		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
 		if err != nil {
@@ -523,6 +546,21 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 		}
 		return items
 	}
+
+	waitFor(t, 30*time.Second, "the server to answer a push", func() bool {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/scim/v2/Groups", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+scimToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	})
+	id := group("POST", "", jan.UID)
 
 	queue := testutil.Queue(t)
 	w := testutil.Worker(tc, queue, worker.Options{})
@@ -551,21 +589,13 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 		t.Fatalf("ida, who is in no group, sees %d tasks", len(items))
 	}
 
-	listed := site.DeepCopy()
-	site.Spec.Members = nil
-	if err := kube.Patch(t.Context(), site, ctrlclient.MergeFrom(listed)); err != nil {
-		t.Fatal(err)
-	}
+	group("PUT", "/"+id)
 	waitFor(t, 30*time.Second, "jan to lose the task once the group drops him", func() bool { return len(tasks("j1")) == 0 })
 	if status, _ := call("POST", "/v1/tasks/respond", "j1", `{"id":"`+task+`","approved":true}`); status == http.StatusOK {
 		t.Fatal("jan approved a task of a group that dropped him")
 	}
 
-	dropped := site.DeepCopy()
-	site.Spec.Members = []types.UID{jan.UID}
-	if err := kube.Patch(t.Context(), site, ctrlclient.MergeFrom(dropped)); err != nil {
-		t.Fatal(err)
-	}
+	group("PUT", "/"+id, jan.UID)
 	waitFor(t, 30*time.Second, "jan to approve again", func() bool {
 		status, _ := call("POST", "/v1/tasks/respond", "j1", `{"id":"`+task+`","approved":true}`)
 		return status == http.StatusOK
@@ -573,5 +603,10 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 	waitFor(t, time.Minute, "the run to complete", func() bool {
 		d, err := tc.DescribeWorkflow(t.Context(), runID, "")
 		return err == nil && d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	})
+	group("DELETE", "/"+id)
+	var groups v1alpha1.GroupList
+	waitFor(t, 30*time.Second, "the group to be gone", func() bool {
+		return kube.List(t.Context(), &groups, ctrlclient.InNamespace(testNS)) == nil && len(groups.Items) == 0
 	})
 }

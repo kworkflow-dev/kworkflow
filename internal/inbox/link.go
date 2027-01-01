@@ -33,10 +33,10 @@ type Links struct {
 
 const (
 	linkPrefix = "kw1."
-	// A signature or a mac made for another use doesn't pass for these (TestAnOldOrChangedLinkIsRefused).
+	// A signature under another label, and a mac under another label, fail (TestAnOldOrChangedLinkIsRefused, TestALinkNeedsTheSameVerifiedAddress).
 	linkLabel    = "kworkflow connect link v1\n"
 	addressLabel = "kworkflow connect address v1\n"
-	// linkLife is how long a link works. It is stored nowhere (TestAnOldOrChangedLinkIsRefused).
+	// linkLife is how long a link works, and a link dated over a minute ahead is refused too (TestAnOldOrChangedLinkIsRefused, TestALinkFromTheFutureIsRefused).
 	linkLife = 30 * time.Minute
 	// maxLinkText bounds the handle and the workspace that a bridge puts in a link, and maxLink the body of a request that brings one.
 	maxLinkText = 128
@@ -55,14 +55,14 @@ type connectLink struct {
 }
 
 var (
-	errLinkInvalid = &httpx.StatusError{Status: http.StatusBadRequest, Msg: "this link is not one that I made", Reason: LinkInvalid}
-	errLinkExpired = &httpx.StatusError{Status: http.StatusBadRequest, Msg: "this link is over 30 minutes old. Ask me again in Slack", Reason: LinkExpired}
+	errLinkInvalid = &httpx.StatusError{Status: http.StatusBadRequest, Msg: "this link is not one that I made", Reason: linkInvalid}
+	errLinkExpired = &httpx.StatusError{Status: http.StatusBadRequest, Msg: "this link is over 30 minutes old. Ask me again in Slack", Reason: linkExpired}
 )
 
-// The reasons that a 400 for a link gives in httpx.ReasonHeader.
+// The reasons that a 400 for a link gives in httpx.ReasonHeader. The page reads them.
 const (
-	LinkInvalid = "link_invalid"
-	LinkExpired = "link_expired"
+	linkInvalid = "link_invalid"
+	linkExpired = "link_expired"
 )
 
 // addressMac is the mac of an address in lower case ASCII.
@@ -93,7 +93,11 @@ func (b *Inbox) openLink(s string) (connectLink, error) {
 	if err := json.Unmarshal(body, &l); err != nil {
 		return connectLink{}, errLinkInvalid
 	}
-	if age := b.now().Sub(time.Unix(l.Issued, 0)); age > linkLife || age < -time.Minute {
+	age := b.now().Sub(time.Unix(l.Issued, 0))
+	if age < -time.Minute {
+		return connectLink{}, errLinkInvalid
+	}
+	if age > linkLife {
 		return connectLink{}, errLinkExpired
 	}
 	return l, nil
@@ -102,7 +106,7 @@ func (b *Inbox) openLink(s string) (connectLink, error) {
 // offerLink answers a bridge with a link for the account, when no record lists it.
 func (b *Inbox) offerLink(w http.ResponseWriter, r *http.Request, account v1alpha1.Account, handle, workspace, address string) error {
 	ctx := r.Context()
-	if len(handle) > maxLinkText || len(workspace) > maxLinkText || len(b.SigningKey) == 0 {
+	if len(handle) > maxLinkText || len(workspace) > maxLinkText {
 		return httpx.Error(http.StatusBadRequest, "the handle and the workspace are at most 128 bytes each")
 	}
 	if _, found, err := b.Account(ctx, string(account.System), account.ID); err != nil {
@@ -123,7 +127,7 @@ func (b *Inbox) offerLink(w http.ResponseWriter, r *http.Request, account v1alph
 // connected (it is added), no_match (the addresses differ or aren't verified), taken (another record lists the
 // account), has_account (the record lists another Slack account), no_record (no record lists the sign-in),
 // operator (the API server's policy keeps the server from writing this record) or refused (the record is
-// suspended, inactive or broken, or two records fit). It has no address.
+// suspended, inactive or broken, or several records fit). It has no address.
 type linkAnswer struct {
 	State string `json:"state"`
 	Match bool   `json:"match"`
@@ -179,6 +183,7 @@ func (b *Inbox) linkRequest(w http.ResponseWriter, r *http.Request) error {
 	switch {
 	case apierrors.IsInvalid(err) || apierrors.IsForbidden(err):
 		outcome = "operator"
+		b.Logger.InfoContext(ctx, "the API server refused the write of a link", "audit", true, "account", l.Account, "error", err)
 	case err != nil:
 		b.Logger.ErrorContext(ctx, "connect an account with a link", "error", err)
 		people.CountConnect(ctx, "link", "failed")
@@ -207,7 +212,7 @@ func linkState(outcome string, connect bool) string {
 		return "connected"
 	case "none":
 		return "no_record"
-	case "ambiguous":
+	case "several":
 		return "refused"
 	}
 	return outcome
@@ -222,7 +227,9 @@ func (b *Inbox) auditLink(ctx context.Context, outcome string, added people.Adde
 }
 
 // linkPick is the record that lists the sign-in, or else the record whose user is the token's name and that lists no
-// sign-in. The second is only for a claim that a person can't change to another's name.
+// sign-in. The second is only for usernameClaim sub or email. With email the address already decides which user
+// kworkflow sees, so the link gives nothing new. Another claim, such as preferred_username, may pass to somebody else,
+// so an operator writes that record (TestALinkAddsOneSlackAccount).
 func linkPick(signIn, user string, byName bool) people.Pick {
 	return func(all []v1alpha1.Person) (*v1alpha1.Person, string) {
 		var own, named []*v1alpha1.Person
@@ -245,6 +252,6 @@ func linkPick(signIn, user string, byName bool) people.Pick {
 		case 1:
 			return found[0], ""
 		}
-		return nil, "ambiguous"
+		return nil, "several"
 	}
 }

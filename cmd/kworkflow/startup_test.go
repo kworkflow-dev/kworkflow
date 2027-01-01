@@ -175,6 +175,7 @@ func TestStartupRefusesAnIncompleteConfiguration(t *testing.T) {
 		{"scim without a username claim of sub", "server", []string{"--inbox-tokens", agentTokens, "--scim-tokens", agentTokens, "--oidc-issuer", "https://id.example.com"}, "--scim-tokens needs --oidc-issuer and --oidc-username-claim sub"},
 		{"connect by email without scim", "server", []string{"--inbox-tokens", agentTokens, "--connect-by-email"}, "--connect-by-email needs --scim-tokens"},
 		{"connect link without a sign-in", "server", []string{"--inbox-tokens", agentTokens, "--connect-link-url", "https://inbox.example.com"}, "--connect-link-url needs --oidc-issuer"},
+		{"connect link without a host", "server", []string{"--inbox-tokens", agentTokens, "--oidc-issuer", "https://idp.example", "--oidc-client-id", "inbox", "--connect-link-url", "inbox.example.com"}, "--connect-link-url must be an http or https address with a host"},
 		{"scim with a source the CRD refuses", "server", []string{"--inbox-tokens", agentTokens, "--scim-tokens", agentTokens, "--oidc-issuer", "https://id.example.com", "--oidc-username-claim", "sub", "--scim-source", "system"}, `--scim-source "system"`},
 		{"server without a signing key", "server", []string{"--inbox-tokens", agentTokens, "--response-signing-key", ""}, "--response-signing-key is required"},
 		{"server without a namespace for people", "server", []string{"--inbox-tokens", agentTokens}, "--people-namespace is required"},

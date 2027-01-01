@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -873,6 +874,8 @@ func (f *serverFlags) checkPeople() error {
 	switch {
 	case f.connectLinkURL != "" && f.oidcIssuer == "":
 		return errors.New("--connect-link-url needs --oidc-issuer: the person signs in with it")
+	case f.connectLinkURL != "" && !hasSchemeAndHost(f.connectLinkURL):
+		return errors.New("--connect-link-url must be an http or https address with a host, such as https://inbox.example.com")
 	case f.scimTokens == "" && f.connectByEmail:
 		return errors.New("--connect-by-email needs --scim-tokens: only a pushed person connects by address")
 	case f.scimTokens == "":
@@ -885,6 +888,11 @@ func (f *serverFlags) checkPeople() error {
 		return fmt.Errorf("--oidc-groups-prefix %q is the prefix of the groups that --scim-source %q pushes, so a group of a token would be taken for a pushed one. Use another prefix", inbox.GroupsPrefix(f.groupsPrefix), f.scimSource)
 	}
 	return nil
+}
+
+func hasSchemeAndHost(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // toolHostsFlag is the hosts an agent-authored RemoteMCPServer may reach. The chart sets it

@@ -184,7 +184,7 @@ We would look again when people without a provider want the same, which needs an
 
 ## 10. A signed link connects a Slack account to a record that exists
 
-2027-01-01. In use.
+2027-01-01. Decided. The server side is in. The page and the Slack button follow.
 
 With `people.connect.byLink`, a person who signs in with OIDC connects their Slack account to their own Person record by a private link,
 with or without SCIM. The link holds the Slack account and a keyed hash of the address that Slack confirmed. The inbox signs it with its own key and

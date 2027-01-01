@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,6 +20,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -52,6 +57,8 @@ type linkWorld struct {
 	mu     sync.Mutex
 	writes []string
 	now    time.Time
+	// forbid makes the API server refuse each patch, as an admission policy would.
+	forbid bool
 }
 
 func newLinkWorld(t *testing.T, persons ...v1alpha1.Person) *linkWorld {
@@ -71,6 +78,9 @@ func newLinkWorld(t *testing.T, persons ...v1alpha1.Person) *linkWorld {
 			return c.Delete(ctx, obj, opts...)
 		},
 		Patch: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+			if w.forbid {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "kworkflow.dev", Resource: "people"}, obj.GetName(), errors.New("ValidatingAdmissionPolicy denied it"))
+			}
 			dry := (&ctrlclient.PatchOptions{}).ApplyOptions(opts).DryRun != nil
 			if !dry {
 				w.wrote("patch")
@@ -211,7 +221,9 @@ func TestALinkAddsOneSlackAccount(t *testing.T) {
 		"another record lists the account":          {persons: []v1alpha1.Person{jane(), person("bob", slackAccount("T1/U1"))}, state: "taken"},
 		"the same record lists it":                  {persons: []v1alpha1.Person{jane(slackAccount("T1/U1"))}, state: "connected"},
 		"no record":                                 {state: "no_record"},
-		"a name a person can change":                {persons: []v1alpha1.Person{person("alice@example.com")}, claim: map[string]any{"email": "alice@example.com"}, state: "connected", added: "alice@example.com"},
+		"two records list the sign-in":              {persons: []v1alpha1.Person{jane(), person("bob", signedUp)}, state: "refused"},
+		"a name that passes to somebody else":       {persons: []v1alpha1.Person{person("alice@example.com")}, userClaim: "preferred_username", claim: map[string]any{"preferred_username": "alice@example.com"}, state: "no_record"},
+		"a name from sub":                           {persons: []v1alpha1.Person{person("s1")}, userClaim: "sub", state: "connected", added: "s1"},
 		"a record of the name that lists a sign-in": {persons: []v1alpha1.Person{person("alice@example.com", signInAccount("other"))}, code: http.StatusForbidden},
 		"a suspended record with the sign-in":       {persons: []v1alpha1.Person{suspended}, code: http.StatusForbidden},
 		"an inactive record":                        {persons: []v1alpha1.Person{inactive}, code: http.StatusForbidden},
@@ -341,7 +353,7 @@ func TestAnOldOrChangedLinkIsRefused(t *testing.T) {
 	w.now = w.now.Add(time.Second)
 	rec := w.post(token, `{"link":"`+link+`","connect":true}`)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.Equal(t, LinkExpired, rec.Header().Get(httpx.ReasonHeader))
+	require.Equal(t, linkExpired, rec.Header().Get(httpx.ReasonHeader))
 	w.now = w.now.Add(-linkLife - time.Second)
 
 	body, signature, _ := strings.Cut(strings.TrimPrefix(link, linkPrefix), ".")
@@ -363,7 +375,7 @@ func TestAnOldOrChangedLinkIsRefused(t *testing.T) {
 	} {
 		rec := w.post(token, `{"link":"`+bad+`","connect":true}`)
 		require.Equal(t, http.StatusBadRequest, rec.Code, what)
-		require.Equal(t, LinkInvalid, rec.Header().Get(httpx.ReasonHeader), what)
+		require.Equal(t, linkInvalid, rec.Header().Get(httpx.ReasonHeader), what)
 	}
 	require.Empty(t, w.writes)
 	require.Empty(t, w.slackOf("jane"))
@@ -506,4 +518,51 @@ func TestALinkCountsByHowItFoundThePerson(t *testing.T) {
 	require.EqualValues(t, 0, metricstest.Value(t, "kw_people_connected_total", labels)-before, "asking counts nothing")
 	_, _ = w.answer(w.token(nil), w.link("alice@example.com"), true)
 	require.EqualValues(t, 1, metricstest.Value(t, "kw_people_connected_total", labels)-before)
+}
+
+// TestAWriteThatTheAPIServerForbidsGivesOperator has a record that the policy keeps the server from writing answer
+// operator, with the API server's reason in the log and no address.
+func TestAWriteThatTheAPIServerForbidsGivesOperator(t *testing.T) {
+	w := newLinkWorld(t, person("jane", signedUp))
+	w.forbid = true
+	code, out := w.answer(w.token(nil), w.link("alice@example.com"), true)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "operator", out.State)
+	require.Contains(t, w.log.String(), "ValidatingAdmissionPolicy denied it")
+	require.NotContains(t, w.log.String(), "alice@example.com")
+}
+
+// TestALinkFromTheFutureIsRefused has a link dated more than a minute ahead fail, so a clock that is wrong or a link
+// made by hand doesn't last longer than 30 minutes.
+func TestALinkFromTheFutureIsRefused(t *testing.T) {
+	w := newLinkWorld(t, person("jane", signedUp))
+	link := w.link("alice@example.com")
+	w.now = w.now.Add(-2 * time.Minute)
+	rec := w.post(w.token(nil), `{"link":"`+link+`","connect":true}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, linkInvalid, rec.Header().Get(httpx.ReasonHeader))
+	w.now = w.now.Add(time.Minute)
+	code, _ := w.answer(w.token(nil), link, false)
+	require.Equal(t, http.StatusOK, code, "a minute of clock difference between servers is allowed")
+	require.Empty(t, w.writes)
+}
+
+// TestABodyOver4KiBIsRefused has the route read no more than 4 KiB.
+func TestABodyOver4KiBIsRefused(t *testing.T) {
+	w := newLinkWorld(t, person("jane", signedUp))
+	rec := w.post(w.token(nil), `{"link":"`+strings.Repeat("a", 4<<10)+`"}`)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+}
+
+// TestAMacUnderAnotherLabelDoesNotMatch has a link whose address mac is made under the label of the signature fail to
+// match, though the inbox signed the link.
+func TestAMacUnderAnotherLabelDoesNotMatch(t *testing.T) {
+	w := newLinkWorld(t, person("jane", signedUp))
+	mac := hmac.New(sha256.New, w.ib.SigningKey.Seed())
+	mac.Write([]byte(linkLabel + "alice@example.com"))
+	link := w.ib.signLink(connectLink{Account: "T1/U1", Handle: "@jane", Issued: w.now.Unix(), Address: mac.Sum(nil)})
+	code, out := w.answer(w.token(nil), link, true)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "no_match", out.State)
+	require.Empty(t, w.writes)
 }

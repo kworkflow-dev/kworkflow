@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.39.0-alpha.15](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.14...v0.39.0-alpha.15) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** with SCIM on and "Sync groups" on at Pocket ID, a sync deletes each Group of the push's source that Pocket ID doesn't have, including one written by hand with that source and the right name. Write hand-made Groups under a source that no push uses before you turn group sync on. The server needs create, patch and delete on groups, which the chart's Role gives, so upgrade the chart with the server.
+* **people:** the server needs the new Group CRD and the right to list and watch groups, so apply the CRDs and upgrade the chart together. Without the CRD it stops at start and says to apply it. Without the right it runs, isn't ready, and refuses everyone with 503. A source can't be oidc or kubeadm, which 0.39.0-alpha.14 accepted. A server or chart with one as people.scim.source refuses to start or render, and the API server refuses a new Person with one. A Person that has one keeps working. To change it, delete the Person and create another.
+
+### Features
+
+* **chart:** say when the identity provider's push stops ([fa89b3e](https://github.com/kworkflow-dev/kworkflow/commit/fa89b3eda2fb810a651af2cef65774438966f685))
+* **chart:** say when the push of people stops ([bbdf285](https://github.com/kworkflow-dev/kworkflow/commit/bbdf285d2a501a6e7e98c920e4b66e84e014fdef))
+* **chat:** open a code channel in Slack ([1152552](https://github.com/kworkflow-dev/kworkflow/commit/115255201baf4c0746f897550f9f30d319f0ee12))
+* **chat:** open a code channel in Slack ([fae947c](https://github.com/kworkflow-dev/kworkflow/commit/fae947c609d522c9dee021e6842fe60124633fd3))
+* **chat:** read and write a whole channel ([47131ed](https://github.com/kworkflow-dev/kworkflow/commit/47131ed91cd4a97c6c7e2e0a06d3fdfb09a260fb))
+* **people:** groups as objects ([08b0bd9](https://github.com/kworkflow-dev/kworkflow/commit/08b0bd9f60b2937881cf122dc511339b059cbdf2))
+* **server:** take groups from SCIM ([5ffe046](https://github.com/kworkflow-dev/kworkflow/commit/5ffe04665a89551b9fc2f287bca9f31da67a0189))
+* **slack:** connect a pushed person's Slack account by address ([6971387](https://github.com/kworkflow-dev/kworkflow/commit/6971387057d3bc469c35eb1a39edf38f4736024c))
+* **slack:** connect a pushed person's Slack account by address ([ebe50f8](https://github.com/kworkflow-dev/kworkflow/commit/ebe50f8310d94d3ee80cbd6c3f77fac073e2f5ba))
+
+
+### Bug Fixes
+
+* **chart:** keep releases apart and say what the push alert misses ([bfb59d6](https://github.com/kworkflow-dev/kworkflow/commit/bfb59d69db6a6e4b73ef8bbf71706c8974922fb9))
+* **server:** delete a group whose PUT the server won't store ([13515a1](https://github.com/kworkflow-dev/kworkflow/commit/13515a1ec85a4304944aa34419219d7cadd1a8ff))
+* **server:** free the name of a group that is being deleted ([ce64b8b](https://github.com/kworkflow-dev/kworkflow/commit/ce64b8b120ae45c3a926a851874df07d953d4ff9))
+* **slackbridge:** read one page of a whole channel for an agent's context ([617af93](https://github.com/kworkflow-dev/kworkflow/commit/617af9327f15949fa9531edc6f264192bcddfdfd))
+* **slackbridge:** try again when Slack's answer names no channel ([fb00604](https://github.com/kworkflow-dev/kworkflow/commit/fb00604415e8b6333cf691ab0d406b538b289ac4))
+* **slack:** give the server its own time and make the try tests wait for every caller ([86f78df](https://github.com/kworkflow-dev/kworkflow/commit/86f78dfb5e951a0ba13a2eeb05ea474fa520200f))
+* **slack:** settle the review of connect by address ([02f286c](https://github.com/kworkflow-dev/kworkflow/commit/02f286cc0d57798426143c0201717cf5d3df926b))
+
 ## [0.39.0-alpha.14](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.13...v0.39.0-alpha.14) (2027-01-01)
 
 

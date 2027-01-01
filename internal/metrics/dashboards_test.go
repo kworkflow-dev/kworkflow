@@ -13,6 +13,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// alertFiles are the chart's rule files. files/alerts-scim.yaml is in the PrometheusRule only with SCIM on.
+var alertFiles = []string{"../../charts/kworkflow/files/alerts.yaml", "../../charts/kworkflow/files/alerts-scim.yaml"}
+
 // Every kw_ metric the chart's dashboards and alerts query is one the code names.
 func TestChartQueriesOnlyMetricsTheCodeEmits(t *testing.T) {
 	emitted := map[string]bool{}
@@ -37,7 +40,7 @@ func TestChartQueriesOnlyMetricsTheCodeEmits(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no dashboards found: %v", err)
 	}
-	files = append(files, "../../charts/kworkflow/files/alerts.yaml")
+	files = append(files, alertFiles...)
 	queried := regexp.MustCompile(`kw_[a-z_]+`)
 	series := regexp.MustCompile(`_(bucket|count|sum)$`)
 	for _, f := range files {
@@ -132,7 +135,7 @@ func TestEveryAlertIsDocumentedAndTested(t *testing.T) {
 		}
 		return string(src)
 	}
-	var rules struct {
+	type ruleFile struct {
 		Groups []struct {
 			Rules []struct {
 				Alert       string `json:"alert"`
@@ -142,7 +145,12 @@ func TestEveryAlertIsDocumentedAndTested(t *testing.T) {
 			} `json:"rules"`
 		} `json:"groups"`
 	}
-	read("../../charts/kworkflow/files/alerts.yaml", &rules)
+	var rules ruleFile
+	for _, file := range alertFiles {
+		var one ruleFile
+		read(file, &one)
+		rules.Groups = append(rules.Groups, one.Groups...)
+	}
 	var promtool struct {
 		Tests []struct {
 			AlertRuleTest []struct {

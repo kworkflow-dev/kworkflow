@@ -120,6 +120,25 @@ func sent(t *testing.T, labels map[string]string) float64 {
 	return metricstest.Value(t, "kw_scim_requests_total", labels)
 }
 
+// KworkflowPeoplePushStopped reads this gauge, which holds the server's start until a list of users answers.
+func TestTheListOfUsersIsTimed(t *testing.T) {
+	listed := func() float64 { return metricstest.Value(t, "kw_scim_users_listed_timestamp_seconds", nil) }
+	p := newPush(t, nil)
+	require.InDelta(t, time.Now().Unix(), listed(), 5)
+
+	usersListedAt.Record(t.Context(), 0)
+	for _, authorization := range []string{"", "Bearer " + strings.Repeat("x", 48)} {
+		p.callWith(authorization, "GET", listPath, "")
+	}
+	require.Zero(t, listed(), "a refused list")
+	p.h.Kube = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).Build()
+	p.expect(200, "GET", "/scim/v2/Groups", "")
+	p.expect(201, "POST", "/scim/v2/Users", alice)
+	require.Zero(t, listed(), "a list of groups and a write")
+	p.expect(200, "GET", listPath, "")
+	require.InDelta(t, time.Now().Unix(), listed(), 5)
+}
+
 func TestTheTokens(t *testing.T) {
 	p := newPush(t, nil)
 	// No call here may ask the API server, whose client is nil. A wrong token is refused before anything is read.

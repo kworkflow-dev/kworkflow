@@ -204,9 +204,11 @@ A caller posts a structured CloudEvent to `POST /v1/events/<namespace>/<source>`
 `id`, `source` and `type` are required. The gateway dedupes on `source` plus `id`.
 A payload that is not JSON can go in `data_base64`, as CloudEvents specifies, in place of
 `data`. The gateway decodes it and reads the bytes as it reads a Kafka message body: `event.data` is the
-parsed JSON when the bytes are JSON, and a string otherwise. An event with both `data` and
-`data_base64`, or with a `data_base64` that is not base64, gets a 400. A NATS message or Kafka record
-like that goes to the dead-letter subject or topic.
+parsed JSON when the bytes are JSON, and a string otherwise. It ignores `datacontenttype`, so `text/plain`
+bytes `1.10` become the number 1.1. An event with both `data` and `data_base64` (a `data` of `null` counts as
+none), with a `data_base64` that is not base64, or with bytes that are not valid UTF-8, such as an
+image, gets a 400. A NATS message or Kafka record like that goes to the dead-letter subject or topic,
+or is dropped with a warning when the source has none.
 `initiator` is an extension attribute that becomes `run.initiator` for a shared token. For a
 Kubernetes token, `run.initiator` is the authenticated identity, such as
 `system:serviceaccount:team-a:ci`, whatever the body says, and `run.initiatorSystem` is
@@ -225,7 +227,7 @@ with `specversion`) reads like a `direct` event. Any other message becomes:
 | `event.id` | `<stream>-<sequence>` |
 | `event.type` | The message's subject |
 | `event.source` | The stream name |
-| `event.data` | The body, parsed when it is JSON and a string otherwise |
+| `event.data` | The body, parsed when it is JSON and a string otherwise. Bytes that are not UTF-8 become U+FFFD |
 
 ## kafka
 
@@ -238,7 +240,7 @@ a `direct` event. A binary-mode CloudEvent, with a `ce_specversion` header, take
 | `event.id` | `<topic>-<partition>-<offset>` |
 | `event.type` | The topic |
 | `event.source` | The topic |
-| `event.data` | The body, parsed when it is JSON and a string otherwise |
+| `event.data` | The body, parsed when it is JSON and a string otherwise. Bytes that are not UTF-8 become U+FFFD |
 
 ## schedule
 
@@ -261,7 +263,7 @@ can't read it. A step that needs it reads `run.scheduledTime`.
 |---|---|
 | 202 | `accepted`. At least one trigger matched or one correlation key had a value, and a durable dispatch starts its runs and delivers it to waiting runs. The body lists the runs as `targets` and the keys' mailboxes as `mailboxes`. Each run and each delivery succeeds or fails on its own, with retries for 24 hours. After that the dispatch drops it, and the worker logs `event dropped` at ERROR and counts it under `kw_dispatch_dropped_total`. The dispatch's history is at most 18 times the start's size, so every start Temporal accepts stays under its 50 MB history limit. A run of a trigger with `concurrency` is listed once it has reached its lane, which may still skip or supersede it. |
 | 200 | `duplicate` (the event ID was seen before) or `noMatch` (no trigger matched and no correlation key had a value). The body's `outcome` says which. The gateway evaluates each delivery again, so a `duplicate` body lists the `targets` and `mailboxes` the event matches now, and a redelivery that now matches nothing gets `noMatch` instead of `duplicate`. Either can differ from what the first delivery started when the evaluation differs, for example after a trigger or key changed, a trigger was suspended or deleted, or a trigger was skipped on the evaluation deadline. |
-| 400 | The delivery is malformed: a body that is not JSON, a GitHub delivery without `X-GitHub-Event` or whose `X-GitHub-Event` does not match the body's shape, a CloudEvent without `id`, `source` or `type`, or with both `data` and `data_base64`, or a `data_base64` that is not base64, or an Alertmanager notification without `groupKey` or a `firing` or `resolved` status. |
+| 400 | The delivery is malformed: a body that is not JSON, a GitHub delivery without `X-GitHub-Event` or whose `X-GitHub-Event` does not match the body's shape, a CloudEvent without `id`, `source` or `type`, or with both `data` and `data_base64`, or a `data_base64` that is not base64 or not UTF-8, or an Alertmanager notification without `groupKey` or a `firing` or `resolved` status. |
 | 401 | The signature or token does not match any key, and on a `direct` or `alertmanager` source it is not a valid Kubernetes token for the event audience either. A `genericHMAC` delivery without its `webhook-id`, `webhook-timestamp` or `webhook-signature` header, or with a timestamp more than five minutes off, gets 401 too. Keys compare as exact bytes, so a trailing newline in the Secret breaks every delivery. |
 | 403 | A valid Kubernetes token whose identity may not `create` `eventsources/events` on this source. |
 | 404 | No such source, or the wrong route for its kind, such as a `direct` source posted to `/hooks/...`. |

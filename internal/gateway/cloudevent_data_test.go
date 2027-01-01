@@ -33,6 +33,7 @@ func TestStructuredCloudEventData(t *testing.T) {
 				"JSON bytes are parsed like data":        {`"data_base64":"` + b64(`{"n":1}`) + `"}`, map[string]any{"n": 1.0}},
 				"other bytes are a string, as in binary": {`"data_base64":"` + b64("plain text") + `"}`, "plain text"},
 				"inline data is as it was":               {`"data":{"n":2}}`, map[string]any{"n": 2.0}},
+				"null data with data_base64":             {`"data":null,"data_base64":"` + b64(`{"n":3}`) + `"}`, map[string]any{"n": 3.0}},
 				"no data is no data":                     {`"type2":1}`, nil},
 			} {
 				t.Run(name, func(t *testing.T) {
@@ -44,6 +45,8 @@ func TestStructuredCloudEventData(t *testing.T) {
 			for name, fields := range map[string]string{
 				"both data and data_base64": `"data":{"n":1},"data_base64":"` + b64("x") + `"}`,
 				"invalid base64":            `"data_base64":"not base64!"}`,
+				"a PNG header":              `"data_base64":"` + b64("\x89PNG\r\n\x1a\n") + `"}`,
+				"JSON with a raw latin-1 e": `"data_base64":"` + b64("{\"n\":\"caf\xe9\"}") + `"}`,
 			} {
 				t.Run(name+" is refused", func(t *testing.T) {
 					_, err := read(head + fields)

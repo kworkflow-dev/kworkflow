@@ -1085,7 +1085,7 @@ Until you reinstall, Slack sends the bridge no direct messages, and the bridge d
 else as before.
 
 To [connect people by their address](#connect-people-by-their-address), add `users:read` and `users:read.email` to the app's
-scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `Slack refuses users.info` until you do.
+scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
 Leave both out when `people.connect.byEmail` is off.
 
 ## Webhook mode

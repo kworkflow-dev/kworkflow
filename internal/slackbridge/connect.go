@@ -26,6 +26,9 @@ const (
 	// triedFor is how long the bridge leaves an account alone that it didn't connect, so that a person who
 	// writes again and again costs one call to Slack and one to the server (TestAnAccountThatIsNotConnectedCostsOneCall).
 	triedFor = 30 * time.Second
+	// connectWithin is the longest that one try may take. It is the timeout of the clients that cmd/kworkflow gives the
+	// bridge for Slack and for the inbox.
+	connectWithin = 30 * time.Second
 	// maxTried is how many accounts tried keeps.
 	maxTried = 10000
 )
@@ -77,18 +80,18 @@ func (b *apis) connect(ctx context.Context, team, user string) (name string, ok 
 		return "", false
 	}
 	flight := b.connecting.DoChan(string(p), func() (any, error) {
+		// The try belongs to every waiting caller, so no caller's context ends it (TestACancelledFirstCallerCostsNobodyTheAnswer).
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectWithin)
+		defer cancel()
 		ctx, span := start(ctx, "slack connect", attribute.String("slack.team", team), attribute.String("slack.user", user))
 		defer span.End()
 		c := b.connectOnce(ctx, p, team, user)
 		span.SetAttributes(attribute.String("slack.outcome", c.outcome))
 		connects.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", c.outcome)))
-		switch {
-		case ctx.Err() != nil:
-			// A try that its caller cut off says nothing about the account (TestACancelledTryIsNotRemembered).
-		case c.outcome == didConnect:
+		if c.outcome == didConnect {
 			b.known.Store(p, lookup{known: true, at: time.Now()})
 			b.tried.Remove(p)
-		default:
+		} else {
 			b.tried.Add(p, true, triedFor)
 		}
 		return c, nil
@@ -113,7 +116,7 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 	u, err := b.slack.GetUserInfoContext(ctx, user)
 	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok && e.Err == "missing_scope" {
 		b.noScope.Do(func() {
-			b.logger.ErrorContext(ctx, "Slack refuses users.info, so nobody connects by address. Add the scopes users:read and users:read.email to the Slack app and reinstall it", "error", e.Err)
+			b.logger.ErrorContext(ctx, "slack refuses users.info, so nobody connects by address. Add the scopes users:read and users:read.email to the Slack app and reinstall it", "error", e.Err)
 		})
 		return attempt{outcome: noScope}
 	}
@@ -127,7 +130,7 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 	if !u.IsEmailConfirmed || u.Profile.Email == "" {
 		if u.Profile.Email == "" {
 			b.noAddress.Do(func() {
-				b.logger.WarnContext(ctx, "Slack gave no address for a member, so the app may lack the scope users:read.email. Add it and reinstall the app")
+				b.logger.WarnContext(ctx, "slack gave no address for a member, so the app may lack the scope users:read.email. Add it and reinstall the app")
 			})
 		}
 		return attempt{outcome: notConfirmed}
@@ -146,7 +149,7 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 // couldNot logs a failure with the account it was for and never its address, and has the next try wait.
 func (b *apis) couldNot(ctx context.Context, p account, what string, err error) attempt {
 	fail(trace.SpanFromContext(ctx), causeOf(err))
-	b.logger.WarnContext(ctx, "couldn't "+what, "account", string(p), "cause", causeOf(err))
+	b.logger.WarnContext(ctx, "couldn't "+what, "account", string(p), "cause", causeOf(err)) //nolint:sloglint // each caller passes a literal
 	return attempt{outcome: trouble}
 }
 

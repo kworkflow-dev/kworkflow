@@ -1471,7 +1471,7 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
    any address takes over the Slack account of the person whose address it is.
 2. Add the scopes `users:read` and `users:read.email` to the Slack app, and reinstall it, as
    [Update an app you already have](slack.md#update-an-app-you-already-have) says. Slack gives an app a scope
-   only at a reinstall. Without them the bridge logs `Slack refuses users.info` and everybody reads
+   only at a reinstall. Without them the bridge logs `slack refuses users.info` and everybody reads
    today's note.
 3. Roll out the release, then set `people.connect.byEmail: true`. The chart refuses it without
    `people.scim.tokensSecret`. It gives the server `CONNECT_BY_EMAIL`, the bridge `connectByEmail` in its config,
@@ -1485,7 +1485,7 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
 | `slack account connected by address` from the server, and `connected a Slack account by address` from the bridge (`"audit":true`) | `record`, `system` and `account`. Check that the Slack account is the person's |
 | `slack account not connected by address` | `reason`: no pushed record has the address, more than one has, or the record is suspended, inactive or broken, or lists another Slack account |
 | `slack account not connected by address: another record lists it` (WARN) | `record` and `other`. A record made by hand lists the account that a push's record would get. Nothing connects. Hand the record over, or take the account out of one of them |
-| `Slack refuses users.info, so nobody connects by address` (ERROR) or `Slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
+| `slack refuses users.info, so nobody connects by address` (ERROR) or `slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
 | `couldn't ask Slack who a user is`, `couldn't connect a Slack account by address` (WARN, the bridge) | Slack or the server didn't answer. The bridge tries that account again after 30 seconds |
 
 A person who was deleted at the provider and made again stays unconnected: the old record, which is `inactive: Removed`, keeps the Slack

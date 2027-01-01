@@ -133,7 +133,7 @@ func (e *traced) journey() {
 	require.Eventually(e, func() bool { return e.has(connectSpan, "error") || e.has("slack missed messages") }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
 	<-done
-	e.Bridge.config.ConnectByEmail = true
+	e.config.ConnectByEmail = true
 	e.slack.SetUser("UALICE", member("alice@example.com"))
 	serve(func(ctx context.Context) {
 		c.Tell(ctx, chat.TellCall{Place: place, Person: "UALICE", Post: card(), Unmapped: true})

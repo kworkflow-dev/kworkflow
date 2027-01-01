@@ -38,10 +38,9 @@ func member(address string) map[string]any {
 
 // server is a server whose /v1/connect gives name for the address jane@example.com, as a record's would.
 type directory struct {
-	mu      sync.Mutex
-	asked   []string // the account header and the address of each call
-	by      map[string]string
-	refused int
+	mu    sync.Mutex
+	asked []string // the account header and the address of each call
+	by    map[string]string
 }
 
 func (d *directory) calls() int {
@@ -207,16 +206,33 @@ func TestAnAccountThatIsNotConnectedCostsOneCall(t *testing.T) {
 	require.NotContains(t, c.log.String(), "jane@example.com", "and never the address")
 }
 
-// TestACancelledTryIsNotRemembered has a caller give up before the try ends. The next message of the account tries again.
-func TestACancelledTryIsNotRemembered(t *testing.T) {
+// TestACancelledFirstCallerCostsNobodyTheAnswer has the caller that started the try give up while it runs. It leaves at
+// once, and the caller that joined gets the answer.
+func TestACancelledFirstCallerCostsNobodyTheAnswer(t *testing.T) {
 	c := newConnecting(t)
 	c.fs.SetUser("UJANE", member("jane@example.com"))
-	gone, cancel := context.WithCancel(t.Context())
+	gate, reached := make(chan struct{}), make(chan struct{}, 2)
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	c.fs.Broken = func(method string, _ http.ResponseWriter, _ *http.Request) bool {
+		if method == "users.info" {
+			reached <- struct{}{}
+			<-gate
+		}
+		return false
+	}
+	first, cancel := context.WithCancel(t.Context())
+	left := make(chan bool)
+	go func() { _, ok := c.b.connect(first, "T1", "UJANE"); left <- ok }()
+	<-reached
+	joined := make(chan string, 1)
+	go func() { joined <- c.say(t, "T1", "UJANE") }()
+	time.Sleep(testutil.Scale(200 * time.Millisecond)) // singleflight shows no waiter to wait on; a late one starts its own try
 	cancel()
-	_, ok := c.b.connect(gone, "T1", "UJANE")
-	require.False(t, ok)
-	// A message that joins the cut-off try gets no answer either, and only a remembered try would keep it that way.
-	require.Eventually(t, func() bool { return c.say(t, "T1", "UJANE") == connectedFor }, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	require.False(t, <-left)
+	release()
+	require.Equal(t, connectedFor, <-joined)
+	require.Equal(t, 1, c.fs.Methods["users.info"])
 }
 
 // TestOneTryServesEveryWaitingCall has many messages of one account wait for one call to Slack and one to the server,

@@ -154,7 +154,7 @@ tests:
           path: rules
           value:
             - apiGroups: [kworkflow.dev]
-              resources: [people]
+              resources: [people, groups]
               verbs: [get, list, watch]
             - apiGroups: [kworkflow.dev]
               resources: [people/status]

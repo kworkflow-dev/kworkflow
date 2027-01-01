@@ -506,8 +506,10 @@ record adds depends on how the person comes in:
 
 **Who may write a record.** Only those who administer kworkflow. Whoever can write one record
 can add another person's sign-in or Slack account to it, and then is that person to kworkflow.
-They can also list the account in a second record, which locks the person out. Kubernetes RBAC on
-`people` in `kworkflow.dev` decides, for `kubectl`, GitOps and the chart's `people.records` alike. The
+They can also list the account in a second record, which locks the person out. Whoever may write a `Group`
+grants its name, `<source>:<displayName>`, to every pushed person of that source whose UID it lists,
+so it may give a group to anyone it lists. Kubernetes RBAC on
+`people` and `groups` in `kworkflow.dev` decides, for `kubectl`, GitOps and the chart's `people.records` alike. The
 server may read the records and update their status, and the chart gives no other
 ServiceAccount a right to change them. The `people` that the Slack bridge may `impersonate` are names in
 `inbox.kworkflow.dev`, an API group that no CRD serves. They have nothing to do with these objects.
@@ -574,6 +576,60 @@ by an account that only their record lists, unless the record is inactive. Tests
 
 An account in a system that the server doesn't know refuses nobody, so the server locks nobody out while an
 upgrade adds a system. A run that the person starts remembers that account like any other.
+
+#### Groups of people
+
+A `Group` says which pushed people are in a group, so taking one person out is one write, and a group
+can be empty. An identity provider's push doesn't write Groups yet, so an administrator writes one by hand for pushed people:
+
+```yaml
+apiVersion: kworkflow.dev/v1alpha1
+kind: Group
+metadata:
+  name: g-c960ee6a5b7290af761b4b189860987a   # g- and the first 32 hex digits of the SHA-256 of source, a NUL byte and externalID
+  namespace: kworkflow
+spec:
+  source: pocket-id
+  externalID: s1
+  displayName: Site Team
+  members: ["6c1f0a3e-8d24-4f5b-9a7c-2e4b6d8f0a1c"]   # the UIDs of Persons, at most 10,000
+```
+
+`printf '%s\0%s' pocket-id s1 | shasum -a 256 | cut -c1-32` prints the digits. The API server can't hash, so it
+accepts any `g-` name of the right shape. The server ignores a Group with another name, without a sign
+(`TestAGroupNamedWrongCountsForNobody`). Put each member's UID in by hand from `kubectl get people`. The UID in the
+example is a placeholder that no Person has, so it gives nobody the group. The server reads the
+Groups in the release namespace, as it reads the Persons. A Person has the groups of its record, and
+`<source>:<displayName>`, here `pocket-id:Site Team`, for each Group that lists its UID. The name is in
+every place that a group counts: policies and `allowedStarters`, the answer of a task, RBAC checks, Slack and the inbox.
+
+- **Who counts.** Only a Person whose `scim.source` is the Group's source. A UID that no Person has, that a
+  person of another source has, or that belonged to a person who was deleted and made again, counts for
+  nobody (`TestOnlyAPushedMemberOfTheSameSourceCounts`). A person who is inactive, suspended or broken gets
+  nothing from a group, and is refused as before (`TestAnInactiveMemberGetsNothingFromAGroup`).
+- **A change counts when the watch brings it, and after 5 minutes at the latest.** Normally that is at once. A server
+  whose watch is stuck on a Group, as on a Person, stops answering for everybody after 5 minutes rather than use old groups
+  (`TestAWatchThatIsStuckOnAGroupStopsTheAnswers`).
+- **Names.** A source has no colon, so a name says its source, whatever `displayName` holds
+  (`TestAGroupNameSaysItsSource`). A `source` can't be `system`, `kworkflow`, `machine`, `oidc` or `kubeadm`,
+  because `oidc:` is the prefix of a token's groups and `kubeadm:cluster-admins` is a cluster group
+  (`TestTheListsOfReservedSourcesAgree`). The server and the chart refuse a prefix for the groups of a token that is
+  the configured source and a colon. They refuse no other prefix. With the prefix `-`, a provider can put any group in
+  a token, a pushed name too, and the person has it until the token ends. `displayName` keeps umlauts and
+  blanks inside and refuses control characters and a blank at either end (`TestADisplayNameTakesWhatPocketIDSendsAndNothingElse`).
+- **A hand-written entry is a grant of its own.** An entry of `spec.groups` that equals a pushed name, such as
+  `pocket-id:Site Team`, stays when the provider takes the person out of that group. It shows once
+  (`TestGroupsComeSortedAndOnce`). Only an operator writes `spec.groups`: the admission policy refuses a push that
+  gives a new record a group or changes the groups of one (`TestTheAdmissionPolicyHoldsTheServerToAPush`).
+- **Order.** A person's groups come sorted and with no name twice, so the caches of access reviews hit.
+- **Two Groups with one source and `displayName`** stand for nobody until one is renamed or deleted, as two
+  Persons with one account do (`TestTwoGroupsWithOneNameStandForNobody`). A Group whose name isn't the one that its source and
+  `externalID` give counts for nothing (`TestAGroupNamedWrongCountsForNobody`).
+- **Limits.** A Group lists at most 10,000 members, which take about 390 kB (`TestAGroupOfTenThousandMembers`). A person in more
+  than 200 pushed groups is refused where a record decides, and the log says so without listing them
+  (`TestAPersonInTooManyGroupsIsRefused`, and exactly 200 is not refused). A static token, or a sign-in that only a name
+  matches, doesn't reach the record, so that person still gets in with the token's groups.
+- A sign-in keeps the token's groups too, beside these.
 
 #### A sign-in and its record
 

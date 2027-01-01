@@ -297,6 +297,14 @@ func (p *wholePath) Account(_ context.Context, account v1alpha1.Account) (people
 	return people.Answer{}, nil
 }
 
+func (*wholePath) Groups(_ context.Context, p *v1alpha1.Person) ([]string, string, error) {
+	var groups []string
+	for _, g := range p.Spec.Groups {
+		groups = append(groups, string(g))
+	}
+	return groups, "", nil
+}
+
 func (p *wholePath) Holds(_ context.Context, system v1alpha1.AccountSystem) (bool, error) {
 	if accounts := p.accounts.Load(); accounts != nil {
 		for account := range *accounts {

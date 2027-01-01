@@ -1428,6 +1428,19 @@ now". A person who is disabled, deleted or no longer allowed on the client gets 
 `Removed`. They come back with the next push that has them active. An empty push that removes everybody is
 obeyed. One sync is one request log line per call, and the count `kw_scim_requests_total`.
 
+**Groups.** Until the push writes groups, write a `Group` by hand, as
+[auth](auth.md#groups-of-people) shows, for the UIDs that `kubectl get people -o custom-columns=NAME:.metadata.name,UID:.metadata.uid` prints. The server
+needs the Group CRD and the right to list and watch `groups`, which the chart's Role gives. The controller reads no Groups. Apply the new CRDs before the
+upgrade. Without the Group CRD the server stops with "apply the new CRDs". With the CRD and a Role that lacks `list` and `watch` on `groups`,
+it keeps running but isn't ready: `/readyz` answers 503 with "the Person records are not listed yet", it refuses everyone with 503, the log
+has client-go's "Failed to watch" lines for `groups` with `forbidden`, and `kw_kube_watch_errors_total{watch="people"}` rises. Upgrade the chart so its Role has `groups`.
+`kubectl get groups` shows each one. Two with one source and display name
+show up as a person who lacks that group.
+
+Each server keeps every Group in memory. Measured with envtest, 1,000 Groups of 200 members took 46 MiB, and
+1,000 Groups of 2,000 members took 355 MiB with a peak of 550 MiB. The default limit of the server is 512Mi. Raise `server.resources.limits.memory`
+before you push groups of that size.
+
 **How an administrator gets back in.** An administrator that a push removed signs in again after you clear
 `inactive` on their record, until the next push puts it back:
 
@@ -1449,7 +1462,8 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | `409` for one person | A record made by hand has their sign-in, their user or their ID. Hand it over, step 2 |
 | `403` "at most 10000 people" | The source holds 10,000 people. Delete records of people who left |
 | `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |
-| The sync fails on groups | The server takes no groups yet. Users are synced before groups |
+| The sync fails on groups | The server takes no groups from a push yet. Users are synced before groups. Turn "Sync groups" off |
+| A person lacks a group that a Group lists | The UID is of another record, or of a person of another source, or two Groups have the name, or the record is refused. See [Groups of people](auth.md#groups-of-people) |
 | A person is removed at the provider and can still act | Their record was made by hand, or the push stopped. See the metric |
 | A server logs `the API server refused a pushed person` | The policy or the CRD refused a write, and the log says why. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
 

@@ -46,6 +46,14 @@ func (onlyAlice) Account(context.Context, v1alpha1.Account) (people.Answer, erro
 
 func (onlyAlice) Holds(context.Context, v1alpha1.AccountSystem) (bool, error) { return false, nil }
 
+func (onlyAlice) Groups(_ context.Context, p *v1alpha1.Person) ([]string, string, error) {
+	var groups []string
+	for _, g := range p.Spec.Groups {
+		groups = append(groups, string(g))
+	}
+	return groups, "", nil
+}
+
 // conversationRoutes serves the inbox to alice and bob, who may both talk to ns/agent. Bob may act for alice.
 func conversationRoutes(tc client.Client) http.Handler {
 	agent := &unstructured.Unstructured{}

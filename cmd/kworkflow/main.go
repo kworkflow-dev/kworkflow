@@ -465,7 +465,7 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g, ctx := errgroup.WithContext(ctx)
 	// Not the manager's cache, which holds back every reconcile while it can't list a kind
 	// (TestTheControllerCountsRecords).
-	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, logger)
+	persons, err := people.Watch(ctx, g, cfg, f.peopleNamespace, logger, people.WithoutGroups())
 	if err != nil {
 		return err
 	}
@@ -871,8 +871,10 @@ func (f *serverFlags) checkSCIM() error {
 		return nil
 	case f.oidcIssuer == "" || f.userClaim != "sub":
 		return errors.New("--scim-tokens needs --oidc-issuer and --oidc-username-claim sub: a pushed person's sign-in is the issuer and the subject")
-	case len(validation.IsDNS1123Label(f.scimSource)) > 0 || slices.Contains([]string{"system", "kworkflow", "machine"}, f.scimSource):
-		return fmt.Errorf("--scim-source %q must be a short lower case name other than system, kworkflow and machine", f.scimSource)
+	case len(validation.IsDNS1123Label(f.scimSource)) > 0 || slices.Contains(people.ReservedSources, f.scimSource):
+		return fmt.Errorf("--scim-source %q must be a short lower case name other than %s", f.scimSource, people.ReservedSourcesText)
+	case inbox.GroupsPrefix(f.groupsPrefix) == f.scimSource+":":
+		return fmt.Errorf("--oidc-groups-prefix %q is the prefix of the groups that --scim-source %q pushes, so a group of a token would be taken for a pushed one. Use another prefix", inbox.GroupsPrefix(f.groupsPrefix), f.scimSource)
 	}
 	return nil
 }

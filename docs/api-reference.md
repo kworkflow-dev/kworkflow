@@ -12,6 +12,8 @@ Package v1alpha1 holds the kworkflow CRD types.
 ### Resource Types
 - [EventSource](#eventsource)
 - [EventSourceList](#eventsourcelist)
+- [Group](#group)
+- [GroupList](#grouplist)
 - [Person](#person)
 - [PersonList](#personlist)
 - [Workflow](#workflow)
@@ -388,6 +390,66 @@ _Appears in:_
 | `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other items when one fails, and fails the step when<br />it times out. Set to continue, it lets the others finish, and a timeout ends the step<br />as timed_out with every item in its output. Defaults to fail. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 
+#### Group
+
+
+
+Group is a group of pushed people, as the identity provider says. The server reads the Groups
+in its own namespace. A member has the group <source>:<displayName> beside the groups of the record.
+The name of a Group must be g- and the first 32 hex digits of the SHA-256 of the source, a NUL
+byte and the externalID. The API server can't hash, so it accepts any g- name of the right shape, and
+the server ignores a Group with another name without a sign.
+
+
+
+_Appears in:_
+- [GroupList](#grouplist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `Group` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[GroupSpec](#groupspec)_ |  |  | Required: \{\} <br /> |
+
+
+#### GroupList
+
+
+
+GroupList is a list of Groups.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `GroupList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[Group](#group) array_ |  |  |  |
+
+
+#### GroupSpec
+
+
+
+GroupSpec is a group of pushed people.
+
+
+
+_Appears in:_
+- [Group](#group)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `source` _string_ | Source names the identity provider that the group comes from, as the source of a Person's<br />scim block does. Only a Person with the same source counts as a member. It is a short name,<br />not system, kworkflow, machine, oidc or kubeadm, and it can't change. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
+| `externalID` _string_ | ExternalID is the provider's ID of the group. It can't change. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `displayName` _string_ | DisplayName is the group's name at the provider. A member has the group <source>:<displayName>.<br />Two Groups with one source and displayName stand for nobody. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `members` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#uid-types-pkg) array_ | Members are the UIDs of the Persons in the group, at most 10,000. A UID that no Person has,<br />or that a Person with another source has, counts for nobody. |  | MaxItems: 10000 <br />Optional: \{\} <br /> |
+
+
 #### HumanPolicy
 
 
@@ -714,7 +776,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `source` _string_ | Source names the provider, as the token that pushes for it does. It is a short name,<br />not system, kworkflow or machine, and it can't change. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
+| `source` _string_ | Source names the provider, as the token that pushes for it does. It is a short name,<br />not system, kworkflow, machine, oidc or kubeadm, and it can't change. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
 | `externalID` _string_ | ExternalID is the provider's ID of the person. It can't change. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `inactive` _[PersonInactive](#personinactive)_ | Inactive refuses the person where suspended does, and a push can't lift suspended. Without it<br />the provider has the person active. Disabled means the provider disabled them, and Removed<br />that it removed them. |  | Enum: [Disabled Removed] <br />Optional: \{\} <br /> |
 | `email` _string_ | Email is the person's address at the provider. |  | MaxLength: 320 <br />Optional: \{\} <br /> |

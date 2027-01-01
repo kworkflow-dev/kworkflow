@@ -139,7 +139,7 @@ func TestTheServerIsReadyOnceThePeopleAreListed(t *testing.T) {
 			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"workflows", "workflowtriggers", "eventsources"}, Verbs: reads}}},
 		&rbacv1.ClusterRoleBinding{Name: "server", Subjects: subjects, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "server"}},
 		&rbacv1.Role{Namespace: "people", Name: "server-people", Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people"}, Verbs: reads}}},
+			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people", "groups"}, Verbs: reads}}},
 	} {
 		if err := kube.Create(t.Context(), obj); err != nil {
 			t.Fatal(err)
@@ -259,7 +259,7 @@ func TestTheControllerCountsRecords(t *testing.T) {
 
 // An upgrade that didn't apply the CRDs: the API server has the older kinds and no Person.
 func TestTheServerAndTheControllerStopWithoutThePersonCRD(t *testing.T) {
-	older, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^p]*.yaml"))
+	older, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^pg]*.yaml"))
 	if err != nil || len(older) != 3 {
 		t.Fatalf("the CRDs other than people: %v, %v", older, err)
 	}

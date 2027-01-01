@@ -334,10 +334,18 @@ func TestAnArchivedChannel(t *testing.T) {
 				// The thread told how the run ended, and still has a read of the channel to come.
 				w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(State{Run: stubRun, At: at, Told: map[string]bool{closedKey: true}, Missed: w.env.Now().Add(time.Hour), Read: w.env.Now()}, nil)
 			} else {
+				// A message that the run can't take yet waits before the archive, which doesn't wait for it.
+				w.Fail("MessageRun", slices.Repeat([]chattest.Fault{{Result: chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}}}, 20)...)
 				w.after(0, func() { w.opened(Shows{Run: stubRun, At: at}) })
+				w.then(func() { w.deliver(w.Say(at, bob, "is it done?")) })
 			}
 			w.then(func() { w.deliver(archived) })
-			w.then(func() { w.deliver(archived) })
+			w.then(func() {
+				if !ended {
+					require.Len(t, *told, 1, "the archive came before the message that waits")
+				}
+				w.deliver(archived)
+			})
 			w.after(time.Hour, w.close)
 			w.lives()
 			if ended {

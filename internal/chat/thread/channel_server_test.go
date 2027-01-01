@@ -167,7 +167,7 @@ func TestTheFirstMessageAtOnce(t *testing.T) {
 	require.Less(t, time.Since(began), testutil.Scale(2*time.Second), "main took 0.1 s")
 }
 
-// TestAnArchiveStartsNoThread: an archive of a channel whose thread isn't there, or ended, starts no thread.
+// TestAnArchiveStartsNoThread: an archive of a channel whose thread isn't there starts no thread.
 func TestAnArchiveStartsNoThread(t *testing.T) {
 	t.Parallel()
 	s := newService(t, 0)

@@ -272,7 +272,7 @@ func (t *thread) answerFirst(ctx workflow.Context) {
 	if t.Run == "" {
 		// Once a run has the thread, the agent answers nothing more in it, and the run may be the one that
 		// the message meant (TestARunStartsInAConversation).
-		p.Parts = append(p.Parts, a.hints(!t.Called.IsZero())...)
+		p.Parts = append(p.Parts, a.hints(!t.Called.IsZero() || t.in.Place.Whole())...)
 	}
 	count(ctx, replies, "outcome", outcome)
 	t.queue(ctx, post{Post: p, writers: []string{a.Person}}, a.Cause)

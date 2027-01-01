@@ -85,6 +85,11 @@ func (c *Chat) eventOf(workspace, team string, msg *slackevents.MessageEvent) (e
 		return e, was == nil || byPerson(was.BotID, was.User, was.SubType)
 	}
 	e.Message = c.messageOf(e.Place, cmp.Or(msg.UserTeam, m.Team, team), *m)
+	if reply := m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp; reply && !c.config.serves(msg.Channel) && !e.Message.Mention {
+		// A channel that the config doesn't name can be a whole one. There a reply without a mention counts only under the
+		// bot's message (TestRepliesInAWholeChannel).
+		return e, e.Message.Person != nil && m.ParentUserId == c.me.Load().UserID
+	}
 	return e, e.Message.Person != nil
 }
 
@@ -95,6 +100,12 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	message, channel, thread := clickedAt(cb)
 	ctx, span := start(ctx, "slack interaction", append(inThread(channel, thread), attribute.String("slack.message", message))...)
 	defer span.End()
+	notes := thread
+	if thread == message && !c.config.serves(channel) {
+		// A click outside a thread, in a channel that the config doesn't name, gets its notes in the channel
+		// (TestAClickInAWholeChannel).
+		notes = ""
+	}
 	if cb.Type != slack.InteractionTypeBlockActions || len(cb.ActionCallback.BlockActions) == 0 {
 		conclude(ctx, ignored, "not_a_button")
 		return nil
@@ -107,10 +118,10 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	}
 	me, err := c.self(ctx)
 	if err != nil {
-		c.tell(ctx, channel, thread, cb.User.ID, clickLost)
+		c.tell(ctx, channel, notes, cb.User.ID, clickLost)
 		return c.lost(ctx, err)
 	}
-	at := spot{channel: channel, ts: thread}
+	at := spot{channel: channel, ts: notes}
 	e := chat.Event{Kind: chat.Clicked, Direct: direct(channel), Click: &click,
 		Place:   chat.Place{Service: service, Workspace: me.TeamID, Channel: channel, Thread: thread},
 		Message: chat.Message{ID: message, At: when(message)}}
@@ -124,13 +135,13 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	if asks := click.Action == chat.Answer || click.Action == chat.Stop; !asks {
 		err := c.deliverClick(ctx, to, e)
 		if err != nil {
-			c.tell(ctx, channel, thread, cb.User.ID, clickLost)
+			c.tell(ctx, channel, notes, cb.User.ID, clickLost)
 		}
 		return err
 	}
 	if !known {
 		conclude(ctx, unmapped, "")
-		c.tell(ctx, channel, thread, cb.User.ID, runUnmapped)
+		c.tell(ctx, channel, notes, cb.User.ID, runUnmapped)
 		return nil
 	}
 	if click.Action == chat.Answer {

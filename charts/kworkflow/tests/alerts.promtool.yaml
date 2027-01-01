@@ -410,7 +410,7 @@ tests:
       - series: 'up{job="temporal",instance="10.0.1.1:9090",pod="temporal-0"}'
         values: '1x59 0 1x200'
       - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
-        values: '3x59 stale _x69 1x100'
+        values: '3x59 stale _x69 1 2x99'
       - series: 'kw_payload_decrypt_failures_total{job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
         values: '3x59 stale _x69 1x100'
       - series: 'kw_runs_total{namespace="team-a",workflow="review",status="failed",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
@@ -489,7 +489,9 @@ tests:
           - {labels: '{alertname="KworkflowSlackAccessRefused"}', value: 1}
           - {labels: '{alertname="KworkflowSlackGaveUp"}', value: 1}
           - {labels: '{alertname="KworkflowScheduleMissed"}', value: 1}
-      - {expr: 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 147m, exp_samples: []}
+      # KworkflowRunsStuck holds for 15 minutes more.
+      - {expr: 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 147m, exp_samples: [{labels: '{alertname="KworkflowRunsStuck"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 161m, exp_samples: []}
   # The worker exports kw_dispatch_dropped_total at 0 from its start. Two workers drop at once, and one
   # alert has each kind.
   - interval: 1m
@@ -1425,21 +1427,90 @@ tests:
           - exp_labels: {severity: critical, method: SendAnswer}
             exp_annotations: {summary: "kagent keeps refusing SendAnswer because a session is locked", description: "A person's answer or a message doesn't reach the agent. It is safe in the workflow, which tries again each minute for 30 minutes. Find the session in the worker's WARN line \"session is locked\". See \"Locked sessions\" in docs/operations.md."}
       - {eval_time: 80m, alertname: KworkflowSessionLocked, exp_alerts: []}
-  # A run that the new release can't replay.
+  # A run that the new release can't replay fails its workflow task again and again. One failure alone is
+  # not the alert: a read of a finished run makes the worker replay it and fail once.
   - interval: 1m
     input_series:
       - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
         values: '1x210'
       - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
-        values: '_x30 1x90'
+        values: '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - {eval_time: 32m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 60m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 150m, alertname: KworkflowRunsStuck, exp_alerts: []}
+  # Three reads of finished runs, hours apart, one failure each.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '1x700'
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3'
+    alert_rule_test:
+      - {eval_time: 102m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 110m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 115m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 125m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 302m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 310m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 325m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 502m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 510m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 525m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 650m, alertname: KworkflowRunsStuck, exp_alerts: []}
+  # A stuck run: tries in the first minutes, then one every 10 minutes for 2 hours. The alert has no gap, and
+  # ends when the last tries are 30 minutes old.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '1x210'
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 2 2 3 3 3 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 5 5 5 5 6 6 6 6 6 6 6 6 6 6 7 7 7 7 7 7 7 7 7 7 8 8 8 8 8 8 8 8 8 8 9 9 9 9 9 9 9 9 9 9 10 10 10 10 10 10 10 10 10 10 11 11 11 11 11 11 11 11 11 11 12 12 12 12 12 12 12 12 12 12 13 13 13 13 13 13 13 13 13 13 14 14 14 14 14 14 14 14 14 14 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15 15'
     alert_rule_test:
       - {eval_time: 29m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowRunsStuck, exp_alerts: []}
       - eval_time: 32m
         alertname: KworkflowRunsStuck
         exp_alerts:
           - exp_labels: {severity: warning, workflow_type: WorkflowRun_v1, failure_reason: NonDeterminismError}
-            exp_annotations: {summary: "WorkflowRun_v1 workflows can't go on (NonDeterminismError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
-      - {eval_time: 60m, alertname: KworkflowRunsStuck, exp_alerts: []}
+            exp_annotations: {summary: "WorkflowRun_v1 workflows can't go on (NonDeterminismError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+      - eval_time: 150m
+        alertname: KworkflowRunsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, workflow_type: WorkflowRun_v1, failure_reason: NonDeterminismError}
+            exp_annotations: {summary: "WorkflowRun_v1 workflows can't go on (NonDeterminismError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+      - {eval_time: 190m, alertname: KworkflowRunsStuck, exp_alerts: []}
+    promql_expr_test:
+      # One sample each minute from 32m to 150m, so the alert has no gap.
+      - {expr: 'count_over_time(ALERTS{alertname="KworkflowRunsStuck",alertstate="firing"}[119m])', eval_time: 150m, exp_samples: [{labels: '{alertname="KworkflowRunsStuck", alertstate="firing", failure_reason="NonDeterminismError", severity="warning", workflow_type="WorkflowRun_v1"}', value: 119}]}
+  # The same tries, taken turns by two workers.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '1x210'
+      - series: 'up{job="kworkflow",instance="10.0.0.5:9090",pod="kw-worker-b",container="worker"}'
+        values: '1x210'
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.1:9090",pod="kw-worker-a",container="worker"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8'
+      - series: 'temporal_workflow_task_execution_failed_total{workflow_type="WorkflowRun_v1",failure_reason="NonDeterminismError",namespace="kworkflow",job="kworkflow",instance="10.0.0.5:9090",pod="kw-worker-b",container="worker"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - {eval_time: 30m, alertname: KworkflowRunsStuck, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowRunsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, workflow_type: WorkflowRun_v1, failure_reason: NonDeterminismError}
+            exp_annotations: {summary: "WorkflowRun_v1 workflows can't go on (NonDeterminismError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+      - eval_time: 150m
+        alertname: KworkflowRunsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, workflow_type: WorkflowRun_v1, failure_reason: NonDeterminismError}
+            exp_annotations: {summary: "WorkflowRun_v1 workflows can't go on (NonDeterminismError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+      - {eval_time: 190m, alertname: KworkflowRunsStuck, exp_alerts: []}
+    promql_expr_test:
+      # One sample each minute from 32m to 150m, so the alert has no gap.
+      - {expr: 'count_over_time(ALERTS{alertname="KworkflowRunsStuck",alertstate="firing"}[119m])', eval_time: 150m, exp_samples: [{labels: '{alertname="KworkflowRunsStuck", alertstate="firing", failure_reason="NonDeterminismError", severity="warning", workflow_type="WorkflowRun_v1"}', value: 119}]}
   # A workflow that panics on each try. Temporal tries again every 10 minutes, and the alert stays.
   - interval: 1m
     input_series:
@@ -1453,12 +1524,12 @@ tests:
         alertname: KworkflowRunsStuck
         exp_alerts:
           - exp_labels: {severity: warning, workflow_type: EventMailbox_v1, failure_reason: WorkflowError}
-            exp_annotations: {summary: "EventMailbox_v1 workflows can't go on (WorkflowError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "EventMailbox_v1 workflows can't go on (WorkflowError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
       - eval_time: 120m
         alertname: KworkflowRunsStuck
         exp_alerts:
           - exp_labels: {severity: warning, workflow_type: EventMailbox_v1, failure_reason: WorkflowError}
-            exp_annotations: {summary: "EventMailbox_v1 workflows can't go on (WorkflowError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
+            exp_annotations: {summary: "EventMailbox_v1 workflows can't go on (WorkflowError)", description: "They stay open and do nothing, and no run fails. NonDeterminismError means that this release can't replay a run from another one. Roll back, or terminate the runs and start them again. The worker's lines \"Workflow panic\" and \"Failed to process workflow task.\" have each run's WorkflowID. A finished run needs nothing: a read of it made the worker replay it once. See \"Upgrading\" and \"Alerts\" in docs/operations.md."}
   # Temporal's own series have no kworkflow job.
   # A schedule that missed ticks.
   - interval: 1m

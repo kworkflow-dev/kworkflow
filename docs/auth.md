@@ -580,7 +580,9 @@ upgrade adds a system. A run that the person starts remembers that account like 
 #### Groups of people
 
 A `Group` says which pushed people are in a group, so taking one person out is one write, and a group
-can be empty. An identity provider's push doesn't write Groups yet, so an administrator writes one by hand for pushed people:
+can be empty. An identity provider's push writes the Groups of its source, as
+[Who may push people](#who-may-push-people) says. An administrator can write one by hand, for a source that
+no push uses:
 
 ```yaml
 apiVersion: kworkflow.dev/v1alpha1
@@ -625,10 +627,17 @@ every place that a group counts: policies and `allowedStarters`, the answer of a
 - **Two Groups with one source and `displayName`** stand for nobody until one is renamed or deleted, as two
   Persons with one account do (`TestTwoGroupsWithOneNameStandForNobody`). A Group whose name isn't the one that its source and
   `externalID` give counts for nothing (`TestAGroupNamedWrongCountsForNobody`).
-- **Limits.** A Group lists at most 10,000 members, which take about 390 kB (`TestAGroupOfTenThousandMembers`). A person in more
+- **Limits.** A Group lists at most 10,000 members, which take about 390 kB (`TestAGroupOfTenThousandMembers`). A push of more
+  is refused with `400`, and the provider's log says "at most 10000". A person in more
   than 200 pushed groups is refused where a record decides, and the log says so without listing them
   (`TestAPersonInTooManyGroupsIsRefused`, and exactly 200 is not refused). A static token, or a sign-in that only a name
   matches, doesn't reach the record, so that person still gets in with the token's groups.
+- **The answer of a task holds the person's groups,** and the inbox refuses an answer whose JSON is over 64 KiB
+  (`TestTheLongestGroupNamesFitAResponse`). A person in 200 groups, each with a name of 256 ASCII characters
+  and a source of 63, takes 64,644 of its 65,536 bytes, so such a person can't give a reason of more than about 800
+  bytes, and a name with `<`, `>`, `&` or characters beyond ASCII takes more, so that the answer is refused with
+  `413` "the response is over 64 KiB as JSON". A name of 40 characters takes under 10 KiB for 200 groups. Keep
+  group names short at the provider.
 - A sign-in keeps the token's groups too, beside these.
 
 #### A sign-in and its record
@@ -1578,6 +1587,42 @@ The server may create and patch Person objects with SCIM on, and never delete on
 host: inside a cluster Pocket ID calls the Service directly. The people who may edit their own address
 at the provider matter too, as the [runbook](operations.md#take-people-from-an-identity-provider) says.
 
+The same token also writes the Groups of its source: `GET`, `POST`, `PUT` and `DELETE` of `/Groups`, and no
+`PATCH`, which Pocket ID doesn't send. A group's `id` is the Group's UID, and its members are the IDs that the
+server gave the users, which are the UIDs of their Persons. The name of the object comes from the source and
+`externalId` (`TestPocketIDSyncsGroups`). The push sends back what it got, in the same order, so the provider
+finds no difference and writes nothing more at the next sync. It has these effects:
+
+- **A member that no pushed person of the source has**, such as a record made by hand, is kept and sent back, and counts
+  for nobody. The rest of the group counts. The log line `scim group has members that count for nobody` says how many
+  (`TestAMemberNobodyKnowsIsKeptAndTheRestCount`).
+- **A group with a `displayName` that the CRD refuses**, one that is empty, has a control character or a blank at either end, or
+  is over 256 characters, gets `400` that names the field. The provider goes on with its other groups
+  (`TestAGroupPushedWrongGetsAClearAnswer`). So does a group of more than 10,000 members, which is refused whole and not cut.
+- **A second group with a name that a group of the source has** gets `409`, and the log says which two objects
+  (`TestTwoGroupsWithOneNameAreRefused`). A change of members, or a rename to a free name, is never refused for it. Two groups with one name
+  that are made by hand or by two writers at once stand for nobody, as above.
+- **A `PUT` that the server won't store deletes the Group** and answers the same `400` or `409`. That is so for a bad name, a taken
+  name and bad members, and not for a body that isn't JSON, is over the limit or changes the `externalId`, nor for a refusal by
+  the API server. Otherwise everybody in the group would keep the rights of a name that the provider no longer gives it, and
+  two groups that swap names would never converge (`TestAPutThatCannotBeStoredDeletesTheGroup`,
+  `TestTwoGroupsThatSwapNamesConverge`). The first sync after the name is free makes the group again, so its people
+  lack the right until then.
+- **A `DELETE` deletes the Group**, and the person has no right from it as soon as the servers' watch brings the
+  change. A sync that sends no groups deletes every Group of the source that has the right name, and no other
+  (`TestPocketIDSyncsGroups`).
+- **Two writers** change a Group with a merge patch that fails when somebody else wrote it since the server read it, and the
+  push decides again from the list on, up to five times (`TestAGroupWriteDecidesAgainAfterAConflict`,
+  `TestTwoServersPushTheSameGroupAtOnce`). A source holds at most 10,000 Groups, and a create above that gets `403`
+  (`TestTheGroupLimitStopsACreate`).
+
+A second admission policy holds the server to this. It may create, patch and delete Groups of its source, and add no
+label, annotation, owner or finalizer. It keeps those that an operator put there, so a server that somebody took over can't
+change a Group of another source that an operator wrote as a grant of its own
+(`TestTheAdmissionPolicyHoldsTheServerToPushedGroups`). A Group that is being deleted counts for nobody
+(`TestAGroupBeingDeletedCountsForNobody`), so an operator's finalizer doesn't keep a right alive. It may not delete a Person. Whoever holds the token can put
+any pushed person into any pushed group, so that the person has its rights: guard a group that has a right like an account with that right.
+
 ### A Slack account by address
 
 With `people.connect.byEmail`, the server may add one `slack` account to a pushed record that has none. The Slack
@@ -1606,7 +1651,7 @@ answers nothing and reaches no agent, also after an edit and when the thread is 
 | Types Bob's address into Jane's account, as an administrator | Bob's Slack gets Jane's rights | Correct the address at the provider first, then take the account out of the record. Otherwise the next message connects it again. The log line `slack account connected by address` names the record and the account |
 | Has an address Slack never confirmed, or is a guest or a stranger | Nothing | Slack's flags decide, as above |
 | Has the bridge's token | Can connect a Slack account of its choice to any active pushed person who has none, by naming an address, an administrator included, and act as that person. The link stays in the record after the token is gone | The clean-up below, and the protection of the token as for every bridge grant |
-| Took over the server | Can clear `inactive` in the `scim` block of a pushed record, restore a missing `oidc` sign-in, as a push does, and add one `slack` account to a record that has none. It writes no group, suspension, owner, finalizer or other account | The policy (`TestThePolicyAllowsOneSlackAccount`) |
+| Took over the server | Can clear `inactive` in the `scim` block of a pushed record, restore a missing `oidc` sign-in, as a push does, and add one `slack` account to a record that has none. It writes no group in a Person, suspension, owner, finalizer or other account. It writes, changes and deletes Groups of the push's source, as a push does | The policy (`TestThePolicyAllowsOneSlackAccount`) |
 
 To undo connects, find `slack account connected by address` in the server's log, and take each of those accounts out of its record, after you have corrected the address that led to it. A link stays in the record until somebody takes it out, whatever happens to the token or to the setting.
 

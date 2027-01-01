@@ -17,10 +17,14 @@ rules:
     verbs: [update]
   {{- if include "kworkflow.scim" . }}
   # A push creates a record, and a push or a connect by address patches one. The server may not delete a
-  # Person, and the admission policy below holds what it writes.
+  # Person, and the admission policies below hold what it writes. It creates, patches and deletes the Groups
+  # of a push.
   - apiGroups: [kworkflow.dev]
     resources: [people]
     verbs: [create, patch]
+  - apiGroups: [kworkflow.dev]
+    resources: [groups]
+    verbs: [create, patch, delete]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -105,6 +109,53 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
 spec:
   policyName: {{ .Release.Name }}-people-scim
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+---
+# What the server may write to a Group: one of the source that it pushes for, with no label, annotation, owner
+# or finalizer of its own. An update keeps those that an operator put there. A server that somebody took
+# over can't touch a Group of another source, which an operator may have written as a grant of their own.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-groups-scim
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kworkflow.dev]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [groups]
+  matchConditions:
+    - name: server
+      expression: request.userInfo.username == {{ printf "system:serviceaccount:%s:%s-server" .Release.Namespace .Release.Name | toJson }}
+  validations:
+    - message: the server writes only Groups of the source that it pushes for
+      expression: >-
+        (request.operation == 'DELETE' ? oldObject : object).spec.source == {{ .Values.people.scim.source | toJson }}
+    - message: the server adds no label, annotation, owner or finalizer to a Group
+      expression: >-
+        request.operation == 'DELETE' || (oldObject == null ?
+        !has(object.metadata.labels) && !has(object.metadata.annotations) &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) :
+        object.metadata.?labels == oldObject.metadata.?labels && object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-groups-scim
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-groups-scim
   validationActions: [Deny]
   matchResources:
     namespaceSelector:

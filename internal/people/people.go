@@ -229,7 +229,8 @@ const (
 )
 
 // named says whether g has the name that its source and externalID give. A Group without it is
-// in no index (TestAGroupNamedWrongCountsForNobody).
+// in no index (TestAGroupNamedWrongCountsForNobody), and neither is one that is being deleted
+// (TestAGroupBeingDeletedCountsForNobody).
 func named(g *v1alpha1.Group) bool { return g.Name == GroupName(g.Spec.Source, g.Spec.ExternalID) }
 
 func accountKey(a v1alpha1.Account) string { return string(a.System) + "/" + a.ID }
@@ -348,7 +349,7 @@ func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
 	}
 	valid := func(key func(*v1alpha1.Group) []string) ctrlclient.IndexerFunc {
 		return func(o ctrlclient.Object) []string {
-			if g := o.(*v1alpha1.Group); named(g) {
+			if g := o.(*v1alpha1.Group); named(g) && g.DeletionTimestamp == nil {
 				return key(g)
 			}
 			return nil

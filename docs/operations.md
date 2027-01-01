@@ -1356,12 +1356,11 @@ the authoring server instead, so its version always matches the compiler, is on 
 
 ## Take people from an identity provider
 
-With `people.scim.tokensSecret` set, an identity provider pushes people into `Person` records over SCIM.
+With `people.scim.tokensSecret` set, an identity provider pushes people into `Person` records, and its groups into `Group` records, over SCIM.
 A person that the provider disables or deletes is refused in the inbox, in Slack and for every
 other way in, and a new person signs in with no operator. [Who may push people](auth.md#who-may-push-people)
 says what a token reaches. This runbook uses Pocket ID, which sends `GET`, `POST`, `PUT` and `DELETE`
-of users and nothing else. The server answers an empty list where Pocket ID asks for groups, and a SCIM error for
-anything else, because it takes no groups yet.
+of users and groups and nothing else. The server answers anything else with a SCIM error.
 
 **What you need.** The chart needs `server.oidc.issuer`, `server.oidc.clientID` and
 `server.oidc.usernameClaim: sub`, as [sign-in](sign-in.md#the-chart) sets up, and refuses SCIM with
@@ -1418,7 +1417,6 @@ take over the Slack account of the person whose address they type, as
    `http://<release>-server.<namespace>.svc.cluster.local:8080/scim/v2` and the token, turn on
    provisioning and press "Sync now". Inside a cluster Pocket ID reaches the Service directly and needs no
    Ingress. For a provider outside the cluster, route `/scim/v2/` to the server and past the sign-in proxy.
-   Turn "Sync groups" off until the server serves groups, or each sync that has a group ends as failed.
    Check the client's "Who can sign in" first: only those people are pushed, and a client limited to groups
    with none ticked pushes nobody, which removes everybody here.
 5. Look: `kubectl get people` shows each person with their source.
@@ -1426,10 +1424,28 @@ take over the Slack account of the person whose address they type, as
 **What a push does.** Pocket ID syncs five minutes after a change, every hour, and when you press "Sync
 now". A person who is disabled, deleted or no longer allowed on the client gets `inactive: Disabled` or
 `Removed`. They come back with the next push that has them active. An empty push that removes everybody is
-obeyed. One sync is one request log line per call, and the count `kw_scim_requests_total`.
+obeyed. Each call of a sync is one request log line, and `kw_scim_requests_total` counts them.
 
-**Groups.** Until the push writes groups, write a `Group` by hand, as
-[auth](auth.md#groups-of-people) shows, for the UIDs that `kubectl get people -o custom-columns=NAME:.metadata.name,UID:.metadata.uid` prints. The server
+**Groups.** With "Sync groups" on, Pocket ID pushes each group of the client as a `Group`, and a person in it has
+`<source>:<friendly name>`, such as `pocket-id:Site Team`, in every Workflow, policy and Slack. Name that in `allowedStarters` or a
+policy and give it a right once. Pocket ID syncs the users first, then the groups. Renaming a group at the provider takes
+the right of its old name away, because a policy names the group by its old name. Friendly names are not unique in Pocket ID, and the server refuses a
+second group with a name that another has (`409`, the log line `scim push refused: another group has this name`). A
+sync with no groups deletes each pushed group. A `PUT` that the server refuses for its name, its members or a name that
+another group has deletes that Group, so the right of the old name goes at once (log line `scim group refused and
+deleted`). The first sync after its name and members are right at the provider makes the group again. Two groups that swap names at the provider meet that rule: the first
+is deleted, the second takes the free name, and the next sync makes the first again, so it takes two syncs.
+
+**Turning group sync off takes no right away.** With "Sync groups" off, or the client disabled, Pocket ID never asks for
+`/Groups` again, so each `Group` of the source stays as it was, and a person keeps its rights. After you turn it off,
+delete the Groups of that source. `kubectl get groups` shows each with its source.
+
+**Many memberships stop the sync.** Pocket ID reads at most 64 MiB of one listing, and it lists groups before it writes
+any user. A listing of about 1.3 million memberships (1,000 groups of 2,000 members are 93 MiB) fails that limit, and then
+the user sync fails too. Keep the memberships of one client below that.
+
+**Groups by hand.** Write a `Group` by hand only for a source that no push uses, as
+[auth](auth.md#groups-of-people) shows. `kubectl get groups` shows the pushed ones. The server
 needs the Group CRD and the right to list and watch `groups`, which the chart's Role gives. The controller reads no Groups. Apply the new CRDs before the
 upgrade. Without the Group CRD the server stops with "apply the new CRDs". With the CRD and a Role that lacks `list` and `watch` on `groups`,
 it keeps running but isn't ready: `/readyz` answers 503 with "the Person records are not listed yet", it refuses everyone with 503, the log
@@ -1462,10 +1478,14 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | `409` for one person | A record made by hand has their sign-in, their user or their ID. Hand it over, step 2 |
 | `403` "at most 10000 people" | The source holds 10,000 people. Delete records of people who left |
 | `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |
-| The sync fails on groups | The server takes no groups from a push yet. Users are synced before groups. Turn "Sync groups" off |
+| `409` for one group | Another group of the source has its name. A `PUT` deletes the group that asked, and the first sync after the name is free makes it again. The log line names both Groups |
+| `400` for one group | Its name is empty, has a control character or a blank at either end, or is over 256 characters, it has more than 10,000 members, lists a member twice, or has a member value that is empty or over 64 characters. A `PUT` deletes that Group and a `POST` makes none. Pocket ID goes on with its other groups and writes the detail into its server log |
+| `403` "at most 10000 groups" | The source holds 10,000 groups. Delete Groups that are no longer pushed |
+| A person lacks a group of the provider | Their record was made by hand and not handed over, so the push never lists it. The log line `scim group has members that count for nobody` counts such members |
 | A person lacks a group that a Group lists | The UID is of another record, or of a person of another source, or two Groups have the name, or the record is refused. See [Groups of people](auth.md#groups-of-people) |
+| A person lacks a pushed group, and its Group has a `deletionTimestamp` | A finalizer that an operator put there holds the Group, and it counts for nobody. Take the finalizer off. The next sync makes the Group again |
 | A person is removed at the provider and can still act | Their record was made by hand, or the push stopped. See the metric |
-| A server logs `the API server refused a pushed person` | The policy or the CRD refused a write, and the log says why. The answer is `400` for a push that lets somebody in with a second `oidc` account. A push that takes access away is never refused for it |
+| A server logs `the API server refused a pushed record` | The policy or the CRD refused a write, and the record stays as it was. The log line says why, and `kind` says if it is a person or a group. The answer is `400` for a push that lets somebody in with a second `oidc` account. A person's push that takes access away is never refused for it |
 
 A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
 its name. Delete it to free the name. The next push of that person then makes it again.

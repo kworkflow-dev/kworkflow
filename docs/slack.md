@@ -1047,7 +1047,7 @@ You need a Slack workspace where you may install apps, and the kworkflow chart w
        C0789IJKL: {namespace: payments, name: coder}   # answers mentions in the channel
    ```
 
-`/kw whoami` shows a person whom kworkflow doesn't know their account in this form. A user's ID is also under
+`/kw whoami` shows a person whom kworkflow doesn't know their account as a line to add under `accounts`, `- {system: slack, id: T…/U…}`. A user's ID is also under
 **Copy member ID** in their Slack profile. The team ID is in the
 workspace's URL in Slack's web client, `https://app.slack.com/client/T…/…`. A channel's ID
 is at the bottom of its **About** tab.
@@ -1070,6 +1070,23 @@ once in 30 seconds in each bridge process, and again at once after a try that ra
 to an existing app as [below](#update-an-app-you-already-have) says. [Auth](auth.md#a-slack-account-by-address) has the rule, and what an address that
 somebody can edit risks.
 
+### Connect people with a link
+
+With [`people.connect.byLink`](operations.md#connect-slack-with-a-link), a person whom no record lists, and for whom Slack has confirmed an address, reads this
+when they write to the bot, press a button of a task or use `/kw`. Only they see it, as an ephemeral note, with a button **Connect my account** that opens their link:
+
+> I can't act for you yet, because I don't know who you are in kworkflow. This button connects your Slack account to your sign-in. Only you can see it, and the link works for 30 minutes. When you're done, ask me again.
+
+The message, click or command does nothing else (`TestAStrangerGetsAButtonOnlyTheySee`). A second message within 30 seconds shows the same link and costs no call, and one after that gets a new
+link (`TestASecondNoteShowsTheSameLink`). After the person connects, they ask once more and it works: a note with a link makes the bridge forget that it
+took the account for unknown, so the next message asks the server again (`TestAPersonWhoConnectedIsServedAtOnce`). Guests, bots, strangers and unconfirmed addresses get no
+link (`TestNoButtonForAGuestOrAnUnconfirmedAddress`). The bridge has no setting for this beyond `connect`, which the chart sets when `byEmail` or `byLink` is on: the server's answer says
+whether the person is connected or gets a link. In a direct message the note is ephemeral too, as every note of the bridge to one person is.
+
+The link is in the button and nowhere else. It is in no public message, log line, trace attribute, metric label or error text
+(`TestNoLinkGetsIntoALogOrATrace`). When Slack refuses the note, the bridge gives the note up, counts it in `kw_slack_gave_up_total` with the kind `private_note`, and
+posts nothing in its place. The person then gets no note, and `/kw whoami` still answers them, through the command's own reply. A person who doesn't press the button reads the note again on their next message.
+
 ### Update an app you already have
 
 An app made from the manifest of 0.29.1 needs no change for runs, and none for mentions in
@@ -1086,7 +1103,8 @@ else as before.
 
 To [connect people by their address](#connect-people-by-their-address), add `users:read` and `users:read.email` to the app's
 scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
-Leave both out when `people.connect.byEmail` is off.
+Leave both out when neither `people.connect.byEmail` nor `people.connect.byLink` is on. Without them the bridge can't read an address, so nobody connects by address
+or with a link, everybody reads the note "I don't know you yet" with the line to give an operator, and the bridge logs `slack refuses users.info` once. Without `users:read.email` alone it logs `slack gave no address for a member`.
 
 ## Webhook mode
 
@@ -1609,7 +1627,8 @@ names the person's Slack account, and [their record](auth.md#a-slack-account-and
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless
   a Person record lists their account in their own workspace. With
   [`people.connect.byEmail`](#connect-people-by-their-address), the first message of a member of the
-  workspace without a record may connect their account to the pushed person with their address.
+  workspace without a record may connect their account to the pushed person with their address, and with
+  [`people.connect.byLink`](#connect-people-with-a-link) gets a private button that connects it with their sign-in.
 - **Talking to an agent.** The bridge sends each message as the person who wrote it. It reads
   the turns as one person in the thread, and as a turn's sender while that turn runs, because
   the inbox shows a task only to that person. It reads each conversation as the person who sent the message of

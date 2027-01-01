@@ -4,7 +4,10 @@ package e2e
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -23,10 +27,12 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
+	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -613,33 +619,44 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 	})
 }
 
-// TestAPersonConnectsASlackAccountWithALinkThroughTheBinary starts the server binary with links on and no SCIM,
-// against an API server that holds a record that an operator made for pia's sign-in name. A bridge asks for a link for
-// a Slack account that no record lists. Pia opens it with her ID token: the page's first call says the accounts match
-// and changes nothing, the second connects, and the record lists the Slack account.
-func TestAPersonConnectsASlackAccountWithALinkThroughTheBinary(t *testing.T) {
+// linkServer is the server binary with links on and no SCIM, against an API server that holds a record that an
+// operator made for pia's sign-in name. The bridge's token may act for Slack accounts. call posts to a route of the
+// server as the holder of token, for the account if one is given, and gives the status and the JSON answer.
+type linkServer struct {
+	kube        ctrlclient.Client
+	pia         *v1alpha1.Person
+	bridgeToken string
+	base        string
+	sign        func(claims map[string]any) string
+	call        func(path, token, account, body string) (int, map[string]any)
+}
+
+// startLinkServer starts that server and waits for it.
+func startLinkServer(t *testing.T) (l linkServer) {
 	kube, kubeconfig := testCluster(t)
+	l.kube = kube
 	if err := engine.RegisterSearchAttributes(t.Context(), dial(t).OperatorService(), temporalNS); err != nil {
 		t.Fatal(err)
 	}
-	issuer, sign := testutil.OIDCIssuer(t)
+	var issuer string
+	issuer, l.sign = testutil.OIDCIssuer(t)
 	const bridge = "system:serviceaccount:" + testNS + ":slack-bridge"
-	pia := &v1alpha1.Person{Namespace: testNS, Name: people.NameFor(issuer + "#p1"), Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(issuer + "#p1")}}
-	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, pia,
+	l.pia = &v1alpha1.Person{Namespace: testNS, Name: people.NameFor(issuer + "#p1"), Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(issuer + "#p1")}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, l.pia,
 		&corev1.ServiceAccount{Namespace: testNS, Name: "slack-bridge"},
 		&rbacv1.ClusterRole{Name: "e2e-slack", Rules: []rbacv1.PolicyRule{{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"chataccounts"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"slack"}}}},
 		&rbacv1.ClusterRoleBinding{Name: "e2e-slack", RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "e2e-slack"},
 			Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}}})
-	bridgeToken := serviceAccountToken(t, t.Context(), kube, testNS, "slack-bridge", "kworkflow-inbox")
+	l.bridgeToken = serviceAccountToken(t, t.Context(), kube, testNS, "slack-bridge", "kworkflow-inbox")
 
 	server := &process{t: t, bin: buildBinary(t, t.TempDir()), name: "server", log: filepath.Join(t.ArtifactDir(), "people-link-server.log"),
 		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--event-namespaces", testNS, "--oidc-issuer", issuer, "--oidc-client-id", "inbox",
 			"--oidc-username-claim", "sub", "--connect-link-url", "https://inbox.example.com", "--inbox-token-audience", "kworkflow-inbox"}}
 	server.start()
 	t.Cleanup(server.crash)
-	base := "http://" + server.addr("http")
-	call := func(path, token, account, body string) (int, map[string]any) {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path, strings.NewReader(body))
+	l.base = "http://" + server.addr("http")
+	l.call = func(path, token, account, body string) (int, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, l.base+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -657,7 +674,15 @@ func TestAPersonConnectsASlackAccountWithALinkThroughTheBinary(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		return resp.StatusCode, out
 	}
+	return l
+}
 
+// TestAPersonConnectsASlackAccountWithALinkThroughTheBinary has a bridge ask the server for a link for a Slack account
+// that no record lists. Pia opens it with her ID token: the page's first call says the accounts match and changes
+// nothing, the second connects, and the record lists the Slack account.
+func TestAPersonConnectsASlackAccountWithALinkThroughTheBinary(t *testing.T) {
+	l := startLinkServer(t)
+	kube, pia, sign, call, bridgeToken := l.kube, l.pia, l.sign, l.call, l.bridgeToken
 	var link string
 	waitFor(t, 30*time.Second, "the bridge to get a link", func() bool {
 		status, out := call("/v1/connect", bridgeToken, "slack:T1/UPIA", `{"address":"pia@example.com","handle":"@pia","workspace":"Acme"}`)
@@ -679,5 +704,56 @@ func TestAPersonConnectsASlackAccountWithALinkThroughTheBinary(t *testing.T) {
 		if listed := len(got.Spec.Accounts) == 1; listed != connect {
 			t.Fatalf("after connect %v the record lists %v", connect, got.Spec.Accounts)
 		}
+	}
+}
+
+// TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary has a bridge, with a fake Slack, take a person whom no
+// record lists, the server binary with links on, and the API server. Pia uses /kw and reads a private note with a
+// button. The button's link opens with her ID token and connects her, and her next command is served: the bridge
+// doesn't wait for the rest of its earlier answer.
+func TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary(t *testing.T) {
+	l := startLinkServer(t)
+	fs := fakeslack.New(t, []string{"users:read", "users:read.email"})
+	t.Cleanup(fs.Close)
+	fs.SetUser("UPIA", map[string]any{"team_id": "T1", "name": "pia", "is_email_confirmed": true, "profile": map[string]any{"email": "pia@example.com"}})
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(l.bridgeToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	api := slack.New("xoxb-e2e", slack.OptionAPIURL(fs.URL+"/api/"), slack.OptionHTTPClient(slackbridge.SlackClient(time.Minute)))
+	ib := &slackbridge.Inbox{URL: l.base, TokenFile: tokenFile, HTTP: slackbridge.HTTPClient(time.Minute)}
+	bridge := slackbridge.New(api, ib, slackbridge.Config{Connect: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	use := func(verb string) (said string, button slack.BlockElement) {
+		before := len(fs.CommandReplies())
+		bridge.HandleCommand(t.Context(), slack.SlashCommand{TeamID: "T1", UserID: "UPIA", Text: verb, Command: "/kw", ChannelID: "C1", ResponseURL: fs.URL + "/response"})
+		replies := fs.CommandReplies()
+		if len(replies) != before+1 {
+			t.Fatalf("/kw %s got %d replies, want 1", verb, len(replies)-before)
+		}
+		for _, b := range fs.ReplyBlocks[before].BlockSet {
+			if actions, ok := b.(*slack.ActionBlock); ok {
+				button = actions.Elements.ElementSet[0]
+			}
+		}
+		return replies[before], button
+	}
+
+	said, button := use("whoami")
+	shown, ok := button.(*slack.ButtonBlockElement)
+	if !ok || shown.Text.Text != "Connect my account" {
+		t.Fatalf("Pia read %q with the button %v, want the button Connect my account", said, button)
+	}
+	opens, err := url.Parse(shown.URL)
+	if err != nil || !strings.HasPrefix(shown.URL, "https://inbox.example.com/?link=kw1.") {
+		t.Fatalf("the button opens %q: %v", shown.URL, err)
+	}
+	token := l.sign(map[string]any{"sub": "p1", "email": "pia@example.com", "email_verified": true})
+	status, out := l.call("/v1/connect/link", token, "", `{"link":"`+opens.Query().Get("link")+`","connect":true}`)
+	if status != http.StatusOK || out["state"] != "connected" {
+		t.Fatalf("the link answered %d %v, want connected", status, out)
+	}
+	said, button = use("whoami")
+	if button != nil || !strings.Contains(said, "Slack T1/UPIA") {
+		t.Fatalf("after she connected, Pia read %q with the button %v, want her account", said, button)
 	}
 }

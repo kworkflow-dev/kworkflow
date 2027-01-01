@@ -184,13 +184,16 @@ We would look again when people without a provider want the same, which needs an
 
 ## 10. A signed link connects a Slack account to a record that exists
 
-2027-01-01. Decided. The server side is in. The page and the Slack button follow.
+2027-01-01. Decided. The server, the page and the Slack button are in.
 
 With `people.connect.byLink`, a person who signs in with OIDC connects their Slack account to their own Person record by a private link,
 with or without SCIM. The link holds the Slack account and a keyed hash of the address that Slack confirmed. The inbox signs it with its own key and
 stores nothing, so any copy of the server takes it, and it works for 30 minutes. The person signs in, sees both accounts, and the
 server connects them only when the token's verified address is the same ASCII address. It adds one account to a record that exists, and makes no
 record, group or sign-in.
+
+The Slack bridge gives the link as a button in a note that only the person sees, and puts it in no public message, log, trace or metric. The bridge has no setting of its own for
+it: the server answers a name or a link. It keeps a link for 30 seconds, so a second message shows the same one. When Slack refuses the note, nothing takes its place.
 
 We chose it over a code to type in Slack, because a forwarded link fails at the address and a forwarded code would not. We also left out
 making a record for a new person. Whoever gives records, an operator or the provider, still decides who has rights, and the server

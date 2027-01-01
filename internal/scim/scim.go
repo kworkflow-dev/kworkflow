@@ -50,7 +50,7 @@ var requests, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_scim_re
 	metric.WithDescription("SCIM requests, by resource, method and outcome."))
 
 // usersListedAt is when this server last answered a list of users, or started, as long as none has come.
-// KworkflowPeoplePushStopped reads the newest over all servers (TestTheListOfUsersIsTimed).
+// KworkflowPeoplePushStopped reads the newest in each namespace (TestTheListOfUsersIsTimed).
 var usersListedAt, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_scim_users_listed_timestamp_seconds",
 	metric.WithDescription("When this server last answered a list of users from the identity provider, or started, if none has come."))
 

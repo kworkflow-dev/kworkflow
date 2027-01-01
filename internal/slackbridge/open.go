@@ -12,10 +12,10 @@ import (
 // maxChannelName bounds the name of a code channel, in characters.
 const maxChannelName = 200
 
-// OpenChannel opens a code channel for call.Run from the message at call.Home. Slack makes a public channel that
-// belongs to nothing without that message, so a call without one goes no further (TestAnOpenNeedsItsOrigin). Only a
-// public channel of this workspace alone gets one (TestAHomeThatGetsNoChannel). The run's ID gives the same channel
-// each time, so the bridge keeps nothing (TestAnOpenWhoseAnswerGotLost, TestTwoOpensAtOnce).
+// OpenChannel opens a code channel for call.Run from the message at call.Home. A call without that message, a run or a
+// title goes no further (TestAnOpenNeedsItsOrigin). Only a public channel of this workspace alone gets one
+// (TestAHomeThatGetsNoChannel). The run's ID gives the same channel each time, so the bridge keeps nothing
+// (TestAnOpenWhoseAnswerGotLost, TestTwoOpensAtOnce).
 func (c *Chat) OpenChannel(ctx context.Context, call chat.OpenCall) chat.Opened {
 	at := spotOf(call.Home, call.Run)
 	if r, ok := c.serves(ctx, "open_channel", at, call.Home); !ok {
@@ -25,16 +25,21 @@ func (c *Chat) OpenChannel(ctx context.Context, call chat.OpenCall) chat.Opened 
 		c.logger.WarnContext(ctx, "no code channel", "why", why, "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
 		return chat.Opened{Result: r}
 	}
-	invalid := chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}
+	invalid, unanswered := chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
 	switch {
 	case at.ts == "":
 		return none("the home isn't a message", invalid, nil)
+	case call.Run == "":
+		return none("the call has no run", invalid, nil)
 	case call.Title == "":
 		return none("the call has no title", invalid, nil)
 	}
 	home, err := c.slack.GetConversationInfoContext(ctx, &slack.GetConversationInfoInput{ChannelID: at.channel})
 	if err != nil {
 		return none("Slack didn't say what the home channel is", resultOf(err, false), err)
+	}
+	if home.ID == "" {
+		return none("Slack's answer about the home channel has no channel", unanswered, nil)
 	}
 	if !public(home) {
 		return none("the home channel isn't a public channel of this workspace alone", chat.Result{Outcome: chat.Refused, Reason: chat.Access}, nil)
@@ -46,6 +51,9 @@ func (c *Chat) OpenChannel(ctx context.Context, call chat.OpenCall) chat.Opened 
 		slack.CreateAgentConversationOptionOriginMessageTimestamp(at.ts))
 	if err != nil {
 		return none("Slack didn't open the channel", resultOf(err, false), err)
+	}
+	if opened.ChannelID == "" {
+		return none("Slack's answer names no channel", unanswered, nil)
 	}
 	return chat.Opened{Outcome: chat.Done, Place: chat.Place{Service: service, Workspace: call.Home.Workspace, Channel: opened.ChannelID, Thread: opened.ChannelID}}
 }

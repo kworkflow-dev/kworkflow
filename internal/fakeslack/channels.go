@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/slack-go/slack"
 
@@ -77,7 +78,7 @@ func (f *Server) create(w http.ResponseWriter, r *http.Request) {
 	f.opened[session] = id
 	if i >= 0 {
 		origin := f.Posts[i]
-		f.Posts = append(f.Posts, Post{Method: "chat.postMessage", Channel: id, User: origin.User, Bot: Human, TS: f.Stamp(), Text: "Context: " + origin.Text,
+		f.Posts = append(f.Posts, Post{Method: "chat.postMessage", Channel: id, User: origin.User, Bot: Human, TS: f.Stamp(), Text: fmt.Sprintf("<https://team.slack.com/archives/%s/p%s|Context> from <#%s>:\n> %s", origin.Channel, strings.ReplaceAll(origin.TS, ".", ""), origin.Channel, origin.Text),
 			Blocks: slack.Blocks{BlockSet: []slack.Block{slack.NewContextBlock(originBlock, slack.NewTextBlockObject(slack.MarkdownType, "Context:", false, false))}}})
 		f.origins[id] = origin
 		f.changed(origin)

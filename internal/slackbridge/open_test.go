@@ -1,14 +1,19 @@
 package slackbridge
 
 import (
+	"encoding/json"
+	"net/http"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const title = "Fix the flaky build"
@@ -38,6 +43,7 @@ func TestAnOpenNeedsItsOrigin(t *testing.T) {
 		"a channel":       {Home: chat.Place{Service: service, Workspace: "T1", Channel: "C1"}, Run: "r1", Title: title},
 		"a whole channel": {Home: chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "C1"}, Run: "r1", Title: title},
 		"no title":        {Home: place, Run: "r1"},
+		"no run":          {Home: place, Title: title},
 	} {
 		require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}, c.OpenChannel(t.Context(), call).Result, name)
 	}
@@ -50,20 +56,20 @@ func TestAnOpenNeedsItsOrigin(t *testing.T) {
 	require.Contains(t, e.logs.String(), "no code channel")
 }
 
-// TestAHomeThatGetsNoChannel opens a channel only from a public channel of this workspace alone. The channel is the
-// same for the same run, whatever its title.
+// TestAHomeThatGetsNoChannel opens a channel only from a public channel of this workspace alone. A channel that Slack
+// doesn't call a channel gets none. The channel is the same for the same run, whatever its title.
 func TestAHomeThatGetsNoChannel(t *testing.T) {
 	e, c, place := opening(t)
 	for _, flags := range []map[string]any{
-		{},
-		{"is_channel": true, "is_private": true},
-		{"is_channel": true, "is_im": true},
-		{"is_channel": true, "is_mpim": true},
-		{"is_channel": true, "is_archived": true},
-		{"is_channel": true, "is_shared": true},
-		{"is_channel": true, "is_ext_shared": true},
-		{"is_channel": true, "is_pending_ext_shared": true},
-		{"is_channel": true, "is_org_shared": true},
+		{"id": "C1"},
+		{"id": "C1", "is_channel": true, "is_private": true},
+		{"id": "C1", "is_channel": true, "is_im": true},
+		{"id": "C1", "is_channel": true, "is_mpim": true},
+		{"id": "C1", "is_channel": true, "is_archived": true},
+		{"id": "C1", "is_channel": true, "is_shared": true},
+		{"id": "C1", "is_channel": true, "is_ext_shared": true},
+		{"id": "C1", "is_channel": true, "is_pending_ext_shared": true},
+		{"id": "C1", "is_channel": true, "is_org_shared": true},
 	} {
 		e.slack.Mu.Lock()
 		e.slack.Channels["C1"] = flags
@@ -112,18 +118,32 @@ func TestAnOpenWhoseAnswerGotLost(t *testing.T) {
 func TestTwoOpensAtOnce(t *testing.T) {
 	e, c, place := opening(t)
 	call := chat.OpenCall{Home: place, Run: "r1", Title: title}
-	first, making := make(chan chat.Opened), make(chan struct{})
-	release := make(chan struct{})
+	first, making, release := make(chan chat.Opened, 1), make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	e.slack.Mu.Lock()
 	e.slack.StuckCreate = func() {
 		close(making)
 		<-release
 	}
+	e.slack.Mu.Unlock()
 	go func() { first <- c.OpenChannel(t.Context(), call) }()
-	<-making
+	select {
+	case <-making:
+	case <-time.After(testutil.Scale(10 * time.Second)):
+		t.Fatal("the first call didn't reach Slack")
+	}
+	e.slack.Mu.Lock()
 	e.slack.StuckCreate = nil
+	e.slack.Mu.Unlock()
 	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, c.OpenChannel(t.Context(), call).Result)
-	close(release)
-	opened := <-first
+	once.Do(func() { close(release) })
+	var opened chat.Opened
+	select {
+	case opened = <-first:
+	case <-time.After(testutil.Scale(10 * time.Second)):
+		t.Fatal("the first call didn't end")
+	}
 	require.Equal(t, openedAt(opened.Place.Channel), opened)
 	require.Equal(t, opened, c.OpenChannel(t.Context(), call))
 }
@@ -165,4 +185,28 @@ func TestWhatSlackRefusesAnOpen(t *testing.T) {
 	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 1e9}, c.OpenChannel(t.Context(), call).Result)
 	require.Equal(t, 12, e.creates(), "each refusal of a create came from Slack")
 	require.NotContains(t, e.logs.String(), title)
+}
+
+// TestAnAnswerWithoutAChannel takes an ok answer of Slack that names no channel as one that Slack didn't give, so the
+// opener tries again.
+func TestAnAnswerWithoutAChannel(t *testing.T) {
+	for name, tt := range map[string]struct{ method, body string }{
+		"home without a channel":  {"conversations.info", `{"ok":true,"channel":null}`},
+		"home with an empty one":  {"conversations.info", `{"ok":true,"channel":{}}`},
+		"a channel without an ID": {"agents.conversations.create", `{"ok":true}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, c, place := opening(t)
+			e.slack.Mu.Lock()
+			e.slack.Broken = func(method string, w http.ResponseWriter, _ *http.Request) bool {
+				if method != tt.method {
+					return false
+				}
+				writeJSON(w, json.RawMessage(tt.body))
+				return true
+			}
+			e.slack.Mu.Unlock()
+			require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, c.OpenChannel(t.Context(), chat.OpenCall{Home: place, Run: "r1", Title: title}).Result)
+		})
+	}
 }

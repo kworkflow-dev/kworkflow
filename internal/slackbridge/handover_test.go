@@ -96,7 +96,7 @@ type wholePath struct {
 	issue int
 	// secretFile, when set, has the bridges take Slack's requests in webhook mode, signed with webhookSecret.
 	secretFile string
-	// connectByEmail is ConnectByEmail of the bridges that connect starts.
+	// connectByEmail is Connect of the bridges that connect starts.
 	connectByEmail bool
 	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
 	lookEvery time.Duration
@@ -356,8 +356,8 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Reader{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Reader{User: "watcher"}}},
-		Agents:         map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
-		ConnectByEmail: p.connectByEmail,
+		Agents:  map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
+		Connect: p.connectByEmail,
 	}, p.logger())
 	if p.lookEvery > 0 {
 		b.lookEvery = p.lookEvery

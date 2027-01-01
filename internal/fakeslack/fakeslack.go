@@ -47,8 +47,10 @@ type Server struct {
 	RequestURL, SigningSecret string
 	Posts                     []Post
 	replies                   []string
-	Acks                      map[string]bool
-	Next                      int
+	// ReplyBlocks are the blocks of each command reply, in the order of CommandReplies.
+	ReplyBlocks []slack.Blocks
+	Acks        map[string]bool
+	Next        int
 	// Wrong, when set, says what is wrong with a message the bridge sends, or "". That fails the test.
 	Wrong func(Post) string
 	// Fail, when set, makes each Web API call it returns true for answer ok:false.
@@ -204,7 +206,7 @@ func New(t T, scopes []string) *Server {
 	})
 	mux.HandleFunc("GET /ws", f.socket)
 	mux.HandleFunc("POST /api/auth.test", func(w http.ResponseWriter, _ *http.Request) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "bot_id": Bot, "user_id": BotUser, "team_id": "T1", "url": "https://team.slack.com/"})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "bot_id": Bot, "user_id": BotUser, "team_id": "T1", "team": "Acme", "url": "https://team.slack.com/"})
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
@@ -225,6 +227,11 @@ func New(t T, scopes []string) *Server {
 		}
 		f.Mu.Lock()
 		f.replies = append(f.replies, msg.Text)
+		var blocks slack.Blocks
+		if msg.Blocks != nil {
+			blocks = *msg.Blocks
+		}
+		f.ReplyBlocks = append(f.ReplyBlocks, blocks)
 		f.Mu.Unlock()
 		_, _ = w.Write([]byte("ok"))
 	})

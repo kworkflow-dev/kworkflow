@@ -376,7 +376,7 @@ const answerUnconfirmed = "I don't know whether your answer went through. You ca
 const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your Slack account. `/kw whoami` shows the account to give them."
 
 // whoami says whom the inbox takes the Slack user of team for, from an answer that it gives now.
-func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) {
+func (b *Bridge) whoami(ctx context.Context, team, user string) (string, []slack.Block, error) {
 	who, err := b.inbox.ask(ctx, account(team+"/"+user))
 	switch {
 	case err == nil && who.Source == inbox.SourceRecord:
@@ -392,21 +392,27 @@ func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) 
 		if len(accounts) > 0 {
 			said += " Your accounts: " + strings.Join(accounts, ", ") + "."
 		}
-		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from your Person record.", escape(who.User), escape(said)), nil
+		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from your Person record.", escape(who.User), escape(said)), nil, nil
 	case reasonOf(err) == inbox.NoRecord:
-		today := fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user)
-		if said := b.unknown(ctx, team, user, today); said != today {
-			return said, nil
+		line := fmt.Sprintf("`- {system: %s, id: %s/%s}`", service, team, user)
+		today := "I don't know you yet. Ask an operator to add this line to the accounts of your Person record:\n" + line
+		if said, blocks := b.unknown(ctx, team, user, today); said != today {
+			if len(blocks) > 0 {
+				// A link may not help, for instance when the addresses differ, so the operator's line stands under the button.
+				more := "If the button doesn't help, an operator can add this line to your Person record:\n" + line
+				said, blocks = said+"\n"+more, append(blocks, slack.NewSectionBlock(mrkdwn(more), nil, nil))
+			}
+			return said, blocks, nil
 		}
-		return today, err
+		return today, nil, err
 	case accountNote(err) != "":
-		return accountNote(err), err
+		return accountNote(err), nil, err
 	case noAnswer(err):
-		return "I can't tell right now, because kworkflow doesn't answer me. Try again in a minute.", err
+		return "I can't tell right now, because kworkflow doesn't answer me. Try again in a minute.", nil, err
 	case err == nil:
-		return "I can't tell what kworkflow knows about you. Ask an operator whether the server is as new as I am.", nil
+		return "I can't tell what kworkflow knows about you. Ask an operator whether the server is as new as I am.", nil, nil
 	}
-	return "I'm not allowed to look you up. Ask an operator to check my access to kworkflow.", err
+	return "I'm not allowed to look you up. Ask an operator to check my access to kworkflow.", nil, err
 }
 
 // clickedAt is where the button of cb is: its message, and the thread of that.
@@ -436,10 +442,14 @@ func (b *apis) respond(ctx context.Context, at spot, user string, person account
 func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	ctx, span := start(ctx, "slack command", attribute.String("slack.channel", cmd.ChannelID))
 	defer span.End()
-	reply := func(text string) {
+	reply := func(text string, blocks ...slack.Block) {
 		ctx, post := start(ctx, "slack command reply")
 		defer post.End()
-		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral, UnfurlLinks: new(bool), UnfurlMedia: new(bool)}); err != nil {
+		msg := &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral, UnfurlLinks: new(bool), UnfurlMedia: new(bool)}
+		if len(blocks) > 0 {
+			msg.Blocks = &slack.Blocks{BlockSet: blocks}
+		}
+		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, msg); err != nil {
 			err = withoutURL(err)
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
 			fail(post, causeOf(err))
@@ -455,15 +465,16 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	}
 	span.SetAttributes(attribute.String("slack.command", verb))
 	if verb == "whoami" {
-		text, err := b.whoami(ctx, cmd.TeamID, cmd.UserID)
+		text, blocks, err := b.whoami(ctx, cmd.TeamID, cmd.UserID)
 		conclude(ctx, outcomeOf(err), causeOf(err))
-		reply(text)
+		reply(text, blocks...)
 		return
 	}
 	person, ok := b.who(ctx, cmd.TeamID, cmd.UserID)
 	if !ok {
 		conclude(ctx, unmapped, "")
-		reply(b.unknown(ctx, cmd.TeamID, cmd.UserID, runUnmapped))
+		text, blocks := b.unknown(ctx, cmd.TeamID, cmd.UserID, runUnmapped)
+		reply(text, blocks...)
 		return
 	}
 	if verb == "runs" {
@@ -563,8 +574,8 @@ func refusal(what string, err error) string {
 
 // tell posts text that only user sees, in the thread, or in the channel when thread is
 // empty. It tries once.
-func (b *apis) tell(ctx context.Context, channel, thread, user, text string) {
-	err := b.tellWith(ctx, channel, thread, user, slack.MsgOptionText(text, false))
+func (b *apis) tell(ctx context.Context, channel, thread, user, text string, blocks ...slack.Block) {
+	err := b.tellWith(ctx, channel, thread, user, withBlocks(text, blocks)...)
 	// A bridge that stops gives nothing up (TestABridgeThatStopsDuringAClick).
 	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		b.giveUp(ctx, lostPrivate, causeOf(err), inThread(channel, thread)...)
@@ -578,7 +589,7 @@ func (b *apis) tellWith(ctx context.Context, channel, thread, user string, opts 
 	}
 	_, err := b.slack.PostEphemeralContext(ctx, channel, user, opts...)
 	if err != nil {
-		b.logger.ErrorContext(ctx, "post to a person", "channel", channel, "error", err)
+		b.logger.ErrorContext(ctx, "post to a person", "channel", channel, "cause", causeOf(err))
 		fail(trace.SpanFromContext(ctx), causeOf(err))
 	}
 	return err

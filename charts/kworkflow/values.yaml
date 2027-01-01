@@ -404,7 +404,7 @@ people:
     byEmail: false
     # -- Lets a person connect a Slack account that no Person lists with a private link. They open it, sign in,
     # see both accounts, and press OK. It adds the account to the Person that their sign-in finds, and makes no Person.
-    # The link works for 30 minutes and is stored nowhere. It needs server.oidc.issuer and worker.inboxURL, an http or
+    # The Slack bridge shows it as a button in a note that only the person sees. The link works for 30 minutes and is stored nowhere. It needs server.oidc.issuer and worker.inboxURL, an http or
     # https address with a host, where it opens. Without SCIM, the server may patch a Person that has no
     # Slack account and is on, to add one, and nothing else. The Slack app needs the scopes users:read and users:read.email.
     # Where people may edit their own address at the identity provider, a person could take somebody else's, and with

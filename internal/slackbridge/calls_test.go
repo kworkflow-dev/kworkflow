@@ -145,7 +145,7 @@ func (e *traced) journey() {
 	require.Eventually(e, func() bool { return e.has(connectSpan, "error") || e.has("slack missed messages") }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
 	<-done
-	e.config.ConnectByEmail = true
+	e.config.Connect = true
 	e.slack.SetUser("UALICE", member("alice@example.com"))
 	serve(func(ctx context.Context) {
 		c.Tell(ctx, chat.TellCall{Place: place, Person: "UALICE", Post: card(), Unmapped: true})
@@ -575,7 +575,7 @@ func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
 	case "connect":
 		_, b, fs, _ := newStub(t)
 		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
-		b.config.ConnectByEmail = true
+		b.config.Connect = true
 		b.tried = cache.NewLRUExpireCache(1)
 		b.inbox = nil
 		fs.SetUser("UALICE", member("alice@example.com"))

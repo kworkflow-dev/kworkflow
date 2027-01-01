@@ -88,7 +88,7 @@ func newConnecting(t *testing.T, scopes ...string) *connecting {
 	}
 	srv := httptest.NewServer(c.dir)
 	t.Cleanup(srv.Close)
-	c.b = &apis{slack: c.fs.web(), inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: Config{ConnectByEmail: true}, addressTries: addressTries{tried: cache.NewLRUExpireCache(maxTried)},
+	c.b = &apis{slack: c.fs.web(), inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: Config{ConnectByEmail: true}, tried: cache.NewLRUExpireCache(maxTried),
 		logger: slog.New(slog.NewJSONHandler(c.log, nil))}
 	return c
 }

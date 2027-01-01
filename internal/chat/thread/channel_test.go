@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,10 +27,14 @@ func (w *world) choosing(run inbox.RunDetail) (told []Call[Shows], signaled []st
 
 // choosingWith is choosing, with fails saying what the signal to each thread ID gets.
 func (w *world) choosingWith(run inbox.RunDetail, fails func(id string) error) (told []Call[Shows], signaled []string) {
+	// The two signals at the run's end go out together.
+	var mu sync.Mutex
 	w.t.Helper()
 	w.SetRun(run)
 	w.after(5*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	w.env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.RunChangedSignal, mock.Anything).Return(func(_, id, _, _ string, _ any) error {
+		mu.Lock()
+		defer mu.Unlock()
 		signaled = append(signaled, id)
 		return fails(id)
 	})

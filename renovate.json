@@ -19,7 +19,8 @@
     "github-actions",
     "helmv3",
     "dockerfile",
-    "kubernetes"
+    "kubernetes",
+    "custom.regex"
   ],
   "kubernetes": {
     "managerFilePatterns": [
@@ -27,7 +28,41 @@
     ]
   },
   "postUpdateOptions": [
-    "gomodTidy"
+    "gomodTidy",
+    "gomodUpdateImportPaths"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/\\.(ya?ml|sh|md|gotmpl)$|(^|/)Dockerfile$/"
+      ],
+      "matchStrings": [
+        "go (?:run|install) (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"
+      ],
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.custom-gcl\\.yml$/"
+      ],
+      "matchStrings": [
+        "^version: (?<currentValue>v\\S+)"
+      ],
+      "depNameTemplate": "github.com/golangci/golangci-lint/v2",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^hack\\/check-mermaid\\.sh$/"
+      ],
+      "matchStrings": [
+        "--package=(?<depName>@?[^@\\s=]+)@(?<currentValue>[0-9][^\\s]*)"
+      ],
+      "datasourceTemplate": "npm"
+    }
   ],
   "automerge": false,
   "packageRules": [

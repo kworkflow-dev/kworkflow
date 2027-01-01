@@ -79,8 +79,8 @@ jobs:
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -128,11 +128,11 @@ jobs:
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The external storage tests run a worker against a real Temporal server, with S3
       # faked in process. Started first, so it is up by the time the tests run.
       - uses: ./.github/actions/temporal-dev-server
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -140,7 +140,7 @@ jobs:
         with:
           name: test
       # A test renders the chart with helm template.
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install the envtest API server
         uses: ./.github/actions/envtest
       # TestARealPocketIDPushesPeopleAndGroups runs Pocket ID's release binary. Without POCKET_ID_BINARY it fails in CI.
@@ -179,11 +179,11 @@ jobs:
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The tests run workers against a real Temporal server. Started first, so it is up by the
       # time the tests run.
       - uses: ./.github/actions/temporal-dev-server
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -227,8 +227,8 @@ jobs:
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -250,7 +250,7 @@ jobs:
     if: needs.scope.outputs.e2e != 'none'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/temporal-dev-server
       # The end to end external storage test stores payloads in it. It is MinIO's release
       # binary of the version the Bitnami image used to hold.
@@ -262,7 +262,7 @@ jobs:
           echo "eef6581f6509f43ece007a6f2eb4c5e3ce41498c8956e919a7ac7b4b170fa431  minio" | sha256sum -c
           chmod +x minio
           MINIO_ROOT_USER=minioadmin MINIO_ROOT_PASSWORD=minioadmin nohup ./minio server minio-data --address :9000 > minio.log 2>&1 &
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -270,7 +270,7 @@ jobs:
         with:
           name: e2e
       # Some tests render the chart with helm template.
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install the envtest API server
         uses: ./.github/actions/envtest
       # These gate phase criteria: the waitEvent race passes in both orders, a 50-item forEach
@@ -330,13 +330,13 @@ jobs:
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       # ct lint runs yamllint and Yamale, which need Python.
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x"
-      - uses: helm/chart-testing-action@v2
+      - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
       # release-please bumps the chart version in its release PR, not in each change.
       - name: Lint the chart
         run: ct lint --charts charts/kworkflow --check-version-increment=false

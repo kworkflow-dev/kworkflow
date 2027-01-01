@@ -108,7 +108,25 @@ tests:
       people.scim: {tokensSecret: scim-tokens, source: Pocket_ID}
     asserts:
       - failedTemplate:
-          errorMessage: "people.scim.source must be a short lower case name other than system, kworkflow and machine"
+          errorMessage: "people.scim.source must be a short lower case name other than system, kworkflow, machine, oidc and kubeadm"
+
+  - it: refuses the sources oidc and kubeadm
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: kubeadm}
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.scim.source must be a short lower case name other than system, kworkflow, machine, oidc and kubeadm"
+
+  - it: refuses a prefix for the groups of a sign-in that is the source and a colon
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub, groupsPrefix: "pocket-id:"}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+    asserts:
+      - failedTemplate:
+          errorMessage: "server.oidc.groupsPrefix is the prefix of the groups that people.scim.source pushes, so a group of a token would be taken for a pushed one. Use another prefix"
 
   - it: refuses people.connect.byEmail without SCIM
     template: templates/server.yaml

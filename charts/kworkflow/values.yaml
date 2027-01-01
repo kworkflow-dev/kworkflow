@@ -385,8 +385,8 @@ people:
     # restart. Only this token opens /scim/v2/, and it opens nothing else. Empty serves no SCIM.
     tokensSecret: ""
     # -- Names the provider. It is the `scim.source` of each record that the push writes. A short
-    # lower case name, such as pocket-id, and not system, kworkflow or machine. It can't change
-    # for a record. Don't name it oidc, which groups of a sign-in use as their prefix.
+    # lower case name, such as pocket-id, and not system, kworkflow, machine, oidc or kubeadm. It can't change
+    # for a record. The prefix of the groups of a sign-in, server.oidc.groupsPrefix, can't be the source and a colon.
     source: scim
   connect:
     # -- Has the Slack bridge connect a Slack account that no Person lists to the pushed person whose

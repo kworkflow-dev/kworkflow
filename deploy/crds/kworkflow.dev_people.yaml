@@ -163,15 +163,17 @@ spec:
                   source:
                     description: |-
                       Source names the provider, as the token that pushes for it does. It is a short name,
-                      not system, kworkflow or machine, and it can't change.
+                      not system, kworkflow, machine, oidc or kubeadm, and it can't change.
                     maxLength: 63
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                     x-kubernetes-validations:
                     - message: source can't change. Delete the Person and create another
                       rule: self == oldSelf
-                    - message: source can't be system, kworkflow or machine
-                      rule: '!(self in [''system'', ''kworkflow'', ''machine''])'
+                    - message: source can't be system, kworkflow, machine, oidc or
+                        kubeadm
+                      rule: '!(self in [''system'', ''kworkflow'', ''machine'', ''oidc'',
+                        ''kubeadm''])'
                   userName:
                     description: UserName is the person's user name at the provider.
                     maxLength: 256

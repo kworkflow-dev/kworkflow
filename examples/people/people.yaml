@@ -46,6 +46,25 @@ spec:
   user: dana
   scim: {source: pocket-id, externalID: a1b2c3, inactive: Disabled}
 ---
+# The pushed people of pocket-id who are in the group "Site Team". Each UID is the metadata.uid of a Person
+# of that source. The two UIDs below are placeholders that no Person has, so they give nobody the group. Replace
+# each with the UID that `kubectl get people -o custom-columns=NAME:.metadata.name,UID:.metadata.uid` prints.
+# A member who is inactive, such as Dana, gets nothing from it. A member has the group pocket-id:Site Team, which a policy names.
+# The name is g- and the first 32 hex digits of the SHA-256 of the source, a NUL byte and the externalID:
+#   printf '%s\0%s' pocket-id s1 | shasum -a 256 | cut -c1-32
+apiVersion: kworkflow.dev/v1alpha1
+kind: Group
+metadata:
+  name: g-c960ee6a5b7290af761b4b189860987a
+  namespace: kworkflow
+spec:
+  source: pocket-id
+  externalID: s1
+  displayName: Site Team
+  members:
+    - 6c1f0a3e-8d24-4f5b-9a7c-2e4b6d8f0a1c
+    - 0b9d7f5e-3c1a-4e8b-a6d4-2f0c8e6a4b1d
+---
 # Erin is a pushed person whose Slack account isn't known yet. With people.connect.byEmail, the first
 # message from the Slack account whose address Slack has confirmed as erin@example.com adds it. Her
 # record lists no Slack account and isn't suspended or inactive.

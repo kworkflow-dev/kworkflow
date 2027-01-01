@@ -412,7 +412,8 @@ in which the admission policy would hold the server to another user name than th
 {{- if $scim.tokensSecret -}}
 {{- if not .Values.server.oidc.issuer }}{{ fail "people.scim.tokensSecret needs server.oidc.issuer, because a pushed person signs in with it" }}{{ end -}}
 {{- if ne .Values.server.oidc.usernameClaim "sub" }}{{ fail "people.scim.tokensSecret needs server.oidc.usernameClaim: sub, because a pushed person's user is the username prefix and the subject" }}{{ end -}}
-{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($scim.source | default ""))) (gt (len $scim.source) 63) (has $scim.source (list "system" "kworkflow" "machine")) }}{{ fail "people.scim.source must be a short lower case name other than system, kworkflow and machine" }}{{ end -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($scim.source | default ""))) (gt (len $scim.source) 63) (has $scim.source (list "system" "kworkflow" "machine" "oidc" "kubeadm")) }}{{ fail "people.scim.source must be a short lower case name other than system, kworkflow, machine, oidc and kubeadm" }}{{ end -}}
+{{- if eq (.Values.server.oidc.groupsPrefix | default "oidc:") (printf "%s:" $scim.source) }}{{ fail "server.oidc.groupsPrefix is the prefix of the groups that people.scim.source pushes, so a group of a token would be taken for a pushed one. Use another prefix" }}{{ end -}}
 true
 {{- end -}}
 {{- end }}

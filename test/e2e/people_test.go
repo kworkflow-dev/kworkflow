@@ -17,6 +17,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -24,6 +25,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -463,4 +465,113 @@ func TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary(t *testing.T) {
 	if got := people.Items[0].Spec.Accounts; len(got) != 2 || got[1] != (v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UPIA"}) {
 		t.Fatalf("pia's accounts: %+v", got)
 	}
+}
+
+// TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary starts the server binary against an API server
+// that holds jan, a pushed person who signs in, and a Group of his source with him in it. A run waits for
+// the group pocket-id:Site Team alone. Jan sees the task and a person who isn't in the group doesn't.
+// Once the Group drops him, his list is empty and his approval is refused. Once the Group lists him
+// again, he approves and the run completes.
+func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	tc := dial(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	issuer, sign := testutil.OIDCIssuer(t)
+	jan := &v1alpha1.Person{Namespace: testNS, Name: "jan", Spec: v1alpha1.PersonSpec{User: "jan", Groups: []v1alpha1.PrincipalName{"dev"},
+		Accounts: []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: issuer + "#j1"}}, SCIM: &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "j1"}}}
+	ida := &v1alpha1.Person{Namespace: testNS, Name: "ida", Spec: v1alpha1.PersonSpec{User: "ida",
+		Accounts: []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: issuer + "#i1"}}, SCIM: &v1alpha1.PersonSCIM{Source: "pocket-id", ExternalID: "i1"}}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, jan, ida)
+	site := &v1alpha1.Group{Namespace: testNS, Name: people.GroupName("pocket-id", "s1"),
+		Spec: v1alpha1.GroupSpec{Source: "pocket-id", ExternalID: "s1", DisplayName: "Site Team", Members: []types.UID{jan.UID}}}
+	apply(t, t.Context(), kube, site)
+
+	dir := t.TempDir()
+	inboxTokens := filepath.Join(dir, "tokens.json")
+	if err := os.WriteFile(inboxTokens, []byte(`{"e2e-admin": {"user": "admin"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-groups-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", inboxTokens, "--event-namespaces", testNS, "--oidc-issuer", issuer,
+			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub"}}
+	server.start()
+	t.Cleanup(server.crash)
+	base := "http://" + server.addr("http")
+	call := func(method, path, subject, body string) (int, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+sign(map[string]any{"sub": subject}))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	tasks := func(subject string) []any {
+		status, out := call("GET", "/v1/tasks", subject, "")
+		items, _ := out["tasks"].([]any)
+		if status != http.StatusOK {
+			return nil
+		}
+		return items
+	}
+
+	queue := testutil.Queue(t)
+	w := testutil.Worker(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+	runID := "groups-e2e-" + queue
+	if _, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: runID, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{
+		Definition: ir.Definition{Version: ir.Version, Namespace: testNS, Name: "groups", Digest: "sha256:groups", Steps: []ir.Step{{
+			Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Groups: []string{"pocket-id:Site Team"}}, Title: "Ship it?"}}}},
+		Initiator: "octobob", InitiatorSystem: engine.SystemGitHub,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var task string
+	waitFor(t, 30*time.Second, "jan to see the task of his group", func() bool {
+		if items := tasks("j1"); len(items) == 1 {
+			task, _ = items[0].(map[string]any)["id"].(string)
+		}
+		return task != ""
+	})
+	if items := tasks("i1"); len(items) != 0 {
+		t.Fatalf("ida, who is in no group, sees %d tasks", len(items))
+	}
+
+	listed := site.DeepCopy()
+	site.Spec.Members = nil
+	if err := kube.Patch(t.Context(), site, ctrlclient.MergeFrom(listed)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "jan to lose the task once the group drops him", func() bool { return len(tasks("j1")) == 0 })
+	if status, _ := call("POST", "/v1/tasks/respond", "j1", `{"id":"`+task+`","approved":true}`); status == http.StatusOK {
+		t.Fatal("jan approved a task of a group that dropped him")
+	}
+
+	dropped := site.DeepCopy()
+	site.Spec.Members = []types.UID{jan.UID}
+	if err := kube.Patch(t.Context(), site, ctrlclient.MergeFrom(dropped)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "jan to approve again", func() bool {
+		status, _ := call("POST", "/v1/tasks/respond", "j1", `{"id":"`+task+`","approved":true}`)
+		return status == http.StatusOK
+	})
+	waitFor(t, time.Minute, "the run to complete", func() bool {
+		d, err := tc.DescribeWorkflow(t.Context(), runID, "")
+		return err == nil && d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	})
 }

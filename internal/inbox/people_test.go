@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,11 @@ type records struct {
 	err      error
 	// accountErr fails a lookup by account alone.
 	accountErr error
+	// groupsErr and groupsRefused make the lookup of a person's groups fail or refuse.
+	groupsErr     error
+	groupsRefused string
+	// pushed are groups that the lookup of a person's groups gives besides the record's own.
+	pushed []string
 }
 
 func (r records) Account(_ context.Context, account v1alpha1.Account) (people.Answer, error) {
@@ -43,6 +49,16 @@ func (r records) Holds(_ context.Context, system v1alpha1.AccountSystem) (bool, 
 
 func (r records) Lookup(_ context.Context, user string) (people.Answer, error) {
 	return r.answers[user], r.err
+}
+
+// Groups gives the record's own groups and pushed, and what groupsErr and groupsRefused say.
+func (r records) Groups(_ context.Context, p *v1alpha1.Person) ([]string, string, error) {
+	groups := slices.Clone(r.pushed)
+	for _, g := range p.Spec.Groups {
+		groups = append(groups, string(g))
+	}
+	slices.Sort(groups)
+	return groups, r.groupsRefused, r.groupsErr
 }
 
 // named are records of users that list no account and no group.
@@ -128,5 +144,33 @@ func TestLoadTokensRefusesReservedNames(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 		_, err := LoadTokens(t.Context(), path, slog.New(slog.DiscardHandler))
 		require.ErrorContains(t, err, "reserved", content)
+	}
+}
+
+// The groups of a person are the ones that the people index gives, and a refusal or a failure there refuses
+// or stops the person, with the reason in the log and none in the answer.
+func TestTheGroupsOfAPersonComeFromThePeopleIndex(t *testing.T) {
+	slack := slackAccount("T1/U1")
+	for name, c := range map[string]struct {
+		records records
+		err     error
+	}{
+		"groups":  {records{pushed: []string{"pocket-id:Site Team"}}, nil},
+		"refused": {records{groupsRefused: "the Person alice is in more than 200 pushed groups"}, errRefused},
+		"failed":  {records{groupsErr: people.ErrOld}, errUnavailable},
+	} {
+		c.records.answers = map[string]people.Answer{"alice": aliceRecord()}
+		c.records.accounts = map[v1alpha1.Account]people.Answer{slack: aliceRecord()}
+		var log bytes.Buffer
+		ib := &Inbox{People: c.records, Logger: slog.New(slog.NewJSONHandler(&log, nil))}
+		who, found, err := ib.Account(t.Context(), "slack", "T1/U1")
+		require.ErrorIs(t, err, c.err, name)
+		if c.err == nil {
+			require.True(t, found)
+			require.Equal(t, []string{"ops", "pocket-id:Site Team"}, who.Groups, "the groups are the lookup's, not the record's alone")
+		}
+		if c.records.groupsRefused != "" {
+			require.Contains(t, log.String(), c.records.groupsRefused)
+		}
 	}
 }

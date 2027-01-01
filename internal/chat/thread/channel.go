@@ -70,9 +70,14 @@ func (o *opener) choose(ctx workflow.Context) error {
 			return workflow.NewContinueAsNewError(ctx, OpenerName, o.in)
 		}
 		run, err := o.read(ctx)
+		late := !workflow.Now(ctx).Before(o.in.Choosing.Add(chooseFor))
 		switch {
 		case err != nil || o.lost:
 			return err
+		case run == nil && late:
+			// A run that the opener can't read for chooseFor shows in the thread (TestAnOpenerThatCantReadItsRun).
+			o.fallBack(ctx, chat.Unavailable)
+			return nil
 		case run == nil || loads(*run, workflow.Now(ctx)):
 			if _, err := o.wait(ctx, loadEvery); err != nil {
 				return err
@@ -93,13 +98,19 @@ func (o *opener) choose(ctx workflow.Context) error {
 			o.in.At.Home = chat.Home{Channel: o.in.Place.Channel, Message: o.in.Place.Thread}
 			return nil
 		case out.Outcome == chat.Refused || !workflow.Now(ctx).Before(o.in.Choosing.Add(chooseFor)):
-			o.in.At = o.in.Place
+			o.fallBack(ctx, out.Reason)
 			return nil
 		}
 		if err := workflow.Sleep(ctx, every); err != nil {
 			return err
 		}
 	}
+}
+
+// fallBack keeps the run in the thread where somebody asked for it, because it gets no channel for why.
+func (o *opener) fallBack(ctx workflow.Context, why chat.Reason) {
+	o.in.At = o.in.Place
+	giveUp(ctx, o.in.Place, lostChannel, why, "", "")
 }
 
 // wantsChannel says that run shows in a channel of its own: its Workflow wants that, somebody asked for the run in a
@@ -167,15 +178,18 @@ func (t *thread) settleAt(now time.Time) {
 func (t *thread) askOpener(ctx workflow.Context) {
 	var a *Activities
 	var c Choice
-	if workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.Chosen, t.Run).Get(ctx, &c) != nil {
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.Chosen, t.Run).Get(ctx, &c); err != nil {
+		workflow.GetLogger(ctx).Warn("a thread can't look at its run's opener", "run", t.Run, "error", err)
 		return
 	}
 	switch {
 	case c.At.Service != "" && c.At != t.in.Place:
 		call := Call[Shows]{Place: c.At, Call: Shows{Run: t.Run, At: c.At, Asker: t.asker}}
-		if workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil) == nil {
-			t.placed(Shows{At: c.At})
+		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil); err != nil {
+			workflow.GetLogger(ctx).Warn("a thread can't tell its run's channel", "run", t.Run, "error", err)
+			return
 		}
+		t.placed(Shows{At: c.At})
 	case c.At.Service != "" || c.Closed:
 		t.placed(Shows{At: t.in.Place})
 	}
@@ -227,9 +241,11 @@ func (t *thread) tellGone(ctx workflow.Context) {
 	}
 	var a *Activities
 	call := Call[Shows]{Place: homeOf(t.in.Place), Call: Shows{Run: t.Run, Gone: t.in.Place}}
-	if workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil) == nil {
-		t.Told[goneKey] = true
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil); err != nil {
+		workflow.GetLogger(ctx).Warn("a channel's thread can't tell its home that it lost the channel", "run", t.Run, "error", err)
+		return
 	}
+	t.Told[goneKey] = true
 }
 
 // reread reads the channel again at Missed, when that is still to come.

@@ -723,8 +723,8 @@ Tests: `TestABridgeActsForTheRecordOfAnAccount`, `TestAPersonActsUnderOneName`,
 - **The server looks the account up again on each try.** A chat thread keeps what a person asked
   for by their Slack ID and no name. So a run doesn't start for a person who was suspended before a
   retry (`TestASuspensionBeforeARetryRefusesThePerson`).
-- **`slack.people` lets nobody act.** The chart still reads it for one more release, and refuses an
-  entry that `people.records` doesn't repeat ([upgrading](operations.md#upgrading)).
+- **`slack.people` is gone.** With Slack on, the chart refuses to install while it has entries
+  ([upgrading](operations.md#records-in-place-of-slackpeople)).
 - **The bridge sends an empty `Impersonate-User` beside the account.** The empty name makes a server
   that doesn't know the account header refuse the call, so it never takes the bridge's own token for
   the person. Tests: `TestARecordAloneIsEnough`,
@@ -760,9 +760,9 @@ level the inbox logs `caller acts` with `person`, `via` and `source`.
 A person who could act as `alice` in Slack and as `alice.smith` elsewhere could approve their own run.
 So one record holds the person's sign-in and their Slack accounts, and its `user` is the name everywhere.
 
-The chart refuses to install when `slack.people` still gives an account another name than
-`people.records`. Write the record with the `user` that `slack.people` gives. Don't change the name in
-`slack.people` to fit the record, because the person's open runs know them by the old name.
+When you come from an older release, write each record with the `user` that `slack.people` gave.
+Don't change the name to fit the record, because the person's open runs know them by the old name
+([upgrading](operations.md#records-in-place-of-slackpeople)).
 
 A record replaced by one with another `user` gives a person another name. Under the new name they
 can't answer a task that excludes the starter as long as they and the run
@@ -2209,7 +2209,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, to record its events, and to `list` and `watch` the Person records (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). In the release namespace, a Role to `get`, `list` and `watch` [`people`](#people-and-their-records) and `update` `people/status`, and nothing else on them (`templates/server-people.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. Besides `<release>-tools`, no other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
-| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the readers in `slack.channels` and their groups [for reading](#a-grant-for-reading), and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record). While `slack.people` has entries, also on `people` for the users in it, whose records list the same accounts, so that an old server takes the events that an old bridge sends with their names during the upgrade. And `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the readers in `slack.channels` and their groups [for reading](#a-grant-for-reading), and on `chataccounts` named `slack`, for everyone whose [record lists a Slack account](#a-slack-account-and-its-record). And `create` on `chatevents` in the inbox for the channels that the config names. A second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | `<release>-tools`, with `tools.enabled` | In each namespace that `tools.servers` names, a Role to `get` the RemoteMCPServers and Secrets it lists, by name. A ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`. See [who may have a tool called](#who-may-have-a-tool-called) (`templates/tools.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

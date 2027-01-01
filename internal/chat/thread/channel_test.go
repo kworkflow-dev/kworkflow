@@ -2,7 +2,10 @@ package thread
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,12 +22,21 @@ import (
 // choosing runs an opener for run, asked for in the thread of w, until run is over after 5 hours. It returns the
 // threads that the opener told, in order, and those that it signaled.
 func (w *world) choosing(run inbox.RunDetail) (told []Call[Shows], signaled []string) {
+	return w.choosingWith(run, func(string) error { return nil })
+}
+
+// choosingWith is choosing, with fails saying what the signal to each thread ID gets.
+func (w *world) choosingWith(run inbox.RunDetail, fails func(id string) error) (told []Call[Shows], signaled []string) {
+	// The two signals at the run's end go out together.
+	var mu sync.Mutex
 	w.t.Helper()
 	w.SetRun(run)
 	w.after(5*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	w.env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.RunChangedSignal, mock.Anything).Return(func(_, id, _, _ string, _ any) error {
+		mu.Lock()
+		defer mu.Unlock()
 		signaled = append(signaled, id)
-		return nil
+		return fails(id)
 	})
 	w.env.OnActivity(w.activities.ShowRun, mock.Anything, mock.Anything).Return(func(_ context.Context, c Call[Shows]) error {
 		told = append(told, c)
@@ -76,7 +88,7 @@ func TestWhereTheOpenerPutsARun(t *testing.T) {
 			}
 			at := chat.Place{Service: "fake", Workspace: "T1", Channel: "C" + stubRun, Thread: "C" + stubRun, Home: chat.Home{Channel: "C1", Message: w.place.Thread}}
 			require.Equal(t, []Call[Shows]{{Place: at, Call: Shows{Run: stubRun, At: at}}, {Place: w.place, Call: Shows{Run: stubRun, At: at}}}, told)
-			require.Equal(t, []string{w.place.ThreadID(), at.ThreadID()}, signaled[len(signaled)-2:], "both hear how the run ended")
+			require.ElementsMatch(t, []string{at.ThreadID(), w.place.ThreadID()}, signaled[len(signaled)-2:], "both hear how the run ended, in any order")
 		})
 	}
 }
@@ -115,28 +127,26 @@ func TestAChannelThatIsGone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, wantsAChannel())
 			at := w.channelIn()
-			if name == "before At" {
+			switch {
+			case ended:
+				// The thread told how the run ended, and still has a read of the thread to come.
+				w.SetRun(leaves(w.Run(stubRun), new(w.env.Now()), statusCompleted, ir.Result{}))
+				done := State{Run: stubRun, At: at, Told: map[string]bool{closedKey: true}, Missed: w.env.Now().Add(time.Hour), Read: w.env.Now()}
+				w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(done, nil)
+			case name == "before At":
 				// The opener never tells, and the channel does.
 				w.env.OnActivity(w.activities.Chosen, mock.Anything, mock.Anything).Return(Choice{}, nil)
 				w.after(0, func() { w.opened(Shows{Run: stubRun, Gone: at}) })
-			} else {
+			default:
 				w.after(0, func() { w.opened(Shows{Run: stubRun, At: at}) })
 			}
-			if ended {
-				// A post is on its way when the channel's news comes, so the thread is still there.
-				w.Fail("Post", chattest.Fault{Late: time.Hour})
-				w.then(w.close)
-				w.then(func() { w.opened(Shows{Run: stubRun, Gone: at}) })
-			} else {
-				w.then(func() { w.opened(Shows{Run: stubRun, Gone: at}) })
-			}
+			w.then(func() { w.opened(Shows{Run: stubRun, Gone: at}) })
 			w.then(func() { w.say(bob, "still there?") })
 			w.then(func() { w.opened(Shows{Run: stubRun, Gone: at}) })
 			w.then(w.close)
 			w.lives()
 			shown := w.shown()
 			if ended {
-				require.Contains(t, shown, "✓ I'm done.")
 				require.NotContains(t, strings.Join(shown, "\n"), "can't write", "nothing of the channel after the ending")
 				return
 			}
@@ -336,4 +346,33 @@ func TestAnArchivedChannel(t *testing.T) {
 			require.Equal(t, []Call[Shows]{{Place: homeOf(at), Call: Shows{Run: stubRun, Gone: at}}}, *told)
 		})
 	}
+}
+
+// TestTheEndReachesTheChannel signals the run's end to its channel also when the thread where somebody asked ended
+// already and its signal fails.
+func TestTheEndReachesTheChannel(t *testing.T) {
+	run := wantsAChannel()
+	w := newWorld(t, run)
+	home := w.place.ThreadID()
+	var ended bool
+	w.after(5*time.Hour+time.Second, func() { ended = true })
+	_, signaled := w.choosingWith(run, func(id string) error {
+		if id == home && ended {
+			return errors.New("the thread ended")
+		}
+		return nil
+	})
+	at := chat.Place{Service: "fake", Workspace: "T1", Channel: "C" + stubRun, Thread: "C" + stubRun}
+	require.Contains(t, signaled[len(signaled)-2:], at.ThreadID(), "the channel hears of the end")
+}
+
+// TestAnOpenerThatCantReadItsRun keeps the run in the thread where somebody asked once it couldn't read the run for
+// chooseFor, so that messages held there go on.
+func TestAnOpenerThatCantReadItsRun(t *testing.T) {
+	run := wantsAChannel()
+	w := newWorld(t, run)
+	w.Fail("ReadRun", slices.Repeat([]chattest.Fault{{Result: chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}}}, 100)...)
+	told, _ := w.choosing(run)
+	require.Equal(t, []Call[Shows]{{Place: w.place, Call: Shows{Run: stubRun, At: w.place}}}, told[:1])
+	require.Zero(t, w.Calls("OpenChannel"))
 }

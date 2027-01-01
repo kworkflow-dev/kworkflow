@@ -168,13 +168,14 @@ func (o *opener) forward(ctx workflow.Context, d time.Duration) error {
 }
 
 func (o *opener) pass(ctx workflow.Context) error {
-	if o.in.At != o.in.Place {
-		// The thread where somebody asked tells how the run ended.
-		if err := workflow.SignalExternalWorkflow(ctx, o.in.Place.ThreadID(), "", engine.RunChangedSignal, o.cause).Get(ctx, nil); err != nil {
-			return err
-		}
+	there := workflow.SignalExternalWorkflow(ctx, o.in.At.ThreadID(), "", engine.RunChangedSignal, o.cause)
+	if o.in.At == o.in.Place {
+		return there.Get(ctx, nil)
 	}
-	return workflow.SignalExternalWorkflow(ctx, o.in.At.ThreadID(), "", engine.RunChangedSignal, o.cause).Get(ctx, nil)
+	// The thread where somebody asked tells how the run ended. When it ended already, the channel still hears of the
+	// end (TestTheEndReachesTheChannel).
+	home := workflow.SignalExternalWorkflow(ctx, o.in.Place.ThreadID(), "", engine.RunChangedSignal, o.cause)
+	return errors.Join(there.Get(ctx, nil), home.Get(ctx, nil))
 }
 
 // drain takes the signals that came, and keeps the trace of the last one.

@@ -1708,8 +1708,9 @@ too early and then got another event. It stays Running with [TMPRL1100]. Finish 
 wait on it, then terminate it. That drops the events that it holds.
 
 The first release in which Temporal keeps every Slack thread has no `slack.serveWorker` and no
-`slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. With
-`helm upgrade --reuse-values`, add `--set slack.serveWorker=null,slack.pollInterval=null`. If `slack.serveWorker`
+`slack.pollInterval`, and the chart refuses values that still set one. Take both out of your values. To
+reuse the values of the last release, use `--reset-then-reuse-values --set slack.serveWorker=null,slack.pollInterval=null`,
+because `helm upgrade --reuse-values` keeps a value that you set to null. If `slack.serveWorker`
 was `true`, end the open threads before the upgrade, because this release can't replay them. To go on in such a
 thread afterwards, mention the bot in it:
 
@@ -1891,8 +1892,19 @@ the login under `github` until every run without an ID has ended and you plan no
 
 The first release after 0.39.0-alpha.12 lets a person act in Slack only when a
 [Person record](auth.md#people-and-their-records) lists their Slack account. `slack.people` lets nobody act any more.
-Upgrade to 0.39.0-alpha.12 first. If you skip it, channels get no news until the new servers are ready, because an older
-server doesn't know the grant for a channel's reader. Open runs replay and go on.
+The first release after 0.39.0-alpha.15 removes the value, and its chart fails while `slack.people` has entries. If you run
+0.39.0-alpha.12 or older, upgrade to 0.39.0-alpha.12 first, then to 0.39.0-alpha.14, and only then to a newer release.
+If you skip 0.39.0-alpha.12, channels get no news until the new servers are ready, because an older
+server doesn't know the grant for a channel's reader. Open runs replay and go on. If you skip 0.39.0-alpha.14, two
+things that its chart does are missing:
+
+- It fails when an entry of `slack.people` has no record in `people.records` with that account and its groups, or
+  another record lists the account. The old release goes on then. The chart of the later release can't tell that a
+  person lacks a record, so each person without one loses Slack, and the upgrade doesn't say so. The chart can't see records that
+  you apply yourself, so delete the entries of those people.
+- It grants the bridge `impersonate` on `people` for the users in `slack.people`, because a bridge of
+  0.39.0-alpha.12 sends their names, and a server of that release refuses a chat event that names someone without that
+  grant. The later chart grants none, so an old bridge pod that still runs during the rollout has its events refused.
 
 1. On 0.39.0-alpha.12, give each person in `slack.people` a record with the same `user`, their groups and their Slack
    account. This prints them as `people.records` for your values, and needs `jq`:
@@ -1909,12 +1921,9 @@ server doesn't know the grant for a channel's reader. Open runs replay and go on
    A person with two entries gets the groups of both. If you have records already, merge the two lists, with one record
    for each `user`.
 2. Ask each person to type `/kw whoami` in Slack. It says "I know this from your Person record" once the record counts.
-3. Upgrade. The chart fails, and the old release goes on, while an entry of `slack.people` has no record in
-   `people.records` with that account and its groups, or another record lists the account. The chart can't see records that you apply
-   yourself, so delete the entries of those people.
-4. Once every pod runs the new release, delete `slack.people` from your values. Until then the chart grants the bridge
-   `impersonate` on `people` for the users in it, because a bridge of 0.39.0-alpha.12 sends their names, and a server
-   of that release refuses a chat event that names someone without that grant. The new bridge sends no names. Its
+3. Upgrade to 0.39.0-alpha.14.
+4. Once every pod runs 0.39.0-alpha.14, delete `slack.people` from your values, and upgrade to the newer release. To reuse
+   the values of the last release, use `--reset-then-reuse-values --set slack.people=null`. The new bridge sends no names. Its
    `--slack-config` has no `people` any more, and a bridge that reads one stops with `unknown field "people"`. The
    chart leaves it out.
 
@@ -2124,7 +2133,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_chat_thread_events_total` | counter | `kind`, `outcome` | What people did in threads that Temporal keeps, counted by the worker once the thread has acted on it. `kind` is as for `kw_chat_events_total`, without `unknown`. `outcome` is `taken` (the thread passed it on or answered it), `started` (it started a run) or why nothing was done, such as `not_mentioned`, `mentions_others`, `no_text`, `unmapped`, `refused` or `unconfirmed`. |
 | `kw_chat_run_answers_total` | counter | `outcome` | Replies that a run's [agent](slack.md#an-agent-that-answers) was asked to answer, in threads that Temporal keeps. `outcome` is `answered`, `quiet` when the agent had nothing to say or an agent that the writer interrupted got the message, or `fixed` when the thread got the fixed answer. |
 | `kw_chat_agent_replies_total` | counter | `outcome` | Messages to a channel's agent that got an answer, in threads that Temporal keeps. `outcome` is `replied`, `no_reply` (the turn ended without words) or `failed_turn`. In the last two cases the thread says so. |
-| `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |
+| `kw_chat_gave_up_total` | counter | `kind` | What a thread that Temporal keeps stopped trying to do. `kind` is `post`, `change` (of a post), `run` (it can no longer read its run), `reply` (it can't read the agent's answer), `order` (it acted on a message without a read of those before it), `private_note` (a note for one person), `channel` (a run shows in its thread and not in a channel of its own) or `messages` (more waited than it could keep. It couldn't read them from the chat again for 24 hours, and asks people to send them again, or they were more than 500 clicks and deletions). The worker logs `gave up` at ERROR with the kind as `what` and the reason, and the trace of the message has a span `chat give up`. |
 | `kw_slack_connected` | gauge | none | 1 while the bridge has a Socket Mode connection to Slack, or 0. A bridge in [webhook mode](slack.md#webhook-mode) has no such series. |
 | `kw_slack_requests_total` | counter | `kind`, `outcome`, `reason` | Slack's requests to a bridge in [webhook mode](slack.md#webhook-mode). `kind` is `event`, `click`, `command`, `challenge` (Slack checks the URL or its certificate) or `unknown` (refused before the bridge could tell). `outcome` is `taken` (a 200), `unsigned` (the signature didn't hold, which anyone can cause), `refused` (a signed request that the bridge can't read) or `failed` (a 503 for a signed request, after which Slack sends an event again). `reason` is empty for `taken`. For `unsigned` it is `no_signature` (the headers have none), `bad_signature` (a well-formed signature that doesn't fit, as with a wrong secret), `stale` (the timestamp is over five minutes off), `no_secret` (the signing secret's file is empty or unreadable), `busy` (no buffer was free), `body` (the body stalled or was cut off), `too_large` or `method`. For `refused` it is `malformed`. For `failed` it is `not_stored` (the server didn't take the event in time), `not_running`, `timeout` or `canceled`. A bridge over Socket Mode has no such series. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. A request refused before any tool runs has an empty `tool`. Its `outcome` is `refused` when the caller's token isn't valid, or `unavailable` when the server couldn't check it, because kagent or the token issuer's keys can't be reached. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
@@ -2591,6 +2600,7 @@ The kinds of `kw_chat_gave_up_total`, for the threads that Temporal keeps:
 | `messages` | Messages that the thread had no room for, or couldn't read for 24 hours. The run or the agent never got them |
 | `private_note` | A note for one person. A note for someone whom kworkflow doesn't know doesn't count, so a stranger can't set off the alert (`TestANoteThatNobodySees`) |
 | `change`, `order` | Nothing. A post is out of date, or the thread took a message without a look at those before it. These two don't alert |
+| `channel` | Nothing. A run that wanted a channel of its own shows in the thread where somebody asked for it, because Slack refused the channel, or the opener couldn't open it or read the run within 5 minutes. This doesn't alert |
 
 A thread whose workflow can't go on fires [`KworkflowRunsStuck`](#alerts) with the type `ChatThread_v1`.
 

@@ -35,6 +35,11 @@ oauth_config:
       - metadata.message:read
       # The /kw command.
       - commands
+      # Only for Workflows with conversation.place channel: open a run's channel from the thread where somebody asked
+      # for it, and check first that this thread's channel is a public one of this workspace alone. Without them such a
+      # run stays in its thread.
+      - code_channels:manage
+      - channels:read
       # Only with people.connect.byEmail: read a member's address, which Slack has confirmed, to connect their
       # account to the person that an identity provider pushed with that address. Nothing else needs them, so delete both
       # lines when people.connect.byEmail stays off.

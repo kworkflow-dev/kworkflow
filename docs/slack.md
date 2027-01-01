@@ -1088,6 +1088,10 @@ To [connect people by their address](#connect-people-by-their-address), add `use
 scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
 Leave both out when `people.connect.byEmail` is off.
 
+For a Workflow with `conversation.place: channel`, add `code_channels:manage` and `channels:read` to the app's scopes, and
+reinstall it. Until you do, such runs stay in the thread where somebody asked for them, and the bridge logs `no code
+channel` with `missing_scope`.
+
 ## Webhook mode
 
 The bridge takes what people do in Slack in one of two ways. Over Socket Mode, the bridge opens a
@@ -1761,7 +1765,7 @@ arrive either.
   Marketplace 1 call a minute and 15 messages a call. The bridge reads a thread a page at a time and waits as long as
   Slack asks after a refused call, so with such an app a long thread takes many minutes to read. Use the manifest's
   app for one workspace.
-- **A code channel.** The bridge can open a channel for a run's work, made from a message in a public channel of this workspace alone, and nothing calls it yet. Slack's refusal of one doesn't fire `KworkflowSlackAccessRefused`. A run keeps the ID of the person who asked for it, so that the questions in its channel can mention them. For a person from another workspace, the ID names that workspace too. A link to a channel shows the channel's name. The thread where somebody asked for such a run says where it shows, points whoever writes there to the channel, and says how the run ended. When the bridge can't open a channel within 5 minutes, the run shows in the thread. When somebody archives the channel while the run works, or Slack refuses a post there, that thread says once that the bot can't write in the channel. When the bridge misses the archive, it notices only at the next post that Slack refuses. No Workflow can ask for a channel yet.
+- **A code channel.** A Workflow with `conversation.place: channel` shows a run that somebody asked for in a Slack thread in a channel of its own. The bridge opens it from that thread with `agents.conversations.create`, and only from a public channel of this workspace alone, which it checks with `conversations.info`. Both need scopes that the manifests have: `code_channels:manage` and `channels:read`. Slack's refusal doesn't fire `KworkflowSlackAccessRefused`, because the run goes on in the thread. A run keeps the ID of the person who asked for it, so that the questions in its channel can mention them. For a person from another workspace, the ID names that workspace too. A link to a channel shows the channel's name. The thread where somebody asked for such a run says where it shows, points whoever writes there to the channel, and says how the run ended. When the bridge can't open a channel within 5 minutes, or the app lacks a scope, the run shows in the thread, and `kw_chat_gave_up_total{kind="channel"}` counts it: see [Slack alerts](operations.md#slack-alerts) for the cause. When somebody archives the channel while the run works, or Slack refuses a post there, that thread says once that the bot can't write in the channel. When the bridge misses the archive, it notices only at the next post that Slack refuses. A run that nobody asked for in a chat, such as one that `/kw start` or an event starts, gets a thread as with `place: thread`. When Slack made a channel but its answer got lost and every later try failed, that channel stays behind with nobody in it, and the run shows in the thread.
 - **A whole channel.** No release opens one yet. When a channel has a thread for the whole channel, the server gives
   that thread every event of the channel. The bridge reads and writes there like this:
   - The bot takes every message at the top of the channel, as in a thread that began with a mention. It doesn't answer

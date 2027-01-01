@@ -68,8 +68,6 @@ type change struct {
 type Fake struct {
 	// OnPost, when set, gets each post, change and note that the service stores.
 	OnPost func(chat.Post)
-	// Starts, when set, changes each run that StartRun starts, as its Workflow would.
-	Starts func(*inbox.RunDetail)
 
 	now func() time.Time
 

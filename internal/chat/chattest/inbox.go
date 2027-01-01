@@ -58,9 +58,6 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 		var run inbox.RunDetail
 		run.ID, run.Workflow, run.Status = id, call.Workflow, string(engine.ExecutionRunning)
 		run.Title = fmt.Sprint(call.Input)
-		if f.Starts != nil {
-			f.Starts(&run)
-		}
 		f.runs[id], f.askers[id] = run, call.Person
 	}
 	return chat.Started{Result: fault.end(), Run: inbox.Started{ID: id}}

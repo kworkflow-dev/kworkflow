@@ -34,7 +34,7 @@ func placeOf(thread string) (place, bool) {
 		return place{}, false
 	}
 	p := place{parts[0], parts[1], parts[2], parts[3], ""}
-	if len(parts) == 5 && slackID.MatchString(slackUser(parts[4])) {
+	if len(parts) == 5 && isSlackID(parts[4]) {
 		p.by = parts[4]
 	}
 	return p, true
@@ -102,11 +102,7 @@ func (c Config) served() []string {
 func (b *Bridge) alreadyOpen(ctx context.Context, run string) string {
 	if at, ok := b.threadOf(ctx, run); ok {
 		if _, err := b.self(ctx); err == nil {
-			link := b.permalink(at.channel, at.ts, at.ts)
-			if at.ts == at.channel {
-				link = b.channelLink(at.channel)
-			}
-			return "This is <" + link + "|already under way>, so I started nothing new."
+			return "This is <" + b.threadLink(at) + "|already under way>, so I started nothing new."
 		}
 	}
 	return "This is already under way in the run `" + escape(run) + "`, so I started nothing new."
@@ -121,7 +117,18 @@ func (b *Bridge) threadOf(ctx context.Context, run string) (place, bool) {
 	return place{channel: at.Channel, ts: at.Thread}, at.Thread != ""
 }
 
-// slackID matches the ID of a user or a channel in Slack.
+// threadLink leads to the thread at at, or to its channel when the thread is the whole channel (TestALinkToAChannel).
+func (b *apis) threadLink(at place) string {
+	if at.ts == at.channel {
+		return b.channelLink(at.channel)
+	}
+	return b.permalink(at.channel, at.ts, at.ts)
+}
+
+// isSlackID says whether id is the ID of a user or a channel in Slack. A person from another workspace has its ID
+// after a slash.
+func isSlackID(id string) bool { return slackID.MatchString(slackUser(id)) }
+
 var slackID = regexp.MustCompile(`^[A-Z0-9]+$`)
 
 // slackLink finds a link as Slack writes it in a message.

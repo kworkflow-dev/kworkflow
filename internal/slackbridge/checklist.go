@@ -35,7 +35,7 @@ func slackUser(id string) string { return id[strings.LastIndexByte(id, '/')+1:] 
 
 // mentionOf mentions the person with id. An ID that isn't Slack's shows as text (TestAMentionThatIsNoID).
 func mentionOf(id string) string {
-	if !slackID.MatchString(slackUser(id)) {
+	if !isSlackID(id) {
 		return escape(id)
 	}
 	return "<@" + slackUser(id) + ">"
@@ -43,7 +43,7 @@ func mentionOf(id string) string {
 
 // channelOf is the channel that s links to as a whole, or "".
 func channelOf(s chat.Piece) string {
-	if s.Link == nil || !s.Link.Place.Whole() || !slackID.MatchString(s.Link.Place.Channel) {
+	if s.Link == nil || !s.Link.Place.Whole() || !isSlackID(s.Link.Place.Channel) {
 		return ""
 	}
 	return s.Link.Place.Channel
@@ -123,8 +123,10 @@ func (l bits) elements() []slack.RichTextSectionElement {
 		case !s.At.IsZero():
 			format, instead := timeOf(s)
 			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), format, nil, new(instead)))
-		case s.Person != "":
+		case s.Person != "" && isSlackID(s.Person):
 			out = append(out, slack.NewRichTextSectionUserElement(slackUser(s.Person), nil))
+		case s.Person != "":
+			out = append(out, slack.NewRichTextSectionTextElement(s.Person, nil))
 		case channelOf(s) != "":
 			out = append(out, slack.NewRichTextSectionChannelElement(channelOf(s), nil))
 		case s.URL != "":

@@ -1544,7 +1544,7 @@ both by outcome and with no address, name or account in a label.
 
 With `people.connect.byLink: true`, a person whose Slack account no Person lists gets a private link, and connects the account to
 the record that their sign-in finds. It works with or without SCIM, and it makes no record. [auth](auth.md#a-slack-account-by-a-link) has the rule
-and what it risks. The Slack side and the page come in later releases, and until then nothing shows to a person.
+and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#connect-a-slack-account-from-the-page) describes it. The Slack button comes in a later release, and until then nothing sends a person to the page.
 
 **Turn it on:**
 

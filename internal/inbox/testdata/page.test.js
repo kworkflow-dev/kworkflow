@@ -5,26 +5,29 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(process.argv[2], 'utf8');
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
-const json = (status, body) => ({ status, ok: status < 300, type: 'basic', statusText: '', text: async () => JSON.stringify(body) });
+const headers = reason => ({ get: name => name === 'Kworkflow-Reason' && reason || null });
+const json = (status, body, reason) => ({ status, ok: status < 300, type: 'basic', statusText: '', headers: headers(reason), text: async () => JSON.stringify(body) });
 const tasks = json(200, { user: { user: 'carol' }, tasks: [] });
 const runs = json(200, { runs: [] });
 const refused = json(401, { error: 'unauthenticated' });
-const text = (status, statusText, body) => ({ status, ok: status < 300, type: 'basic', statusText, text: async () => body });
+const text = (status, statusText, body) => ({ status, ok: status < 300, type: 'basic', statusText, headers: headers(), text: async () => body });
 // redirect is a proxy's redirect to another site. A fetch that follows it fails, as in a browser.
 const redirect = { redirect: true };
 
 // load runs the page with answers, which gives the server's answer to each request, and waits until the page is idle.
-async function load(answers) {
+async function load(answers, search = '') {
   const elements = {}, calls = [], timers = [], created = [], listeners = {};
-  const element = () => { const e = { hidden: false, textContent: '', value: '', replaceChildren() {}, append() {}, focus() { page.focused = this; } }; created.push(e); return e; };
-  const byID = id => elements[id] ??= Object.assign(element(), { hidden: ['login', 'app', 'ended', 'unlisted'].includes(id) });
+  const element = () => { const e = { hidden: false, textContent: '', value: '', replaceChildren() {}, append() {}, focus() { page.focused = this; }, set innerHTML(v) { page.html = v; } }; created.push(e); return e; };
+  const byID = id => elements[id] ??= Object.assign(element(), { hidden: ['login', 'app', 'ended', 'unlisted', 'link', 'link-accounts', 'link-line', 'link-yes', 'link-retry'].includes(id) });
   const page = {
-    elements: new Proxy({}, { get: (_, id) => byID(id) }), calls, timers, created, listeners, reloads: 0,
+    elements: new Proxy({}, { get: (_, id) => byID(id) }), calls, timers, created, listeners, reloads: 0, urls: [],
     idle: () => new Promise(resolve => setImmediate(resolve)),
   };
   vm.runInNewContext(script, {
     document: { getElementById: byID, createElement: element, visibilityState: 'visible', addEventListener: (type, fn) => { listeners[type] = fn; } },
-    location: { reload: () => page.reloads++ },
+    location: { reload: () => page.reloads++, search, pathname: '/' },
+    history: { replaceState: (_, __, url) => page.urls.push(url) },
+    URLSearchParams,
     setInterval: fn => timers.push(fn),
     addEventListener: (type, fn) => { listeners[type] = fn; },
     navigator: { clipboard: { writeText: t => { page.copied = t; } } },
@@ -33,7 +36,7 @@ async function load(answers) {
       const answer = answers(path, options);
       if (answer !== redirect) return answer;
       if (options.redirect !== 'manual') throw new TypeError('Failed to fetch');
-      return { status: 0, ok: false, type: 'opaqueredirect', statusText: '', text: async () => '' };
+      return { status: 0, ok: false, type: 'opaqueredirect', statusText: '', headers: headers(), text: async () => '' };
     },
     JSON, Object, Error, String,
   });
@@ -357,6 +360,120 @@ cases['a double click on Show more counts once'] = async () => {
   assert.equal(page.elements['runs-more'].disabled, false);
   assert.equal(runsCalls(page), 3, 'one click, two pages, not three');
   assert.equal(page.elements['runs-more'].hidden, false, 'the third page is still there to open');
+};
+
+// The card that a link from Slack opens. The server's answers are in internal/inbox/link.go.
+const signIn = 'https://id.example.com#a1b2';
+const asked = page => page.calls.filter(c => c.path === '/v1/connect/link');
+const linkAnswer = (state, extra = {}) => json(200, { state, match: state === 'ready', slack: { handle: '@jane', workspace: 'Acme' }, user: 'jane@example.com', ...extra });
+// withLink answers the page's own requests, and the request for the link with answer, which may be a function of its body.
+const withLink = answer => (path, options) => path === '/v1/runs' ? runs
+  : path === '/v1/connect/link' ? (typeof answer === 'function' ? answer(JSON.parse(options.body)) : answer)
+  : json(200, { user: { user: 'jane@example.com', source: 'sign-in', signIn }, tasks: [] });
+const opened = (answer, search = '?link=kw1.abc.def') => load(withLink(answer), search);
+const shown = page => page.elements['link-text'].textContent;
+
+const states = {
+  ready: ["Are both of these you? If so, I'll connect them.", { yes: true }],
+  connected: ['These two accounts are connected already. Go back to Slack and ask me again.', {}],
+  no_match: ["The email addresses of these two accounts don't match, or one of them isn't confirmed. So I can't tell that both are you, and I won't connect them. An operator can connect them by hand.", { line: true }],
+  taken: ["This Slack account is connected to another record already, so I can't add it to yours. Ask an operator to look at it.", {}],
+  has_account: ["Your record lists a different Slack account already, so I can't add this one. Ask an operator to change your record if this one should replace it.", {}],
+  no_record: ['No record lists your sign-in yet, so I have nowhere to add your Slack account. Ask an operator to add you.', { line: true }],
+  operator: ["I'm not allowed to write this change myself. Ask an operator to add your Slack account to your record.", {}],
+  refused: ["I can't act for you right now. Your record may be suspended, inactive or broken, or more than one record may fit. Ask an operator to check your kworkflow account.", {}],
+};
+for (const [state, [want, { yes, line }]] of Object.entries(states)) {
+  cases[`the link card says what to do when the state is ${state}`] = async () => {
+    const page = await opened(linkAnswer(state));
+    assert.equal(page.elements.link.hidden, false);
+    assert.equal(shown(page), want);
+    assert.equal(page.elements['link-slack'].textContent, 'Slack: @jane in Acme');
+    assert.equal(page.elements['link-you'].textContent, 'Signed in here: jane@example.com');
+    assert.equal(page.elements['link-yes'].hidden, !yes, 'only ready has a button');
+    assert.equal(page.elements['link-line'].hidden, !line, 'only no_match and no_record have the line');
+    assert.equal(page.elements['link-retry'].hidden, true);
+    if (line) assert.equal(page.elements['link-code'].textContent, `- {system: oidc, id: "${signIn}"}`, 'the reader\'s own sign-in, and no Slack account');
+    assert.equal(page.focused, page.elements['link-title']);
+  };
+}
+cases['the line to copy is the reader\'s sign-in, and Copy copies it'] = async () => {
+  const page = await opened(linkAnswer('no_match'));
+  page.elements['link-copy'].onclick();
+  assert.equal(page.copied, `- {system: oidc, id: "${signIn}"}`);
+  assert.ok(!page.copied.includes('U0456'));
+};
+cases['opening the page writes nothing, and the button connects'] = async () => {
+  const page = await opened(body => linkAnswer(body.connect ? 'connected' : 'ready'));
+  assert.deepEqual(asked(page).map(c => JSON.parse(c.body)), [{ link: 'kw1.abc.def', connect: false }], 'opening asks once, with connect false');
+  assert.equal(page.elements['link-yes'].hidden, false);
+  page.elements['link-yes'].onclick();
+  await page.idle();
+  assert.deepEqual(asked(page).map(c => JSON.parse(c.body).connect), [false, true]);
+  assert.equal(shown(page), 'Done. Your Slack account is connected. Go back to Slack and ask me again.');
+  assert.equal(page.elements['link-yes'].hidden, true);
+};
+cases['a page with no link writes nothing and shows no card'] = async () => {
+  const page = await opened(linkAnswer('ready'), '');
+  assert.equal(asked(page).length, 0);
+  assert.equal(page.elements.link.hidden, true);
+  assert.deepEqual(page.urls, []);
+};
+cases['the link leaves the address bar before the page asks anything'] = async () => {
+  const page = await opened(linkAnswer('ready'), '?link=kw1.abc.def');
+  assert.deepEqual(page.urls, ['/']);
+  assert.equal(JSON.parse(asked(page)[0].body).link, 'kw1.abc.def', 'the page still has it');
+};
+cases['handle, workspace and name from outside are text'] = async () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const page = await opened(linkAnswer('ready', { slack: { handle: evil, workspace: '<b>' + '\u202e' + 'x' }, user: evil + '\u202e' }));
+  assert.equal(page.html, undefined, 'the page never writes HTML');
+  assert.equal(page.elements['link-slack'].textContent, 'Slack: ' + evil + ' in <b><U+202E>x');
+  assert.equal(page.elements['link-you'].textContent, 'Signed in here: ' + evil + '<U+202E>');
+};
+const failures = {
+  'a link that is not ours': [json(400, { error: 'x' }, 'link_invalid'), "This isn't a link that I made, or somebody changed it. Ask me again in Slack, and I'll send you a new one."],
+  'a link that is too old': [json(400, { error: 'x' }, 'link_expired'), "This link is over 30 minutes old. Ask me again in Slack, and I'll send you a new one."],
+  'a refused person': [json(403, { error: 'x' }, 'person_refused'), "I can't act for you right now. Ask an operator to check your kworkflow account."],
+  'a server without the setting': [json(404, { error: 'x' }), "This server doesn't connect accounts with a link. Ask an operator to connect them for you, or to turn the link on."],
+};
+for (const [name, [answer, want]] of Object.entries(failures)) {
+  cases[`the link card says what to do for ${name}`] = async () => {
+    const page = await opened(answer);
+    assert.equal(shown(page), want);
+    assert.equal(page.elements['link-yes'].hidden, true);
+    assert.equal(page.elements['link-retry'].hidden, true, 'a retry cannot help');
+    assert.equal(page.elements['link-accounts'].hidden, true);
+  };
+}
+cases['when the server is away the card offers to try again, with the same link'] = async () => {
+  let up = false;
+  const page = await opened(body => up ? linkAnswer(body.connect ? 'connected' : 'ready') : json(503, { error: 'unavailable' }));
+  assert.equal(shown(page), "I couldn't connect you just now. Try again in a minute.");
+  assert.equal(page.elements['link-retry'].hidden, false);
+  up = true;
+  page.elements['link-retry'].onclick();
+  await page.idle();
+  assert.equal(shown(page), states.ready[0]);
+  assert.deepEqual(asked(page).map(c => JSON.parse(c.body).link), ['kw1.abc.def', 'kw1.abc.def']);
+};
+// pasted signs in with a pasted token, which an ID token is not, and opens a link.
+async function pasted(answer) {
+  const page = await load((path, options) => options.headers.Authorization ? withLink(answer)(path, options) : refused, '?link=kw1.abc.def');
+  assert.equal(page.elements.link.hidden, true, 'no card before the person signs in');
+  page.elements.token.value = 'pasted';
+  page.elements.signin.onclick();
+  await page.idle();
+  return page;
+}
+cases['a pasted token is told that a shared token cannot be connected, and has no Sign out'] = async () => {
+  const page = await pasted(json(401, { error: 'unauthenticated' }));
+  assert.equal(shown(page), "I can't tell who you are from this sign-in, and a shared token can't be connected. Sign out, sign in with your own account, and open the link from Slack again.");
+  assert.equal(page.elements['link-retry'].hidden, true);
+  assert.equal(page.elements['link-out'].hidden, true, 'an install with no proxy has no /oauth2/sign_out');
+};
+cases['Sign out shows with a link behind a proxy'] = async () => {
+  assert.equal((await opened(linkAnswer('ready'))).elements['link-out'].hidden, false);
 };
 
 (async () => {

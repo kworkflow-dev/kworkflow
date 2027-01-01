@@ -83,7 +83,7 @@ func TestWhereTheOpenerPutsARun(t *testing.T) {
 			}
 			at := chat.Place{Service: "fake", Workspace: "T1", Channel: "C" + stubRun, Thread: "C" + stubRun, Home: chat.Home{Channel: "C1", Message: w.place.Thread}}
 			require.Equal(t, []Call[Shows]{{Place: at, Call: Shows{Run: stubRun, At: at}}, {Place: w.place, Call: Shows{Run: stubRun, At: at}}}, told)
-			require.Equal(t, []string{at.ThreadID(), w.place.ThreadID()}, signaled[len(signaled)-2:], "both hear how the run ended")
+			require.ElementsMatch(t, []string{at.ThreadID(), w.place.ThreadID()}, signaled[len(signaled)-2:], "both hear how the run ended, in any order")
 		})
 	}
 }

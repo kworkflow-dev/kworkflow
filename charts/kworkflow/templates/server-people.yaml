@@ -145,9 +145,9 @@ spec:
         kubernetes.io/metadata.name: {{ .Release.Namespace }}
 {{- if $scim }}
 ---
-# What the server may write to a Group: one of the source that it pushes for, with no label, annotation, owner
+# What the server may write to a Group: a pushed one of the source that it pushes for, with no label, annotation, owner
 # or finalizer of its own. An update keeps those that an operator put there. A server that somebody took
-# over can't touch a Group of another source, which an operator may have written as a grant of their own.
+# over can't touch a hand-made Group or a Group of another source, which an operator may have written as a grant of their own.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -166,9 +166,10 @@ spec:
     - name: server
       expression: request.userInfo.username == {{ printf "system:serviceaccount:%s:%s-server" .Release.Namespace .Release.Name | toJson }}
   validations:
-    - message: the server writes only Groups of the source that it pushes for
+    - message: the server writes only pushed Groups of the source that it pushes for, and never one that an operator wrote by hand
       expression: >-
-        (request.operation == 'DELETE' ? oldObject : object).spec.source == {{ .Values.people.scim.source | toJson }}
+        has((request.operation == 'DELETE' ? oldObject : object).spec.scim) &&
+        (request.operation == 'DELETE' ? oldObject : object).spec.scim.source == {{ .Values.people.scim.source | toJson }}
     - message: the server adds no label, annotation, owner or finalizer to a Group
       expression: >-
         request.operation == 'DELETE' || (oldObject == null ?

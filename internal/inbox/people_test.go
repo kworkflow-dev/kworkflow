@@ -156,7 +156,7 @@ func TestTheGroupsOfAPersonComeFromThePeopleIndex(t *testing.T) {
 		err     error
 	}{
 		"groups":  {records{pushed: []string{"pocket-id:Site Team"}}, nil},
-		"refused": {records{groupsRefused: "the Person alice is in more than 200 pushed groups"}, errRefused},
+		"refused": {records{groupsRefused: "the Person alice is in more than 200 Groups"}, errRefused},
 		"failed":  {records{groupsErr: people.ErrOld}, errUnavailable},
 	} {
 		c.records.answers = map[string]people.Answer{"alice": aliceRecord()}

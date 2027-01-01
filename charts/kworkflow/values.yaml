@@ -388,6 +388,17 @@ people:
     # lower case name, such as pocket-id, and not system, kworkflow or machine. It can't change
     # for a record. Don't name it oidc, which groups of a sign-in use as their prefix.
     source: scim
+  connect:
+    # -- Has the Slack bridge connect a Slack account that no Person lists to the pushed person whose
+    # address Slack has confirmed for it. The bridge tries at each message, click or /kw command of an account that no
+    # Person lists, and, for each bridge process, not more than once in 30 seconds for one account. The message that connects does nothing
+    # else: I tell the person whom I connected, and they ask again. The
+    # server adds one `slack` account to a pushed record that has none and is on, and nothing more.
+    # Needs people.scim.tokensSecret. The Slack app needs the scopes users:read and users:read.email,
+    # so add them and reinstall it. Whoever may change an address at the identity provider can then
+    # take over the Slack account of the person whose address they type: Pocket ID needs
+    # ALLOW_OWN_ACCOUNT_EDIT=false. See docs/slack.md#connect-people-by-their-address.
+    byEmail: false
 
 # -- The authoring servers, through which agents add Workflows and WorkflowTriggers. Each mode
 # runs as its own Deployment with its own ServiceAccount, and an agent gets a mode by the

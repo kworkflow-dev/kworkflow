@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -144,6 +145,11 @@ func (e *traced) journey() {
 	require.Eventually(e, func() bool { return e.has(connectSpan, "error") || e.has("slack missed messages") }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
 	<-done
+	e.config.ConnectByEmail = true
+	e.slack.SetUser("UALICE", member("alice@example.com"))
+	serve(func(ctx context.Context) {
+		c.Tell(ctx, chat.TellCall{Place: place, Person: "UALICE", Post: card(), Unmapped: true})
+	})
 }
 
 // has says whether a span has each of facts.
@@ -566,13 +572,22 @@ func TestAPanicOfAnyGoroutineIsLogged(t *testing.T) {
 		b.inbox = nil
 		b.dispatch(t.Context(), delivery{data: slack.SlashCommand{TeamID: "T1", UserID: "UALICE", Text: "runs"}, reply: func(bool) {}})
 		select {}
+	case "connect":
+		_, b, fs, _ := newStub(t)
+		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
+		b.config.ConnectByEmail = true
+		b.tried = cache.NewLRUExpireCache(1)
+		b.inbox = nil
+		fs.SetUser("UALICE", member("alice@example.com"))
+		b.connect(t.Context(), "T1", "UALICE")
+		select {}
 	case "loop":
 		_, b, fs, _ := newStub(t)
 		b.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
 		b.inbox = nil
 		_ = b.Run(t.Context(), fs.client())
 	}
-	for _, place := range []string{"handler", "loop"} {
+	for _, place := range []string{"handler", "connect", "loop"} {
 		t.Run(place, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()[:strings.Index(t.Name(), "/")]+"$", "-test.timeout=1m")
 			cmd.Env = append(os.Environ(), where+"="+place)

@@ -259,7 +259,7 @@ but a refusal. `metadata.name` is `spec.user` when that is a valid object name, 
 | `spec.scim.source` | string | Required, a lower-case name of at most 63 characters, not `system`, `kworkflow` or `machine`, can't change | The provider, as the token that pushes for it names it |
 | `spec.scim.externalID` | string | Required, 1 to 256 characters, can't change | The provider's ID of the person |
 | `spec.scim.inactive` | `Disabled` or `Removed` | Optional | Refuses the person wherever `suspended` does. A push can't lift `suspended`, and `suspended` can't lift `inactive`. Write `inactive`, never `off`, which YAML 1.1 reads as a boolean |
-| `spec.scim.email` | string | Optional, at most 320 characters | What the provider said. Nothing reads it yet |
+| `spec.scim.email` | string | Optional, at most 320 characters | What the provider said. With `people.connect.byEmail`, the Slack bridge adds a Slack account to the one pushed record whose address equals the address that Slack confirmed for that account, when the record is on and lists no Slack account |
 | `spec.scim.userName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |
 | `spec.scim.displayName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |
 | `spec.scim.givenName` | string | Optional, at most 256 characters | What the provider said. Nothing reads it yet |

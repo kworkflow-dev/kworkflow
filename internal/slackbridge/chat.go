@@ -280,6 +280,12 @@ func (c *Chat) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 	if r, ok := c.serves(ctx, "tell", at, call.Place); !ok {
 		return r
 	}
+	if team, user := accountIn(call.Place, call.Person); call.Unmapped {
+		if name, ok := c.connect(ctx, team, user); ok {
+			err := c.tellWith(ctx, at.channel, at.ts, slackUser(call.Person), slack.MsgOptionText(fmt.Sprintf(connectedNote, escape(name)), false))
+			return c.ended(ctx, "tell", at, err, true)
+		}
+	}
 	for _, p := range c.layout(ctx, call.Post, false) {
 		// A person who gets no button would wait for one.
 		p.needsBlocks = p.needsBlocks || p.plain != nil

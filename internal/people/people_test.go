@@ -418,7 +418,7 @@ func TestTheExampleRecordsAreAccepted(t *testing.T) {
 		require.Equal(t, NameFor(string(p.Spec.User)), p.Name)
 		users++
 	}
-	require.Equal(t, 4, users)
+	require.Equal(t, 5, users)
 }
 
 // acts says whether a lookup lets user act.

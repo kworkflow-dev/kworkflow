@@ -267,6 +267,9 @@ type TellCall struct {
 	Place  Place  `json:"place"`
 	Person string `json:"person"`
 	Post   Post   `json:"post"`
+	// Unmapped says that Post tells Person that no Person record lists their account. The chat service may
+	// connect the account first, and say that in place of Post.
+	Unmapped bool `json:"unmapped,omitempty"`
 }
 
 // StatusCall has a thread show Text after the bot's name while the bot works, or nothing when Text is "". The

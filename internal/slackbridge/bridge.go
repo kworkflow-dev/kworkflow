@@ -65,6 +65,7 @@ type apis struct {
 	// notOurs holds the channels that the config doesn't name and that the server said are nobody's, so that Deliver
 	// sends no more of their events for notOursFor (TestAnUnlistedChannelCostsOneCallInAWhile).
 	notOurs *cache.LRUExpireCache
+	addressTries
 }
 
 // spot is a thread in Slack, or a channel when ts is "", and the run that a post there is about.
@@ -72,7 +73,7 @@ type spot struct{ run, channel, ts string }
 
 // New returns a bridge.
 func New(api *slack.Client, ib *Inbox, config Config, logger *slog.Logger) *Bridge {
-	return &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger, notOurs: cache.NewLRUExpireCache(maxNotOurs)}, gaps: make(wake, 1), incoming: make(chan delivery), lookEvery: time.Hour}
+	return &Bridge{apis: &apis{slack: api, inbox: ib, config: config, logger: logger, notOurs: cache.NewLRUExpireCache(maxNotOurs), tried: cache.NewLRUExpireCache(maxTried)}, gaps: make(wake, 1), incoming: make(chan delivery), lookEvery: time.Hour}
 }
 
 // self is the bridge's own bot.
@@ -390,7 +391,11 @@ func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) 
 		}
 		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from your Person record.", escape(who.User), escape(said)), nil
 	case reasonOf(err) == inbox.NoRecord:
-		return fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user), err
+		today := fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user)
+		if said := b.unknown(ctx, team, user, today); said != today {
+			return said, nil
+		}
+		return today, err
 	case accountNote(err) != "":
 		return accountNote(err), err
 	case noAnswer(err):
@@ -455,7 +460,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	person, ok := b.who(ctx, cmd.TeamID, cmd.UserID)
 	if !ok {
 		conclude(ctx, unmapped, "")
-		reply(runUnmapped)
+		reply(b.unknown(ctx, cmd.TeamID, cmd.UserID, runUnmapped))
 		return
 	}
 	if verb == "runs" {

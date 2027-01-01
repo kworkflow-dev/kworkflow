@@ -1,6 +1,6 @@
 # People
 
-Four `Person` records. A record says who a person is: the name that Workflows and
+Five `Person` records. A record says who a person is: the name that Workflows and
 policies use, groups, and accounts in Slack, in GitHub and at an identity provider. Nobody acts
 in Slack without a record that lists their Slack account. To sign in to the web inbox a person needs none. [`docs/auth.md`](../../docs/auth.md#people-and-their-records)
 has the rules.
@@ -19,9 +19,12 @@ has the rules.
   it out to let her in again, until the next push writes it. To take out the whole `scim` block,
   delete the record.
 
+- **Erin** is handed over to a push, as Dana is, and has an address and no Slack account. With
+  `people.connect.byEmail`, the first message from the Slack account whose confirmed address is hers connects it.
+
 ## Files
 
-1. `people.yaml`. The four records.
+1. `people.yaml`. The five records.
 
 ## Fill in
 
@@ -53,6 +56,11 @@ people:
 
 [Take people from an identity provider](../../docs/operations.md#take-people-from-an-identity-provider)
 has the steps in order.
+
+Add `connect: {byEmail: true}` under `people` for [Slack by address](../../docs/operations.md#connect-slack-by-address). A
+person whom Pocket ID pushed then writes to the bot once, reads "I've connected your Slack account", and asks again. **Erin**
+shows the record that this works on: her `scim` block has an `email`, which a push writes, and no Slack account. When Slack has
+confirmed the same address for her account, the first message adds it.
 
 ## Check
 

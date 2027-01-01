@@ -1424,8 +1424,8 @@ take over the Slack account of the person whose address they type, as
 **What a push does.** Pocket ID syncs five minutes after a change, every hour, and when you press "Sync
 now". A person who is disabled, deleted or no longer allowed on the client gets `inactive: Disabled` or
 `Removed`. They come back with the next push that has them active. An empty push that removes everybody is
-obeyed. Each call of a sync is one request log line, and `kw_scim_requests_total` counts them. The Operations dashboard has "Time since the last list of users" and "SCIM requests", which shows what the
-server refused.
+obeyed. Each call of a sync is one request log line, and `kw_scim_requests_total` counts them. The
+Operations dashboard has "Time since the last list of users" and "SCIM requests", which shows each call by its outcome.
 
 **When the push stops.** A person who was disabled at the provider may still act until the next push, so
 `KworkflowPeoplePushStopped` fires when no list of users has reached the servers of a release for 3 hours. It counts
@@ -1433,7 +1433,7 @@ lists, not finished syncs. Pocket ID lists `/Users`, then `/Groups`, and stops a
 alert stays silent when the groups list fails, when a later page of users fails, and when the server refuses every write.
 Look at "Synced" on the client's SCIM tab in Pocket ID, which moves only after a whole sync, and at `outcome` in
 `kw_scim_requests_total`. With the client or provisioning disabled, Pocket ID lists nothing and the alert fires. A server
-that starts resets the clock, also one of two, so a push that stopped is heard of 3 hours after the last start. When every
+that starts resets the clock, also one of two, so the alert for a push that stopped comes 3 hours after the last start. When every
 server is down, `KworkflowTargetDown` fires.
 
 **Groups.** With "Sync groups" on, Pocket ID pushes each group of the client as a `Group`, and a person in it has
@@ -1448,8 +1448,8 @@ is deleted, the second takes the free name, and the next sync makes the first ag
 
 **Turning group sync off takes no right away.** With "Sync groups" off, or the client disabled, Pocket ID never asks for
 `/Groups` again, so each `Group` of the source stays as it was, and a person keeps its rights. After you turn it off,
-delete the Groups of that source. `kubectl get groups` shows each with its source. No alert fires for it, because
-the server can't tell whether you want groups.
+delete the Groups of that source. `kubectl get groups` shows each with its source. With only "Sync groups" off, no
+alert fires, because the server can't tell whether you want groups.
 
 **Many memberships stop the sync.** Pocket ID reads at most 64 MiB of one listing, and it lists groups before it writes
 any user. A listing of about 1.3 million memberships (1,000 groups of 2,000 members are 93 MiB) fails that limit, and then

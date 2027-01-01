@@ -1606,8 +1606,8 @@ finds no difference and writes nothing more at the next sync. It has these effec
   name and bad members, and not for a body that isn't JSON, is over the limit or changes the `externalId`, nor for a refusal by
   the API server. Otherwise everybody in the group would keep the rights of a name that the provider no longer gives it, and
   two groups that swap names would never converge (`TestAPutThatCannotBeStoredDeletesTheGroup`,
-  `TestTwoGroupsThatSwapNamesConverge`). A name that moves between groups can take until the next sync, because the
-  first group is made again then.
+  `TestTwoGroupsThatSwapNamesConverge`). The first sync after the name is free makes the group again, so its people
+  lack the right until then.
 - **A `DELETE` deletes the Group**, and the person has no right from it as soon as the servers' watch brings the
   change. A sync that sends no groups deletes every Group of the source that has the right name, and no other
   (`TestPocketIDSyncsGroups`).

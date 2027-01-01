@@ -1432,17 +1432,19 @@ policy and give it a right once. Pocket ID syncs the users first, then the group
 the right of its old name away, because a policy names the group by its old name. Friendly names are not unique in Pocket ID, and the server refuses a
 second group with a name that another has (`409`, the log line `scim push refused: another group has this name`). A
 sync with no groups deletes each pushed group. A `PUT` that the server refuses for its name, its members or a name that
-another group has deletes that Group, so the right of the old name goes at once, and the next sync makes the group
-again (log line `scim group refused and deleted`). Two groups that swap names at the provider meet that rule: the first
+another group has deletes that Group, so the right of the old name goes at once (log line `scim group refused and
+deleted`). The first sync after its name and members are right at the provider makes the group again. Two groups that swap names at the provider meet that rule: the first
 is deleted, the second takes the free name, and the next sync makes the first again, so it takes two syncs.
 
-**Turning group sync off freezes the rights.** With "Sync groups" off, or the client disabled, Pocket ID never asks for
+**Turning group sync off takes no right away.** With "Sync groups" off, or the client disabled, Pocket ID never asks for
 `/Groups` again, so each `Group` of the source stays as it was, and a person keeps its rights. After you turn it off,
 delete the Groups of that source. `kubectl get groups` shows each with its source.
 
 **Many memberships stop the sync.** Pocket ID reads at most 64 MiB of one listing, and it lists groups before it writes
 any user. A listing of about 1.3 million memberships (1,000 groups of 2,000 members are 93 MiB) fails that limit, and then
-the user sync fails too. Keep the memberships of one client below that. Write a `Group` by hand only for a source that no push uses, as
+the user sync fails too. Keep the memberships of one client below that.
+
+**Groups by hand.** Write a `Group` by hand only for a source that no push uses, as
 [auth](auth.md#groups-of-people) shows. `kubectl get groups` shows the pushed ones. The server
 needs the Group CRD and the right to list and watch `groups`, which the chart's Role gives. The controller reads no Groups. Apply the new CRDs before the
 upgrade. Without the Group CRD the server stops with "apply the new CRDs". With the CRD and a Role that lacks `list` and `watch` on `groups`,
@@ -1476,7 +1478,7 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | `409` for one person | A record made by hand has their sign-in, their user or their ID. Hand it over, step 2 |
 | `403` "at most 10000 people" | The source holds 10,000 people. Delete records of people who left |
 | `400` for a name | A name is over 256 characters, or an address over 320. Pocket ID writes the detail into its server log |
-| `409` for one group | Another group of the source has its name. A `PUT` deletes the group that asked, and the next sync makes it again. The log line names both Groups |
+| `409` for one group | Another group of the source has its name. A `PUT` deletes the group that asked, and the first sync after the name is free makes it again. The log line names both Groups |
 | `400` for one group | Its name is empty, has a control character or a blank at either end, or is over 256 characters, it has more than 10,000 members, lists a member twice, or has a member value that is empty or over 64 characters. A `PUT` deletes that Group and a `POST` makes none. Pocket ID goes on with its other groups and writes the detail into its server log |
 | `403` "at most 10000 groups" | The source holds 10,000 groups. Delete Groups that are no longer pushed |
 | A person lacks a group of the provider | Their record was made by hand and not handed over, so the push never lists it. The log line `scim group has members that count for nobody` counts such members |

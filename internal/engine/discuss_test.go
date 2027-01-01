@@ -837,8 +837,6 @@ func TestAMessageRacesADecision(t *testing.T) {
 		}
 		if err := <-sent; err != nil && !approved {
 			t.Fatal(err)
-		} else if err != nil {
-			continue
 		}
 		won[approved]++
 		if !approved {

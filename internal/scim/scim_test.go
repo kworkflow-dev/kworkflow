@@ -596,12 +596,16 @@ func clusterWith(t *testing.T, values string) (admin ctrlclient.Client, kube ctr
 	require.NoError(t, err)
 	kube, err = ctrlclient.NewWithWatch(user.Config(), ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	require.NoError(t, err)
-	// The policy takes a moment to apply. Until it does, the server may create a record of no use.
+	// The policy takes a moment to apply. Until it does, the server may write a record of no use.
+	probe := &v1alpha1.Person{Namespace: namespace, Name: "probe", Spec: v1alpha1.PersonSpec{User: "probe"}}
+	require.NoError(t, admin.Create(t.Context(), probe))
 	require.Eventually(t, func() bool {
-		probe := &v1alpha1.Person{Namespace: namespace, Name: "probe", Spec: v1alpha1.PersonSpec{User: "probe"}}
-		err := kube.Create(t.Context(), probe, ctrlclient.DryRunAll)
+		next := probe.DeepCopy()
+		next.Spec.Groups = []v1alpha1.PrincipalName{"probe"}
+		err := kube.Patch(t.Context(), next, ctrlclient.MergeFrom(probe), ctrlclient.DryRunAll)
 		return err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
 	}, 30*time.Second, 100*time.Millisecond)
+	require.NoError(t, admin.Delete(t.Context(), probe))
 	return admin, kube
 }
 

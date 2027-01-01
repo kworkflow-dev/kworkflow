@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -251,6 +252,7 @@ var flagEnv = map[string]string{
 	"scim-source":                 "SCIM_SOURCE",
 	"scim-tokens":                 "SCIM_TOKENS_FILE",
 	"connect-by-email":            "CONNECT_BY_EMAIL",
+	"connect-link-url":            "CONNECT_LINK_URL",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
 	"slack-app-token":             "SLACK_APP_TOKEN_FILE",
@@ -689,6 +691,7 @@ type serverFlags struct {
 	scimTokens      string
 	scimSource      string
 	connectByEmail  bool
+	connectLinkURL  string
 	tenancy         bool
 	eventAudience   string
 	inboxAudience   string
@@ -715,6 +718,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.scimTokens, "scim-tokens", "", "File of bearer tokens, one a line, that an identity provider pushes people to /scim/v2/ with. Needs --oidc-issuer and --oidc-username-claim sub. Empty serves no SCIM")
 	fs.StringVar(&f.scimSource, "scim-source", "scim", "Name of the identity provider that pushes, the scim.source of each Person it writes")
 	fs.BoolVar(&f.connectByEmail, "connect-by-email", false, "Let the Slack bridge connect a Slack account that no Person lists to the pushed Person whose address Slack confirms for it. Needs --scim-tokens")
+	fs.StringVar(&f.connectLinkURL, "connect-link-url", "", "Let the Slack bridge give a person a link that adds their Slack account to the Person that their sign-in finds. The link opens the inbox at this address, such as https://inbox.example.com. Needs --oidc-issuer. Empty gives no link")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")
 	fs.StringVar(&f.eventAudience, "event-token-audience", "kworkflow", "Audience a Kubernetes token must carry to send to a direct or alertmanager source")
 	fs.StringVar(&f.inboxAudience, "inbox-token-audience", "", "Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token")
@@ -754,7 +758,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if len(claims) > 0 && f.oidcIssuer == "" {
 		return errors.New("--oidc-account-claims needs --oidc-issuer, whose ID tokens carry the claims")
 	}
-	if err := f.checkSCIM(); err != nil {
+	if err := f.checkPeople(); err != nil {
 		return err
 	}
 	if err := checkPeopleNamespace(f.peopleNamespace); err != nil {
@@ -830,6 +834,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 			ib.Connector = pushes
 		}
 	}
+	if f.connectLinkURL != "" {
+		ib.Links = &inbox.Links{URL: f.connectLinkURL, Kube: kube, Namespace: f.peopleNamespace}
+	}
 	if f.codec != nil {
 		var allow ir.Policy
 		if f.codecAccess != "" {
@@ -862,9 +869,13 @@ func (f *serverFlags) oidc(ctx context.Context, accountClaims map[string]string,
 	return o, nil
 }
 
-// checkSCIM refuses a push that the admission policy would hold to another user name than the sign-in gives.
-func (f *serverFlags) checkSCIM() error {
+// checkPeople refuses a link without a sign-in, and a push that the admission policy would hold to another user name than the sign-in gives.
+func (f *serverFlags) checkPeople() error {
 	switch {
+	case f.connectLinkURL != "" && f.oidcIssuer == "":
+		return errors.New("--connect-link-url needs --oidc-issuer: the person signs in with it")
+	case f.connectLinkURL != "" && !hasSchemeAndHost(f.connectLinkURL):
+		return errors.New("--connect-link-url must be an http or https address with a host, such as https://inbox.example.com")
 	case f.scimTokens == "" && f.connectByEmail:
 		return errors.New("--connect-by-email needs --scim-tokens: only a pushed person connects by address")
 	case f.scimTokens == "":
@@ -877,6 +888,11 @@ func (f *serverFlags) checkSCIM() error {
 		return fmt.Errorf("--oidc-groups-prefix %q is the prefix of the groups that --scim-source %q pushes, so a group of a token would be taken for a pushed one. Use another prefix", inbox.GroupsPrefix(f.groupsPrefix), f.scimSource)
 	}
 	return nil
+}
+
+func hasSchemeAndHost(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // toolHostsFlag is the hosts an agent-authored RemoteMCPServer may reach. The chart sets it

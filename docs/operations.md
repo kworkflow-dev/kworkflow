@@ -1540,6 +1540,30 @@ matches. Correct the address at the provider, or set `suspended`, to keep somebo
 `kw_people_connected_total` counts what the server decided, and `kw_slack_connect_total` what the bridge tried,
 both by outcome and with no address, name or account in a label.
 
+### Connect Slack with a link
+
+With `people.connect.byLink: true`, a person whose Slack account no Person lists gets a private link, and connects the account to
+the record that their sign-in finds. It works with or without SCIM, and it makes no record. [auth](auth.md#a-slack-account-by-a-link) has the rule
+and what it risks. The Slack side and the page come in later releases, and until then nothing shows to a person.
+
+**Turn it on:**
+
+1. Set `server.oidc.issuer` and `worker.inboxURL`, which is where the link opens. The chart refuses `byLink` without them.
+2. Make sure that the provider sends `email_verified: true`, and that the route `/v1/connect/link` is behind the sign-in.
+   Where people may edit their own address at the provider, a person could take somebody else's: in Pocket ID, set `ALLOW_OWN_ACCOUNT_EDIT=false`
+   and look at each address first, as for `byEmail`.
+3. Without SCIM, write a record with `user` and `groups` for each person. The link gives a person no record. The server gets `patch`
+   on `people` only, and the admission policy holds it to one `slack` account on a record that has none and is on.
+
+| Log line | Meaning |
+|---|---|
+| `slack account offered a link` | `account`. The bridge asked for a link for an account that no record lists |
+| `slack account connected by link` (`"audit":true`) | `record` and `account`. Check that the Slack account is the person's |
+| `slack account not connected by link` | `account` and `reason`: `no_match`, `taken`, `has_account`, `refused`, `none` (no record lists the sign-in), `several` (two records fit) or `operator` (the policy keeps the server from writing that record) |
+| `the API server refused the write of a link` | `account` and `error`, the API server's reason. The server writes this line also when the page only asks whether the accounts match |
+
+`kw_people_connected_total` has the label `by`, which is `address` or `link`.
+
 ## Upgrading
 
 A new worker replays an open run's history before it continues the run. When a release changes
@@ -2091,7 +2115,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
 | `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. The server counts both, and the controller counts `people`. |
 | `kw_people_confirmed_timestamp_seconds` | gauge | none | When the server's copy of the [Person records](auth.md#how-old-the-servers-copy-may-be) last had every change, in Unix time. The server compares it with the API server every 30 seconds, so it's normally up to a minute old, and at 5 minutes the inbox answers 503 to everyone. Only the server has it. |
-| `kw_people_connected_total` | counter | `outcome` | Requests to connect a Slack account by address. `outcome` is `connected`, `again` (the same account and record), `none` or `several` (records with the address), `refused` (the record is suspended, inactive or broken), `taken` (another record lists the account), `has_account` (the record lists another Slack account) or `failed`. |
+| `kw_people_connected_total` | counter | `by`, `outcome` | Requests to connect a Slack account. `by` is `address` or `link`. `outcome` is `connected`, `again` (the same account and record), `none` or `several` (no record or more than one with the address, or with the sign-in for a link), `refused` (the record is suspended, inactive or broken), `taken` (another record lists the account), `has_account` (the record lists another Slack account), `no_match` or `operator` (a link only) or `failed`. |
 | `kw_slack_connect_total` | counter | `outcome` | The bridge's tries to connect a Slack account that no record lists. `outcome` is `connected`, `skipped` (this bridge process tried less than 30 seconds ago), `not_member` (another workspace, deleted, a bot, a guest or a stranger), `unconfirmed_address`, `no_scope`, `not_connected` (the server added nothing), `timeout` (a call ran out of time, and the next message asks again) or `error`. |
 | `kw_scim_users_listed_timestamp_seconds` | gauge | none | When this server last answered a list of users from the identity provider, in Unix time, or when it started, if none has come. Only a server with SCIM on has it. `KworkflowPeoplePushStopped` reads the newest in each namespace. A list that a wrong token asked for doesn't set it. |
 | `kw_scim_requests_total` | counter | `resource`, `method`, `outcome` | Requests to `/scim/v2/`. `resource` is `users`, `groups` or `other`, and `method` an HTTP method or `other`. `outcome` is `ok`, `unauthorized`, `invalid`, `conflict`, `not_found`, `limit`, `unsupported`, `no_tokens` (the tokens file can't be read) or `unavailable`. |
@@ -3699,6 +3723,7 @@ generates the table from the code. After you change a flag, run
 | `--codec-access` | `CODEC_ACCESS` |  | server | Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one |
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |
 | `--connect-by-email` | `CONNECT_BY_EMAIL` | `false` | server | Let the Slack bridge connect a Slack account that no Person lists to the pushed Person whose address Slack confirms for it. Needs --scim-tokens |
+| `--connect-link-url` | `CONNECT_LINK_URL` |  | server | Let the Slack bridge give a person a link that adds their Slack account to the Person that their sign-in finds. The link opens the inbox at this address, such as https://inbox.example.com. Needs --oidc-issuer. Empty gives no link |
 | `--event-namespaces` | `EVENT_NAMESPACES` |  | server | Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster |
 | `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kworkflow` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
 | `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | controller, worker, server, authoring, authoring-gitops | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |

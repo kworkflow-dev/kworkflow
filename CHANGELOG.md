@@ -1,5 +1,93 @@
 # Changelog
 
+## [0.39.0-alpha.14](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.13...v0.39.0-alpha.14) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** none for released versions. This follows the unreleased SCIM push.
+* **slack:** open Slack threads must finish or be cancelled before the upgrade.
+* **chat:** open Slack threads must finish or be cancelled before the upgrade.
+* **chat:** open runs and open Slack threads must finish or be cancelled before the upgrade.
+* **engine:** an open run with an approval that shows a document, in which a message already ended it and it asked again, must finish or be cancelled before the upgrade. Such an approval now keeps its task ID, so that run no longer replays. A new run can't go on with a worker of the old version during a rolling upgrade.
+* **slackbridge:** open runs with a `show` wait (since v0.39.0-alpha.7) must finish or be cancelled before the upgrade.
+
+### Features
+
+* **chat:** answer a question about a plan as one person would ([7ed2b6a](https://github.com/kworkflow-dev/kworkflow/commit/7ed2b6a316ad50d6b5cd0642e5fa98420cbe4c64))
+* **chat:** answer a question about a plan as one person would ([8a8b893](https://github.com/kworkflow-dev/kworkflow/commit/8a8b8936e88f2f94dbcef7435f985b1f7ff5d7cb))
+* **chat:** give a chat place a home channel that the server decides ([736e617](https://github.com/kworkflow-dev/kworkflow/commit/736e6176cf091d2e8b05f2afdb55ebd75518ce57))
+* **chat:** give a chat place a home channel that the server decides ([0c3a20f](https://github.com/kworkflow-dev/kworkflow/commit/0c3a20f6469c0a39117ffb02fd3363e91346a074))
+* **chat:** show a comment that comes late as a message of its own ([538c575](https://github.com/kworkflow-dev/kworkflow/commit/538c575c95b008a71b1f08f7098562628a65b7a2))
+* **chat:** show a comment that comes late as a message of its own ([356579b](https://github.com/kworkflow-dev/kworkflow/commit/356579b90786e4a13315abf645b2fda5b7b34c08))
+* **engine:** give a step's result a name and versions ([d0b8f06](https://github.com/kworkflow-dev/kworkflow/commit/d0b8f06166ba37184fd9c93385b5e88db00eaa80))
+* **engine:** give an agent step a document with versions ([53870e0](https://github.com/kworkflow-dev/kworkflow/commit/53870e085f8a14354f436a1aa1ea2709c76ac9a5))
+* **engine:** keep an approval open while I answer a question about it ([64a5197](https://github.com/kworkflow-dev/kworkflow/commit/64a519758b3b892399c7a9e11fb3d064aef3445a))
+* **engine:** keep an approval open while I answer a question about it ([937349a](https://github.com/kworkflow-dev/kworkflow/commit/937349a5e76b930bd5bea21986821055e747701a))
+* **inbox:** accept ID tokens for more than one client ([e08a661](https://github.com/kworkflow-dev/kworkflow/commit/e08a6610683c93a2b3b565e502f9006da6895de4))
+* **inbox:** page GET /v1/runs with a cursor ([d8a6a61](https://github.com/kworkflow-dev/kworkflow/commit/d8a6a614ca4b178548a86471cfce1420b4fc60c3))
+* **inbox:** page through GET /v1/runs with a cursor ([8fd64b6](https://github.com/kworkflow-dev/kworkflow/commit/8fd64b67547a49a4c3a9f28d5fd66c2d7997de4f))
+* **inbox:** show a plan's versions at its approval ([7e6b3ac](https://github.com/kworkflow-dev/kworkflow/commit/7e6b3ac4d5d3caa0eec8f0b17c181ad7617d36a2))
+* **inbox:** show a run's documents and the version an approval shows ([bbca0c8](https://github.com/kworkflow-dev/kworkflow/commit/bbca0c876bb83612798cb6f2fc29757e589d8591))
+* **kw:** answer tasks ([44da4d9](https://github.com/kworkflow-dev/kworkflow/commit/44da4d9ba757d0a42e60d98b53e6efd80a6cef7d))
+* **kw:** answer tasks ([5a68778](https://github.com/kworkflow-dev/kworkflow/commit/5a68778d2e5b6506facd36795e9e90576dc8249c))
+* **kw:** show tasks and runs in a terminal ([040735b](https://github.com/kworkflow-dev/kworkflow/commit/040735bf30d2e2a680bd46b56bdbdd38b0e8210b))
+* **kw:** show tasks and runs in a terminal ([fff902c](https://github.com/kworkflow-dev/kworkflow/commit/fff902c058cd0aa0e662c17f886b585d6d4fb6e4))
+* **kw:** sign in with a code at the OIDC provider ([03e96e0](https://github.com/kworkflow-dev/kworkflow/commit/03e96e0d4bdfbbbc207e2006b02269dafe9fbb71))
+* **kw:** sign in with a code at the OIDC provider ([8f1b787](https://github.com/kworkflow-dev/kworkflow/commit/8f1b78781fc1ef776f40c37873c8d193c55c1fc7))
+* **people:** a record can come from an identity provider ([4aef5b0](https://github.com/kworkflow-dev/kworkflow/commit/4aef5b05b92919045126e9ce4f261baacd23b0cb))
+* **people:** a record can come from an identity provider ([f770433](https://github.com/kworkflow-dev/kworkflow/commit/f7704331a29479c828b080e82a29f8fa19fb3735))
+* **server:** take people from an identity provider with SCIM ([583c4ff](https://github.com/kworkflow-dev/kworkflow/commit/583c4ff7e8153ef158663cdfd3a244682944a97c))
+* **server:** take people from SCIM ([7943637](https://github.com/kworkflow-dev/kworkflow/commit/79436373462b649c2069c92dfe38ab80ff61e7aa))
+* **slackbridge:** give a reviewer's comment a message of its own ([43b7a5e](https://github.com/kworkflow-dev/kworkflow/commit/43b7a5eea0c02432a41082ec0e92b6eb1c5ef2c2))
+* **slack:** show an agent's work in the run's thread ([7d0463a](https://github.com/kworkflow-dev/kworkflow/commit/7d0463a9c588a810741814db419e6eea627b0139))
+* **slack:** tell a writer who may not write about it in private ([a3bae24](https://github.com/kworkflow-dev/kworkflow/commit/a3bae245445a68827d45416de1294d4889ba9587))
+* **slack:** tell a writer who may not write about it in private ([9e012c1](https://github.com/kworkflow-dev/kworkflow/commit/9e012c18cd70f3d015506d529de7db288b6576bb))
+
+
+### Bug Fixes
+
+* **chart:** scope pod selectors by release instance ([804b7d8](https://github.com/kworkflow-dev/kworkflow/commit/804b7d80702d924b965ac3ea66fb76c037b66ddd))
+* **chart:** scope pod selectors by release instance ([08b5b50](https://github.com/kworkflow-dev/kworkflow/commit/08b5b50defcafd9146853ca62c616f69ab4121e1))
+* **chat:** clear the status in one place and shorten a work look ([46c9bad](https://github.com/kworkflow-dev/kworkflow/commit/46c9bad529ed8f3d0cf1e77ff7deb53f7cd3bf33))
+* **chat:** give each agent its own minute for work messages ([3b69b07](https://github.com/kworkflow-dev/kworkflow/commit/3b69b075c57d8078e3f5c1c1062738858b5d5e48))
+* **chat:** keep the work of an agent up with it, and hide more ([f9b890e](https://github.com/kworkflow-dev/kworkflow/commit/f9b890e86b1b02f412e7f364a5585e61397f1040))
+* **chat:** look for agents of a step with parts at each look ([6f88f29](https://github.com/kworkflow-dev/kworkflow/commit/6f88f2929ff4cdfef3d65fcc4868681d025bf331))
+* **chat:** show agents that start together and tell tasks apart by agent ([e14d2df](https://github.com/kworkflow-dev/kworkflow/commit/e14d2df65fc9d56296b1677adca772f0f885efc7))
+* **chat:** show every agent that works beside another one ([d48b21b](https://github.com/kworkflow-dev/kworkflow/commit/d48b21b38bbc3e4d917c52f290dc010c68b1d0cf))
+* **compiler:** decide from the syntax tree whether a document is read ([e2ce386](https://github.com/kworkflow-dev/kworkflow/commit/e2ce386e9a4f9533147c0f0735c2ad3ac448a6ec))
+* **engine:** let a document's text read its own document ([6e3ea9a](https://github.com/kworkflow-dev/kworkflow/commit/6e3ea9aec4d322f8b43399bdc48dceaf3b0d2b7f))
+* **engine:** make the approver and the coder read one plan ([d493754](https://github.com/kworkflow-dev/kworkflow/commit/d493754572466c630042e427d49039cbeea2bb9c))
+* **example:** a plan in prose is taken only before the first version ([3fb73e2](https://github.com/kworkflow-dev/kworkflow/commit/3fb73e256e37c3158b8c55e4df5750a17ded6e0d))
+* **example:** keep the plan safe from answers and never code without one ([ab07c1b](https://github.com/kworkflow-dev/kworkflow/commit/ab07c1b1b1b01402575ea1ef51bd8b28772227ec))
+* **inbox:** keep the Show more button on during the page's own refresh ([2c9407a](https://github.com/kworkflow-dev/kworkflow/commit/2c9407af35919232e0bf7f3c6c76be281190f617))
+* **inbox:** let a person read the version they approve, and keep the documents answer small ([fa41b01](https://github.com/kworkflow-dev/kworkflow/commit/fa41b01ae6af8fcc8fc3057965ce60061dead6e3))
+* **inbox:** match a document's name raw, fit narrow screens, test what the answer drops ([c8748aa](https://github.com/kworkflow-dev/kworkflow/commit/c8748aa09de3d5702b6910ea333651fa0a53ffc2))
+* **inbox:** one path for Show more, bound the cursor's cutoff ([26363c3](https://github.com/kworkflow-dev/kworkflow/commit/26363c30f5a60bbe3b7b7a0f100bee67188f5762))
+* **inbox:** render the chart without the list of other clients ([2114518](https://github.com/kworkflow-dev/kworkflow/commit/21145189d0f957ec683fb3fbb0e2d1d0460754e3))
+* **inbox:** say a message came first, only to who may answer ([76f0a90](https://github.com/kworkflow-dev/kworkflow/commit/76f0a90b4f340762d10fd48dd822fc40689958a0))
+* **inbox:** show the document's version once and list no documents as [] ([2df1f4d](https://github.com/kworkflow-dev/kworkflow/commit/2df1f4dd03e4746ffcf5b68f0fb3dadb7318a8b9))
+* **inbox:** tell a click that lost to a message why ([2a4d7ec](https://github.com/kworkflow-dev/kworkflow/commit/2a4d7ec6f3678c1b3c08f44acbef283569e3ed51))
+* **inbox:** tell a click that lost to a message why ([ee132f7](https://github.com/kworkflow-dev/kworkflow/commit/ee132f797e838666045761c9ca4288dd558b7267))
+* **kw:** approve only what the person read and meant ([881d524](https://github.com/kworkflow-dev/kworkflow/commit/881d524cc2e0b142be37bd664e13fbadaf72cfc2))
+* **kw:** don't show the refresh token when a renewal fails ([22afcd6](https://github.com/kworkflow-dev/kworkflow/commit/22afcd6a15432c22e5d49ad4fdf4e7c45bdcad6a))
+* **kw:** keep a provider's redirect address out of errors ([964a2fc](https://github.com/kworkflow-dev/kworkflow/commit/964a2fc6e268d2a508efb59b3153c21e1267b644))
+* **kw:** keep one sign-in for each provider and client ([e8754ac](https://github.com/kworkflow-dev/kworkflow/commit/e8754ac63b9677dbb6020a583ab175a5c4951a88))
+* **kw:** keep saying that an unconfirmed message may have arrived ([4bd6669](https://github.com/kworkflow-dev/kworkflow/commit/4bd666975cd6f56631f6acb285aa9f9ef3945274))
+* **kw:** keep the place in a task when its deadline changes ([b782a8f](https://github.com/kworkflow-dev/kworkflow/commit/b782a8f1d768c204fb1f3d5c120304ffbd24e17d))
+* **kw:** keep the sign-in at the provider and say what to do ([5ee9fdf](https://github.com/kworkflow-dev/kworkflow/commit/5ee9fdf8e43284c4e77dc17dc952d20bd15bd517))
+* **kw:** know a task that opened again ([a6c4f96](https://github.com/kworkflow-dev/kworkflow/commit/a6c4f96c2d0a586ef2d285d2d3b806efee88e980))
+* **kw:** know a task that opened again ([63f12aa](https://github.com/kworkflow-dev/kworkflow/commit/63f12aac8c2d5ad216325303f264ea53878db0a1))
+* **kw:** say when the provider refuses kw's client ([70ea115](https://github.com/kworkflow-dev/kworkflow/commit/70ea1156b3c65272494397ccf4ab3628be87659c))
+* **kw:** take only Esc once a task changed ([66f94c2](https://github.com/kworkflow-dev/kworkflow/commit/66f94c20747e18ce5889264b9d42704a011f6add))
+* **kw:** warn before every message that closes an approval ([ead59df](https://github.com/kworkflow-dev/kworkflow/commit/ead59df2ccb27d6875eaa92e2674453e50c077bd))
+* **mask:** a quote after a name opens a value only when one follows ([1bd3603](https://github.com/kworkflow-dev/kworkflow/commit/1bd3603ff5f57c994c73c9911e68caaaf3b3be6d))
+* **mask:** hide a cookie header with escaped quotes ([3170128](https://github.com/kworkflow-dev/kworkflow/commit/317012878ab6f741bac6a2cd02005a46eed1db99))
+* **server:** keep a disable coming and decide again after a conflict ([10a2c7e](https://github.com/kworkflow-dev/kworkflow/commit/10a2c7ed9236601f99ea130230693cc87b1272b2))
+* **server:** start when the inbox's OIDC issuer is down ([b259029](https://github.com/kworkflow-dev/kworkflow/commit/b259029228a8f979d75e572d74acf43cda0f2e3f))
+* **server:** write a pushed person with a merge patch and let access be taken away ([ab2b090](https://github.com/kworkflow-dev/kworkflow/commit/ab2b09006fe9da85ecb88acd1c693054a114dbf3))
+* **slackbridge:** keep a comment's post to one message and its promises true ([515af84](https://github.com/kworkflow-dev/kworkflow/commit/515af84e05c53588fa2b3ea6aaeddb696d7990a8))
+
 ## [0.39.0-alpha.13](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.12...v0.39.0-alpha.13) (2026-12-30)
 
 

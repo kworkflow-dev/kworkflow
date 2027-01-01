@@ -3445,7 +3445,7 @@ before that.
 
 With a key ring, the server serves Temporal's codec endpoints at `/codec/decode` and
 `/codec/encode`. A caller signs in the way the inbox accepts, with a static inbox token or
-an OIDC ID token from `server.oidc.issuer` with audience `server.oidc.clientID`. The caller
+an OIDC ID token from `server.oidc.issuer` for a client in `server.oidc`. The caller
 must also be in `server.codecAccess`:
 
 ```yaml
@@ -3491,7 +3491,7 @@ The UI calls the endpoint from the browser, and only over `https`. Temporal's UI
 later sends the signed-in person's access token as `Authorization` and their ID token as
 `Authorization-Extras`. When `Authorization-Extras` is present, the endpoint authenticates
 the caller with that ID token. So the UI must sign people in through `server.oidc.issuer` as
-client `server.oidc.clientID`, the audience the inbox expects. Nobody has tried this against
+one of the clients in `server.oidc`, the audience the inbox expects. Nobody has tried this against
 Temporal's UI yet.
 
 ### What stays readable
@@ -3631,7 +3631,7 @@ generates the table from the code. After you change a flag, run
 | `--notify-webhook` | `NOTIFY_WEBHOOK_URL` |  | worker | Slack-compatible webhook for new human tasks |
 | `--oidc-account-claims` | `OIDC_ACCOUNT_CLAIMS` |  | server | Comma-separated system=claim pairs naming the ID token claim that holds a person's account in each system, such as github=github_login,githubID=github_id. githubID is the numeric GitHub user ID, which stays when a person renames their login. separationOfDuties: excludeInitiator needs the system a run's initiator is in |
 | `--oidc-ca-file` | `OIDC_CA_FILE` |  | server | CA bundle the issuer's certificate chains to. Empty uses the system roots |
-| `--oidc-client-id` | `OIDC_CLIENT_ID` |  | server | Audience the ID tokens must carry |
+| `--oidc-client-id` | `OIDC_CLIENT_ID` |  | server | Comma-separated clients of the issuer. The inbox accepts an ID token whose audience is one of them |
 | `--oidc-groups-claim` | `OIDC_GROUPS_CLAIM` | `groups` | server | ID token claim that lists the person's groups |
 | `--oidc-groups-prefix` | `OIDC_GROUPS_PREFIX` |  | server | Prefix added to each group, as the Kubernetes API server's --oidc-groups-prefix. Empty adds oidc:, and - adds none |
 | `--oidc-issuer` | `OIDC_ISSUER` |  | server | OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens |

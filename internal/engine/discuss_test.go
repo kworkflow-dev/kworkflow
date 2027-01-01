@@ -816,6 +816,8 @@ func TestAMessageRacesADecision(t *testing.T) {
 	t.Cleanup(fake.Close)
 	defer c.startWorkerFor(queue, fake).Stop()
 	won := map[bool]int{}
+	// The approval waits longer after a round it wins and less after one it loses, so that each side wins some rounds.
+	var wait time.Duration
 	for i := range 16 {
 		id := fmt.Sprintf("run/%s/%d", queue, i)
 		run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: planned(10)})
@@ -825,15 +827,16 @@ func TestAMessageRacesADecision(t *testing.T) {
 		gate := func(visit int) string { return fmt.Sprintf("%s/s/ok/v%d/h", id, visit) }
 		eventually(t, "the first approval", func() bool { return c.running(gate(1)) })
 		sent := make(chan error, 1)
-		// The message takes a signal more to reach the task, so the approval starts later in
-		// most rounds.
 		go func() { sent <- c.message(id, "m", "wait") }()
-		time.Sleep(time.Duration(i%8) * 3 * time.Millisecond)
+		time.Sleep(wait)
 		approved := <-c.respond(gate(1), time.Now()) == nil
+		if approved {
+			wait = 2*wait + 3*time.Millisecond
+		} else {
+			wait /= 2
+		}
 		if err := <-sent; err != nil && !approved {
 			t.Fatal(err)
-		} else if err != nil {
-			continue
 		}
 		won[approved]++
 		if !approved {
@@ -862,7 +865,7 @@ func TestAMessageRacesADecision(t *testing.T) {
 	}
 	t.Logf("the approval won %d rounds, the message %d", won[true], won[false])
 	if won[true] == 0 || won[false] == 0 {
-		t.Skipf("one side won every round, so nothing raced: %v", won)
+		t.Fatalf("one side won every round, so nothing raced: %v", won)
 	}
 	if carried > won[true]+won[false] || carried < won[false] {
 		t.Errorf("agents received %d messages, want each of the %d at most once", carried, won[true]+won[false])

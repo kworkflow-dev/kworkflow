@@ -13,21 +13,57 @@ You need Go. Releases have no `kw` binaries yet, so Go builds it from the main b
 go install github.com/kworkflow-dev/kworkflow/cmd/kw@main
 ```
 
-## Give it a token
+## Sign in
 
-`kw` sends the same token that you would paste into the inbox page: a static token from
-`inbox-tokens`, or an ID token for the client in `server.oidc.clientID`. An ID token stops working
-when it expires, and `kw` can't renew it.
+`kw` signs you in at your OIDC provider with a code, or sends a token that you give it. Either way it
+keeps a secret in `~/.config/kworkflow`. Whoever has it can act as you, so an agent that can read it
+could approve its own work. Don't run `kw` as a user, or on a machine, where agents run.
 
-Whoever has the token can act as you, so an agent that can read it could approve its own work. Don't
-run `kw` as a user, or on a machine, where agents run.
+### With a code
+
+The provider needs a client for `kw`. [Sign in from a terminal](sign-in.md#sign-in-from-a-terminal)
+says how to set it up.
+
+```shell
+export KWORKFLOW_OIDC_ISSUER=https://id.example.com
+export KWORKFLOW_OIDC_CLIENT_ID=<the client's ID>
+```
+
+`-oidc-issuer` and `-oidc-client-id` set the same. When you start `kw`, it shows the address of a page
+and a code. Open the page on any device, such as your phone, sign in and enter the code. `kw` then
+goes on by itself.
+
+Enter only a code that your own `kw` shows you now. Somebody who gets you to enter theirs is signed in
+as you, and stays signed in for as long as the provider renews it. If that happened, remove `kw`'s
+access at the provider at once and tell whoever runs kworkflow.
+[End somebody's sign-in](sign-in.md#end-somebodys-sign-in) says what they can do.
+
+`kw` saves the sign-in in `~/.config/kworkflow`, in a file `sign-in-…` for each provider and client,
+and renews it while you use it. You need a new code when the provider ends the sign-in, for example
+because you didn't use `kw` for a long time. If that happens while `kw` runs, it says so and sends
+nothing. Sign in with `kw` in another terminal as the same user, and the first one goes on with what
+you typed. You can also copy your text, quit and start `kw` again.
+
+`kw` asks the provider for a new ID token each time that it starts, so it can't start while the
+provider is down.
+
+To sign out, delete the `sign-in-…` files there and remove `kw`'s access at the provider. An ID token
+that `kw` already has works until it expires.
+
+This needs Linux, macOS or another Unix system, and a terminal to run in.
+
+### With a token
+
+Without `-oidc-issuer`, `kw` sends the same token that you would paste into the inbox page: a static
+token from `inbox-tokens`, or an ID token for a client in `server.oidc`. An ID token stops working when
+it expires, and `kw` can't renew it.
 
 1. Save the token in `~/.config/kworkflow/token`.
 2. Run `chmod 600 ~/.config/kworkflow/token`. `kw` refuses a file whose mode lets other users read
    it.
 
 `-token-file` names another file. `KWORKFLOW_TOKEN` holds the token itself, and `kw` reads it only
-without `-token-file`.
+without `-token-file`. Both go before signing in with a code.
 
 ## Start it
 
@@ -37,6 +73,7 @@ kw -server https://inbox.example.com
 
 `KWORKFLOW_SERVER` sets the same address. Use the address of the inbox itself. A login proxy
 redirects `kw` to a page that it can't use, and `kw` says so.
+[The address for `kw`](sign-in.md#the-address-for-kw) says what to use behind one.
 
 `kw` refuses an `http` address that isn't on your machine, because it would send your token
 unencrypted. Set `-allow-http` only on a network that you trust, such as inside the cluster, where
@@ -67,7 +104,7 @@ You can also click a tab or a line. Click a selected line to open it.
 ## Answer a task
 
 `a` approves and `x` rejects. Type `yes` to confirm and press Enter. Tab moves to an optional
-reason. An approval counts as given by the person whose token `kw` uses, and nobody can take it back.
+reason. An approval counts as given by the person that `kw` is signed in as, and nobody can take it back.
 
 `a` works only once every line of the task was on the screen. Until then the last line says how many
 pages are left, and Space shows the next one. When the window gets another width before that, you

@@ -125,8 +125,7 @@ func (b *apis) threadLink(at place) string {
 	return b.permalink(at.channel, at.ts, at.ts)
 }
 
-// isSlackID says whether id is the ID of a user or a channel in Slack. A person from another workspace has its ID
-// after a slash.
+// isSlackID says whether id is the ID of a user in Slack. A person from another workspace has its ID after a slash.
 func isSlackID(id string) bool { return slackID.MatchString(slackUser(id)) }
 
 var slackID = regexp.MustCompile(`^[A-Z0-9]+$`)

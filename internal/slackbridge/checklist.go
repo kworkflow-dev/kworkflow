@@ -43,7 +43,7 @@ func mentionOf(id string) string {
 
 // channelOf is the channel that s links to as a whole, or "".
 func channelOf(s chat.Piece) string {
-	if s.Link == nil || !s.Link.Place.Whole() || !isSlackID(s.Link.Place.Channel) {
+	if s.Link == nil || !s.Link.Place.Whole() || !slackID.MatchString(s.Link.Place.Channel) {
 		return ""
 	}
 	return s.Link.Place.Channel

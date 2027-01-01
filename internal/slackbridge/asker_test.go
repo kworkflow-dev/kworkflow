@@ -53,9 +53,12 @@ func TestALinkToAChannel(t *testing.T) {
 	require.Equal(t, "in <#C9>", line.mrkdwn())
 	require.Equal(t, "in #C9", line.typed())
 	require.Equal(t, []slack.RichTextSectionElement{slack.NewRichTextSectionTextElement("in ", nil), slack.NewRichTextSectionChannelElement("C9", nil)}, line.elements())
-	odd := to
-	odd.Link = &chat.Link{Place: chat.Place{Channel: "C9>", Thread: "C9>"}}
-	require.NotContains(t, bits{odd}.mrkdwn(), "<#")
+	for _, channel := range []string{"C9>", "x> <!channel>/C9"} {
+		odd := to
+		odd.Link = &chat.Link{Place: chat.Place{Channel: channel, Thread: channel}}
+		require.NotContains(t, bits{odd}.mrkdwn(), "<#")
+		require.NotContains(t, bits{odd}.mrkdwn(), "<!channel")
+	}
 	_, err := c.self(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "https://team.slack.com/archives/C9", c.threadLink(place{channel: "C9", ts: "C9"}), "as alreadyOpen links to it")

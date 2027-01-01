@@ -136,7 +136,7 @@ go fix -diff ./... && go fix -diff -tags e2e ./test/e2e && go fix -diff -tags lo
 command builds `bin/golangci-lint-custom`:
 
 ```shell
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 custom
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 custom
 ./bin/golangci-lint-custom run --build-tags e2e,load ./...
 ```
 

@@ -68,8 +68,8 @@ var ErrNotListed = errors.New("the Person records are not listed yet")
 // ErrOld says that the copy of the records may be too old to say who may act.
 var ErrOld = errors.New("the copy of the Person records may be out of date")
 
-// broken says why p may not act, or "".
-func broken(p *v1alpha1.Person) string {
+// Broken says why p may not act, or "".
+func Broken(p *v1alpha1.Person) string {
 	switch {
 	case p.Name != NameFor(string(p.Spec.User)):
 		return fmt.Sprintf("the Person %s should be named %s (NameMismatch)", p.Name, NameFor(string(p.Spec.User)))
@@ -115,7 +115,7 @@ func only(records []v1alpha1.Person, matches func(*v1alpha1.Person) bool, severa
 	if found == nil {
 		return Answer{}
 	}
-	if reason := broken(found); reason != "" {
+	if reason := Broken(found); reason != "" {
 		return Answer{Refused: reason}
 	}
 	return Answer{Person: found}
@@ -361,7 +361,7 @@ func (x *Index) Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool,
 	claimed := claims(records)
 	for i := range records {
 		accounts := slices.DeleteFunc(slices.Clone(records[i].Spec.Accounts), func(a v1alpha1.Account) bool { return a.System != system })
-		if broken(&records[i]) != "" || system == v1alpha1.AccountGitHub && len(accounts) > 1 {
+		if Broken(&records[i]) != "" || system == v1alpha1.AccountGitHub && len(accounts) > 1 {
 			continue
 		}
 		user := string(records[i].Spec.User)

@@ -374,7 +374,7 @@ func TestEachRoutesUnavailableCountStartsAtZero(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"tasks", "task", "respond", "admitted", "runs", "run", "requests", "start", "message", "cancel", "interrupt", "none", "converse", "conversations", "conversation"}, routes)
+	require.ElementsMatch(t, []string{"tasks", "task", "respond", "admitted", "runs", "run", "requests", "start", "message", "cancel", "interrupt", "connect", "none", "converse", "conversations", "conversation"}, routes)
 }
 
 // Each request a person or a bridge isn't allowed names who asked, for what, and why not.

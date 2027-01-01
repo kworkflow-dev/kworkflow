@@ -227,6 +227,9 @@ type Inbox struct {
 	// People, when set, refuses a person whose Person record is suspended or broken
 	// (TestASuspendedPersonIsRefusedAtEveryEntrance). A ServiceAccount is no person.
 	People personLookup
+	// Connector, when set, lets a chat bridge connect an account that no record lists to a pushed person by
+	// address (POST /v1/connect). Without it the route answers 404.
+	Connector connector
 	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
 	// listed by assignment either way.
 	Access namespaceAccess
@@ -308,6 +311,7 @@ func (b *Inbox) routes() map[string]http.HandlerFunc {
 			httpx.WriteJSON(w, http.StatusOK, Admitted{Identity: person, Source: person.source, SignIn: person.signIn})
 			return nil
 		}),
+		"POST /v1/connect":                                          b.connect(),
 		"GET /v1/runs":                                              b.actingFor("runs", b.listRuns),
 		"GET /v1/runs/{namespace}/{id...}":                          b.actingFor("run", b.getRun),
 		"GET /v1/requests/{namespace}":                              b.actingFor("requests", b.listRequests),

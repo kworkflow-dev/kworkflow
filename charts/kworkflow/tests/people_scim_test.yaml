@@ -109,3 +109,44 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "people.scim.source must be a short lower case name other than system, kworkflow and machine"
+
+  - it: refuses people.connect.byEmail without SCIM
+    template: templates/server.yaml
+    set:
+      people.connect.byEmail: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.connect.byEmail needs people.scim.tokensSecret: only a pushed person has an address to connect by"
+
+  - it: connects by address only when asked to, and then lets the server add one slack account
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CONNECT_BY_EMAIL, value: "true"}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - notMatchRegex:
+          path: spec.validations[3].expression
+          pattern: slack
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+
+  - it: with people.connect.byEmail, tells the server and has the policy allow one slack account
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+      people.connect.byEmail: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CONNECT_BY_EMAIL, value: "true"}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - matchRegex:
+          path: spec.validations[3].expression
+          pattern: "a.system == 'slack'"
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}

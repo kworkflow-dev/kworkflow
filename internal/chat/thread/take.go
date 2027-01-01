@@ -513,7 +513,8 @@ func (t *thread) tryToTell(ctx workflow.Context, who string, l line, cause strin
 		// A chat service can hide such a note in a thread without replies.
 		place.Thread = ""
 	}
-	call := chat.TellCall{Place: place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
+	call := chat.TellCall{Place: place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons},
+		Unmapped: slices.Equal(l, words(unmapped)) || slices.Equal(l, words(agentUnmapped))}
 	var out chat.Result
 	unsure := false
 	for try := range 6 {

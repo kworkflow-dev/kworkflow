@@ -1370,8 +1370,9 @@ and either one answers a push.
 
 **In Pocket ID, before anybody else has an account:** set `ALLOW_OWN_ACCOUNT_EDIT=false`. Pocket ID
 pushes an address that nobody verified as active unless `EMAIL_VERIFICATION=required`, so the address in a
-record is as good as whoever may type it. An address is no right in this release, and the pushed address
-is only stored.
+record is as good as whoever may type it. With `people.connect.byEmail`, whoever may type an address can
+take over the Slack account of the person whose address they type, as
+[Connect Slack by address](#connect-slack-by-address) says.
 
 **Switch it on, in this order:**
 
@@ -1454,6 +1455,43 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 
 A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
 its name. Delete it to free the name. The next push of that person then makes it again.
+
+### Connect Slack by address
+
+With `people.connect.byEmail: true`, a person whom Pocket ID pushed and who writes to the bot in Slack needs
+no operator: the first message connects their Slack account to their record when Slack's confirmed address
+for the account is the address that Pocket ID pushed. The bridge then says "I've connected your Slack account.
+In kworkflow you are *Name*. If that's you, ask me again. If not, tell an operator, and don't use me until
+then." The message does nothing else, and the person asks again. [Connect people by their address](slack.md#connect-people-by-their-address)
+has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
+
+**Turn it on, in this order:**
+
+1. Set `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID, and look at each address there. A person who can type
+   any address takes over the Slack account of the person whose address it is.
+2. Add the scopes `users:read` and `users:read.email` to the Slack app, and reinstall it, as
+   [Update an app you already have](slack.md#update-an-app-you-already-have) says. Slack gives an app a scope
+   only at a reinstall. Without them the bridge logs `Slack refuses users.info` and everybody reads
+   today's note.
+3. Roll out the release, then set `people.connect.byEmail: true`. The chart refuses it without
+   `people.scim.tokensSecret`. It gives the server `CONNECT_BY_EMAIL`, the bridge `connectByEmail` in its config,
+   and the admission policy the right to add one `slack` account to a pushed record that has none and is on.
+
+**What a person's note says, and why.** Somebody whose account the bridge doesn't connect reads today's
+"I don't know you" note. The log says why, never with the address:
+
+| Log line | Meaning |
+|---|---|
+| `slack account connected by address` from the server, and `connected a Slack account by address` from the bridge (`"audit":true`) | `record`, `system` and `account`. Check that the Slack account is the person's |
+| `slack account not connected by address` | `reason`: no pushed record has the address, more than one has, or the record is suspended, inactive or broken, or lists another Slack account |
+| `slack account not connected by address: another record lists it` (WARN) | `record` and `other`. A record made by hand lists the account that a push's record would get. Nothing connects. Hand the record over, or take the account out of one of them |
+| `Slack refuses users.info, so nobody connects by address` (ERROR) or `Slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
+| `couldn't ask Slack who a user is`, `couldn't connect a Slack account by address` (WARN, the bridge) | Slack or the server didn't answer. The bridge tries that account again after 30 seconds |
+
+An account that an operator took out of a record is added again with the next message while the address
+matches. Correct the address at the provider, or set `suspended`, to keep somebody out. The metric
+`kw_people_connected_total` counts what the server decided, and `kw_slack_connect_total` what the bridge tried,
+both by outcome and with no address, name or account in a label.
 
 ## Upgrading
 
@@ -1993,6 +2031,8 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
 | `kw_kube_watch_errors_total` | counter | `watch` | Lists and watches of Kubernetes objects that the API server refused or that failed with an error. `watch` is `people` for the Person records, or `triggers` for the EventSources, WorkflowTriggers and Workflows. The counter leaves out a watch that ends on its own, and an API server that takes no connection, which client-go tries again by itself. `/readyz` stays ready once the first list worked, so this is what shows a watch that broke later. The server counts both, and the controller counts `people`. |
 | `kw_people_confirmed_timestamp_seconds` | gauge | none | When the server's copy of the [Person records](auth.md#how-old-the-servers-copy-may-be) last had every change, in Unix time. The server compares it with the API server every 30 seconds, so it's normally up to a minute old, and at 5 minutes the inbox answers 503 to everyone. Only the server has it. |
+| `kw_people_connected_total` | counter | `outcome` | Requests to connect a Slack account by address. `outcome` is `connected`, `again` (the same account and record), `none` or `several` (records with the address), `refused` (the record is suspended, inactive or broken), `taken` (another record lists the account), `has_account` (the record lists another Slack account) or `failed`. |
+| `kw_slack_connect_total` | counter | `outcome` | The bridge's tries to connect a Slack account that no record lists. `outcome` is `connected`, `skipped` (tried less than 30 seconds ago), `not_member` (another workspace, deleted, a bot, a guest or a stranger), `unconfirmed_address`, `no_scope`, `not_connected` (the server added nothing) or `error`. |
 | `kw_scim_requests_total` | counter | `resource`, `method`, `outcome` | Requests to `/scim/v2/`. `resource` is `users`, `groups` or `other`, and `method` an HTTP method or `other`. `outcome` is `ok`, `unauthorized`, `invalid`, `conflict`, `not_found`, `limit`, `unsupported`, `no_tokens` (the tokens file can't be read) or `unavailable`. |
 | `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. Each server pod has its own. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
@@ -2601,6 +2641,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | Inbox | `task` and `responder` |
 | `person refused`, when a [Person record](auth.md#what-a-suspension-stops) refuses a sign-in, a static token, a person a bridge acts for, or that person's chat event for the bot | `audit`, `person`, and `reason`, which names the record and what is wrong with it. A refusal by a Slack account or a listed sign-in has `system` and `account`, and `person` when one record that is in order lists the account. When the record of the person's name lists another sign-in, it has `sign_in`, the one that they used. [What the person hears](auth.md#what-a-suspension-stops) doesn't say why. A read of a Slack thread that has messages of a refused person writes the line once for each read |
 | `inbox token's account left out`, at ERROR, each time the server loads a `tokens.json` in which a `githubID` isn't [a GitHub user ID](auth.md#who-counts-as-the-initiator) or another account isn't text | `user` and `account`, the account's key. The person signs in without that account |
+| `slack account connected by address`, and `slack account not connected by address` with its WARN form, from the server | `audit`, `source`, `record`, and `reason`. Never the address. [Connect Slack by address](#connect-slack-by-address) lists them |
 | `look up person`, at ERROR, when the server hasn't listed the Person records yet, or its copy [may be too old](auth.md#how-old-the-servers-copy-may-be) | `error`. The caller gets a 503 |
 | `the copy of the people isn't confirmed`, at WARN, every 30 seconds while the server can't read the Person records or its copy lacks a change | `error`, `for`, the time since the copy was last confirmed, and `refuses_after`, the time after which the inbox answers 503 to everyone |
 | `caller acts`, at DEBUG, for each inbox request that passed the identity checks | `person`, `via`, and `source`: `record` when a [Person record](auth.md#people-and-their-records) says who the person is, `reader` for a name under [a grant for reading](auth.md#a-grant-for-reading), `sign-in` otherwise |
@@ -3590,6 +3631,7 @@ generates the table from the code. After you change a flag, run
 | `--chat-token-file` | `CHAT_TOKEN_FILE` |  | worker | File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call |
 | `--codec-access` | `CODEC_ACCESS` |  | server | Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one |
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |
+| `--connect-by-email` | `CONNECT_BY_EMAIL` | `false` | server | Let the Slack bridge connect a Slack account that no Person lists to the pushed Person whose address Slack confirms for it. Needs --scim-tokens |
 | `--event-namespaces` | `EVENT_NAMESPACES` |  | server | Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster |
 | `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kworkflow` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
 | `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | controller, worker, server, authoring, authoring-gitops | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |

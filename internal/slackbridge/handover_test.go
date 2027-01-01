@@ -96,6 +96,8 @@ type wholePath struct {
 	issue int
 	// secretFile, when set, has the bridges take Slack's requests in webhook mode, signed with webhookSecret.
 	secretFile string
+	// connectByEmail is ConnectByEmail of the bridges that connect starts.
+	connectByEmail bool
 	// lookEvery is lookEvery of the bridges that connect starts, and bridge is the last of them.
 	lookEvery time.Duration
 	bridge    *Bridge
@@ -228,7 +230,7 @@ spec:
 			}
 			names := map[string][]string{"readers": {"watcher"}, "chatevents": {"slack/CREVIEW", "slack/CTALK", "slack/direct"}, "chataccounts": {"slack"}}[review.Spec.ResourceAttributes.Resource]
 			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name) ||
-				slices.Contains([]string{"alice", "erin"}, review.Spec.User) && review.Spec.ResourceAttributes.Resource == "conversations"
+				slices.Contains([]string{"alice", "erin", "dora"}, review.Spec.User) && review.Spec.ResourceAttributes.Resource == "conversations"
 			return nil
 		},
 	}).Build()
@@ -346,7 +348,8 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(5 * time.Second)}, Config{
 		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Reader{User: "watcher"}},
 			{Namespace: "team-a", Name: p.working.Name, Channel: "CREVIEW", Reader: Reader{User: "watcher"}}},
-		Agents: map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
+		Agents:         map[string]Agent{"CTALK": {Namespace: "team-a", Name: p.workflow}, DirectMessages: {Namespace: "team-a", Name: p.workflow}},
+		ConnectByEmail: p.connectByEmail,
 	}, p.logger())
 	if p.lookEvery > 0 {
 		b.lookEvery = p.lookEvery

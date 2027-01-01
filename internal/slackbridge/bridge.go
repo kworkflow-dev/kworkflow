@@ -61,6 +61,7 @@ type apis struct {
 	readWait time.Time
 	// suspended has a *rate.Sometimes for each Slack user who heard refusedNote.
 	suspended sync.Map
+	addressTries
 }
 
 // spot is a thread in Slack, or a channel when ts is "", and the run that a post there is about.
@@ -382,7 +383,11 @@ func (b *Bridge) whoami(ctx context.Context, team, user string) (string, error) 
 		}
 		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from your Person record.", escape(who.User), escape(said)), nil
 	case reasonOf(err) == inbox.NoRecord:
-		return fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user), err
+		today := fmt.Sprintf("I don't know you yet. Ask an operator for a Person record with your Slack account, `%s/%s`.", team, user)
+		if said := b.unknown(ctx, team, user, today); said != today {
+			return said, nil
+		}
+		return today, err
 	case accountNote(err) != "":
 		return accountNote(err), err
 	case noAnswer(err):
@@ -447,7 +452,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	person, ok := b.who(ctx, cmd.TeamID, cmd.UserID)
 	if !ok {
 		conclude(ctx, unmapped, "")
-		reply(runUnmapped)
+		reply(b.unknown(ctx, cmd.TeamID, cmd.UserID, runUnmapped))
 		return
 	}
 	if verb == "runs" {

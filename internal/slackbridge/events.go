@@ -125,7 +125,7 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	}
 	if !known {
 		conclude(ctx, unmapped, "")
-		c.tell(ctx, channel, thread, cb.User.ID, runUnmapped)
+		c.tell(ctx, channel, thread, cb.User.ID, c.unknown(ctx, team, cb.User.ID, runUnmapped))
 		return nil
 	}
 	if click.Action == chat.Answer {

@@ -94,6 +94,45 @@ type Server struct {
 	// in Slack's place, unless it returns false.
 	Methods map[string]int
 	Broken  func(method string, w http.ResponseWriter, r *http.Request) bool
+	// users are the members that users.info knows, by ID. A field that a map lacks is missing from Slack's answer, as
+	// is_stranger is for a member.
+	users map[string]map[string]any
+}
+
+// SetUser makes users.info know the member id, with fields as Slack's user object has them. Slack leaves out
+// profile.email and is_email_confirmed unless the app has the scope users:read.email.
+func (f *Server) SetUser(id string, fields map[string]any) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.users == nil {
+		f.users = map[string]map[string]any{}
+	}
+	f.users[id] = fields
+}
+
+func (f *Server) usersInfo(w http.ResponseWriter, r *http.Request) {
+	f.Mu.Lock()
+	user, known := f.users[r.FormValue("user")]
+	scopes := f.Scopes
+	f.Mu.Unlock()
+	switch {
+	case !slices.Contains(scopes, "users:read"):
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "missing_scope", "needed": "users:read"})
+	case !known:
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "user_not_found"})
+	default:
+		out := maps.Clone(user)
+		if !slices.Contains(scopes, "users:read.email") {
+			delete(out, "is_email_confirmed")
+			if profile, ok := out["profile"].(map[string]any); ok {
+				profile = maps.Clone(profile)
+				delete(profile, "email")
+				out["profile"] = profile
+			}
+		}
+		out["id"] = r.FormValue("user")
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "user": out})
+	}
 }
 
 // allowed says whether the app has the scope method needs in channel. The caller holds f.Mu.
@@ -156,6 +195,7 @@ func New(t T, scopes []string) *Server {
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
+	mux.HandleFunc("POST /api/users.info", f.usersInfo)
 	mux.HandleFunc("POST /api/{method}", f.api)
 	mux.HandleFunc("POST /response", func(w http.ResponseWriter, r *http.Request) {
 		var msg slack.WebhookMessage

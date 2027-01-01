@@ -1520,6 +1520,39 @@ The server may create and patch Person objects with SCIM on, and never delete on
 host: inside a cluster Pocket ID calls the Service directly. The people who may edit their own address
 at the provider matter too, as the [runbook](operations.md#take-people-from-an-identity-provider) says.
 
+### A Slack account by address
+
+With `people.connect.byEmail`, the server may add one `slack` account to a pushed record that has none. The Slack
+bridge asks Slack's `users.info` for an account that no record lists, and goes on only for a member of its own workspace who
+isn't deleted, a bot, a guest or a stranger, and whose address Slack marks as confirmed. A missing
+`is_stranger` means no stranger, `team_id` has to be the workspace, and a missing `is_email_confirmed` means not confirmed.
+It then calls `POST /v1/connect` with the address and the account header, under the grant that it has on the accounts of Slack.
+The server lists the records live, not from its watch, and adds the account only when:
+
+- exactly one pushed record has the address, both ASCII and equal in lower case, so `K` (U+212A) isn't `k`
+  (`TestTheRuleOfAConnect`);
+- that record isn't inactive, suspended or broken and lists no Slack account;
+- no record lists this Slack account (`TestTheRuleOfAConnect`).
+
+In any other case it adds nothing, logs why without the address, and the person reads today's note. When a record made by
+hand lists the account that a push's record would get, the log warns with both names. A repeated connect of the same
+account to the same record answers with the name again. It writes with a merge patch that fails if somebody else
+wrote the record, and decides again from the list on, so two accounts that race for one record end with one of them
+(`TestTwoAccountsRaceForOneRecord`). The admission policy lets the server add one `slack` account to a record that has none and
+is on, and nothing more (`TestThePolicyAllowsOneSlackAccount`). The message that connects does nothing else: it starts no run,
+answers nothing and reaches no agent, also after an edit and when the thread is read again (`TestAFirstMessageOnlyConnects`).
+
+| Somebody | Can | Answer |
+|---|---|---|
+| Edits their own address at the provider to Jane's | Jane's first message connects Jane's Slack to their record. They gain no right, but what Jane asks for then runs as them | `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID, and say so before you turn the setting on |
+| Types Bob's address into Jane's account, as an administrator | Bob's Slack gets Jane's rights | The log line `slack account connected by address` names the record and the account. Take the account out and correct the address |
+| Has an address Slack never confirmed, or is a guest or a stranger | Nothing | Slack's flags decide, as above |
+| Has the bridge's token | Can claim an address for a pushed record without Slack | As for every bridge grant |
+| Took over the server | Can add one `slack` account to a pushed record that has none, and nothing else | The policy |
+
+A removed person's address is dropped, so a new person who gets it makes a new record. Setting `inactive` keeps the Slack account in
+the record, and it is refused until the person is back.
+
 ### Who may call the Slack bridge
 
 Temporal keeps the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in

@@ -250,6 +250,7 @@ var flagEnv = map[string]string{
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
 	"scim-source":                 "SCIM_SOURCE",
 	"scim-tokens":                 "SCIM_TOKENS_FILE",
+	"connect-by-email":            "CONNECT_BY_EMAIL",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
 	"slack-app-token":             "SLACK_APP_TOKEN_FILE",
@@ -687,6 +688,7 @@ type serverFlags struct {
 	codecAccess     string
 	scimTokens      string
 	scimSource      string
+	connectByEmail  bool
 	tenancy         bool
 	eventAudience   string
 	inboxAudience   string
@@ -712,6 +714,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.codecAccess, "codec-access", "", "Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one")
 	fs.StringVar(&f.scimTokens, "scim-tokens", "", "File of bearer tokens, one a line, that an identity provider pushes people to /scim/v2/ with. Needs --oidc-issuer and --oidc-username-claim sub. Empty serves no SCIM")
 	fs.StringVar(&f.scimSource, "scim-source", "scim", "Name of the identity provider that pushes, the scim.source of each Person it writes")
+	fs.BoolVar(&f.connectByEmail, "connect-by-email", false, "Let the Slack bridge connect a Slack account that no Person lists to the pushed Person whose address Slack confirms for it. Needs --scim-tokens")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")
 	fs.StringVar(&f.eventAudience, "event-token-audience", "kworkflow", "Audience a Kubernetes token must carry to send to a direct or alertmanager source")
 	fs.StringVar(&f.inboxAudience, "inbox-token-audience", "", "Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token")
@@ -823,8 +826,12 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	server.Routes(mux)
 	if f.scimTokens != "" {
-		(&scim.Handler{Kube: kube, Namespace: f.peopleNamespace, Source: f.scimSource, Issuer: f.oidcIssuer, TokensFile: f.scimTokens, Logger: logger,
-			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)}).Routes(mux)
+		pushes := &scim.Handler{Kube: kube, Namespace: f.peopleNamespace, Source: f.scimSource, Issuer: f.oidcIssuer, TokensFile: f.scimTokens, Logger: logger,
+			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer)}
+		pushes.Routes(mux)
+		if f.connectByEmail {
+			ib.Connector = pushes
+		}
 	}
 	if f.codec != nil {
 		var allow ir.Policy
@@ -850,6 +857,8 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 // checkSCIM refuses a push that the admission policy would hold to another user name than the sign-in gives.
 func (f *serverFlags) checkSCIM() error {
 	switch {
+	case f.scimTokens == "" && f.connectByEmail:
+		return errors.New("--connect-by-email needs --scim-tokens: only a pushed person connects by address")
 	case f.scimTokens == "":
 		return nil
 	case f.oidcIssuer == "" || f.userClaim != "sub":

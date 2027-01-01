@@ -140,6 +140,7 @@ type RunSeen struct {
 	Place  chat.Place       `json:"place,omitzero"`
 	Run    *inbox.RunDetail `json:"run,omitempty"`
 	Digest string           `json:"digest,omitempty"`
+	Asker  string           `json:"asker,omitempty"`
 }
 
 // ReadRun reads a run through the bridge of c.Place. Without a place, it asks each bridge whether it shows
@@ -167,7 +168,7 @@ func (a *Activities) readRun(ctx context.Context, c Call[RunCall]) (RunSeen, err
 	if out.Outcome != chat.Done {
 		return RunSeen{Result: out.Result}, retry(out.Result)
 	}
-	seen := RunSeen{Result: out.Result, Digest: digestOf(out.Run)}
+	seen := RunSeen{Result: out.Result, Digest: digestOf(out.Run), Asker: out.Asker}
 	if c.Place.Channel == "" {
 		seen.Place = out.Place
 	}

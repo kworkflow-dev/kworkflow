@@ -179,6 +179,7 @@ func (t *thread) postNext(ctx workflow.Context) {
 		out.Result = lostAnswer
 	}
 	t.posting = ""
+	t.lostChannel(ctx, out.Result)
 	// Others can have grown the list meanwhile, but this one stays first.
 	s = &t.Posts[0]
 	done, why := s.after(ctx, call.Attempt, out.Result, t.closedFor(s))

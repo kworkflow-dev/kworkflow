@@ -18,9 +18,13 @@ import (
 // the inbox lists a new task, so a second read follows (TestWhatTheInboxShowsLate).
 func (t *thread) followRun(ctx workflow.Context) {
 	for t.begin(ctx, func() bool { return t.readRun && t.Run != "" }) {
-		signaled := t.runSignaled
-		t.readRun, t.runSignaled = false, false
+		signaled, slow := t.runSignaled, t.slow
+		t.readRun, t.runSignaled, t.slow = false, false, false
 		t.see(ctx, retried)
+		if t.opening() || slow && t.About != "" && !t.known() {
+			// An opener that ended tells nobody any more (TestAnOpenerThatEndsBeforeItTells).
+			t.askOpener(ctx)
+		}
 		if signaled && t.Closed.IsZero() {
 			readSoon(ctx, &t.readRun)
 		}
@@ -49,6 +53,8 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	if seen.Run != nil {
 		t.run, t.digest, t.stirred = seen.Run, seen.Digest, true
 	}
+	t.asker = seen.Asker
+	t.settleAt(began)
 	if t.run.Close != nil {
 		t.Closed = *t.run.Close
 	}
@@ -161,6 +167,17 @@ func (t *thread) say(ctx workflow.Context) {
 			continue
 		}
 		run := *t.run
+		switch {
+		case t.moved():
+			t.sayMoved(ctx, run)
+			continue
+		case t.opening():
+			if !t.Told[firstKey] {
+				t.queue(ctx, post{Post: chat.Post{Key: firstKey, Run: t.Run, Parts: []chat.Part{{Line: words(opening)}}}}, t.cause)
+				t.Told[openingKey] = true
+			}
+			continue
+		}
 		// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
 		run.Stopping = run.Close == nil && (run.Stopping || t.Stopper != "")
 		t.revise(ctx, run)
@@ -176,7 +193,11 @@ func (t *thread) say(ctx workflow.Context) {
 			t.tell(ctx, run)
 		}
 		if t.First != "" && t.digest != "" {
-			t.want(ctx, t.First, firstMessage(run, t.askedAt(run), workflow.Now(ctx)), t.cause)
+			first := firstMessage(run, t.askedAt(run), workflow.Now(ctx))
+			if t.Told[openingKey] {
+				first.Parts = append(first.Parts, chat.Part{Line: words(fellBack), Small: true})
+			}
+			t.want(ctx, t.First, first, t.cause)
 		}
 	}
 }
@@ -348,6 +369,9 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 		}
 		lead, says := t.newVersion(run, item)
 		p, body := taskPost(run, item, lead)
+		if t.Asker != "" {
+			p.Parts = append([]chat.Part{{Line: line{person(t.Asker)}}}, p.Parts...)
+		}
 		p.says, changed = append(p.says, says...), changed || len(lead) > 0
 		if size += sizeOf(p.Post); size > maxTexts && size > sizeOf(p.Post) {
 			// The next look has the others.

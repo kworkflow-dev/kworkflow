@@ -22,6 +22,8 @@ has the rules.
 - **Erin** is handed over to a push, as Dana is, and has an address and no Slack account. With
   `people.connect.byEmail`, the first message from the Slack account whose confirmed address is hers connects it.
 
+- **release-approvers** is a `Group` that an operator wrote by hand. Its name is the group of each person in good order whom `users` lists, with or without a `scim` block. Dana is inactive and `nobody-yet` has no record, so they get nothing.
+
 - **Site Team** is a `Group` of pushed people. Its members are the UIDs of `Person` records of the same
   source, and each has the group `pocket-id:Site Team`, which a policy names. Fill the UIDs in from
   `kubectl get people`. The UIDs in the file are placeholders that nobody has, so replace them. A member who is inactive, such as Dana, gets nothing from it. With SCIM on for the source, the push writes and deletes the Groups of that source, so write one by hand only for a source that no push uses. The name of a Group follows from its
@@ -29,7 +31,7 @@ has the rules.
 
 ## Files
 
-1. `people.yaml`. The five records and the group.
+1. `people.yaml`. The five records and the two groups.
 
 ## Fill in
 

@@ -196,7 +196,7 @@ event is an outage.
 A message body that is a structured CloudEvent (JSON with `specversion`) is read the way a
 `direct` source reads it. Any other message becomes `{id: <stream>-<sequence>, type:
 <subject>, source: <stream>, data: <body>}`, with the body parsed when it is JSON and kept as
-a string otherwise. `credentialsRef` names a Secret with a `creds` key that holds a `.creds`
+a string otherwise. Bytes that are not UTF-8 become U+FFFD. `credentialsRef` names a Secret with a `creds` key that holds a `.creds`
 file with a user JWT and that user's seed, or `username` and `password` keys. Besides
 consuming, the login needs permission to publish to `$JS.API.STREAM.INFO.<stream>`, so the
 server can read the stream's `MaxAge`. Without it, the server dead-letters an outage failure
@@ -273,7 +273,7 @@ A message body that is a structured CloudEvent (JSON with `specversion`) is read
 `direct` source reads it. A binary-mode CloudEvent, with a `ce_specversion` header, takes
 `id`, `source`, `type`, `subject` and `initiator` from its `ce_` headers and its data from the
 body. Any other message becomes `{id: <topic>-<partition>-<offset>, type: <topic>, source:
-<topic>, data: <body>}`. A body is parsed when it is JSON and kept as a string otherwise.
+<topic>, data: <body>}`. A body is parsed when it is JSON and kept as a string otherwise. Bytes that are not UTF-8 become U+FFFD.
 
 `credentialsRef` names a Secret with `username` and `password` keys for SASL. Its
 `kworkflow.dev/event-sources` annotation must list the source, as for `nats`. The mechanism

@@ -1384,8 +1384,29 @@ type PersonList struct {
 	Items           []Person `json:"items"`
 }
 
-// GroupSpec is a group of pushed people.
+// GroupSpec is a group of people. It has users, a group that an operator wrote by hand, or
+// scim, a group that an identity provider pushed.
+// +kubebuilder:validation:XValidation:rule="has(self.users) != has(self.scim)",message="a Group has either users or scim"
+// +kubebuilder:validation:XValidation:rule="has(oldSelf.scim) == has(self.scim)",message="a Group can't change between users and scim. Delete it and create another"
 type GroupSpec struct {
+	// Users are the people in a group that an operator wrote by hand, each the spec.user of a
+	// Person, at most 10,000. The group's name is the name of the Group object. Each listed Person in
+	// good order has that group (TestAHandMadeGroupGivesItsNameToAListedPerson), and a name that no
+	// Person has gets nothing. On the web the group reaches only a person whose Person lists their
+	// oidc sign-in. Write an empty list for a group that nobody is in yet.
+	// +kubebuilder:validation:MaxItems=10000
+	// +kubebuilder:validation:items:XValidation:rule="self == self.trim()",message="a user can't start or end with white space"
+	// +listType=set
+	// +optional
+	Users []PrincipalName `json:"users,omitempty"`
+	// SCIM is what an identity provider pushed about the group. With SCIM on, the server keeps the
+	// Groups that have this block and leaves the others alone.
+	// +optional
+	SCIM *GroupSCIM `json:"scim,omitempty"`
+}
+
+// GroupSCIM is one group of an identity provider.
+type GroupSCIM struct {
 	// Source names the identity provider that the group comes from, as the source of a Person's
 	// scim block does. Only a Person with the same source counts as a member. It is a short name,
 	// not system, kworkflow, machine, oidc or kubeadm, and it can't change.
@@ -1418,15 +1439,17 @@ type GroupSpec struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:path=groups
-// +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.source`
-// +kubebuilder:printcolumn:name="Display name",type=string,JSONPath=`.spec.displayName`
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^g-[0-9a-f]{32}$')",message="metadata.name must be g- plus the first 32 hex digits of the SHA-256 of the source, a NUL byte and the externalID. https://github.com/kworkflow-dev/kworkflow/blob/main/docs/auth.md#groups-of-people shows how to compute it"
+// +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.scim.source`
+// +kubebuilder:printcolumn:name="Display name",type=string,JSONPath=`.spec.scim.displayName`
+// +kubebuilder:printcolumn:name="Users",type=string,JSONPath=`.spec.users`
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.scim) || self.metadata.name.matches('^g-[0-9a-f]{32}$')",message="metadata.name of a pushed Group must be g- plus the first 32 hex digits of the SHA-256 of the source, a NUL byte and the externalID. https://github.com/kworkflow-dev/kworkflow/blob/main/docs/auth.md#groups-of-people shows how to compute it"
 
-// Group is a group of pushed people, as the identity provider says. The server reads the Groups
-// in its own namespace. A member has the group <source>:<displayName> beside the groups of the record.
-// The name of a Group must be g- and the first 32 hex digits of the SHA-256 of the source, a NUL
-// byte and the externalID. The API server can't hash, so it accepts any g- name of the right shape, and
-// the server ignores a Group with another name without a sign.
+// Group is a group of people. An operator writes one by hand with users, and then the name of the
+// object is the group's name, which every listed person in good order has. An identity provider
+// pushes one with scim, and a member has the group <source>:<displayName>. Both count beside the
+// groups of the record. The name of a pushed Group must be g- and the first 32 hex digits of the SHA-256
+// of the source, a NUL byte and the externalID. The API server can't hash, so it accepts any g- name
+// of the right shape, and the server ignores a pushed Group with another name without a sign.
 type Group struct {
 	metav1.TypeMeta `json:",inline"`
 	// +optional

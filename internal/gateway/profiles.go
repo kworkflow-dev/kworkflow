@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 
@@ -258,13 +259,14 @@ func alertmanagerEvent(source string, _ http.Header, body []byte) (Event, error)
 
 // cloudEvent is the structured CloudEvents JSON form.
 type cloudEvent struct {
-	SpecVersion string `json:"specversion"`
-	ID          string `json:"id"`
-	Source      string `json:"source"`
-	Type        string `json:"type"`
-	Subject     string `json:"subject"`
-	Initiator   string `json:"initiator"`
-	Data        any    `json:"data"`
+	SpecVersion string  `json:"specversion"`
+	ID          string  `json:"id"`
+	Source      string  `json:"source"`
+	Type        string  `json:"type"`
+	Subject     string  `json:"subject"`
+	Initiator   string  `json:"initiator"`
+	Data        any     `json:"data"`
+	DataBase64  *string `json:"data_base64"`
 }
 
 func directSource(src *v1alpha1.EventSource) (ingress, error) {
@@ -296,6 +298,20 @@ func (ce cloudEvent) event() (Event, error) {
 	if ce.ID == "" || ce.Source == "" || ce.Type == "" {
 		return Event{}, httpx.Error(http.StatusBadRequest, "id, source and type are required")
 	}
+	data := ce.Data
+	if ce.DataBase64 != nil {
+		if data != nil {
+			return Event{}, httpx.Error(http.StatusBadRequest, "data and data_base64 are both set")
+		}
+		raw, err := base64.StdEncoding.DecodeString(*ce.DataBase64)
+		if err != nil {
+			return Event{}, httpx.Error(http.StatusBadRequest, "data_base64 is not base64")
+		}
+		if !utf8.Valid(raw) {
+			return Event{}, httpx.Error(http.StatusBadRequest, "data_base64 is not UTF-8 text, and event.data can't hold other bytes")
+		}
+		data = messageData(raw)
+	}
 	return Event{
 		// CloudEvents identity is source + id.
 		ID:        ce.Source + "\x00" + ce.ID,
@@ -303,6 +319,6 @@ func (ce cloudEvent) event() (Event, error) {
 		Type:      ce.Type,
 		Subject:   ce.Subject,
 		Initiator: ce.Initiator,
-		Data:      ce.Data,
+		Data:      data,
 	}, nil
 }

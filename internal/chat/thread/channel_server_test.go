@@ -153,6 +153,7 @@ func TestTheFirstMessageWhileReadsFail(t *testing.T) {
 	e := s.write(s.channel, alice, bot+"Please fix issue #78.")
 	s.eventually(func() bool { return len(s.shown(e.Place)) == 1 })
 	t.Logf("the first message came %v after the ask", time.Since(began))
+	require.Less(t, time.Since(began), testutil.Scale(10*time.Second), "main took 3.1 s")
 }
 
 // TestTheFirstMessageAtOnce measures how soon the thread says that an asked run started.
@@ -163,4 +164,5 @@ func TestTheFirstMessageAtOnce(t *testing.T) {
 	e := s.write(s.channel, alice, bot+"Please fix issue #78.")
 	s.eventually(func() bool { return len(s.shown(e.Place)) == 1 })
 	t.Logf("the first message came %v after the ask", time.Since(began))
+	require.Less(t, time.Since(began), testutil.Scale(2*time.Second), "main took 0.1 s")
 }

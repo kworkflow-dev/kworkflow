@@ -882,6 +882,8 @@ tests:
         values: '_x30 1x30'
       - series: 'kw_chat_gave_up_total{kind="order",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
         values: '_x30 1x30'
+      - series: 'kw_chat_gave_up_total{kind="channel",job="kworkflow",instance="10.0.0.1:9090",namespace="kw",pod="kw-worker-a",container="worker"}'
+        values: '_x30 1x30'
       - series: 'up{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-controller-a",container="controller"}'
         values: '1x60'
       - series: 'up{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'

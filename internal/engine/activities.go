@@ -263,6 +263,8 @@ func classify(task *kagent.Task) (TaskSnapshot, error) {
 			return TaskSnapshot{}, finalError(ErrNested, "nested human requests are not supported")
 		case slices.ContainsFunc(req.Tools, func(t kagent.Tool) bool { return t.URLElicitation != nil }):
 			return TaskSnapshot{}, finalError(ErrUnanswerable, "a tool call waits on a person opening a URL, which workflows can't show")
+		case req.Type == kagent.TypeToolApprovalRequest && slices.ContainsFunc(req.Tools, func(t kagent.Tool) bool { return t.ID == "" }):
+			return TaskSnapshot{}, finalError(ErrUnanswerable, "agent's tool approval has a tool call with no ID, so the step can't tell a new approval from one it already answered")
 		case req.Key() == "":
 			return TaskSnapshot{}, finalError(ErrUnanswerable, "agent's request has no ID and no tool call IDs, so the step can't tell a new question from one it already answered")
 		}

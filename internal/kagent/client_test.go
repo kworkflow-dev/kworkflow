@@ -62,7 +62,7 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	if err != nil || req == nil {
 		t.Fatalf("PendingRequest = %v, %v", req, err)
 	}
-	if req.Key() != "adk-1" || req.Type != TypeAskUserRequest || req.Questions[0].Choices[1] != "MySQL" {
+	if req.Key() != "m" || req.ID != "adk-1" || req.Type != TypeAskUserRequest || req.Questions[0].Choices[1] != "MySQL" {
 		t.Errorf("request = %+v", req)
 	}
 	if !task.HasMessage("open-1") || task.HasMessage("other") {
@@ -359,6 +359,15 @@ func TestToolApprovalKey(t *testing.T) {
 	r := Request{Tools: []Tool{{ID: "a"}, {ID: "b"}}}
 	if r.Key() != "a,b" {
 		t.Errorf("Key = %q", r.Key())
+	}
+}
+
+func TestKeyPrefersMessageID(t *testing.T) {
+	if r := (Request{MessageID: "m1", ID: "r1", Tools: []Tool{{ID: "a"}}}); r.Key() != "m1" {
+		t.Errorf("Key = %q, want the message ID", r.Key())
+	}
+	if r := (Request{ID: "r1"}); r.Key() != "r1" {
+		t.Errorf("Key = %q, want the request ID", r.Key())
 	}
 }
 

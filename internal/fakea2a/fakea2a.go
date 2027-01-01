@@ -72,6 +72,8 @@ type task struct {
 	opening []map[string]any
 	// continues is the session an opening named, or empty for one that opened a session.
 	continues string
+	// pauseID is the message ID of the current pause's status message.
+	pauseID string
 }
 
 // Server is a fake gateway.
@@ -361,7 +363,7 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 	if id, _ := request["id"].(string); id != "" && payload["id"] != id {
 		t.ended = "TASK_STATE_FAILED"
 	} else {
-		t.advance()
+		t.advance(true)
 	}
 	if fault != nil {
 		return nil, rpcError(fault.Code, fault.Message, fault.Metadata)
@@ -392,13 +394,13 @@ func (s *Server) taskCall(method string, raw json.RawMessage) (result any, rpcEr
 		switch stage := t.stages[t.stage]; {
 		case stage.Polls > 0:
 			if t.polls++; t.polls > stage.Polls {
-				t.advance()
+				t.advance(false)
 			}
 		case stage.For > 0 && time.Since(t.since) >= stage.For:
-			t.advance()
+			t.advance(false)
 		}
 		if stage := t.stages[t.stage]; stage.Until != nil && stage.Until() {
-			t.advance()
+			t.advance(false)
 		}
 	case "CancelTask":
 		s.cancels = append(s.cancels, t.id)
@@ -412,10 +414,23 @@ func (s *Server) taskCall(method string, raw json.RawMessage) (result any, rpcEr
 	return s.view(t), nil, false
 }
 
-func (t *task) advance() {
+func (t *task) advance(answered bool) {
+	prev := t.stages[t.stage]
 	t.stage++
 	t.polls = 0
 	t.since = time.Now()
+	switch next := t.stages[t.stage]; {
+	case next.Request == nil:
+		t.pauseID = ""
+	case !answered && prev.Request != nil && reflect.DeepEqual(prev.Request, next.Request):
+		// A poll that lands on the same request is the same pause, now unlocked or
+		// otherwise changed, not a new one.
+		if t.pauseID == "" {
+			t.pauseID = fmt.Sprintf("%s/%d", t.id, t.stage-1)
+		}
+	default:
+		t.pauseID = fmt.Sprintf("%s/%d", t.id, t.stage)
+	}
 }
 
 func (s *Server) view(t *task) map[string]any {
@@ -424,9 +439,14 @@ func (s *Server) view(t *task) map[string]any {
 	if t.ended == "" {
 		stage := t.stages[t.stage]
 		if stage.Request != nil {
+			pauseID := t.pauseID
+			if pauseID == "" {
+				pauseID = fmt.Sprintf("%s/%d", t.id, t.stage)
+			}
 			status["message"] = map[string]any{
-				"role":     "ROLE_AGENT",
-				"metadata": map[string]any{hitlExtension: stage.Request},
+				"messageId": pauseID,
+				"role":      "ROLE_AGENT",
+				"metadata":  map[string]any{hitlExtension: stage.Request},
 			}
 		}
 		if stage.Message != "" {

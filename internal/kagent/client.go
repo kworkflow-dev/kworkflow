@@ -345,6 +345,7 @@ type Tool struct {
 type Request struct {
 	Type      RequestType `json:"type"`
 	ID        string      `json:"id"`
+	MessageID string      `json:"messageId,omitempty"`
 	Questions []Question  `json:"questions"`
 	Tools     []Tool      `json:"tools"`
 	// Nested means a sub-agent raised the request. kagent sends an object then and null
@@ -372,6 +373,9 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 
 // Key identifies the request. Tool approvals have no ID of their own.
 func (r *Request) Key() string {
+	if r.MessageID != "" {
+		return r.MessageID
+	}
 	if r.ID != "" {
 		return r.ID
 	}
@@ -415,6 +419,7 @@ func (t *Task) PendingRequest() (*Request, error) {
 	if err := json.Unmarshal(encoded, &req); err != nil {
 		return nil, fmt.Errorf("decode HITL request: %w", err)
 	}
+	req.MessageID = t.Status.Message.MessageID
 	return &req, nil
 }
 

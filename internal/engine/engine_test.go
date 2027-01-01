@@ -265,6 +265,53 @@ func TestTwoQuestionsInOneTask(t *testing.T) {
 	}
 }
 
+func TestAgentStepServesASecondPauseWithTheSameRequestID(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		first string
+		again string
+	}{
+		{"different text", "First?", "Second?"},
+		{"same text", "First?", "First?"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := fakea2a.New(always(
+				fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", tt.first, "A")},
+				fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", tt.again, "A")},
+				fakea2a.Stage{State: completed, Text: "done"},
+			))
+			env := newEnv(t, fake)
+			var asked []engine.TaskInput
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(
+				func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+					asked = append(asked, in)
+					return &engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}}, nil
+				})
+			res, err := run(t, env, definition(agentStep("a", "go")), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Steps["a"].Output["text"] != "done" {
+				t.Errorf("result = %+v", res)
+			}
+			if len(asked) != 2 {
+				t.Fatalf("human tasks = %d, want one per pause", len(asked))
+			}
+			if len(asked[0].Questions) != 1 || asked[0].Questions[0].Question != tt.first ||
+				len(asked[1].Questions) != 1 || asked[1].Questions[0].Question != tt.again {
+				t.Errorf("asked questions = %+v", asked)
+			}
+			answers := fake.Answers()
+			if len(answers) != 2 || answers[0].Payload["id"] != "r1" || answers[1].Payload["id"] != "r1" {
+				t.Fatalf("answers = %+v", answers)
+			}
+			if answers[0].MessageID == answers[1].MessageID {
+				t.Error("each answer needs its own message ID")
+			}
+		})
+	}
+}
+
 func TestToolApprovalDecisionReachesEveryTool(t *testing.T) {
 	fake := fakea2a.New(always(
 		fakea2a.Stage{State: paused, Request: fakea2a.ToolApproval("tool-1", "delete_file")},
@@ -719,7 +766,7 @@ func TestPausesTheEngineCannotServeFailTheStep(t *testing.T) {
 		{"malformed request", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_user_request", "id": "r1", "questions": "Which?"}}, agentStep("a", "go"), engine.ErrUnanswerable, "questions"},
 		{"unknown request type", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_oracle_request", "id": "r1"}}, agentStep("a", "go"), engine.ErrUnanswerable, ""},
 		{"tool approval that waits on a URL", fakea2a.Stage{State: paused, Request: signIn}, agentStep("a", "go"), engine.ErrUnanswerable, "URL"},
-		{"request with no id and no tools", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("", "Q?", "A")}, agentStep("a", "go"), engine.ErrUnanswerable, "no ID"},
+		{"tool approval with no tool ID", fakea2a.Stage{State: paused, Request: fakea2a.ToolApproval("", "x")}, agentStep("a", "go"), engine.ErrUnanswerable, "no ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

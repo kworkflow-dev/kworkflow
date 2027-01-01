@@ -21,6 +21,7 @@ jobs:
   # CONTRIBUTING.md#how-much-of-the-end-to-end-suite-runs describes the outputs.
   scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read
@@ -78,6 +79,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -108,7 +110,7 @@ jobs:
       # version there is what gets built, so keep it equal to the one here.
       - name: Lint
         run: |
-          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 custom
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 custom
           ./bin/golangci-lint-custom run --build-tags e2e,load ./...
       # deadcode lists functions no main or test can reach, and exits 0 even when it finds
       # some, so the step fails on any output. -test counts tests as roots, so test helpers
@@ -127,6 +129,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The external storage tests run a worker against a real Temporal server, with S3
@@ -178,6 +181,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The tests run workers against a real Temporal server. Started first, so it is up by the
@@ -226,6 +230,7 @@ jobs:
     needs: [scope, test, test-engine]
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -249,6 +254,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.e2e != 'none'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/temporal-dev-server
@@ -329,6 +335,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -388,6 +395,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -404,6 +412,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -427,6 +436,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.chart == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -564,6 +574,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -586,6 +597,7 @@ jobs:
     if: always()
     needs: [scope, static, test, test-engine, coverage, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -599,6 +611,7 @@ jobs:
     if: always() && github.event_name == 'schedule'
     needs: [scope, static, test, test-engine, coverage, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       issues: write
     env:

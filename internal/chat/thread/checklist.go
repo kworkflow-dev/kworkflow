@@ -36,7 +36,9 @@ const (
 const longWait = 24 * time.Hour
 
 // titleOf names run, as the headline of its first message and the name of its channel do.
-func titleOf(run inbox.RunDetail) string { return cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID))) }
+func titleOf(run inbox.RunDetail) string {
+	return cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
+}
 
 // firstMessage is the first message of a run's thread at the time at: what the run is about, its checklist and its
 // ID, with a button that stops it while it is open. A line above the checklist says what the run does when no row

@@ -173,7 +173,7 @@ func (t *thread) say(ctx workflow.Context) {
 			continue
 		case t.opening():
 			if !t.Told[firstKey] {
-				t.queue(ctx, post{Post: chat.Post{Key: firstKey, Run: t.Run, Parts: []chat.Part{{Line: words(opening)}}}}, t.cause)
+				t.queue(ctx, post{Key: firstKey, Run: t.Run, Parts: []chat.Part{{Line: words(opening)}}}, t.cause)
 				t.Told[openingKey] = true
 			}
 			continue

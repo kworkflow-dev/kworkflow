@@ -132,7 +132,9 @@ func TestACardStartsARunInAChannel(t *testing.T) {
 	s.eventually(func() bool { return len(s.Started()) == 1 })
 	run := s.Started()[0]
 	at := "C" + run
-	s.t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), "chat/"+e.Place.Service+"/"+e.Place.Workspace+"/"+at+"/"+at, "", "the test is over") })
+	s.t.Cleanup(func() {
+		_ = s.Client.TerminateWorkflow(context.Background(), "chat/"+e.Place.Service+"/"+e.Place.Workspace+"/"+at+"/"+at, "", "the test is over")
+	})
 	s.write(e.Place, bob, "how far is it?")
 	require.Never(t, func() bool { return len(s.Sent(run)) > 0 }, time.Second, 20*time.Millisecond, "nobody knows yet where the run shows")
 	close(hold)

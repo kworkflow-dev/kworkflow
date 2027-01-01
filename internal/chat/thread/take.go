@@ -99,7 +99,9 @@ func (t *thread) takeAll(ctx workflow.Context) {
 }
 
 // canGoOn says that the thread can act on the first in its queue.
-func (t *thread) canGoOn() bool { return len(t.Queue) > 0 && t.ready(t.Queue[0]) && !t.holds(t.Queue[0]) }
+func (t *thread) canGoOn() bool {
+	return len(t.Queue) > 0 && t.ready(t.Queue[0]) && !t.holds(t.Queue[0])
+}
 
 // waitsLongest is the first in the queue whose writer has to hear that it waits, or none. Nobody knows yet whom the
 // others are for.

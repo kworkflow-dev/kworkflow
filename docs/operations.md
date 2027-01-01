@@ -2600,7 +2600,7 @@ The kinds of `kw_chat_gave_up_total`, for the threads that Temporal keeps:
 | `messages` | Messages that the thread had no room for, or couldn't read for 24 hours. The run or the agent never got them |
 | `private_note` | A note for one person. A note for someone whom kworkflow doesn't know doesn't count, so a stranger can't set off the alert (`TestANoteThatNobodySees`) |
 | `change`, `order` | Nothing. A post is out of date, or the thread took a message without a look at those before it. These two don't alert |
-| `channel` | Nothing. A run that wanted a channel of its own shows in the thread where somebody asked for it, because Slack refused the channel, or the opener couldn't open it or read the run within 5 minutes. This doesn't alert |
+| `channel` | Nothing. A run that wanted a channel of its own shows in the thread where somebody asked for it, because Slack refused the channel, or the opener couldn't open it or read the run within 5 minutes. A run that the opener couldn't read counts too when it never wanted a channel, because nobody could know. This doesn't alert |
 
 A thread whose workflow can't go on fires [`KworkflowRunsStuck`](#alerts) with the type `ChatThread_v1`.
 

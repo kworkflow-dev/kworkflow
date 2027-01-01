@@ -17,6 +17,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // choosing runs an opener for run, asked for in the thread of w, until run is over after 5 hours. It returns the
@@ -355,15 +356,20 @@ func TestTheEndReachesTheChannel(t *testing.T) {
 	w := newWorld(t, run)
 	home := w.place.ThreadID()
 	var ended bool
+	var atEnd []string
 	w.after(5*time.Hour+time.Second, func() { ended = true })
-	_, signaled := w.choosingWith(run, func(id string) error {
-		if id == home && ended {
+	w.choosingWith(run, func(id string) error {
+		if !ended {
+			return nil
+		}
+		atEnd = append(atEnd, id)
+		if id == home {
 			return errors.New("the thread ended")
 		}
 		return nil
 	})
 	at := chat.Place{Service: "fake", Workspace: "T1", Channel: "C" + stubRun, Thread: "C" + stubRun}
-	require.Contains(t, signaled[len(signaled)-2:], at.ThreadID(), "the channel hears of the end")
+	require.Contains(t, atEnd, at.ThreadID(), "the channel hears of the end")
 }
 
 // TestAnOpenerThatCantReadItsRun keeps the run in the thread where somebody asked once it couldn't read the run for
@@ -375,4 +381,28 @@ func TestAnOpenerThatCantReadItsRun(t *testing.T) {
 	told, _ := w.choosing(run)
 	require.Equal(t, []Call[Shows]{{Place: w.place, Call: Shows{Run: stubRun, At: w.place}}}, told[:1])
 	require.Zero(t, w.Calls("OpenChannel"))
+}
+
+// TestARunWithoutAChannelIsCounted once by its kind alone, when the bridge refuses the channel, and not when it opens
+// one.
+func TestARunWithoutAChannelIsCounted(t *testing.T) {
+	for name, refused := range map[string]bool{"opened": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			count := func() float64 {
+				return metricstest.Value(t, "kw_chat_gave_up_total", map[string]string{"kind": lostChannel})
+			}
+			before := count()
+			run := wantsAChannel()
+			w := newWorld(t, run)
+			if refused {
+				w.Fail("OpenChannel", chattest.Refused)
+			}
+			w.choosing(run)
+			want := 0.0
+			if refused {
+				want = 1
+			}
+			require.InDelta(t, want, count()-before, 0)
+		})
+	}
 }

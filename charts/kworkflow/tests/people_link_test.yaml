@@ -1,0 +1,156 @@
+suite: people link
+templates:
+  - templates/server.yaml
+  - templates/server-people.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  responseSigning.secret: signing
+  responseSigning.publicKeys: [k]
+tests:
+  - it: gives no link, and no right to write people, by default
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow}
+      worker.inboxURL: https://inbox.example.com
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CONNECT_LINK_URL, value: https://inbox.example.com}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - hasDocuments: {count: 2}
+        template: templates/server-people.yaml
+
+  - it: refuses people.connect.byLink without the sign-in
+    template: templates/server.yaml
+    set:
+      worker.inboxURL: https://inbox.example.com
+      people.connect.byLink: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.connect.byLink needs server.oidc.issuer: the person signs in with it"
+
+  - it: refuses people.connect.byLink without the address that the link opens
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow}
+      people.connect.byLink: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.connect.byLink needs worker.inboxURL: the link opens it"
+
+  - it: refuses a people.connect.byLink that isn't a boolean
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow}
+      worker.inboxURL: https://inbox.example.com
+      people.connect.byLink: "true"
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.connect.byLink must be true or false, as a boolean"
+
+  - it: without SCIM, gives the server the link's address and only patch on people, held to one slack account
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow}
+      worker.inboxURL: https://inbox.example.com
+      people.connect.byLink: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CONNECT_LINK_URL, value: https://inbox.example.com}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - contains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [patch]}
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: Role}
+      - notContains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [create, patch]}
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: Role}
+      - notContains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [groups], verbs: [create, patch, delete]}
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: Role}
+      - hasDocuments: {count: 4}
+        template: templates/server-people.yaml
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value: [UPDATE]
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - lengthEqual:
+          path: spec.validations
+          count: 1
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "a.system == 'slack'"
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "oldObject.spec.\\?scim.\\?inactive"
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "object.spec.\\?scim == oldObject.spec.\\?scim"
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+
+  - it: with SCIM and no link, leaves the slack clause out
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CONNECT_LINK_URL, value: https://inbox.example.com}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - notMatchRegex:
+          path: spec.validations[3].expression
+          pattern: slack
+        template: templates/server-people.yaml
+        documentIndex: 2
+
+  - it: with SCIM and the link, adds the slack clause to the one policy, and no other rule
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      people.scim: {tokensSecret: scim-tokens, source: pocket-id}
+      worker.inboxURL: https://inbox.example.com
+      people.connect.byLink: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CONNECT_LINK_URL, value: https://inbox.example.com}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - hasDocuments: {count: 6}
+        template: templates/server-people.yaml
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value: [CREATE, UPDATE]
+        template: templates/server-people.yaml
+        documentIndex: 2
+      - lengthEqual:
+          path: spec.validations
+          count: 4
+        template: templates/server-people.yaml
+        documentIndex: 2
+      - matchRegex:
+          path: spec.validations[3].expression
+          pattern: "a.system == 'slack'"
+        template: templates/server-people.yaml
+        documentIndex: 2
+      - contains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [people], verbs: [create, patch]}
+        template: templates/server-people.yaml
+        documentSelector: {path: kind, value: Role}

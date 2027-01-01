@@ -14,6 +14,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 )
 
 // pushed makes the push write a person with the address.
@@ -238,4 +239,107 @@ func TestThePolicyAllowsOneSlackAccount(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ValidatingAdmissionPolicy")
 	require.Empty(t, slackOf(getPerson(t, admin, recordName(t, admin, "dan"))))
+}
+
+const linkValues = "people.connect.byEmail=false,people.connect.byLink=true,worker.inboxURL=https://inbox.example.com"
+
+// TestThePolicyLetsALinkAddOneSlackAccount has the API server hold the server's account to what a link does, with SCIM
+// on and off: add one slack account to a record that has none and is on. With SCIM off the server has only patch on
+// people, so it makes no record, and the record may be one that an operator made. With SCIM on it may not write such a
+// record at all.
+func TestThePolicyLetsALinkAddOneSlackAccount(t *testing.T) {
+	for name, scim := range map[string]bool{"with SCIM": true, "without SCIM": false} {
+		t.Run(name, func(t *testing.T) {
+			values := linkValues
+			if !scim {
+				values = "people.scim.tokensSecret=," + linkValues
+			}
+			admin, kube := clusterWith(t, values)
+			ctx := t.Context()
+			handMade := func(user string, change func(*v1alpha1.Person)) {
+				p := &v1alpha1.Person{Namespace: namespace, Name: people.NameFor(user), Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(user)}}
+				change(p)
+				require.NoError(t, admin.Create(ctx, p))
+			}
+			handedOver := &v1alpha1.PersonSCIM{Source: source, ExternalID: "x"}
+			handMade("plain", func(*v1alpha1.Person) {})
+			handMade("pushed", func(p *v1alpha1.Person) { p.Spec.SCIM = handedOver })
+			handMade("pushed2", func(p *v1alpha1.Person) { p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: source, ExternalID: "x2"} })
+			handMade("off", func(p *v1alpha1.Person) {
+				p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: source, ExternalID: "y", Inactive: v1alpha1.InactiveDisabled}
+			})
+			handMade("held", func(p *v1alpha1.Person) { p.Spec.SCIM = handedOver; p.Spec.Suspended = true })
+			add := func(user string, change func(*v1alpha1.Person)) error {
+				var old v1alpha1.Person
+				require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: people.NameFor(user)}, &old))
+				next := old.DeepCopy()
+				change(next)
+				return kube.Patch(ctx, next, ctrlclient.MergeFrom(&old))
+			}
+			slackOne := func(p *v1alpha1.Person) { p.Spec.Accounts = append(p.Spec.Accounts, slack("U1")) }
+			picks := func(user string) people.Pick {
+				return func(all []v1alpha1.Person) (*v1alpha1.Person, string) {
+					for i := range all {
+						if string(all[i].Spec.User) == user {
+							return &all[i], ""
+						}
+					}
+					return nil, "none"
+				}
+			}
+
+			// The record that is pushed and on takes the account.
+			added, err := people.AddAccount(ctx, kube, namespace, slack("U1"), picks("pushed"))
+			require.NoError(t, err)
+			require.Equal(t, "connected", added.Outcome)
+			require.Equal(t, []string{"T1/U1"}, slackOf(getPerson(t, admin, people.NameFor("pushed"))))
+
+			// Each other write is refused, and so is a second account. With SCIM the record that takes the changes is a pushed
+			// one, because the policy refuses any other before it looks at the change.
+			target := "plain"
+			if scim {
+				target = "pushed2"
+			}
+			require.Error(t, add("pushed", func(p *v1alpha1.Person) { p.Spec.Accounts = append(p.Spec.Accounts, slack("U2")) }), "a second slack account")
+			for what, change := range map[string]func(*v1alpha1.Person){
+				"a group":       func(p *v1alpha1.Person) { slackOne(p); p.Spec.Groups = []v1alpha1.PrincipalName{"ops"} },
+				"another user":  func(p *v1alpha1.Person) { slackOne(p); p.Spec.User = "other" },
+				"a suspension":  func(p *v1alpha1.Person) { slackOne(p); p.Spec.Suspended = true },
+				"a label":       func(p *v1alpha1.Person) { slackOne(p); p.Labels = map[string]string{"a": "b"} },
+				"an annotation": func(p *v1alpha1.Person) { slackOne(p); p.Annotations = map[string]string{"a": "b"} },
+				"a finalizer":   func(p *v1alpha1.Person) { slackOne(p); p.Finalizers = []string{"example.com/x"} },
+				"a github ID": func(p *v1alpha1.Person) {
+					p.Spec.Accounts = append(p.Spec.Accounts, v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: "1"})
+				},
+				"a sign-in": func(p *v1alpha1.Person) {
+					p.Spec.Accounts = append(p.Spec.Accounts, v1alpha1.Account{System: v1alpha1.AccountOIDC, ID: issuer + "#z"})
+				},
+				"the same again with two accounts": func(p *v1alpha1.Person) {
+					p.Spec.Accounts = append(p.Spec.Accounts, slack("U1"), slack("U2"))
+				},
+			} {
+				require.Error(t, add(target, change), what)
+			}
+			if !scim {
+				require.Error(t, add(target, func(p *v1alpha1.Person) { slackOne(p); p.Spec.SCIM = handedOver }), "handing the record over")
+			}
+			require.Empty(t, slackOf(getPerson(t, admin, people.NameFor(target))))
+			require.Error(t, add("off", slackOne), "an inactive record")
+			require.Error(t, add("held", slackOne), "a suspended record")
+			require.Error(t, add("pushed", func(p *v1alpha1.Person) { p.Spec.Accounts = nil }), "taking the account out")
+
+			// A record that an operator made, with no scim block: SCIM holds the server to a push's records, and without
+			// it the server may add the account. Without SCIM the server can't make or delete a record either.
+			_, err = people.AddAccount(ctx, kube, namespace, slack("U3"), picks("plain"))
+			if scim {
+				require.ErrorContains(t, err, "ValidatingAdmissionPolicy")
+				require.Empty(t, slackOf(getPerson(t, admin, people.NameFor("plain"))))
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, []string{"T1/U3"}, slackOf(getPerson(t, admin, people.NameFor("plain"))))
+				require.Error(t, kube.Create(ctx, &v1alpha1.Person{Namespace: namespace, Name: "made", Spec: v1alpha1.PersonSpec{User: "made"}}), "a record")
+				require.Error(t, kube.Delete(ctx, &v1alpha1.Person{Namespace: namespace, Name: people.NameFor("plain")}), "a delete")
+			}
+		})
+	}
 }

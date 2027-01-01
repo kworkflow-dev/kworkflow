@@ -430,6 +430,19 @@ true
 {{- end -}}
 {{- end }}
 
+{{/* "true" when a person connects their Slack account with a link. It needs the sign-in, and the address that the link opens. */}}
+{{- define "kworkflow.connectByLink" -}}
+{{- $on := ((.Values.people).connect | default dict).byLink -}}
+{{- if not (kindIs "invalid" $on) -}}
+{{- if not (kindIs "bool" $on) }}{{ fail "people.connect.byLink must be true or false, as a boolean" }}{{ end -}}
+{{- if $on -}}
+{{- if not .Values.server.oidc.issuer }}{{ fail "people.connect.byLink needs server.oidc.issuer: the person signs in with it" }}{{ end -}}
+{{- if not .Values.worker.inboxURL }}{{ fail "people.connect.byLink needs worker.inboxURL: the link opens it" }}{{ end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/* The prefix of a pushed person's user, which the server resolves from server.oidc.usernamePrefix for the sub claim. */}}
 {{- define "kworkflow.scimUserPrefix" -}}
 {{- $p := .Values.server.oidc.usernamePrefix -}}

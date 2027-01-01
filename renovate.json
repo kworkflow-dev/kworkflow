@@ -35,10 +35,10 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/\\.(ya?ml|sh|md|gotmpl)$/"
+        "/\\.(ya?ml|sh|md|gotmpl)$|(^|/)Dockerfile$/"
       ],
       "matchStrings": [
-        "go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"
+        "go (?:run|install) (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"
       ],
       "datasourceTemplate": "go"
     },

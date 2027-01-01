@@ -79,7 +79,7 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if listed && r.URL.Path == "/v1/admitted" {
-		writeJSON(w, inbox.Admitted{Identity: inbox.Identity{User: "kim"}, Source: inbox.SourceRecord})
+		writeJSON(w, inbox.Admitted{User: "kim", Source: inbox.SourceRecord})
 		return
 	}
 	if !ok && link && r.URL.Path == "/v1/connect" {

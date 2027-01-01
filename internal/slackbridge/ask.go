@@ -14,18 +14,30 @@ import (
 
 // place is where a person asked for a run. The thread is the run's from the message or the click
 // at after on, and what was said before isn't for the run. about is the request's. after and about
-// are "" for a thread that the bridge opened.
-type place struct{ channel, ts, after, about string }
+// are "" for a thread that the bridge opened. by is the person who asked, or "" for a run that an older
+// bridge started.
+type place struct{ channel, ts, after, about, by string }
 
 // String names p for the inbox, which gives it back with the run.
-func (p place) String() string { return strings.Join([]string{p.channel, p.ts, p.after, p.about}, ":") }
+func (p place) String() string {
+	s := strings.Join([]string{p.channel, p.ts, p.after, p.about}, ":")
+	if p.by != "" {
+		s += ":" + p.by
+	}
+	return s
+}
 
+// placeOf reads a place as String wrote it. A person who isn't one of Slack's IDs is nobody (TestWhoAskedForARun).
 func placeOf(thread string) (place, bool) {
 	parts := strings.Split(thread, ":")
-	if len(parts) != 4 || slices.Contains(parts, "") {
+	if len(parts) < 4 || len(parts) > 5 || slices.Contains(parts, "") {
 		return place{}, false
 	}
-	return place{parts[0], parts[1], parts[2], parts[3]}, true
+	p := place{parts[0], parts[1], parts[2], parts[3], ""}
+	if len(parts) == 5 && slackID.MatchString(slackUser(parts[4])) {
+		p.by = parts[4]
+	}
+	return p, true
 }
 
 // request is a run that a person asked for, and what the Start button of its card holds. Key names
@@ -90,7 +102,11 @@ func (c Config) served() []string {
 func (b *Bridge) alreadyOpen(ctx context.Context, run string) string {
 	if at, ok := b.threadOf(ctx, run); ok {
 		if _, err := b.self(ctx); err == nil {
-			return "This is <" + b.permalink(at.channel, at.ts, at.ts) + "|already under way>, so I started nothing new."
+			link := b.permalink(at.channel, at.ts, at.ts)
+			if at.ts == at.channel {
+				link = b.channelLink(at.channel)
+			}
+			return "This is <" + link + "|already under way>, so I started nothing new."
 		}
 	}
 	return "This is already under way in the run `" + escape(run) + "`, so I started nothing new."
@@ -104,6 +120,9 @@ func (b *Bridge) threadOf(ctx context.Context, run string) (place, bool) {
 	}
 	return place{channel: at.Channel, ts: at.Thread}, at.Thread != ""
 }
+
+// slackID matches the ID of a user or a channel in Slack.
+var slackID = regexp.MustCompile(`^[A-Z0-9]+$`)
 
 // slackLink finds a link as Slack writes it in a message.
 var slackLink = regexp.MustCompile(`<((?:https?|mailto):[^|>]*)(?:\|[^>]*)?>`)

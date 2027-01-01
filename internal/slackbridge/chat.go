@@ -481,7 +481,7 @@ func (c *Chat) ReadRun(ctx context.Context, call chat.RunCall) (out chat.RunRead
 	if err == nil {
 		out.Place = chat.Place{Service: service, Workspace: me.TeamID, Channel: ch.Channel}
 		if asked, ok := placeOf(out.Run.Thread); ok && asked.channel == ch.Channel {
-			out.Place.Thread = asked.ts
+			out.Place.Thread, out.Asker = asked.ts, asked.by
 		}
 	}
 	out.Result = c.ended(ctx, "read_run", at, err, false)
@@ -532,7 +532,7 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	}
 	r := request{Namespace: call.Namespace, Workflow: call.Workflow, Version: call.Version, Input: call.Input, Key: at.channel + "/" + call.Message}
 	var err error
-	out.Run, err = c.inbox.start(ctx, r, place{channel: at.channel, ts: cmp.Or(at.ts, call.Message), after: call.Message, about: r.about()}, person)
+	out.Run, err = c.inbox.start(ctx, r, place{channel: at.channel, ts: cmp.Or(at.ts, call.Message), after: call.Message, about: r.about(), by: call.Person}, person)
 	out.Result = c.ended(ctx, "start_run", at, err, true)
 	if e, ok := errors.AsType[*inboxError](err); ok && out.Outcome == chat.Refused {
 		out.Why = e.message

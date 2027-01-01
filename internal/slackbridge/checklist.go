@@ -33,7 +33,21 @@ func timeOf(p chat.Piece) (format, instead string) {
 // slackUser is the Slack user ID in a chat.Person's ID.
 func slackUser(id string) string { return id[strings.LastIndexByte(id, '/')+1:] }
 
-func mentionOf(id string) string { return "<@" + slackUser(id) + ">" }
+// mentionOf mentions the person with id. An ID that isn't Slack's shows as text (TestAMentionThatIsNoID).
+func mentionOf(id string) string {
+	if !slackID.MatchString(slackUser(id)) {
+		return escape(id)
+	}
+	return "<@" + slackUser(id) + ">"
+}
+
+// channelOf is the channel that s links to as a whole, or "".
+func channelOf(s chat.Piece) string {
+	if s.Link == nil || !s.Link.Place.Whole() || !slackID.MatchString(s.Link.Place.Channel) {
+		return ""
+	}
+	return s.Link.Place.Channel
+}
 
 // emojis are Slack's names of the emojis that show how a step stands.
 var emojis = map[chat.Mark]string{
@@ -64,6 +78,8 @@ func (l bits) mrkdwn() string {
 			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), format, instead)
 		case s.Person != "":
 			out.WriteString(mentionOf(s.Person))
+		case channelOf(s) != "":
+			out.WriteString("<#" + channelOf(s) + ">")
 		case s.URL != "":
 			fmt.Fprintf(&out, "<%s|%s>", escape(s.URL), escape(s.Text))
 		case s.Bold:
@@ -86,6 +102,8 @@ func (l bits) typed() string {
 			out.WriteString(instead)
 		case s.Person != "":
 			out.WriteString(mentionOf(s.Person))
+		case channelOf(s) != "":
+			out.WriteString(escape("#" + channelOf(s)))
 		case s.URL != "":
 			out.WriteString(escape(s.Text + ": " + s.URL))
 		default:
@@ -107,6 +125,8 @@ func (l bits) elements() []slack.RichTextSectionElement {
 			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), format, nil, new(instead)))
 		case s.Person != "":
 			out = append(out, slack.NewRichTextSectionUserElement(slackUser(s.Person), nil))
+		case channelOf(s) != "":
+			out = append(out, slack.NewRichTextSectionChannelElement(channelOf(s), nil))
 		case s.URL != "":
 			out = append(out, slack.NewRichTextSectionLinkElement(s.URL, s.Text, nil))
 		case s.Bold || s.Code:

@@ -26,7 +26,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/rivo/uniseg v0.4.7
 	github.com/robfig/cron v1.2.0
-	github.com/rs/cors v1.11.1
+	github.com/rs/cors v1.12.0
 	github.com/slack-go/slack v0.36.0
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2
 	github.com/stretchr/testify v1.12.1

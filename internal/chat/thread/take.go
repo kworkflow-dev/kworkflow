@@ -37,6 +37,9 @@ const (
 // message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait,
 // TestAnInterruptDoesNotWait).
 func (t *thread) urgent(q Queued) bool {
+	if q.Kind == chat.Closed {
+		return true
+	}
 	if q.Kind == chat.Clicked {
 		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop || q.Click.Action == chat.Interrupt
 	}
@@ -362,6 +365,9 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 		return t.changed(ctx, q)
 	case q.Kind == chat.Clicked:
 		return t.clicked(ctx, q)
+	case q.Kind == chat.Closed:
+		t.tellGone(ctx)
+		return "closed"
 	case t.began(m.ID):
 		t.Starting = nil
 		return "started"

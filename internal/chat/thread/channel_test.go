@@ -17,6 +17,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // choosing runs an opener for run, asked for in the thread of w, until run is over after 5 hours. It returns the
@@ -319,6 +320,48 @@ func TestAWorkflowThatLoadsLate(t *testing.T) {
 	}
 }
 
+// TestAnArchivedChannel has somebody archive the run's channel. Its thread tells the thread where somebody asked, once.
+// After the run's ending it tells nothing, as when the bot archives the channel itself.
+func TestAnArchivedChannel(t *testing.T) {
+	for name, ended := range map[string]bool{"while the run works": false, "after the ending": true, "before the ending is posted": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, wantsAChannel())
+			at := w.channelIn()
+			w.place = at
+			told := w.shownRuns()
+			archived := chat.Event{Kind: chat.Closed, Place: at, Message: chat.Message{ID: "1798736139.767139", At: w.env.Now()}}
+			if ended {
+				// The thread knows that the run ended, has told that or not yet, and still has a read of the channel to
+				// come.
+				done := State{Run: stubRun, At: at, Closed: w.env.Now(), Missed: w.env.Now().Add(time.Hour), Read: w.env.Now()}
+				if name == "after the ending" {
+					done.Told = map[string]bool{closedKey: true}
+				}
+				w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(done, nil)
+			} else {
+				// A message that the run can't take yet waits before the archive, which doesn't wait for it.
+				w.Fail("MessageRun", slices.Repeat([]chattest.Fault{{Result: chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}}}, 20)...)
+				w.after(0, func() { w.opened(Shows{Run: stubRun, At: at}) })
+				w.then(func() { w.deliver(w.Say(at, bob, "is it done?")) })
+			}
+			w.then(func() { w.deliver(archived) })
+			w.then(func() {
+				if !ended {
+					require.Len(t, *told, 1, "the archive came before the message that waits")
+				}
+				w.deliver(archived)
+			})
+			w.after(time.Hour, w.close)
+			w.lives()
+			if ended {
+				require.Empty(t, *told)
+				return
+			}
+			require.Equal(t, []Call[Shows]{{Place: homeOf(at), Call: Shows{Run: stubRun, Gone: at}}}, *told)
+		})
+	}
+}
+
 // TestTheEndReachesTheChannel signals the run's end to its channel also when the thread where somebody asked ended
 // already and its signal fails.
 func TestTheEndReachesTheChannel(t *testing.T) {
@@ -326,15 +369,20 @@ func TestTheEndReachesTheChannel(t *testing.T) {
 	w := newWorld(t, run)
 	home := w.place.ThreadID()
 	var ended bool
+	var atEnd []string
 	w.after(5*time.Hour+time.Second, func() { ended = true })
-	_, signaled := w.choosingWith(run, func(id string) error {
-		if id == home && ended {
+	w.choosingWith(run, func(id string) error {
+		if !ended {
+			return nil
+		}
+		atEnd = append(atEnd, id)
+		if id == home {
 			return errors.New("the thread ended")
 		}
 		return nil
 	})
 	at := chat.Place{Service: "fake", Workspace: "T1", Channel: "C" + stubRun, Thread: "C" + stubRun}
-	require.Contains(t, signaled[len(signaled)-2:], at.ThreadID(), "the channel hears of the end")
+	require.Contains(t, atEnd, at.ThreadID(), "the channel hears of the end")
 }
 
 // TestAnOpenerThatCantReadItsRun keeps the run in the thread where somebody asked once it couldn't read the run for
@@ -346,4 +394,28 @@ func TestAnOpenerThatCantReadItsRun(t *testing.T) {
 	told, _ := w.choosing(run)
 	require.Equal(t, []Call[Shows]{{Place: w.place, Call: Shows{Run: stubRun, At: w.place}}}, told[:1])
 	require.Zero(t, w.Calls("OpenChannel"))
+}
+
+// TestARunWithoutAChannelIsCounted once by its kind alone, when the bridge refuses the channel, and not when it opens
+// one.
+func TestARunWithoutAChannelIsCounted(t *testing.T) {
+	for name, refused := range map[string]bool{"opened": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			count := func() float64 {
+				return metricstest.Value(t, "kw_chat_gave_up_total", map[string]string{"kind": lostChannel})
+			}
+			before := count()
+			run := wantsAChannel()
+			w := newWorld(t, run)
+			if refused {
+				w.Fail("OpenChannel", chattest.Refused)
+			}
+			w.choosing(run)
+			want := 0.0
+			if refused {
+				want = 1
+			}
+			require.InDelta(t, want, count()-before, 0)
+		})
+	}
 }

@@ -90,7 +90,7 @@ tests:
         documentSelector: {path: kind, value: Role}
       - matchRegex:
           path: spec.validations[0].expression
-          pattern: 'spec.source == "pocket-id"'
+          pattern: 'has\(.*spec.scim\) && .*spec.scim.source == "pocket-id"'
         documentIndex: 4
       - equal:
           path: spec.matchConditions[0].expression

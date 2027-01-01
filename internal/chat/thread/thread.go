@@ -190,6 +190,12 @@ type State struct {
 	Posts   []Sending         `json:",omitempty"`
 	Changes []Sending         `json:",omitempty"`
 	Shown   map[string]string `json:",omitempty"`
+
+	// At is where the run shows, once the thread knows, and Gone the channel in which the bot can't write any more.
+	// Asker is who asked for the run, whom a channel's questions mention.
+	At    chat.Place `json:",omitzero"`
+	Gone  chat.Place `json:",omitzero"`
+	Asker string     `json:",omitempty"`
 }
 
 // Shows tells a thread the run it shows. First is the message that shows what the run does now, or ""
@@ -200,6 +206,10 @@ type Shows struct {
 	First  string    `json:",omitempty"`
 	Began  time.Time `json:",omitzero"`
 	Digest string    `json:",omitempty"`
+	// At, Gone and Asker are as in State.
+	At    chat.Place `json:",omitzero"`
+	Gone  chat.Place `json:",omitzero"`
+	Asker string     `json:",omitempty"`
 }
 
 type thread struct {
@@ -246,6 +256,10 @@ type thread struct {
 	dropped int
 	// clicks are the clicks that the thread waits to hear of, by what they are about, and until when.
 	clicks map[string]time.Time
+	// asker is who asked for the run, as the last read of it says. slow says that the next read of the run is a
+	// slow one.
+	asker string
+	slow  bool
 }
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
@@ -263,11 +277,15 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		}
 	}
 	t.fill()
+	if in.Carried == nil && t.Run == "" && in.Place.Whole() && in.Place.Home.Channel != "" {
+		// A message in a new channel can come before its thread, and the bridge can drop it (TestAChannelsFirstMessage).
+		t.Missed = workflow.Now(ctx).Add(rereadAfter)
+	}
 	for _, r := range t.Owed {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.followWork, t.keepMarks, t.tick, t.noteDirect} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.followWork, t.keepMarks, t.tick, t.noteDirect, t.reread} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -390,6 +408,7 @@ func (t *thread) tick(ctx workflow.Context) {
 		}
 		t.stirred = false
 		if !sooner {
+			t.slow = true
 			t.readWhatIsOwed()
 		}
 	}
@@ -444,4 +463,5 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 			readSoon(ctx, &t.readThread)
 		}
 	}
+	t.placed(s)
 }

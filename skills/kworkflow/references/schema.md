@@ -267,16 +267,22 @@ but a refusal. `metadata.name` is `spec.user` when that is a valid object name, 
 
 ## Group
 
-The pushed people of one identity provider who are in a group, in the release namespace. The push writes the Groups of its source, and an administrator writes one by hand only for a source that no push uses. A member has the group `<source>:<displayName>`, such as `pocket-id:Site Team`,
-beside the groups of the record, and a policy names that. An entry of `spec.groups` that equals it is a grant of its own. `metadata.name` is `g-` and the first 32 hex digits of the SHA-256 of
-`source`, a NUL byte and `externalID`, as [auth](../../../docs/auth.md#groups-of-people) shows. A Group with another name counts for nothing.
+A group of people, in the release namespace. It has either `spec.users` or `spec.scim`, and can't change from one to the other.
+
+A hand-made Group lists people by name, and `metadata.name` is the group's name, such as `release-approvers`. Every Person in good order
+whose `spec.user` it lists has that group, with or without a `scim` block. A suspended, inactive or broken Person, and a name that no Person has, get nothing. On the web it reaches only a person whose Person lists their `oidc` sign-in.
+A pushed Group is written by an identity provider's push. A member has the group `<source>:<displayName>`, such as `pocket-id:Site Team`,
+beside the groups of the record, and a policy names that. An entry of `spec.groups` that equals it is a grant of its own. Its `metadata.name` is `g-` and the first 32 hex digits of the SHA-256 of
+`source`, a NUL byte and `externalID`, as [auth](../../../docs/auth.md#groups-of-people) shows. A pushed Group with another name counts for nothing.
 
 | Field | Type | Rules | Meaning |
 |---|---|---|---|
-| `spec.source` | string | Required, a lower-case name of at most 63 characters, not `system`, `kworkflow`, `machine`, `oidc` or `kubeadm`, can't change | The provider. Only a Person with the same `scim.source` is a member |
-| `spec.externalID` | string | Required, 1 to 256 characters, can't change | The provider's ID of the group |
-| `spec.displayName` | string | Required, 1 to 256 characters, no control characters, no white space at either end | The group's name at the provider. Two Groups with one source and `displayName` stand for nobody |
-| `spec.members` | list of strings | Optional, at most 10,000, each unique | The UIDs of the Persons in the group. A UID that no Person has, or that a person of another source or a record made again has, counts for nobody |
+| `spec.users` | list of strings | At most 10,000, each unique, `[]` for none. No white space at either end. Not with `scim` | The `spec.user` of the people in a hand-made group |
+| `spec.scim` | object | Optional, and then `users` is absent. Can't be added or taken out later | What an identity provider pushed about a group |
+| `spec.scim.source` | string | Required with `scim`, a lower-case name of at most 63 characters, not `system`, `kworkflow`, `machine`, `oidc` or `kubeadm`, can't change | The provider. Only a Person with the same `scim.source` is a member |
+| `spec.scim.externalID` | string | Required with `scim`, 1 to 256 characters, can't change | The provider's ID of the group |
+| `spec.scim.displayName` | string | Required with `scim`, 1 to 256 characters, no control characters, no white space at either end | The group's name at the provider. Two Groups with one source and `displayName` stand for nobody |
+| `spec.scim.members` | list of strings | Optional, at most 10,000, each unique | The UIDs of the Persons in the group. A UID that no Person has, or that a person of another source or a record made again has, counts for nobody |
 
 ## More examples
 

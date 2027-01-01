@@ -419,8 +419,9 @@ func TestTheExampleRecordsAreAccepted(t *testing.T) {
 		require.Equal(t, namespace, u.GetNamespace())
 		require.NoError(t, kube.Create(t.Context(), &u), u.GetName())
 		if u.GetKind() == "Group" {
-			spec, _ := u.Object["spec"].(map[string]any)
-			require.Equal(t, GroupName(spec["source"].(string), spec["externalID"].(string)), u.GetName())
+			if spec, found, _ := unstructured.NestedMap(u.Object, "spec", "scim"); found {
+				require.Equal(t, GroupName(spec["source"].(string), spec["externalID"].(string)), u.GetName())
+			}
 			groups++
 			continue
 		}
@@ -429,7 +430,7 @@ func TestTheExampleRecordsAreAccepted(t *testing.T) {
 		users++
 	}
 	require.Equal(t, 5, users)
-	require.Equal(t, 1, groups)
+	require.Equal(t, 2, groups)
 }
 
 func acts(t *testing.T, x *Index, user string) bool {
@@ -1070,7 +1071,7 @@ func TestAWatchThatIsStuckOnOneRecordStopsTheAnswers(t *testing.T) {
 // group is the Group of source and id, in the group name, with these members.
 func group(source, id, name string, members ...types.UID) v1alpha1.Group {
 	return v1alpha1.Group{Namespace: namespace, Name: GroupName(source, id),
-		Spec: v1alpha1.GroupSpec{Source: source, ExternalID: id, DisplayName: name, Members: members}}
+		Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: id, DisplayName: name, Members: members}}}
 }
 
 // pushed makes a person come from source.
@@ -1114,12 +1115,12 @@ func TestAMemberHasTheGroupsOfTheRecordAndThePushedOnes(t *testing.T) {
 	becomes(t, x, kube, "alice", "ops", "pocket-id:Site Team")
 
 	renamed := site.DeepCopy()
-	site.Spec.DisplayName = "Sites"
+	site.Spec.SCIM.DisplayName = "Sites"
 	require.NoError(t, kube.Patch(t.Context(), &site, ctrlclient.MergeFrom(renamed)))
 	becomes(t, x, kube, "alice", "ops", "pocket-id:Sites")
 
 	emptied := site.DeepCopy()
-	site.Spec.Members = nil
+	site.Spec.SCIM.Members = nil
 	require.NoError(t, kube.Patch(t.Context(), &site, ctrlclient.MergeFrom(emptied)))
 	becomes(t, x, kube, "alice", "ops")
 }
@@ -1183,7 +1184,7 @@ func TestTwoGroupsWithOneNameStandForNobody(t *testing.T) {
 	}
 	becomes(t, x, kube, "alice")
 	renamed := two.DeepCopy()
-	two.Spec.DisplayName = "Site Team 2"
+	two.Spec.SCIM.DisplayName = "Site Team 2"
 	require.NoError(t, kube.Patch(t.Context(), &two, ctrlclient.MergeFrom(renamed)))
 	becomes(t, x, kube, "alice", "pocket-id:Site Team", "pocket-id:Site Team 2")
 }
@@ -1277,6 +1278,26 @@ func TestAPersonInTooManyGroupsIsRefused(t *testing.T) {
 	require.Eventually(t, func() bool {
 		got, refused, err := groupsOf(t, x, kube, "alice")
 		return err == nil && got == nil && strings.Contains(refused, "more than 200") && !strings.Contains(refused, "team-")
+	}, testutil.Scale(60*time.Second), 20*time.Millisecond)
+}
+
+// Hand-made and pushed Groups count together toward the 200 of a person.
+func TestAPersonInTooManyHandMadeGroupsIsRefused(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	for i := range MaxPushedGroups / 2 {
+		g := group("pocket-id", fmt.Sprint(i), fmt.Sprintf("team-%d", i), alice.UID)
+		require.NoError(t, kube.Create(t.Context(), &g))
+	}
+	for i := range MaxPushedGroups/2 + 1 {
+		g := byHand(fmt.Sprintf("team-%d", i), "alice")
+		require.NoError(t, kube.Create(t.Context(), &g))
+	}
+	require.Eventually(t, func() bool {
+		got, refused, err := groupsOf(t, x, kube, "alice")
+		return err == nil && got == nil && strings.Contains(refused, "more than 200")
 	}, testutil.Scale(60*time.Second), 20*time.Millisecond)
 }
 
@@ -1469,22 +1490,104 @@ func TestTheCRDRefusesWhatItCanOfAGroup(t *testing.T) {
 		"a source that is reserved": {group("kubeadm", "g4", "x"), "source can't be system, kworkflow, machine, oidc or kubeadm"},
 		"more than 10,000 members":  {group("pocket-id", "g6", "x", many...), "at most 10000"},
 		"a blank at the end":        {group("pocket-id", "g7", "Site "), "displayName"},
-		"no externalID":             {group("pocket-id", "", "x"), "spec.externalID"},
+		"no externalID":             {group("pocket-id", "", "x"), "spec.scim.externalID"},
 	} {
 		require.ErrorContains(t, create(c.group), c.want, name)
 	}
 	wrong := group("pocket-id", "g8", "x")
 	wrong.Name = "site-team"
-	require.ErrorContains(t, create(wrong), "metadata.name must be g-", "a name of another shape")
+	require.ErrorContains(t, create(wrong), "must be g-", "a name of another shape")
 	require.ErrorContains(t, create(group("pocket-id", "g9", "x", "same", "same")), "Duplicate", "a member twice")
 
 	for name, change := range map[string]func(*v1alpha1.Group){
-		"another source":     func(g *v1alpha1.Group) { g.Spec.Source = "entra" },
-		"another externalID": func(g *v1alpha1.Group) { g.Spec.ExternalID = "g2" },
+		"another source":     func(g *v1alpha1.Group) { g.Spec.SCIM.Source = "entra" },
+		"another externalID": func(g *v1alpha1.Group) { g.Spec.SCIM.ExternalID = "g2" },
 	} {
 		var live v1alpha1.Group
 		require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKeyFromObject(&ok), &live))
 		change(&live)
 		require.ErrorContains(t, kube.Update(t.Context(), &live), "can't change", name)
 	}
+}
+
+// byHand is a Group that an operator wrote, with these people by name.
+func byHand(name string, users ...v1alpha1.PrincipalName) v1alpha1.Group {
+	return v1alpha1.Group{Namespace: namespace, Name: name, Spec: v1alpha1.GroupSpec{Users: users}}
+}
+
+// A hand-made Group gives its object name to each Person in good order that it lists, beside the record's groups
+// and the pushed ones. A suspended or inactive Person and a name without a Person get nothing, and a change counts at once.
+func TestAHandMadeGroupGivesItsNameToAListedPerson(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	ctx := t.Context()
+	for _, p := range []v1alpha1.Person{
+		person("alice", func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"ops"} }),
+		person("bob", func(p *v1alpha1.Person) { p.Spec.Suspended = true }),
+		person("carol", pushed("pocket-id"), func(p *v1alpha1.Person) { p.Spec.SCIM.Inactive = v1alpha1.InactiveDisabled }),
+		person("dave", pushed("pocket-id")),
+	} {
+		require.NoError(t, kube.Create(ctx, &p))
+	}
+	var dave v1alpha1.Person
+	require.NoError(t, kube.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: "dave"}, &dave))
+	site := group("pocket-id", "g1", "Site Team", dave.UID)
+	hand := byHand("release-approvers", "alice", "bob", "carol", "dave", "nobody-has-this-name")
+	require.NoError(t, kube.Create(ctx, &site))
+	require.NoError(t, kube.Create(ctx, &hand))
+	becomes(t, x, kube, "alice", "ops", "release-approvers")
+	becomes(t, x, kube, "dave", "pocket-id:Site Team", "release-approvers")
+	for _, name := range []string{"bob", "carol"} {
+		require.Eventually(t, func() bool {
+			got, refused, err := groupsOf(t, x, kube, name)
+			return err == nil && got == nil && refused != ""
+		}, testutil.Scale(30*time.Second), 10*time.Millisecond, name)
+	}
+
+	before := hand.DeepCopy()
+	hand.Spec.Users = []v1alpha1.PrincipalName{"dave"}
+	require.NoError(t, kube.Patch(ctx, &hand, ctrlclient.MergeFrom(before)))
+	becomes(t, x, kube, "alice", "ops")
+	becomes(t, x, kube, "dave", "pocket-id:Site Team", "release-approvers")
+	require.NoError(t, kube.Delete(ctx, &hand))
+	becomes(t, x, kube, "dave", "pocket-id:Site Team")
+}
+
+// A hand-made Group that is being deleted counts for nobody, and a kind can't turn into the other.
+func TestAHandMadeGroupBeingDeletedCountsForNobodyAndKeepsItsKind(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	ctx := t.Context()
+	alice := person("alice")
+	require.NoError(t, kube.Create(ctx, &alice))
+	hand := byHand("ops", "alice")
+	hand.Finalizers = []string{"example.com/hold"}
+	require.NoError(t, kube.Create(ctx, &hand))
+	becomes(t, x, kube, "alice", "ops")
+	require.NoError(t, kube.Delete(ctx, &hand))
+	becomes(t, x, kube, "alice")
+
+	other := byHand("other", "alice")
+	require.NoError(t, kube.Create(ctx, &other))
+	before := other.DeepCopy()
+	other.Spec = group("pocket-id", "g1", "Team").Spec
+	require.ErrorContains(t, kube.Patch(ctx, &other, ctrlclient.MergeFrom(before)), "can't change between users and scim")
+	both := byHand("both", "alice")
+	both.Spec.SCIM = group("pocket-id", "g2", "Team").Spec.SCIM
+	require.ErrorContains(t, kube.Create(ctx, &both), "either users or scim")
+	neither := byHand("neither")
+	neither.Spec.Users = nil
+	require.ErrorContains(t, kube.Create(ctx, &neither), "either users or scim")
+	for _, u := range []v1alpha1.PrincipalName{"system:masters", " alice"} {
+		bad := byHand("bad", u)
+		require.Error(t, kube.Create(ctx, &bad), u)
+	}
+}
+
+// A Group written by hand with users: [] is valid, and so is one with a name that is not a Person's.
+func TestAnEmptyHandMadeGroupIsValid(t *testing.T) {
+	_, kube := cluster(t)
+	empty := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kworkflow.dev/v1alpha1", "kind": "Group",
+		"metadata": map[string]any{"namespace": namespace, "name": "nobody-yet"}, "spec": map[string]any{"users": []any{}}}}
+	require.NoError(t, kube.Create(t.Context(), empty))
 }

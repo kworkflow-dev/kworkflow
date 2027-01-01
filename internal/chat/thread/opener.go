@@ -46,6 +46,11 @@ type Opening struct {
 	Began time.Time `json:",omitzero"`
 	// Post is the first message on its way, when the opener continues as new before it is there.
 	Post *Sending `json:",omitempty"`
+	// At is where the run shows once the opener chose: Place, or a channel of the run's own. Choosing is since when the
+	// opener tries to open that channel. Asker is who asked for the run.
+	At       chat.Place `json:",omitzero"`
+	Choosing time.Time  `json:",omitzero"`
+	Asker    string     `json:",omitempty"`
 }
 
 // Open shows run in the thread at place, where somebody asked for it. It does nothing when the run has an
@@ -83,6 +88,16 @@ func Open(ctx workflow.Context, in Opening) error {
 		}
 		o.in.Post = nil
 	}
+	switch {
+	case o.in.At.Service != "":
+	case o.began != nil && !wantsChannel(*o.began):
+		// The first message read the run just now, and a run that the opener posts for has nobody who asked for it.
+		o.in.At = o.in.Place
+	default:
+		if err := o.choose(ctx); err != nil || o.in.At.Service == "" {
+			return err
+		}
+	}
 	if err := o.tell(ctx); err != nil {
 		return err
 	}
@@ -105,14 +120,26 @@ func Open(ctx workflow.Context, in Opening) error {
 	}
 }
 
-// tell gives the thread its run, and has the opener's memo name the thread.
+// tell has the opener's memo name where the run shows, and gives that thread its run. A run in a channel of its own
+// is told there first, so that the thread where somebody asked for it never links to a channel that doesn't know it
+// (TestWhereTheOpenerPutsARun).
 func (o *opener) tell(ctx workflow.Context) error {
-	if err := workflow.UpsertMemo(ctx, map[string]any{threadMemo: o.in.Place}); err != nil {
+	if err := workflow.UpsertMemo(ctx, map[string]any{threadMemo: o.in.At}); err != nil {
 		return err
 	}
 	var a *Activities
-	call := Call[Shows]{Place: o.in.Place, Call: Shows{Run: o.in.Run, First: o.in.First, Began: o.in.Began, Digest: o.in.Digest}}
-	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil)
+	options := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor})
+	shows := Shows{Run: o.in.Run, At: o.in.At}
+	if o.in.At == o.in.Place {
+		shows.First, shows.Began, shows.Digest = o.in.First, o.in.Began, o.in.Digest
+		return workflow.ExecuteActivity(options, a.ShowRun, Call[Shows]{Place: o.in.Place, Call: shows}).Get(ctx, nil)
+	}
+	there := shows
+	there.Asker = o.in.Asker
+	if err := workflow.ExecuteActivity(options, a.ShowRun, Call[Shows]{Place: o.in.At, Call: there}).Get(ctx, nil); err != nil {
+		return err
+	}
+	return workflow.ExecuteActivity(options, a.ShowRun, Call[Shows]{Place: o.in.Place, Call: shows}).Get(ctx, nil)
 }
 
 // forward passes the run's signals on to its thread for d, or until the workflow has to continue as new.
@@ -141,7 +168,14 @@ func (o *opener) forward(ctx workflow.Context, d time.Duration) error {
 }
 
 func (o *opener) pass(ctx workflow.Context) error {
-	return workflow.SignalExternalWorkflow(ctx, o.in.Place.ThreadID(), "", engine.RunChangedSignal, o.cause).Get(ctx, nil)
+	there := workflow.SignalExternalWorkflow(ctx, o.in.At.ThreadID(), "", engine.RunChangedSignal, o.cause)
+	if o.in.At == o.in.Place {
+		return there.Get(ctx, nil)
+	}
+	// The thread where somebody asked tells how the run ended. When it ended already, the channel still hears of the
+	// end (TestTheEndReachesTheChannel).
+	home := workflow.SignalExternalWorkflow(ctx, o.in.Place.ThreadID(), "", engine.RunChangedSignal, o.cause)
+	return errors.Join(there.Get(ctx, nil), home.Get(ctx, nil))
 }
 
 // drain takes the signals that came, and keeps the trace of the last one.
@@ -161,6 +195,8 @@ type opener struct {
 	// loseAfter, or that no channel shows the run.
 	refusedAt time.Time
 	lost      bool
+	// began is the run as the first message that the opener posted shows it.
+	began *inbox.RunDetail
 }
 
 // begin posts the first message, which begins the thread, unless the run gets none.
@@ -203,6 +239,7 @@ func (o *opener) begin(ctx workflow.Context) error {
 			}
 			continue
 		}
+		o.began = run
 		if s.Post = firstMessage(*run, nil, workflow.Now(ctx)); s.Unsure.IsZero() {
 			o.in.Began = reads
 		}
@@ -243,7 +280,7 @@ func (o *opener) read(ctx workflow.Context) (*inbox.RunDetail, error) {
 	case err != nil:
 		return nil, nil
 	case seen.Outcome == chat.Done:
-		o.refusedAt = time.Time{}
+		o.refusedAt, o.in.Asker = time.Time{}, seen.Asker
 		if o.in.Place.Service == "" {
 			o.in.Place = seen.Place
 		}

@@ -47,6 +47,8 @@ func formatted(l line) string {
 			text = "{b:" + text + "}"
 		case p.Code:
 			text = "{c:" + text + "}"
+		case p.Link != nil && p.Link.Place.Whole():
+			text = "<#" + p.Link.Place.Channel + ">"
 		case p.Link != nil:
 			text = "<" + text + ": " + p.Link.Message + ">"
 		}

@@ -191,9 +191,17 @@ func TestSkillReferenceCoversEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rows are keyed by the kind whose "## Kind" section holds them, so the same path in two kinds
+	// can't hide a missing one.
 	ruleCells := map[string]string{}
-	for _, m := range fieldRowRE.FindAllSubmatch(ref, -1) {
-		ruleCells[string(m[1])] = strings.TrimSpace(string(m[2]))
+	var kind string
+	for line := range strings.Lines(string(ref)) {
+		if heading, ok := strings.CutPrefix(line, "## "); ok {
+			kind = strings.TrimSpace(heading)
+		}
+		if m := fieldRowRE.FindStringSubmatch(line); m != nil {
+			ruleCells[kind+" "+m[1]] = strings.TrimSpace(m[2])
+		}
 	}
 	crds, err := filepath.Glob("../../deploy/crds/*.yaml")
 	if err != nil {
@@ -212,7 +220,7 @@ func TestSkillReferenceCoversEveryField(t *testing.T) {
 		spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
 		for _, f := range fieldPaths("spec", spec) {
 			path := innerStepRE.ReplaceAllString(stageStepRE.ReplaceAllString(f.path, "spec.steps[].$1"), "")
-			rules, ok := ruleCells[path]
+			rules, ok := ruleCells[crd.Spec.Names.Kind+" "+path]
 			if !ok {
 				missing = append(missing, crd.Spec.Names.Kind+" "+path)
 				continue

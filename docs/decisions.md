@@ -181,3 +181,35 @@ the account of each connect. We did not add `status.connected` or a time window,
 push, because the provider drops a removed person's address.
 
 We would look again when people without a provider want the same, which needs an address written by an operator.
+
+## 10. A signed link connects a Slack account to a record that exists
+
+2027-01-01. Decided. The server side is in. The page and the Slack button follow.
+
+With `people.connect.byLink`, a person who signs in with OIDC connects their Slack account to their own Person record by a private link,
+with or without SCIM. The link holds the Slack account and a keyed hash of the address that Slack confirmed. The inbox signs it with its own key and
+stores nothing, so any copy of the server takes it, and it works for 30 minutes. The person signs in, sees both accounts, and the
+server connects them only when the token's verified address is the same ASCII address. It adds one account to a record that exists, and makes no
+record, group or sign-in.
+
+We chose it over a code to type in Slack, because a forwarded link fails at the address and a forwarded code would not. We also left out
+making a record for a new person. Whoever gives records, an operator or the provider, still decides who has rights, and the server
+needs no `create` on `people` without SCIM.
+
+The cost is that a server that somebody took over, without SCIM, can add a Slack account of its choice to a record that has none. The admission
+policy allows nothing else, and [auth](auth.md#a-slack-account-by-a-link) says what to look at after such a takeover.
+
+We would look again when people ask for a record to be made for them.
+
+## 11. A Group can list people by name
+
+2027-01-01. In use.
+
+A person in Slack has no token, so the groups of a token can't reach them. A Group now lists people by `spec.user`, and
+its object name is the group's name, so an install with OIDC and no SCIM keeps its groups in Git. The push keeps
+its own Groups, in a `scim` block, and a Group has one kind or the other.
+
+We turned down two ways. One is having the record remember the token's groups: it would go stale until the next sign-in,
+and somebody who left would keep the groups for good. The other is writing Groups at sign-in, which would give the server
+the right to write Groups even with SCIM off, and lets two sign-ins collide on one object. The cost is that a group lost at
+the provider counts in Slack until an operator edits the Group. On the web a Group by name reaches only a person whose record lists the `oidc` sign-in.

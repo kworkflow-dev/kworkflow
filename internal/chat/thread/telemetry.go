@@ -46,6 +46,8 @@ const (
 	lostEvents = "messages"
 	// lostPrivate is a note for one person.
 	lostPrivate = "private_note"
+	// lostChannel is a channel of its own that a run doesn't get, so it shows in the thread where somebody asked.
+	lostChannel = "channel"
 )
 
 // causeOf is the trace of ctx's span, as a traceparent.

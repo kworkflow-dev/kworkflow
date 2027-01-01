@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/rest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -573,6 +574,13 @@ func cluster(t *testing.T) (admin ctrlclient.Client, kube ctrlclient.WithWatch) 
 // clusterWith is cluster with more chart values, as helm's --set takes them.
 func clusterWith(t *testing.T, values string) (admin ctrlclient.Client, kube ctrlclient.WithWatch) {
 	t.Helper()
+	_, admin, kube = clusterCfg(t, values)
+	return admin, kube
+}
+
+// clusterCfg is clusterWith that also returns the administrator's config.
+func clusterCfg(t *testing.T, values string) (cfg *rest.Config, admin ctrlclient.Client, kube ctrlclient.WithWatch) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
@@ -596,13 +604,17 @@ func clusterWith(t *testing.T, values string) (admin ctrlclient.Client, kube ctr
 	require.NoError(t, err)
 	kube, err = ctrlclient.NewWithWatch(user.Config(), ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	require.NoError(t, err)
-	// The policy takes a moment to apply. Until it does, the server may create a record of no use.
+	// The policy takes a moment to apply. Until it does, the server may write a record of no use.
+	probe := &v1alpha1.Person{Namespace: namespace, Name: "probe", Spec: v1alpha1.PersonSpec{User: "probe"}}
+	require.NoError(t, admin.Create(t.Context(), probe))
 	require.Eventually(t, func() bool {
-		probe := &v1alpha1.Person{Namespace: namespace, Name: "probe", Spec: v1alpha1.PersonSpec{User: "probe"}}
-		err := kube.Create(t.Context(), probe, ctrlclient.DryRunAll)
+		next := probe.DeepCopy()
+		next.Spec.Groups = []v1alpha1.PrincipalName{"probe"}
+		err := kube.Patch(t.Context(), next, ctrlclient.MergeFrom(probe), ctrlclient.DryRunAll)
 		return err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
 	}, 30*time.Second, 100*time.Millisecond)
-	return admin, kube
+	require.NoError(t, admin.Delete(t.Context(), probe))
+	return env.Config, admin, kube
 }
 
 func counted(kube ctrlclient.WithWatch, writes *atomic.Int32) ctrlclient.Client {

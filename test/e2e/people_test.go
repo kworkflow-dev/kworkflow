@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/people"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -609,4 +611,168 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 	waitFor(t, 30*time.Second, "the group to be gone", func() bool {
 		return kube.List(t.Context(), &groups, ctrlclient.InNamespace(testNS)) == nil && len(groups.Items) == 0
 	})
+}
+
+// TestAHandMadeGroupAnswersATaskThroughTheBinary starts the server with SCIM off. Jan's record lists no group, a
+// hand-made Group lists him, and a task that names the Group is his to answer. Once the Group no longer lists him, the
+// server stops showing him the other task and refuses his answer.
+func TestAHandMadeGroupAnswersATaskThroughTheBinary(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	tc := dial(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	issuer, sign := testutil.OIDCIssuer(t)
+	jan := &v1alpha1.Person{Namespace: testNS, Name: "jan", Spec: v1alpha1.PersonSpec{User: "jan",
+		Accounts: []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: issuer + "#j1"}}}}
+	team := &v1alpha1.Group{Namespace: testNS, Name: "release-approvers", Spec: v1alpha1.GroupSpec{Users: []v1alpha1.PrincipalName{"jan"}}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, jan, team)
+
+	dir := t.TempDir()
+	inboxTokens := filepath.Join(dir, "tokens.json")
+	if err := os.WriteFile(inboxTokens, []byte(`{"e2e-admin": {"user": "admin"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-hand-groups-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", inboxTokens, "--event-namespaces", testNS, "--oidc-issuer", issuer,
+			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub"}}
+	server.start()
+	t.Cleanup(server.crash)
+	base := "http://" + server.addr("http")
+	call := func(method, path, body string) (int, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+sign(map[string]any{"sub": "j1"}))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	tasks := func() map[string]bool {
+		status, out := call("GET", "/v1/tasks", "")
+		ids := map[string]bool{}
+		items, _ := out["tasks"].([]any)
+		for _, item := range items {
+			if id, ok := item.(map[string]any)["id"].(string); ok && status == http.StatusOK {
+				ids[id] = true
+			}
+		}
+		return ids
+	}
+
+	queue := testutil.Queue(t)
+	w := testutil.Worker(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+	for _, run := range []string{"first", "second"} {
+		if _, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "hand-groups-" + run + "-" + queue, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{
+			Definition: ir.Definition{Version: ir.Version, Namespace: testNS, Name: "groups-" + run, Digest: "sha256:groups-" + run, Steps: []ir.Step{{
+				Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
+				Approval: &ir.ApprovalStep{Policy: ir.Policy{Groups: []string{"release-approvers"}}, Title: "Ship it?"}}}},
+			Initiator: "octobob", InitiatorSystem: engine.SystemGitHub,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen map[string]bool
+	waitFor(t, 30*time.Second, "jan to see both tasks of the Group", func() bool { seen = tasks(); return len(seen) == 2 })
+	var first, second string
+	for id := range seen {
+		if first == "" {
+			first = id
+		} else {
+			second = id
+		}
+	}
+	if status, _ := call("POST", "/v1/tasks/respond", `{"id":"`+first+`","approved":true}`); status != http.StatusOK {
+		t.Fatalf("jan's answer for the Group got %d", status)
+	}
+
+	team.Spec.Users = []v1alpha1.PrincipalName{"nobody"}
+	if err := kube.Update(t.Context(), team); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "jan to lose the task once the Group drops him", func() bool { return len(tasks()) == 0 })
+	if status, _ := call("POST", "/v1/tasks/respond", `{"id":"`+second+`","approved":true}`); status == http.StatusOK {
+		t.Fatal("jan approved a task of a Group that dropped him")
+	}
+}
+
+// TestAPersonConnectsASlackAccountWithALinkThroughTheBinary starts the server binary with links on and no SCIM,
+// against an API server that holds a record that an operator made for pia's sign-in name. A bridge asks for a link for
+// a Slack account that no record lists. Pia opens it with her ID token: the page's first call says the accounts match
+// and changes nothing, the second connects, and the record lists the Slack account.
+func TestAPersonConnectsASlackAccountWithALinkThroughTheBinary(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), dial(t).OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	issuer, sign := testutil.OIDCIssuer(t)
+	const bridge = "system:serviceaccount:" + testNS + ":slack-bridge"
+	pia := &v1alpha1.Person{Namespace: testNS, Name: people.NameFor(issuer + "#p1"), Spec: v1alpha1.PersonSpec{User: v1alpha1.PrincipalName(issuer + "#p1")}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, pia,
+		&corev1.ServiceAccount{Namespace: testNS, Name: "slack-bridge"},
+		&rbacv1.ClusterRole{Name: "e2e-slack", Rules: []rbacv1.PolicyRule{{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"chataccounts"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"slack"}}}},
+		&rbacv1.ClusterRoleBinding{Name: "e2e-slack", RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "e2e-slack"},
+			Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}}})
+	bridgeToken := serviceAccountToken(t, t.Context(), kube, testNS, "slack-bridge", "kworkflow-inbox")
+
+	server := &process{t: t, bin: buildBinary(t, t.TempDir()), name: "server", log: filepath.Join(t.ArtifactDir(), "people-link-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--event-namespaces", testNS, "--oidc-issuer", issuer, "--oidc-client-id", "inbox",
+			"--oidc-username-claim", "sub", "--connect-link-url", "https://inbox.example.com", "--inbox-token-audience", "kworkflow-inbox"}}
+	server.start()
+	t.Cleanup(server.crash)
+	base := "http://" + server.addr("http")
+	call := func(path, token, account, body string) (int, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		if account != "" {
+			req.Header.Set(inbox.AccountHeader, account)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	var link string
+	waitFor(t, 30*time.Second, "the bridge to get a link", func() bool {
+		status, out := call("/v1/connect", bridgeToken, "slack:T1/UPIA", `{"address":"pia@example.com","handle":"@pia","workspace":"Acme"}`)
+		url, _ := out["url"].(string)
+		_, link, _ = strings.Cut(url, "/?link=")
+		return status == http.StatusOK && link != ""
+	})
+	token := sign(map[string]any{"sub": "p1", "email": "pia@example.com", "email_verified": true})
+	for _, connect := range []bool{false, true} {
+		status, out := call("/v1/connect/link", token, "", `{"link":"`+link+`","connect":`+strconv.FormatBool(connect)+`}`)
+		want := map[bool]string{false: "ready", true: "connected"}[connect]
+		if status != http.StatusOK || out["state"] != want || out["match"] != true {
+			t.Fatalf("connect %v: %d %v, want state %s and a match", connect, status, out, want)
+		}
+		var got v1alpha1.Person
+		if err := kube.Get(t.Context(), ctrlclient.ObjectKeyFromObject(pia), &got); err != nil {
+			t.Fatal(err)
+		}
+		if listed := len(got.Spec.Accounts) == 1; listed != connect {
+			t.Fatalf("after connect %v the record lists %v", connect, got.Spec.Accounts)
+		}
+	}
 }

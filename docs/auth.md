@@ -507,8 +507,7 @@ record adds depends on how the person comes in:
 **Who may write a record.** Only those who administer kworkflow. Whoever can write one record
 can add another person's sign-in or Slack account to it, and then is that person to kworkflow.
 They can also list the account in a second record, which locks the person out. Whoever may write a `Group`
-grants its name, `<source>:<displayName>`, to every pushed person of that source whose UID it lists,
-so it may give a group to anyone it lists. Kubernetes RBAC on
+grants its name to every person whom it lists: `<source>:<displayName>` to each pushed person of that source whose UID it lists, and the object's name to each Person whose `spec.user` a hand-made one lists. Whoever may write a Person or a Group can give anyone any group, so RBAC on `people` and `groups` is RBAC on every approval that names a group: give it only to those whom you would let approve. Kubernetes RBAC on
 `people` and `groups` in `kworkflow.dev` decides, for `kubectl`, GitOps and the chart's `people.records` alike. The
 server may read the records and update their status, and the chart gives no other
 ServiceAccount a right to change them. The `people` that the Slack bridge may `impersonate` are names in
@@ -579,9 +578,47 @@ upgrade adds a system. A run that the person starts remembers that account like 
 
 #### Groups of people
 
-A `Group` says which pushed people are in a group, so taking one person out is one write, and a group
+A `Group` gives a name to a list of people. There are two kinds, and a Group has one of them.
+Write a **hand-made** Group when you manage groups in Git or with `kubectl`, and the person has no token that brings
+groups, as in Slack. Let an identity provider **push** its Groups when it has the groups and SCIM is on.
+
+A hand-made Group lists people by the `spec.user` of their Persons, so it can be in Git before anybody connects:
+
+```yaml
+apiVersion: kworkflow.dev/v1alpha1
+kind: Group
+metadata:
+  name: release-approvers   # the group's name
+  namespace: kworkflow
+spec:
+  users: [jane@example.com, omar@example.com]   # at most 10,000. Write [] for a group that nobody is in yet
+```
+
+The name of the object is the group's name, and every Person in good order whose `spec.user` the Group lists has
+it, with or without a `scim` block of their own (`TestAHandMadeGroupGivesItsNameToAListedPerson`). A Person that is
+suspended, inactive or broken gets nothing, and neither does a name that no Person has. A name that two Persons have is
+refused as before, so its Group gives nothing to either. The group counts in every place that a group counts: policies and
+`allowedStarters`, the answer of a task, RBAC checks, Slack and the inbox. A Group of the one kind can't turn into the other
+(`TestAHandMadeGroupBeingDeletedCountsForNobodyAndKeepsItsKind`). `kubectl get groups.kworkflow.dev` shows `Users` for
+a hand-made Group and `Source` and `Display name` for a pushed one.
+
+- **Names.** An object name has no colon, so a hand-made name can't pass for `oidc:dev`, for `pocket-id:Site Team`, or for
+  a cluster group such as `system:masters` or `kubeadm:cluster-admins`. With the prefix `-` for a token's groups, a
+  token's group `dev` and a Group `dev` are one name. That is the point of a hand-made Group, and only an operator writes it.
+- **The server never writes one.** With SCIM on, the admission policy keeps the server to pushed Groups, and a push never lists,
+  takes over, counts or deletes a hand-made Group, also when its name is one that a push would give
+  (`TestAPushLeavesAHandMadeGroupAlone`). Without SCIM the server only reads Groups.
+- **On the web the Group reaches only a person whose Person lists their `oidc` sign-in.** Without that account the
+  token's own groups are all that the person has.
+- **A long list.** A Group lists at most 10,000 users, and the API server also limits an object to about 1.5 MiB. A
+  list of 10,000 names of 20 characters takes about 230 kB, and names of up to 1,024 characters can reach the object limit first.
+- **A group lost at the provider counts in Slack until an operator edits the Group.** Slack has no token, so nothing
+  brings a change. On the web a token may name the same team differently, as `oidc:dev` for `dev`. List both names in a Workflow,
+  or only the Group's name once every Person lists its `oidc` sign-in.
+
+A pushed Group says which pushed people are in a group, so taking one person out is one write, and a group
 can be empty. An identity provider's push writes the Groups of its source, as
-[Who may push people](#who-may-push-people) says. An administrator can write one by hand, for a source that
+[Who may push people](#who-may-push-people) says. An administrator can also write one by hand, for a source that
 no push uses:
 
 ```yaml
@@ -591,21 +628,21 @@ metadata:
   name: g-c960ee6a5b7290af761b4b189860987a   # g- and the first 32 hex digits of the SHA-256 of source, a NUL byte and externalID
   namespace: kworkflow
 spec:
-  source: pocket-id
-  externalID: s1
-  displayName: Site Team
-  members: ["6c1f0a3e-8d24-4f5b-9a7c-2e4b6d8f0a1c"]   # the UIDs of Persons, at most 10,000
+  scim:
+    source: pocket-id
+    externalID: s1
+    displayName: Site Team
+    members: ["6c1f0a3e-8d24-4f5b-9a7c-2e4b6d8f0a1c"]   # the UIDs of Persons, at most 10,000
 ```
 
 `printf '%s\0%s' pocket-id s1 | shasum -a 256 | cut -c1-32` prints the digits. The API server can't hash, so it
-accepts any `g-` name of the right shape. The server ignores a Group with another name, without a sign
+accepts any `g-` name of the right shape. The server ignores a pushed Group with another name, without a sign
 (`TestAGroupNamedWrongCountsForNobody`). Put each member's UID in by hand from `kubectl get people`. The UID in the
 example is a placeholder that no Person has, so it gives nobody the group. The server reads the
-Groups in the release namespace, as it reads the Persons. A Person has the groups of its record, and
-`<source>:<displayName>`, here `pocket-id:Site Team`, for each Group that lists its UID. The name is in
-every place that a group counts: policies and `allowedStarters`, the answer of a task, RBAC checks, Slack and the inbox.
+Groups in the release namespace, as it reads the Persons. A Person has the groups of its record, the name of each hand-made Group that lists its
+`spec.user`, and `<source>:<displayName>`, here `pocket-id:Site Team`, for each pushed Group that lists its UID.
 
-- **Who counts.** Only a Person whose `scim.source` is the Group's source. A UID that no Person has, that a
+- **Who counts in a pushed Group.** Only a Person whose `scim.source` is the Group's source. A UID that no Person has, that a
   person of another source has, or that belonged to a person who was deleted and made again, counts for
   nobody (`TestOnlyAPushedMemberOfTheSameSourceCounts`). A person who is inactive, suspended or broken gets
   nothing from a group, and is refused as before (`TestAnInactiveMemberGetsNothingFromAGroup`).
@@ -629,7 +666,7 @@ every place that a group counts: policies and `allowedStarters`, the answer of a
   `externalID` give counts for nothing (`TestAGroupNamedWrongCountsForNobody`).
 - **Limits.** A Group lists at most 10,000 members, which take about 390 kB (`TestAGroupOfTenThousandMembers`). A push of more
   is refused with `400`, and the provider's log says "at most 10000". A person in more
-  than 200 pushed groups is refused where a record decides, and the log says so without listing them
+  than 200 Groups, pushed and hand-made together, is refused where a record decides, and the log says so without listing them
   (`TestAPersonInTooManyGroupsIsRefused`, and exactly 200 is not refused). A static token, or a sign-in that only a name
   matches, doesn't reach the record, so that person still gets in with the token's groups.
 - **The answer of a task holds the person's groups,** and the inbox refuses an answer whose JSON is over 64 KiB
@@ -1578,6 +1615,7 @@ compares each line in constant time. Only these tokens open `/scim/v2/`, and the
 no inbox, event or bridge token opens it, and no route but `/scim/v2/` looks at the file
 (`TestTheTokens`). A wrong token gets `401` before the server reads a body or asks the API server.
 
+Whoever holds a token can make the Person of somebody whom a hand-made Group lists and who has none yet, and that Person then has the group.
 Whoever holds a token can turn pushed people off, make new ones up to 10,000 of the source, and
 connect nothing else. It can't change a record made by hand, `suspended`, groups, or an account but
 the person's sign-in. The server's own account is held to that by an admission policy, so a server that
@@ -1618,7 +1656,7 @@ finds no difference and writes nothing more at the next sync. It has these effec
   `TestTwoServersPushTheSameGroupAtOnce`). A source holds at most 10,000 Groups, and a create above that gets `403`
   (`TestTheGroupLimitStopsACreate`).
 
-A second admission policy holds the server to this. It may create, patch and delete Groups of its source, and add no
+A second admission policy holds the server to this. It may create, patch and delete pushed Groups of its source, and no hand-made one, and add no
 label, annotation, owner or finalizer. It keeps those that an operator put there, so a server that somebody took over can't
 change a Group of another source that an operator wrote as a grant of its own
 (`TestTheAdmissionPolicyHoldsTheServerToPushedGroups`). A Group that is being deleted counts for nobody
@@ -1653,12 +1691,56 @@ answers nothing and reaches no agent, also after an edit and when the thread is 
 | Types Bob's address into Jane's account, as an administrator | Bob's Slack gets Jane's rights | Correct the address at the provider first, then take the account out of the record. Otherwise the next message connects it again. The log line `slack account connected by address` names the record and the account |
 | Has an address Slack never confirmed, or is a guest or a stranger | Nothing | Slack's flags decide, as above |
 | Has the bridge's token | Can connect a Slack account of its choice to any active pushed person who has none, by naming an address, an administrator included, and act as that person. The link stays in the record after the token is gone | The clean-up below, and the protection of the token as for every bridge grant |
-| Took over the server | Can clear `inactive` in the `scim` block of a pushed record, restore a missing `oidc` sign-in, as a push does, and add one `slack` account to a record that has none. It writes no group in a Person, suspension, owner, finalizer or other account. It writes, changes and deletes Groups of the push's source, as a push does | The policy (`TestThePolicyAllowsOneSlackAccount`) |
+| Took over the server | Can clear `inactive` in the `scim` block of a pushed record, restore a missing `oidc` sign-in, as a push does, and add one `slack` account to a record that has none. It writes no group in a Person, suspension, owner, finalizer or other account. It writes, changes and deletes Groups of the push's source, as a push does. It can also create the Person of somebody whom a hand-made Group lists and who has none yet, add a `slack` account of its choice, and have that group in Slack | The policy (`TestThePolicyAllowsOneSlackAccount`). For a group that gives important rights, list only people who have a Person already |
 
 To undo connects, find `slack account connected by address` in the server's log, and take each of those accounts out of its record, after you have corrected the address that led to it. A link stays in the record until somebody takes it out, whatever happens to the token or to the setting.
 
 A removed person's address is dropped, so a new person who gets it makes a new record. Setting `inactive` keeps the Slack account in
 the record, and it is refused until the person is back.
+
+### A Slack account by a link
+
+With `people.connect.byLink`, a person whose Person record lists their sign-in, or lists no sign-in and has their name, connects a Slack
+account that no Person lists to it. It works with or without SCIM. The link adds one Slack account to a record that exists. It makes no record, group or
+sign-in. The bridge asks `POST /v1/connect` with the address, the handle and the workspace, and gets `{url}` when connecting by address
+added nothing, no record lists the account, and it sent a handle. The link holds the account, the handle, the workspace, the time
+and a keyed hash of the address that Slack confirmed. The inbox signs it with its key under its own prefix, it works for 30 minutes, and it is
+stored nowhere, so each copy of the server takes any link (`TestTwoServersTakeOneLink`, `TestAnOldOrChangedLinkIsRefused`).
+
+The person opens the link and signs in. `POST /v1/connect/link` takes only an ID token, and not a static token, a ServiceAccount or a
+person acted for (`TestOnlyASignInTakesALink`). It shows both accounts and whether they match, and with `connect: true` decides
+everything again from the live records. A match is `email_verified` of exactly `true` and the same ASCII address in lower case
+(`TestALinkNeedsTheSameVerifiedAddress`). The record is the one that lists the sign-in. Without one, it is the record whose `user` is the
+token's name and that lists no sign-in, only with `usernameClaim` of `sub` or `email`. Each case needs a match, except where nothing helps:
+
+| The record of the sign-in | The link |
+|---|---|
+| Pushed or made by hand, with no Slack account | Adds the Slack account |
+| Slack's address differs from the token's | No match, adds nothing. An operator corrects the address, or adds the account |
+| Another Slack account | Nothing. Ask an operator |
+| Another record lists the Slack account | Nothing |
+| Hand-made, with SCIM on | Nothing. Hand it over with the `scim` block first |
+| Inactive, suspended or broken | Nothing. The sign-in gets `403` |
+| No record | Nothing. The page shows the sign-in to copy |
+
+A test has each row (`TestALinkAddsOneSlackAccount`), and none makes a record or changes a group (`TestALinkMakesNoRecordAndNoGroup`).
+To undo a link, take the account out of the record. Nothing brings it back without a new OK, unless `people.connect.byEmail` finds it again. No
+address goes into a log or metric (`TestNoAddressGetsIntoALogOrAnAnswer`), and no link goes into the inbox's logs. An answer never has
+Slack's address. It has the reader's own user name, which is their address with `usernameClaim: email`. The server's traces leave
+the query out, so the link is not in them. It is in the address bar, and in the access logs of proxies in front of the inbox, where it
+opens nothing without a sign-in that has the same verified address.
+
+Like `byEmail`, the link trusts an address. Where people may edit their own address at the identity provider, a person could type somebody
+else's, and with `usernameClaim: email` the address is the name of a record. Two things protect: the provider must send `email_verified: true`,
+which the link needs in the token, and the same address must be the one that Slack confirmed for the Slack account. In Pocket ID, turn off
+`ALLOW_OWN_ACCOUNT_EDIT`, and look at each person's address before you turn the setting on.
+
+| Somebody | Can | Answer |
+|---|---|---|
+| Edits their own address at the provider to Jane's, with SCIM | If they also get a link that the bridge made for Jane, they connect Jane's Slack account to their own record. What Jane does in Slack then runs as them, and Jane can't connect it to hers. They get nothing that Jane may do | `email_verified: true` at the provider, and `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID |
+| Edits their own address at the provider to Jane's, with `usernameClaim: email` and no SCIM | If they also have a Slack account that Slack confirmed for Jane's address, they get the record that is named Jane's address, and what it gives. On the web they have that without a link. The link adds Slack, and that stays when their address is corrected | `email_verified: true` at the provider, and `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID |
+| Has the bridge's token | Can ask for a link with any address. It gets less than from `byEmail`: the person must still open it, match and press OK | The protection of the token, as for every bridge grant |
+| Took over the server, without SCIM | Can add a Slack account of its choice to a record that has none and is on. The access outlives the takeover. It can't create, delete or change anything else | The policy (`TestThePolicyLetsALinkAddOneSlackAccount`). Look for `slack account connected by link` in the log, and look at every record that lists a Slack account |
 
 ### Who may call the Slack bridge
 

@@ -339,12 +339,12 @@ func TestABridgeInWebhookModeCountsFromItsStart(t *testing.T) {
 // TestBothManifestsAskForTheSame scopes, events and command, so an app works the same in either mode.
 func TestBothManifestsAskForTheSame(t *testing.T) {
 	read := func(name string) (m map[string]any) {
-		data, err := os.ReadFile("../../docs/" + name)
+		data, err := os.ReadFile("../../docs/slack-app-" + name)
 		require.NoError(t, err)
 		require.NoError(t, yaml.Unmarshal(data, &m))
 		return m
 	}
-	socket, webhook := read("slack-app-manifest.yaml"), read("slack-app-manifest-webhook.yaml")
+	socket, webhook := read("manifest.yaml"), read("manifest-webhook.yaml")
 	require.Equal(t, true, socket["settings"].(map[string]any)["socket_mode_enabled"])
 	settings := webhook["settings"].(map[string]any)
 	require.Equal(t, false, settings["socket_mode_enabled"])

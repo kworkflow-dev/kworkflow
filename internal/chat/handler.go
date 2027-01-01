@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -63,7 +62,7 @@ func (h *Handler) Routes() http.Handler {
 	route(h, mux, "message_agent", h.Bridge.MessageAgent)
 	route(h, mux, "read_turns", h.Bridge.ReadTurns)
 	route(h, mux, "open_channel", h.Bridge.OpenChannel)
-	return otelhttp.NewHandler(mux, "chat bridge")
+	return httpx.Traced(mux, "chat bridge")
 }
 
 func route[In traced, Out any, P interface {

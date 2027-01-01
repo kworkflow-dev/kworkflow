@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -165,6 +166,16 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, q *request) err
 		return &failure{http.StatusMethodNotAllowed, "", "this server takes " + allow + " here", "unsupported"}
 	}
 	if r.Method == http.MethodGet {
+		// A client that asks for one person would take the first of a whole list for them.
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return &failure{http.StatusBadRequest, "invalidValue", "the query doesn't parse", "invalid"}
+		}
+		for name := range query {
+			if strings.EqualFold(name, "filter") {
+				return &failure{http.StatusBadRequest, "invalidFilter", "this server takes no filter", "unsupported"}
+			}
+		}
 		if q.resource == "groups" {
 			return h.listGroups(w, r, q)
 		}

@@ -508,3 +508,26 @@ func TestReadBody(t *testing.T) {
 		t.Errorf("an aborted body: %d", status)
 	}
 }
+
+// A redirect of the mux answers before any handler of ours, so the query has to go in the outermost one.
+func TestNoQueryReachesATrace(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /page/", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(r.URL.RawQuery)) })
+	h := Traced(mux, "server", otelhttp.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))))
+	for path, body := range map[string]string{"/page/?link=secret": "link=secret", "/page?link=secret": "", "/missing?link=secret": ""} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if body != "" && w.Body.String() != body {
+			t.Errorf("%s: the handler saw the query %q", path, w.Body)
+		}
+	}
+	if len(rec.Ended()) != 3 {
+		t.Fatalf("%d spans", len(rec.Ended()))
+	}
+	for _, span := range rec.Ended() {
+		if got := fmt.Sprint(span.Attributes()); strings.Contains(got, "secret") {
+			t.Error(got)
+		}
+	}
+}

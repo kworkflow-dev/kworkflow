@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "github>kworkflow-dev/.github"
   ],
   "ignorePaths": [
     "**/node_modules/**",
@@ -19,17 +19,37 @@
     "github-actions",
     "helmv3",
     "dockerfile",
-    "kubernetes"
+    "kubernetes",
+    "custom.regex"
   ],
   "kubernetes": {
     "managerFilePatterns": [
       "/^examples/agentevals-regression/.+\\.yaml$/"
     ]
   },
-  "postUpdateOptions": [
-    "gomodTidy"
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.custom-gcl\\.yml$/"
+      ],
+      "matchStrings": [
+        "^version: (?<currentValue>v\\S+)"
+      ],
+      "depNameTemplate": "github.com/golangci/golangci-lint/v2",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^hack\\/check-mermaid\\.sh$/"
+      ],
+      "matchStrings": [
+        "--package=(?<depName>@?[^@\\s=]+)@(?<currentValue>[0-9][^\\s]*)"
+      ],
+      "datasourceTemplate": "npm"
+    }
   ],
-  "automerge": false,
   "packageRules": [
     {
       "groupName": "OpenTelemetry",

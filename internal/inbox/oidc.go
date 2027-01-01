@@ -203,6 +203,9 @@ func (o *OIDC) identify(r *http.Request) (Identity, error) {
 		return Identity{}, errors.New("the token's email_verified isn't true")
 	}
 	id := Identity{User: o.UserPrefix + user}
+	if address, _ := claims["email"].(string); claims["email_verified"] == true {
+		id.address = address
+	}
 	if token.Subject != "" {
 		id.signIn = o.Issuer + "#" + token.Subject
 	}

@@ -67,6 +67,9 @@ type Identity struct {
 	// signIn is the issuer, # and the subject of the ID token that the person signed in with, as an
 	// oidc account of a Person has it.
 	signIn string
+	// address is the ID token's email when it says email_verified is true. It is for a connect by link
+	// only, and goes into no answer, log or span (TestNoAddressGetsIntoALogOrAnAnswer).
+	address string
 	// chats are the accounts that the inbox checked, each as system:id: the chat account that the
 	// caller may act for, the sign-in, and the chat accounts and sign-ins of the person's record.
 	chats []string
@@ -231,6 +234,9 @@ type Inbox struct {
 	// Connector, when set, lets a chat bridge connect an account that no record lists to a pushed person by
 	// address (POST /v1/connect). Without it the route answers 404.
 	Connector connector
+	// Links, when set, lets a chat bridge give a person a link that connects their Slack account
+	// (POST /v1/connect, POST /v1/connect/link). Without it the second route answers 404.
+	Links *Links
 	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
 	// listed by assignment either way.
 	Access namespaceAccess
@@ -314,6 +320,7 @@ func (b *Inbox) routes() map[string]http.HandlerFunc {
 			return nil
 		}),
 		"POST /v1/connect":                                          b.connect(),
+		"POST /v1/connect/link":                                     b.connectLink(),
 		"GET /v1/runs":                                              b.actingFor("runs", b.listRuns),
 		"GET /v1/runs/{namespace}/{id...}":                          b.actingFor("run", b.getRun),
 		"GET /v1/requests/{namespace}":                              b.actingFor("requests", b.listRequests),

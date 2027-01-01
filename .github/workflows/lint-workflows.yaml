@@ -1,0 +1,13 @@
+name: lint-workflows
+
+on:
+  pull_request:
+    paths: [.github/**]
+
+permissions: {}
+
+jobs:
+  lint:
+    permissions:
+      contents: read
+    uses: kworkflow-dev/.github/.github/workflows/lint-workflows.yaml@4dd2cef9f49026b3810b99a90c01a81528f6b09b # v0.1.1

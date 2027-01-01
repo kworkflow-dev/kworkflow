@@ -40,24 +40,25 @@ type group struct {
 	Members    []member `json:"members"`
 }
 
-// groups lists the Groups of this source live, with the name that their source and externalID give. The
-// readers ignore a Group with another name, so a push does too.
+// groups lists the pushed Groups of this source live, with the name that their source and externalID give. The
+// readers ignore a pushed Group with another name, so a push does too. A hand-made Group is never listed
+// (TestAPushLeavesAHandMadeGroupAlone).
 func (h *Handler) groups(ctx context.Context) ([]v1alpha1.Group, error) {
 	var l v1alpha1.GroupList
 	if err := h.Kube.List(ctx, &l, ctrlclient.InNamespace(h.Namespace)); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(l.Items, func(g v1alpha1.Group) bool {
-		return g.Spec.Source != h.Source || g.Name != people.GroupName(g.Spec.Source, g.Spec.ExternalID)
+		return g.Spec.SCIM == nil || g.Spec.SCIM.Source != h.Source || g.Name != people.GroupName(g.Spec.SCIM.Source, g.Spec.SCIM.ExternalID)
 	}), nil
 }
 
 func viewGroup(g *v1alpha1.Group) group {
-	members := make([]member, len(g.Spec.Members))
-	for i, m := range g.Spec.Members {
+	members := make([]member, len(g.Spec.SCIM.Members))
+	for i, m := range g.Spec.SCIM.Members {
 		members[i] = member{string(m)}
 	}
-	return group{Schemas: []string{groupSchema}, ID: string(g.UID), ExternalID: g.Spec.ExternalID, Display: g.Spec.DisplayName, Members: members}
+	return group{Schemas: []string{groupSchema}, ID: string(g.UID), ExternalID: g.Spec.SCIM.ExternalID, Display: g.Spec.SCIM.DisplayName, Members: members}
 }
 
 func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request, q *request) error {
@@ -76,8 +77,8 @@ func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request, q *request)
 }
 
 // groupSpec is the spec that g makes. It refuses what the CRD would, so that the provider hears which field is wrong.
-func (h *Handler) groupSpec(g group) (v1alpha1.GroupSpec, error) {
-	s := v1alpha1.GroupSpec{Source: h.Source, ExternalID: g.ExternalID, DisplayName: g.Display}
+func (h *Handler) groupSpec(g group) (v1alpha1.GroupSCIM, error) {
+	s := v1alpha1.GroupSCIM{Source: h.Source, ExternalID: g.ExternalID, DisplayName: g.Display}
 	switch {
 	case g.ExternalID == "" || g.Display == "":
 		return s, invalid("externalId and displayName are required")
@@ -109,7 +110,7 @@ func (h *Handler) groupSpec(g group) (v1alpha1.GroupSpec, error) {
 // (TestAPutThatCannotBeStoredDeletesTheGroup).
 func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request, id string, body []byte) error {
 	ctx := r.Context()
-	var spec v1alpha1.GroupSpec
+	var spec v1alpha1.GroupSCIM
 	var refusal error
 	if r.Method != http.MethodDelete {
 		var g group
@@ -141,7 +142,7 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 		answer(w, q.status, nil)
 		return nil
 	}
-	if current != nil && spec.ExternalID != current.Spec.ExternalID {
+	if current != nil && spec.ExternalID != current.Spec.SCIM.ExternalID {
 		return invalid("externalId can't change. Delete the group and push another")
 	}
 	if refusal != nil {
@@ -151,7 +152,7 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 	if r.Method == http.MethodPost {
 		q.status = http.StatusCreated
 		current = nil
-		if i := slices.IndexFunc(all, func(g v1alpha1.Group) bool { return g.Spec.ExternalID == spec.ExternalID }); i >= 0 {
+		if i := slices.IndexFunc(all, func(g v1alpha1.Group) bool { return g.Spec.SCIM.ExternalID == spec.ExternalID }); i >= 0 {
 			current = &all[i]
 		}
 	}
@@ -160,9 +161,9 @@ func (h *Handler) writeGroup(w http.ResponseWriter, r *http.Request, q *request,
 		return &failure{http.StatusForbidden, "", fmt.Sprintf("this server keeps at most %d groups of one source", cmp.Or(h.limit, MaxPeople)), "limit"}
 	}
 	name := people.GroupName(h.Source, spec.ExternalID)
-	if current == nil || current.Spec.DisplayName != spec.DisplayName {
+	if current == nil || current.Spec.SCIM.DisplayName != spec.DisplayName {
 		for i := range all {
-			if all[i].Spec.DisplayName == spec.DisplayName && all[i].Name != name && all[i].DeletionTimestamp == nil {
+			if all[i].Spec.SCIM.DisplayName == spec.DisplayName && all[i].Name != name && all[i].DeletionTimestamp == nil {
 				h.Logger.WarnContext(ctx, "scim push refused: another group has this name", "audit", true, "source", h.Source, "record", name, "other", all[i].Name)
 				taken := conflict("another group of this source has this name, and two groups with one name stand for nobody. Rename one at the provider")
 				if r.Method == http.MethodPut {
@@ -210,18 +211,18 @@ func (h *Handler) unknownIn(ctx context.Context, members []types.UID) (int, erro
 
 // storeGroup creates a group, or changes its name and members with a merge patch that fails when somebody else
 // wrote it since it was read.
-func (h *Handler) storeGroup(ctx context.Context, current *v1alpha1.Group, spec v1alpha1.GroupSpec) (*v1alpha1.Group, error) {
+func (h *Handler) storeGroup(ctx context.Context, current *v1alpha1.Group, spec v1alpha1.GroupSCIM) (*v1alpha1.Group, error) {
 	var err error
 	var saved *v1alpha1.Group
 	switch {
 	case current == nil:
-		saved = &v1alpha1.Group{Namespace: h.Namespace, Name: people.GroupName(h.Source, spec.ExternalID), Spec: spec}
+		saved = &v1alpha1.Group{Namespace: h.Namespace, Name: people.GroupName(h.Source, spec.ExternalID), Spec: v1alpha1.GroupSpec{SCIM: &spec}}
 		err = h.Kube.Create(ctx, saved)
-	case current.Spec.DisplayName == spec.DisplayName && slices.Equal(current.Spec.Members, spec.Members):
+	case current.Spec.SCIM.DisplayName == spec.DisplayName && slices.Equal(current.Spec.SCIM.Members, spec.Members):
 		return current, nil
 	default:
 		saved = current.DeepCopy()
-		saved.Spec = spec
+		saved.Spec.SCIM = &spec
 		err = h.Kube.Patch(ctx, saved, ctrlclient.MergeFromWithOptions(current, ctrlclient.MergeFromWithOptimisticLock{}))
 	}
 	if apierrors.IsInvalid(err) {

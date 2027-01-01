@@ -610,3 +610,98 @@ func TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary(t *testing.T) {
 		return kube.List(t.Context(), &groups, ctrlclient.InNamespace(testNS)) == nil && len(groups.Items) == 0
 	})
 }
+
+// TestAHandMadeGroupAnswersATaskThroughTheBinary starts the server with SCIM off. Jan's record lists no group, a
+// hand-made Group lists him, and a task that names the Group is his to answer. Once the Group no longer lists him, the
+// server stops showing him the other task and refuses his answer.
+func TestAHandMadeGroupAnswersATaskThroughTheBinary(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	tc := dial(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	issuer, sign := testutil.OIDCIssuer(t)
+	jan := &v1alpha1.Person{Namespace: testNS, Name: "jan", Spec: v1alpha1.PersonSpec{User: "jan",
+		Accounts: []v1alpha1.Account{{System: v1alpha1.AccountOIDC, ID: issuer + "#j1"}}}}
+	team := &v1alpha1.Group{Namespace: testNS, Name: "release-approvers", Spec: v1alpha1.GroupSpec{Users: []v1alpha1.PrincipalName{"jan"}}}
+	apply(t, t.Context(), kube, &corev1.Namespace{Name: testNS}, jan, team)
+
+	dir := t.TempDir()
+	inboxTokens := filepath.Join(dir, "tokens.json")
+	if err := os.WriteFile(inboxTokens, []byte(`{"e2e-admin": {"user": "admin"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-hand-groups-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", inboxTokens, "--event-namespaces", testNS, "--oidc-issuer", issuer,
+			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub"}}
+	server.start()
+	t.Cleanup(server.crash)
+	base := "http://" + server.addr("http")
+	call := func(method, path, body string) (int, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+sign(map[string]any{"sub": "j1"}))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	tasks := func() map[string]bool {
+		status, out := call("GET", "/v1/tasks", "")
+		ids := map[string]bool{}
+		items, _ := out["tasks"].([]any)
+		for _, item := range items {
+			if id, ok := item.(map[string]any)["id"].(string); ok && status == http.StatusOK {
+				ids[id] = true
+			}
+		}
+		return ids
+	}
+
+	queue := testutil.Queue(t)
+	w := testutil.Worker(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+	for _, run := range []string{"first", "second"} {
+		if _, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "hand-groups-" + run + "-" + queue, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{
+			Definition: ir.Definition{Version: ir.Version, Namespace: testNS, Name: "groups-" + run, Digest: "sha256:groups-" + run, Steps: []ir.Step{{
+				Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
+				Approval: &ir.ApprovalStep{Policy: ir.Policy{Groups: []string{"release-approvers"}}, Title: "Ship it?"}}}},
+			Initiator: "octobob", InitiatorSystem: engine.SystemGitHub,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen map[string]bool
+	waitFor(t, 30*time.Second, "jan to see both tasks of the Group", func() bool { seen = tasks(); return len(seen) == 2 })
+	var first, second string
+	for id := range seen {
+		if first == "" {
+			first = id
+		} else {
+			second = id
+		}
+	}
+	if status, _ := call("POST", "/v1/tasks/respond", `{"id":"`+first+`","approved":true}`); status != http.StatusOK {
+		t.Fatalf("jan's answer for the Group got %d", status)
+	}
+
+	team.Spec.Users = []v1alpha1.PrincipalName{"nobody"}
+	if err := kube.Update(t.Context(), team); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "jan to lose the task once the Group drops him", func() bool { return len(tasks()) == 0 })
+	if status, _ := call("POST", "/v1/tasks/respond", `{"id":"`+second+`","approved":true}`); status == http.StatusOK {
+		t.Fatal("jan approved a task of a Group that dropped him")
+	}
+}

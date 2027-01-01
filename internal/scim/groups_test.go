@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -23,6 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/people"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const groupsPath = "/scim/v2/Groups?count=1000&startIndex=1"
@@ -113,8 +117,8 @@ func TestPocketIDSyncsGroups(t *testing.T) {
 	ctx := t.Context()
 	p.sync(t, pocketUser{id: "a"}, pocketUser{id: "b"}, pocketUser{id: "c"})
 	uid := func(id string) types.UID { return getPerson(t, admin, recordOf(id)).UID }
-	handMade := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName("another", "x"), Spec: v1alpha1.GroupSpec{Source: "another", ExternalID: "x", DisplayName: "Other"}}
-	oddName := &v1alpha1.Group{Namespace: namespace, Name: "g-" + strings.Repeat("1", 32), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "y", DisplayName: "Odd"}}
+	handMade := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName("another", "x"), Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: "another", ExternalID: "x", DisplayName: "Other"}}}
+	oddName := &v1alpha1.Group{Namespace: namespace, Name: "g-" + strings.Repeat("1", 32), Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: "y", DisplayName: "Odd"}}}
 	require.NoError(t, admin.Create(ctx, handMade))
 	require.NoError(t, admin.Create(ctx, oddName))
 	made := sent(t, map[string]string{"resource": "groups", "method": "POST", "outcome": "ok"})
@@ -122,9 +126,9 @@ func TestPocketIDSyncsGroups(t *testing.T) {
 	require.Equal(t, []string{"POST g1 201", "POST g2 201"}, p.syncGroups(t, pocketGroup{"g1", "Site Team", []string{"a", "b"}}, pocketGroup{"g2", "Empty", nil}))
 	require.EqualValues(t, 2, sent(t, map[string]string{"resource": "groups", "method": "POST", "outcome": "ok"})-made)
 	g1, _ := getGroup(t, admin, "g1")
-	require.Equal(t, v1alpha1.GroupSpec{Source: source, ExternalID: "g1", DisplayName: "Site Team", Members: []types.UID{uid("a"), uid("b")}}, g1.Spec)
+	require.Equal(t, v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: "g1", DisplayName: "Site Team", Members: []types.UID{uid("a"), uid("b")}}}, g1.Spec)
 	g2, _ := getGroup(t, admin, "g2")
-	require.Empty(t, g2.Spec.Members)
+	require.Empty(t, g2.Spec.SCIM.Members)
 	listed := p.expect(200, "GET", groupsPath, "")
 	require.EqualValues(t, 2, listed["totalResults"], "a group of another source and one with another name aren't listed")
 	for _, r := range listed["Resources"].([]any) {
@@ -159,8 +163,8 @@ func TestPocketIDSyncsGroups(t *testing.T) {
 	// A member goes out, another comes in, the name changes, and the empty group fills.
 	require.Equal(t, []string{"PUT g1 200", "PUT g2 200"}, p.syncGroups(t, pocketGroup{"g1", "Team", []string{"b", "c"}}, pocketGroup{"g2", "Empty", []string{"a"}}))
 	g1, _ = getGroup(t, admin, "g1")
-	require.Equal(t, "Team", g1.Spec.DisplayName)
-	require.Equal(t, []types.UID{uid("b"), uid("c")}, g1.Spec.Members)
+	require.Equal(t, "Team", g1.Spec.SCIM.DisplayName)
+	require.Equal(t, []types.UID{uid("b"), uid("c")}, g1.Spec.SCIM.Members)
 	require.Empty(t, p.syncGroups(t, pocketGroup{"g1", "Team", []string{"b", "c"}}, pocketGroup{"g2", "Empty", []string{"a"}}))
 
 	// A push of no groups deletes each group of the source that is named right, and no other.
@@ -169,7 +173,7 @@ func TestPocketIDSyncsGroups(t *testing.T) {
 	require.False(t, found)
 	for _, g := range []*v1alpha1.Group{handMade, oddName} {
 		require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(g), g))
-		require.Empty(t, g.Spec.Members)
+		require.Empty(t, g.Spec.SCIM.Members)
 	}
 	p.expect(404, "DELETE", "/scim/v2/Groups/"+string(g1.UID), "")
 	p.expect(404, "DELETE", "/scim/v2/Groups/"+string(handMade.UID), "")
@@ -190,7 +194,7 @@ func TestAMemberNobodyKnowsIsKeptAndTheRestCount(t *testing.T) {
 	out := p.expect(201, "POST", "/scim/v2/Groups", body)
 	require.Len(t, out["members"], 4, "the answer says what was sent")
 	g, _ := getGroup(t, admin, "g1")
-	require.Equal(t, []types.UID{a.UID, hand.UID, other.UID, "no-such-uid"}, g.Spec.Members)
+	require.Equal(t, []types.UID{a.UID, hand.UID, other.UID, "no-such-uid"}, g.Spec.SCIM.Members)
 	require.Contains(t, p.logs.String(), "scim group has members that count for nobody")
 	require.Contains(t, p.logs.String(), "members=3", "a record made by hand, a person of another source and an unknown UID")
 	p.expect(200, "PUT", "/scim/v2/Groups/"+out["id"].(string), body)
@@ -245,7 +249,7 @@ func TestAGroupOfTenThousandMembers(t *testing.T) {
 	out := p.expect(201, "POST", "/scim/v2/Groups", body(MaxMembers))
 	require.Len(t, out["members"], MaxMembers)
 	g, _ := getGroup(t, admin, "big")
-	require.Len(t, g.Spec.Members, MaxMembers)
+	require.Len(t, g.Spec.SCIM.Members, MaxMembers)
 	listed := p.expect(200, "GET", groupsPath, "")
 	require.Len(t, listed["Resources"].([]any)[0].(map[string]any)["members"], MaxMembers)
 	p.expect(200, "PUT", "/scim/v2/Groups/"+out["id"].(string), body(1))
@@ -269,7 +273,7 @@ func TestTwoGroupsWithOneNameAreRefused(t *testing.T) {
 	require.Contains(t, p.logs.String(), people.GroupName(source, "g1"))
 	require.NotContains(t, p.logs.String(), "Ops")
 	// A group that stands for nobody already, made by hand or by a race, can still be emptied or renamed.
-	dup := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "g4"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "g4", DisplayName: "Ops", Members: []types.UID{"x"}}}
+	dup := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "g4"), Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: "g4", DisplayName: "Ops", Members: []types.UID{"x"}}}}
 	require.NoError(t, admin.Create(t.Context(), dup))
 	p.expect(200, "PUT", "/scim/v2/Groups/"+string(dup.UID), `{"externalId":"g4","displayName":"Ops","members":[]}`)
 	p.expect(200, "PUT", "/scim/v2/Groups/"+string(dup.UID), `{"externalId":"g4","displayName":"Ops2"}`)
@@ -278,7 +282,7 @@ func TestTwoGroupsWithOneNameAreRefused(t *testing.T) {
 	require.Contains(t, out["detail"], "externalId can't change")
 
 	// A group that an operator's finalizer holds stands for nobody, so its name is free.
-	held := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "g5"), Finalizers: []string{"example.com/hold"}, Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "g5", DisplayName: "Held"}}
+	held := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "g5"), Finalizers: []string{"example.com/hold"}, Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: "g5", DisplayName: "Held"}}}
 	require.NoError(t, admin.Create(t.Context(), held))
 	p.expect(204, "DELETE", "/scim/v2/Groups/"+string(held.UID), "")
 	require.True(t, groupIn(t, admin, "g5"))
@@ -313,13 +317,13 @@ func TestAGroupWriteDecidesAgainAfterAConflict(t *testing.T) {
 	id := made("r1", "One")
 	p.h.Kube = between(kube, func() {
 		g, _ := getGroup(t, admin, "r1")
-		g.Spec.DisplayName = "Renamed"
+		g.Spec.SCIM.DisplayName = "Renamed"
 		require.NoError(t, admin.Update(ctx, &g))
 	})
 	p.expect(200, "PUT", "/scim/v2/Groups/"+id, `{"externalId":"r1","displayName":"One","members":[{"value":"m"}]}`)
 	g, _ := getGroup(t, admin, "r1")
-	require.Equal(t, "One", g.Spec.DisplayName)
-	require.Equal(t, []types.UID{"m"}, g.Spec.Members)
+	require.Equal(t, "One", g.Spec.SCIM.DisplayName)
+	require.Equal(t, []types.UID{"m"}, g.Spec.SCIM.Members)
 
 	// The group is deleted in between.
 	id = made("r2", "Two")
@@ -334,7 +338,7 @@ func TestAGroupWriteDecidesAgainAfterAConflict(t *testing.T) {
 		p.h.Kube = interceptor.NewClient(kube, interceptor.Funcs{Delete: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
 			once.Do(func() {
 				require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6")}))
-				require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "r6", DisplayName: "Six"}}))
+				require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6"), Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: "r6", DisplayName: "Six"}}}))
 			})
 			return c.Delete(ctx, obj, opts...)
 		}})
@@ -342,13 +346,13 @@ func TestAGroupWriteDecidesAgainAfterAConflict(t *testing.T) {
 		require.True(t, groupIn(t, admin, "r6"), method)
 	}
 	p.h.Kube = between(kube, func() {
-		require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r3"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "r3", DisplayName: "Three"}}))
+		require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r3"), Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: "r3", DisplayName: "Three"}}}))
 	})
 
 	// Another server creates the group in between: this create meets "already exists" and fills the group in.
 	p.expect(201, "POST", "/scim/v2/Groups", `{"externalId":"r3","displayName":"Three","members":[{"value":"m"}]}`)
 	g, _ = getGroup(t, admin, "r3")
-	require.Equal(t, []types.UID{"m"}, g.Spec.Members)
+	require.Equal(t, []types.UID{"m"}, g.Spec.SCIM.Members)
 }
 
 func TestTwoServersPushTheSameGroupAtOnce(t *testing.T) {
@@ -379,14 +383,14 @@ func TestTheAdmissionPolicyHoldsTheServerToPushedGroups(t *testing.T) {
 	admin, kube := cluster(t)
 	ctx := t.Context()
 	mk := func(externalID string, f func(*v1alpha1.Group)) *v1alpha1.Group {
-		g := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, externalID), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: externalID, DisplayName: externalID}}
+		g := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, externalID), Spec: v1alpha1.GroupSpec{SCIM: &v1alpha1.GroupSCIM{Source: source, ExternalID: externalID, DisplayName: externalID}}}
 		if f != nil {
 			f(g)
 		}
 		return g
 	}
 	for what, g := range map[string]*v1alpha1.Group{
-		"another source": mk("c1", func(g *v1alpha1.Group) { g.Spec.Source = "okta" }),
+		"another source": mk("c1", func(g *v1alpha1.Group) { g.Spec.SCIM.Source = "okta" }),
 		"a label":        mk("c2", func(g *v1alpha1.Group) { g.Labels = map[string]string{"a": "b"} }),
 		"an annotation":  mk("c3", func(g *v1alpha1.Group) { g.Annotations = map[string]string{"a": "b"} }),
 		"a finalizer":    mk("c4", func(g *v1alpha1.Group) { g.Finalizers = []string{"example.com/x"} }),
@@ -412,7 +416,7 @@ func TestTheAdmissionPolicyHoldsTheServerToPushedGroups(t *testing.T) {
 		require.ErrorContains(t, kube.Patch(ctx, changed, ctrlclient.MergeFrom(own)), "ValidatingAdmissionPolicy", what)
 	}
 	changed := own.DeepCopy()
-	changed.Spec.Members = []types.UID{"m"}
+	changed.Spec.SCIM.Members = []types.UID{"m"}
 	require.NoError(t, kube.Patch(ctx, changed, ctrlclient.MergeFrom(own)))
 
 	// An operator's finalizer stays, and the server may still change the Group, but not add or take one out.
@@ -420,7 +424,7 @@ func TestTheAdmissionPolicyHoldsTheServerToPushedGroups(t *testing.T) {
 	own.Finalizers = []string{"example.com/hold"}
 	require.NoError(t, admin.Update(ctx, own))
 	held := own.DeepCopy()
-	own.Spec.Members = []types.UID{"n"}
+	own.Spec.SCIM.Members = []types.UID{"n"}
 	require.NoError(t, kube.Patch(ctx, own, ctrlclient.MergeFrom(held)))
 	kept := own.DeepCopy()
 	own.Finalizers = nil
@@ -432,10 +436,10 @@ func TestTheAdmissionPolicyHoldsTheServerToPushedGroups(t *testing.T) {
 	require.NoError(t, admin.Update(ctx, own))
 
 	// It can't change or delete a Group of another source, which an operator may have written as a grant.
-	theirs := mk("x", func(g *v1alpha1.Group) { g.Spec.Source = "okta"; g.Name = "g-" + strings.Repeat("a", 32) })
+	theirs := mk("x", func(g *v1alpha1.Group) { g.Spec.SCIM.Source = "okta"; g.Name = "g-" + strings.Repeat("a", 32) })
 	require.NoError(t, admin.Create(ctx, theirs))
 	before := theirs.DeepCopy()
-	theirs.Spec.Members = []types.UID{"m"}
+	theirs.Spec.SCIM.Members = []types.UID{"m"}
 	require.ErrorContains(t, kube.Patch(ctx, theirs, ctrlclient.MergeFrom(before)), "ValidatingAdmissionPolicy")
 	require.ErrorContains(t, kube.Delete(ctx, before), "ValidatingAdmissionPolicy")
 	require.NoError(t, kube.Delete(ctx, own))
@@ -533,8 +537,8 @@ func TestTwoGroupsThatSwapNamesConverge(t *testing.T) {
 	for id, name := range map[string]string{"g1": "Interns", "g2": "Admins"} {
 		g, found := getGroup(t, admin, id)
 		require.True(t, found)
-		require.Equal(t, name, g.Spec.DisplayName)
-		require.NotEmpty(t, g.Spec.Members)
+		require.Equal(t, name, g.Spec.SCIM.DisplayName)
+		require.NotEmpty(t, g.Spec.SCIM.Members)
 	}
 }
 
@@ -555,7 +559,7 @@ func TestTheAPIServersRefusalOfAGroupDeletesNothing(t *testing.T) {
 	require.NotContains(t, p.logs.String(), "SECRETVALUE")
 	g, found := getGroup(t, admin, "g1")
 	require.True(t, found)
-	require.Equal(t, []types.UID{"u"}, g.Spec.Members)
+	require.Equal(t, []types.UID{"u"}, g.Spec.SCIM.Members)
 	require.NotContains(t, p.logs.String(), "refused and deleted")
 }
 
@@ -573,4 +577,68 @@ func TestAGroupWriteStopsAfterFiveConflicts(t *testing.T) {
 	})
 	p.expect(503, "PUT", "/scim/v2/Groups/"+id, `{"externalId":"g1","displayName":"Ops","members":[{"value":"u"}]}`)
 	require.EqualValues(t, 5, patches.Load())
+}
+
+// The server can't write a Group that an operator wrote by hand, and a push never lists, takes over, counts or
+// deletes one, also when it has the name that a push would give.
+func TestAPushLeavesAHandMadeGroupAlone(t *testing.T) {
+	cfg, admin, kube := clusterCfg(t, "people.connect.byEmail=true")
+	ctx := t.Context()
+	p := newPush(t, kube)
+	p.sync(t, pocketUser{id: "a"})
+	user := issuer + "#a"
+
+	mine := &v1alpha1.Group{Namespace: namespace, Name: "release-approvers", Spec: v1alpha1.GroupSpec{Users: []v1alpha1.PrincipalName{v1alpha1.PrincipalName(user)}}}
+	require.ErrorContains(t, kube.Create(ctx, mine.DeepCopy()), "ValidatingAdmissionPolicy", "the server makes none")
+	require.NoError(t, admin.Create(ctx, mine))
+	// The name that a push of this externalID would give, with users in it.
+	taken := &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "g1"), Spec: v1alpha1.GroupSpec{Users: []v1alpha1.PrincipalName{"x"}}}
+	require.NoError(t, admin.Create(ctx, taken))
+	before := mine.DeepCopy()
+	mine.Spec.Users = []v1alpha1.PrincipalName{"someone"}
+	require.ErrorContains(t, kube.Patch(ctx, mine, ctrlclient.MergeFrom(before)), "ValidatingAdmissionPolicy", "the server changes none")
+	require.ErrorContains(t, kube.Delete(ctx, before), "ValidatingAdmissionPolicy", "the server deletes none")
+
+	require.Equal(t, 0.0, p.expect(200, "GET", groupsPath, "")["totalResults"], "a push lists none")
+	p.expect(404, "PUT", "/scim/v2/Groups/"+string(before.UID), `{"externalId":"r","displayName":"release-approvers"}`)
+	p.expect(404, "DELETE", "/scim/v2/Groups/"+string(taken.UID), "")
+
+	// The push creates, renames, changes and deletes its own Group while the hand-made one lists the same person,
+	// and the person has each group for as long as its own Group says.
+	g, ctx2 := errgroup.WithContext(ctx)
+	ctx2, cancel := context.WithCancel(ctx2)
+	x, err := people.Watch(ctx2, g, cfg, namespace, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	t.Cleanup(func() { cancel(); _ = g.Wait() })
+	has := func(want ...string) {
+		t.Helper()
+		var got []string
+		require.Eventually(t, func() bool {
+			a, err := x.Lookup(ctx, user)
+			if err != nil || a.Person == nil {
+				return false
+			}
+			got, _, err = x.Groups(ctx, a.Person)
+			return err == nil && slices.Equal(got, want)
+		}, testutil.Scale(30*time.Second), 20*time.Millisecond, "have %v, want %v", got, want)
+	}
+	has("release-approvers")
+	status, _ := p.call("POST", "/scim/v2/Groups", `{"externalId":"g1","displayName":"Clash"}`)
+	require.GreaterOrEqual(t, status, 500, "a push can't take over the object that holds its name")
+	p.syncGroups(t, pocketGroup{"g2", "Site Team", []string{"a"}})
+	has("pocket-id:Site Team", "release-approvers")
+	p.syncGroups(t, pocketGroup{"g2", "Sites", []string{"a"}})
+	has("pocket-id:Sites", "release-approvers")
+	p.syncGroups(t, pocketGroup{"g2", "Sites", nil})
+	has("release-approvers")
+	p.syncGroups(t, pocketGroup{"g2", "Sites", []string{"a"}})
+	has("pocket-id:Sites", "release-approvers")
+	p.syncGroups(t)
+	has("release-approvers")
+
+	var left v1alpha1.Group
+	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(before), &left))
+	require.Equal(t, before.ResourceVersion, left.ResourceVersion, "the hand-made Group was never written")
+	require.NoError(t, admin.Get(ctx, ctrlclient.ObjectKeyFromObject(taken), taken))
+	require.Equal(t, []v1alpha1.PrincipalName{"x"}, taken.Spec.Users)
 }

@@ -35,7 +35,7 @@ import (
 const (
 	// MaxGroups is the most groups a Person may list.
 	MaxGroups = 32
-	// MaxPushedGroups is the most pushed groups that a Person may be in.
+	// MaxPushedGroups is the most Groups, pushed or by hand, that a Person may be in.
 	MaxPushedGroups = 200
 
 	ConditionNameMismatch = "NameMismatch"
@@ -72,7 +72,7 @@ func GroupName(source, externalID string) string {
 
 // pushedName is the group that a member of g has. A source has no colon, so the name
 // says which source it comes from, whatever the displayName holds (TestAGroupNameSaysItsSource).
-func pushedName(g *v1alpha1.Group) string { return g.Spec.Source + ":" + g.Spec.DisplayName }
+func pushedName(g *v1alpha1.Group) string { return g.Spec.SCIM.Source + ":" + g.Spec.SCIM.DisplayName }
 
 // Answer is what a lookup found. The zero Answer says that no record matches.
 type Answer struct {
@@ -224,14 +224,17 @@ const (
 // The cache's indexes of the Groups that are named after their source and externalID: by member UID
 // and by pushed name.
 const (
-	memberField     = "spec.members"
+	memberField     = "spec.scim.members"
 	pushedNameField = "pushedName"
+	usersField      = "spec.users"
 )
 
-// named says whether g has the name that its source and externalID give. A Group without it is
-// in no index (TestAGroupNamedWrongCountsForNobody), and neither is one that is being deleted
+// named says whether g may count. A pushed Group must have the name that its source and externalID give
+// (TestAGroupNamedWrongCountsForNobody). One that is being deleted is in no index
 // (TestAGroupBeingDeletedCountsForNobody).
-func named(g *v1alpha1.Group) bool { return g.Name == GroupName(g.Spec.Source, g.Spec.ExternalID) }
+func named(g *v1alpha1.Group) bool {
+	return g.Spec.SCIM == nil || g.Name == GroupName(g.Spec.SCIM.Source, g.Spec.SCIM.ExternalID)
+}
 
 func accountKey(a v1alpha1.Account) string { return string(a.System) + "/" + a.ID }
 
@@ -239,7 +242,7 @@ func accountKey(a v1alpha1.Account) string { return string(a.System) + "/" + a.I
 type Option func(*Index)
 
 // WithoutGroups has Watch follow the Persons alone. Listed and Confirm then leave Groups out
-// (TestWithoutGroupsTheIndexFollowsPersonsAlone). Groups fails for a pushed person.
+// (TestWithoutGroupsTheIndexFollowsPersonsAlone). Don't call Groups on such an index.
 func WithoutGroups() Option { return func(x *Index) { x.noGroups = true } }
 
 // Watch starts following the Persons and the Groups in namespace. It returns before they are listed, and
@@ -347,25 +350,33 @@ func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
 	if err != nil {
 		return err
 	}
-	valid := func(key func(*v1alpha1.Group) []string) ctrlclient.IndexerFunc {
+	// valid keeps a Group whose kind is the one asked for, whose name is right and that isn't being deleted.
+	valid := func(pushed bool, key func(*v1alpha1.Group) []string) ctrlclient.IndexerFunc {
 		return func(o ctrlclient.Object) []string {
-			if g := o.(*v1alpha1.Group); named(g) && g.DeletionTimestamp == nil {
+			if g := o.(*v1alpha1.Group); (g.Spec.SCIM != nil) == pushed && named(g) && g.DeletionTimestamp == nil {
 				return key(g)
 			}
 			return nil
 		}
 	}
-	for field, key := range map[string]func(*v1alpha1.Group) []string{
-		memberField: func(g *v1alpha1.Group) []string {
-			members := make([]string, len(g.Spec.Members))
-			for i, m := range g.Spec.Members {
+	for field, index := range map[string]ctrlclient.IndexerFunc{
+		memberField: valid(true, func(g *v1alpha1.Group) []string {
+			members := make([]string, len(g.Spec.SCIM.Members))
+			for i, m := range g.Spec.SCIM.Members {
 				members[i] = string(m)
 			}
 			return members
-		},
-		pushedNameField: func(g *v1alpha1.Group) []string { return []string{pushedName(g)} },
+		}),
+		pushedNameField: valid(true, func(g *v1alpha1.Group) []string { return []string{pushedName(g)} }),
+		usersField: valid(false, func(g *v1alpha1.Group) []string {
+			users := make([]string, len(g.Spec.Users))
+			for i, u := range g.Spec.Users {
+				users[i] = string(u)
+			}
+			return users
+		}),
 	} {
-		if err := x.cache.IndexField(ctx, &v1alpha1.Group{}, field, valid(key)); err != nil {
+		if err := x.cache.IndexField(ctx, &v1alpha1.Group{}, field, index); err != nil {
 			return err
 		}
 	}
@@ -438,10 +449,11 @@ func (x *Index) Account(ctx context.Context, account v1alpha1.Account) (Answer, 
 	return byAccount(account, records), nil
 }
 
-// Groups are the groups of p: its own, and <source>:<displayName> of each Group that lists p's UID
-// and has p's scim source, sorted and with no name twice (TestGroupsComeSortedAndOnce). It fails when
-// the copy may be too old, as Lookup does. refused says why p gets none, for the log. p is refused with more than
-// MaxPushedGroups pushed groups (TestAPersonInTooManyGroupsIsRefused). A name that two Groups have is left out
+// Groups are the groups of p: its own, the name of each hand-made Group that lists p's user, and
+// <source>:<displayName> of each pushed Group that lists p's UID and has p's scim source, sorted and with
+// no name twice (TestGroupsComeSortedAndOnce, TestAHandMadeGroupGivesItsNameToAListedPerson). It fails when
+// the copy may be too old, as Lookup does. refused says why p gets none, for the log. p is refused in more than
+// MaxPushedGroups Groups (TestAPersonInTooManyGroupsIsRefused). A pushed name that two Groups have is left out
 // (TestTwoGroupsWithOneNameStandForNobody).
 func (x *Index) Groups(ctx context.Context, p *v1alpha1.Person) (groups []string, refused string, err error) {
 	if err := cmp.Or(x.Listed(ctx), x.tooOld()); err != nil {
@@ -453,16 +465,22 @@ func (x *Index) Groups(ctx context.Context, p *v1alpha1.Person) (groups []string
 	for _, g := range p.Spec.Groups {
 		groups = append(groups, string(g))
 	}
-	if p.Spec.SCIM == nil {
-		return slices.Compact(slices.Sorted(slices.Values(groups))), "", nil
-	}
-	member, err := x.groupsBy(ctx, memberField, string(p.UID))
+	byHand, err := x.groupsBy(ctx, usersField, string(p.Spec.User))
 	if err != nil {
 		return nil, "", err
 	}
-	member = slices.DeleteFunc(member, func(g v1alpha1.Group) bool { return g.Spec.Source != p.Spec.SCIM.Source })
-	if len(member) > MaxPushedGroups {
-		return nil, fmt.Sprintf("the Person %s is in more than %d pushed groups", p.Name, MaxPushedGroups), nil
+	var member []v1alpha1.Group
+	if p.Spec.SCIM != nil {
+		if member, err = x.groupsBy(ctx, memberField, string(p.UID)); err != nil {
+			return nil, "", err
+		}
+		member = slices.DeleteFunc(member, func(g v1alpha1.Group) bool { return g.Spec.SCIM.Source != p.Spec.SCIM.Source })
+	}
+	if len(member)+len(byHand) > MaxPushedGroups {
+		return nil, fmt.Sprintf("the Person %s is in more than %d Groups", p.Name, MaxPushedGroups), nil
+	}
+	for i := range byHand {
+		groups = append(groups, byHand[i].Name)
 	}
 	for i := range member {
 		name := pushedName(&member[i])

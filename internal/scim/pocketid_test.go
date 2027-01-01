@@ -140,12 +140,12 @@ func TestARealPocketIDPushesPeopleAndGroups(t *testing.T) {
 	member := func(g created) []types.UID {
 		got, found := getGroup(t, admin, g.ID)
 		require.True(t, found)
-		return got.Spec.Members
+		return got.Spec.SCIM.Members
 	}
 	name := func(g created) string {
 		got, found := getGroup(t, admin, g.ID)
 		require.True(t, found)
-		return got.Spec.DisplayName
+		return got.Spec.SCIM.DisplayName
 	}
 	uid := func(u created) types.UID { return getPerson(t, admin, recordOf(u.ID)).UID }
 

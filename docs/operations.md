@@ -1796,6 +1796,30 @@ server, then terminated and written to again, did this:
 
 A thread that such a signal started replays on both.
 
+The first release after 0.39.0-alpha.15 moves the fields of a `Group` into `spec.scim`, so that a Group can list people by
+name instead. The new CRD prunes the old fields, so a Group in the old shape reads as an empty object that counts for
+nobody. It keeps its name, so the push of that group finds the name taken and fails with `503` instead of healing it. Deleting the
+pushed Groups before the upgrade doesn't help, because the old server's next push makes them again in the old shape. Upgrade in this order:
+
+1. Save the Groups that you wrote by hand for 0.39.0-alpha.15, with `kubectl get groups.kworkflow.dev -o yaml`.
+2. Upgrade the CRDs and the chart together. The chart's admission policy for Groups changes with the CRD.
+3. Delete every Group. This works although the stored objects are invalid:
+
+   ```shell
+   kubectl --namespace <namespace> delete groups.kworkflow.dev --all
+   ```
+
+4. Apply the Groups that you saved again in the new shape: `spec.users` for names, or `spec.scim` around `source`, `externalID`,
+   `displayName` and `members` where a Group stands in for a pushed one.
+5. Start a sync at the identity provider. Its push makes the pushed Groups again.
+
+From step 2 until step 4, nobody has the groups that you wrote by hand, and until the push in step 5 nobody has the pushed ones.
+Nobody can answer an approval through such a group then, and its timeout goes on. Somebody who may start a Workflow
+only through such a group is refused. Upgrade when no such approval is close to its end. Run the delete command once. It deletes
+the Groups that have `users` too, so don't run it again later. Envtest showed steps 2 to 5 with a stored old Group: the
+push's `POST` got `503` before the delete, the delete removed the invalid object, and the next push made the Group
+again.
+
 The first release with `server.replicas` runs two pods each of the server, the worker and the
 controller by default, where it ran one. The second pods request 110m CPU and 320Mi of memory
 together, and may use up to 1280Mi. Set `server.replicas`, `worker.replicas` and `controller.replicas` to 1 to keep one

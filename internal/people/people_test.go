@@ -2,6 +2,7 @@ package people
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
@@ -347,13 +350,13 @@ func TestAPushedInactiveSurvivesAGitOpsApply(t *testing.T) {
 	require.ErrorContains(t, apply("git", handover("other", "1")), "source can't change")
 	require.ErrorContains(t, apply("push", map[string]any{"user": "jane", "scim": map[string]any{"source": "pocket-id", "externalID": "1", "inactive": "Gone"}}), "Unsupported value")
 
-	for _, source := range []string{"system", "kworkflow", "machine"} {
+	for _, source := range ReservedSources {
 		fresh := map[string]any{"user": source + "-person", "scim": map[string]any{"source": source, "externalID": "1"}}
 		obj := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Person",
 			"metadata": map[string]any{"name": source + "-person", "namespace": namespace}, "spec": fresh,
 		}}
-		require.ErrorContains(t, kube.Create(t.Context(), obj), "source can't be system, kworkflow or machine", source)
+		require.ErrorContains(t, kube.Create(t.Context(), obj), "source can't be system, kworkflow, machine, oidc or kubeadm", source)
 	}
 }
 
@@ -398,30 +401,37 @@ func TestTheChartKnowsEveryFieldOfAPerson(t *testing.T) {
 	require.ElementsMatch(t, nested, strings.Fields(strings.ReplaceAll(string(listed[1]), `"`, "")))
 }
 
-// The API server takes each record of the example, and the server would mark none.
+// The API server takes each record and group of the example, and the server would mark none.
 func TestTheExampleRecordsAreAccepted(t *testing.T) {
 	_, kube := cluster(t)
 	file, err := os.Open(filepath.Join("..", "..", "examples", "people", "people.yaml"))
 	require.NoError(t, err)
 	defer file.Close()
 	decoder := yaml.NewYAMLOrJSONDecoder(file, 4096)
-	users := 0
+	users, groups := 0, 0
 	for {
-		var p v1alpha1.Person
-		if err := decoder.Decode(&p); err == io.EOF {
+		var u unstructured.Unstructured
+		if err := decoder.Decode(&u.Object); err == io.EOF {
 			break
 		} else {
 			require.NoError(t, err)
 		}
-		require.Equal(t, namespace, p.Namespace)
-		require.NoError(t, kube.Create(t.Context(), &p), p.Name)
-		require.Equal(t, NameFor(string(p.Spec.User)), p.Name)
+		require.Equal(t, namespace, u.GetNamespace())
+		require.NoError(t, kube.Create(t.Context(), &u), u.GetName())
+		if u.GetKind() == "Group" {
+			spec, _ := u.Object["spec"].(map[string]any)
+			require.Equal(t, GroupName(spec["source"].(string), spec["externalID"].(string)), u.GetName())
+			groups++
+			continue
+		}
+		user, _, _ := unstructured.NestedString(u.Object, "spec", "user")
+		require.Equal(t, NameFor(user), u.GetName())
 		users++
 	}
 	require.Equal(t, 5, users)
+	require.Equal(t, 1, groups)
 }
 
-// acts says whether a lookup lets user act.
 func acts(t *testing.T, x *Index, user string) bool {
 	answer, err := x.Lookup(t.Context(), user)
 	return err == nil && answer.Person != nil
@@ -503,7 +513,7 @@ func TestTheServerMarksWhatTheCRDCanNotRefuse(t *testing.T) {
 // with what to do. An API server that doesn't answer is no reason to stop, and a lookup
 // fails until it does.
 func TestWatchFailsWithoutTheCRD(t *testing.T) {
-	older, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^p]*.yaml"))
+	older, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^pg]*.yaml"))
 	require.NoError(t, err)
 	require.Len(t, older, 3)
 	cfg, _ := cluster(t, older...)
@@ -737,7 +747,7 @@ func TestAWatchThatStaysBrokenIsCounted(t *testing.T) {
 	for _, obj := range []ctrlclient.Object{
 		&corev1.Namespace{Name: namespace}, &alice,
 		&rbacv1.Role{Namespace: namespace, Name: "server-people",
-			Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people"}, Verbs: []string{"get", "list", "watch"}}}},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people", "groups"}, Verbs: []string{"get", "list", "watch"}}}},
 		binding,
 	} {
 		require.NoError(t, kube.Create(t.Context(), obj))
@@ -971,6 +981,9 @@ type moving struct {
 
 func (m *moving) List(ctx context.Context, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
 	ctx = context.WithoutCancel(ctx)
+	if list.GetObjectKind().GroupVersionKind().Kind == "GroupList" {
+		return m.Client.List(ctx, list, opts...)
+	}
 	n := len(m.starts)
 	if n >= 3 && (m.x.confirmed.Load().Before(m.starts[n-3]) || m.x.confirmed.Load().After(m.starts[n-2])) {
 		m.wrong.Store(true)
@@ -1051,5 +1064,427 @@ func TestAWatchThatIsStuckOnOneRecordStopsTheAnswers(t *testing.T) {
 				return errors.Is(err, ErrOld)
 			}, testutil.Scale(20*time.Second), 5*time.Millisecond)
 		})
+	}
+}
+
+// group is the Group of source and id, in the group name, with these members.
+func group(source, id, name string, members ...types.UID) v1alpha1.Group {
+	return v1alpha1.Group{Namespace: namespace, Name: GroupName(source, id),
+		Spec: v1alpha1.GroupSpec{Source: source, ExternalID: id, DisplayName: name, Members: members}}
+}
+
+// pushed makes a person come from source.
+func pushed(source string) func(*v1alpha1.Person) {
+	return func(p *v1alpha1.Person) {
+		p.Spec.SCIM = &v1alpha1.PersonSCIM{Source: source, ExternalID: "id-" + p.Name}
+	}
+}
+
+// groupsOf is what x says of the person who is stored as name, read from the API server so that it has a UID.
+func groupsOf(t *testing.T, x *Index, kube ctrlclient.Client, name string) ([]string, string, error) {
+	t.Helper()
+	var p v1alpha1.Person
+	if err := kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: NameFor(name)}, &p); err != nil {
+		return nil, "", err
+	}
+	return x.Groups(t.Context(), &p)
+}
+
+// becomes waits until name has exactly these groups, and nothing refused them.
+func becomes(t *testing.T, x *Index, kube ctrlclient.Client, name string, want ...string) {
+	t.Helper()
+	var got []string
+	var refused string
+	require.Eventually(t, func() bool {
+		var err error
+		got, refused, err = groupsOf(t, x, kube, name)
+		return err == nil && refused == "" && slices.Equal(got, want)
+	}, testutil.Scale(30*time.Second), 10*time.Millisecond, "%s has %v (refused: %q), want %v", name, got, refused, want)
+}
+
+// A member has the record's groups and <source>:<displayName> of each group that lists the person's UID, and
+// a change counts at once. A removed member, an empty group and a renamed group show.
+func TestAMemberHasTheGroupsOfTheRecordAndThePushedOnes(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"), func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"ops"} })
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	site := group("pocket-id", "g1", "Site Team", alice.UID)
+	require.NoError(t, kube.Create(t.Context(), &site))
+	becomes(t, x, kube, "alice", "ops", "pocket-id:Site Team")
+
+	renamed := site.DeepCopy()
+	site.Spec.DisplayName = "Sites"
+	require.NoError(t, kube.Patch(t.Context(), &site, ctrlclient.MergeFrom(renamed)))
+	becomes(t, x, kube, "alice", "ops", "pocket-id:Sites")
+
+	emptied := site.DeepCopy()
+	site.Spec.Members = nil
+	require.NoError(t, kube.Patch(t.Context(), &site, ctrlclient.MergeFrom(emptied)))
+	becomes(t, x, kube, "alice", "ops")
+}
+
+// Only a pushed person of the group's source is a member. A member UID that no Person has, that belongs to
+// a person who was deleted and made again, or that a person of another source has, counts for nobody.
+func TestOnlyAPushedMemberOfTheSameSourceCounts(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	for name, change := range map[string]func(*v1alpha1.Person){"same": pushed("pocket-id"), "other": pushed("entra"), "byhand": func(*v1alpha1.Person) {}, "again": pushed("pocket-id")} {
+		p := person(name, change)
+		require.NoError(t, kube.Create(t.Context(), &p))
+	}
+	uid := func(name string) types.UID {
+		var p v1alpha1.Person
+		require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: name}, &p))
+		return p.UID
+	}
+	old := uid("again")
+	require.NoError(t, kube.Delete(t.Context(), &v1alpha1.Person{Namespace: namespace, Name: "again"}))
+	again := person("again", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &again))
+	site := group("pocket-id", "g1", "Site Team", uid("same"), uid("other"), uid("byhand"), old, "no-such-uid")
+	require.NoError(t, kube.Create(t.Context(), &site))
+	becomes(t, x, kube, "same", "pocket-id:Site Team")
+	for _, name := range []string{"other", "byhand", "again"} {
+		becomes(t, x, kube, name)
+	}
+}
+
+// A person whom the provider made inactive, or whom an admin suspended, gets nothing from a group.
+func TestAnInactiveMemberGetsNothingFromAGroup(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	bob := person("bob", pushed("pocket-id"), func(p *v1alpha1.Person) { p.Spec.SCIM.Inactive = v1alpha1.InactiveDisabled })
+	carol := person("carol", pushed("pocket-id"), func(p *v1alpha1.Person) { p.Spec.Suspended = true })
+	for _, p := range []*v1alpha1.Person{&bob, &carol} {
+		require.NoError(t, kube.Create(t.Context(), p))
+	}
+	site := group("pocket-id", "g1", "Site Team", bob.UID, carol.UID)
+	require.NoError(t, kube.Create(t.Context(), &site))
+	for _, name := range []string{"bob", "carol"} {
+		require.Eventually(t, func() bool {
+			got, refused, err := groupsOf(t, x, kube, name)
+			return err == nil && refused != "" && got == nil
+		}, testutil.Scale(30*time.Second), 10*time.Millisecond, name)
+	}
+}
+
+// Two Groups with one source and displayName stand for nobody, as two Persons with one account do. Each is
+// another name once one is renamed. A Group with the wrong name for its source and ID counts for nothing and
+// doesn't spoil the name of a right one.
+func TestTwoGroupsWithOneNameStandForNobody(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	one, two := group("pocket-id", "g1", "Site Team", alice.UID), group("pocket-id", "g2", "Site Team", alice.UID)
+	for _, g := range []*v1alpha1.Group{&one, &two} {
+		require.NoError(t, kube.Create(t.Context(), g))
+	}
+	becomes(t, x, kube, "alice")
+	renamed := two.DeepCopy()
+	two.Spec.DisplayName = "Site Team 2"
+	require.NoError(t, kube.Patch(t.Context(), &two, ctrlclient.MergeFrom(renamed)))
+	becomes(t, x, kube, "alice", "pocket-id:Site Team", "pocket-id:Site Team 2")
+}
+
+func TestAGroupNamedWrongCountsForNobody(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	wrong := group("pocket-id", "g1", "Site Team", alice.UID)
+	wrong.Name = "g-" + strings.Repeat("0", 32)
+	right := group("pocket-id", "g2", "Site Team", alice.UID)
+	for _, g := range []*v1alpha1.Group{&wrong, &right} {
+		require.NoError(t, kube.Create(t.Context(), g))
+	}
+	becomes(t, x, kube, "alice", "pocket-id:Site Team")
+	require.NoError(t, kube.Delete(t.Context(), &right))
+	becomes(t, x, kube, "alice")
+}
+
+// A Group that an operator's finalizer keeps after its delete counts for nobody, so that a removal takes the rights away at once.
+func TestAGroupBeingDeletedCountsForNobody(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	held := group("pocket-id", "g1", "Site Team", alice.UID)
+	held.Finalizers = []string{"example.com/hold"}
+	require.NoError(t, kube.Create(t.Context(), &held))
+	becomes(t, x, kube, "alice", "pocket-id:Site Team")
+	require.NoError(t, kube.Delete(t.Context(), &held))
+	becomes(t, x, kube, "alice")
+}
+
+// The name of a pushed group says its source. The source has no colon, so a displayName with one makes
+// no other source's name, and the CRD refuses a source that has one. An own group that equals a pushed
+// name is a grant of its own, and shows once.
+func TestAGroupNameSaysItsSource(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("a"), func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"a:b:c", "dev"} })
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	tricky := group("a", "g1", "b:c", alice.UID)
+	require.NoError(t, kube.Create(t.Context(), &tricky))
+	becomes(t, x, kube, "alice", "a:b:c", "dev")
+
+	colon := group("a:b", "g2", "x")
+	require.ErrorContains(t, kube.Create(t.Context(), &colon), "source")
+	for _, source := range []string{"oidc", "kubeadm"} {
+		reserved := group(source, "g3", "x")
+		require.ErrorContains(t, kube.Create(t.Context(), &reserved), "source can't be")
+	}
+}
+
+// What Groups returns is sorted and has no name twice, so the same person gives the same slice each time
+// and the caches of access reviews hit.
+func TestGroupsComeSortedAndOnce(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"), func(p *v1alpha1.Person) { p.Spec.Groups = []v1alpha1.PrincipalName{"zed", "pocket-id:B", "ops"} })
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	for i, name := range []string{"B", "Z", "A", "M"} {
+		g := group("pocket-id", fmt.Sprint(i), name, alice.UID)
+		require.NoError(t, kube.Create(t.Context(), &g))
+	}
+	want := []string{"ops", "pocket-id:A", "pocket-id:B", "pocket-id:M", "pocket-id:Z", "zed"}
+	becomes(t, x, kube, "alice", want...)
+	for range 20 {
+		got, _, err := groupsOf(t, x, kube, "alice")
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+// A person in more than 200 pushed groups is refused, and the reason names no group.
+func TestAPersonInTooManyGroupsIsRefused(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	for i := range MaxPushedGroups {
+		g := group("pocket-id", fmt.Sprint(i), fmt.Sprintf("team-%d", i), alice.UID)
+		require.NoError(t, kube.Create(t.Context(), &g))
+	}
+	require.Eventually(t, func() bool {
+		got, refused, err := groupsOf(t, x, kube, "alice")
+		return err == nil && refused == "" && len(got) == MaxPushedGroups
+	}, testutil.Scale(60*time.Second), 20*time.Millisecond, "exactly 200 groups are not refused")
+	over := group("pocket-id", "over", "team-over", alice.UID)
+	require.NoError(t, kube.Create(t.Context(), &over))
+	require.Eventually(t, func() bool {
+		got, refused, err := groupsOf(t, x, kube, "alice")
+		return err == nil && got == nil && strings.Contains(refused, "more than 200") && !strings.Contains(refused, "team-")
+	}, testutil.Scale(60*time.Second), 20*time.Millisecond)
+}
+
+// A group of 10,000 members fits the API server, takes under 1 MiB, and a lookup of one member in it is fast.
+func TestAGroupOfTenThousandMembers(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	members := []types.UID{alice.UID}
+	for i := 1; i < 10000; i++ {
+		members = append(members, types.UID(fmt.Sprintf("%08d-0000-4000-8000-000000000000", i)))
+	}
+	big := group("pocket-id", "g1", "Everyone", members...)
+	require.NoError(t, kube.Create(t.Context(), &big))
+	size, err := json.Marshal(big)
+	require.NoError(t, err)
+	require.Less(t, len(size), 1<<20)
+	becomes(t, x, kube, "alice", "pocket-id:Everyone")
+	start := time.Now()
+	for range 100 {
+		_, _, err := groupsOf(t, x, kube, "alice")
+		require.NoError(t, err)
+	}
+	require.Less(t, time.Since(start), testutil.Scale(10*time.Second), "100 lookups, %d bytes of JSON", len(size))
+}
+
+// The watch of the Groups misses one change and delivers all others. The copy may not answer then, and
+// says so for the groups too.
+func TestAWatchThatIsStuckOnAGroupStopsTheAnswers(t *testing.T) {
+	cfg, kube := cluster(t)
+	x := watch(t, cfg, kube)
+	alice := person("alice", pushed("pocket-id"))
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	site := group("pocket-id", "g1", "Site Team", alice.UID)
+	require.NoError(t, kube.Create(t.Context(), &site))
+	becomes(t, x, kube, "alice", "pocket-id:Site Team")
+	bump := func(rv string) string { n, _ := strconv.Atoi(rv); return strconv.Itoa(n + 1000) }
+	for name, stuck := range map[string]func(*metav1.PartialObjectMetadataList){
+		"changed": func(l *metav1.PartialObjectMetadataList) { l.Items[0].ResourceVersion = bump(l.ResourceVersion) },
+		"came": func(l *metav1.PartialObjectMetadataList) {
+			dave := metav1.PartialObjectMetadata{}
+			dave.Name, dave.UID, dave.ResourceVersion = "dave", "dave", bump(l.ResourceVersion)
+			l.Items = append(l.Items, dave)
+		},
+		"went": func(l *metav1.PartialObjectMetadataList) { l.Items, l.ResourceVersion = nil, bump(l.ResourceVersion) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := &stuckGroups{Reader: kube}
+			confirm(t, x, live)
+			require.Eventually(t, func() bool { _, _, err := groupsOf(t, x, kube, "alice"); return err == nil }, testutil.Scale(20*time.Second), 5*time.Millisecond)
+			live.stuck.Store(&stuck)
+			require.Eventually(t, func() bool {
+				_, _, err := groupsOf(t, x, kube, "alice")
+				return errors.Is(err, ErrOld)
+			}, testutil.Scale(20*time.Second), 5*time.Millisecond)
+		})
+	}
+}
+
+// stuckGroups changes the list of Groups that a reader gives, once stuck is set.
+type stuckGroups struct {
+	ctrlclient.Reader
+	stuck atomic.Pointer[func(*metav1.PartialObjectMetadataList)]
+}
+
+func (s *stuckGroups) List(ctx context.Context, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+	err := s.Reader.List(ctx, list, opts...)
+	if stuck := s.stuck.Load(); err == nil && list.GetObjectKind().GroupVersionKind().Kind == "GroupList" {
+		if stuck != nil {
+			(*stuck)(list.(*metav1.PartialObjectMetadataList))
+		}
+	}
+	return err
+}
+
+// With no right to list Groups, the Persons listed are not enough: nobody is let in on groups that
+// can't be read. Once the right is there, the index is listed.
+func TestPeopleAreNotListedUntilTheGroupsAre(t *testing.T) {
+	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
+	server, err := env.AddUser(envtest.User{Name: "server"}, nil)
+	require.NoError(t, err)
+	kube, err := ctrlclient.New(env.Config, ctrlclient.Options{Scheme: v1alpha1.Scheme})
+	require.NoError(t, err)
+	role := &rbacv1.Role{Namespace: namespace, Name: "server-people",
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"people"}, Verbs: []string{"get", "list", "watch"}}}}
+	for _, obj := range []ctrlclient.Object{&corev1.Namespace{Name: namespace}, role, &rbacv1.RoleBinding{Namespace: namespace, Name: "server-people",
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "server-people"},
+		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "server"}}}} {
+		require.NoError(t, kube.Create(t.Context(), obj))
+	}
+	x := watchWith(t, server.Config(), kube.Status(), slog.New(slog.DiscardHandler))
+	require.Eventually(t, func() bool { return x.informer.Load() != nil && (*x.informer.Load()).HasSynced() }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+	require.Never(t, func() bool { return x.Listed(t.Context()) == nil }, 2*time.Second, 50*time.Millisecond)
+
+	role.Rules[0].Resources = []string{"people", "groups"}
+	require.NoError(t, kube.Update(t.Context(), role))
+	require.Eventually(t, func() bool { return x.Listed(t.Context()) == nil }, testutil.Scale(60*time.Second), 50*time.Millisecond)
+}
+
+// A cluster that has the Person CRD and lacks the Group CRD stops the watch with the message about the CRDs.
+func TestWatchFailsWithoutTheGroupCRD(t *testing.T) {
+	crds, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^g]*.yaml"))
+	require.NoError(t, err)
+	require.Len(t, crds, 4)
+	cfg, _ := cluster(t, crds...)
+	g, ctx := errgroup.WithContext(t.Context())
+	_, err = Watch(ctx, g, cfg, namespace, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	stopped := make(chan error, 1)
+	go func() { stopped <- g.Wait() }()
+	select {
+	case err := <-stopped:
+		require.ErrorContains(t, err, "apply the new CRDs")
+	case <-time.After(testutil.Scale(30 * time.Second)):
+		t.Fatal("the watch didn't stop")
+	}
+}
+
+// A process that reads no Groups lists and confirms with the Persons alone, also without the Group CRD.
+func TestWithoutGroupsTheIndexFollowsPersonsAlone(t *testing.T) {
+	crds, err := filepath.Glob(filepath.Join("..", "..", "deploy", "crds", "kworkflow.dev_[^g]*.yaml"))
+	require.NoError(t, err)
+	cfg, kube := cluster(t, crds...)
+	g, ctx := errgroup.WithContext(t.Context())
+	ctx, cancel := context.WithCancel(ctx)
+	x, err := Watch(ctx, g, cfg, namespace, slog.New(slog.DiscardHandler), WithoutGroups())
+	require.NoError(t, err)
+	t.Cleanup(func() { cancel(); require.NoError(t, g.Wait()) })
+	alice := person("alice")
+	require.NoError(t, kube.Create(t.Context(), &alice))
+	require.Eventually(t, func() bool { return acts(t, x, "alice") }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+	require.NoError(t, x.Listed(t.Context()))
+	confirm(t, x, kube)
+	require.Eventually(t, func() bool { return x.confirmed.Load() != nil }, testutil.Scale(30*time.Second), 5*time.Millisecond)
+	at := *x.confirmed.Load()
+	require.Eventually(t, func() bool { return x.confirmed.Load().After(at) }, testutil.Scale(30*time.Second), 5*time.Millisecond)
+}
+
+// The reserved sources are the same in the CRDs, the chart and the server's flag check.
+func TestTheListsOfReservedSourcesAgree(t *testing.T) {
+	want := "['" + strings.Join(ReservedSources, "', '") + "']"
+	for _, file := range []string{"kworkflow.dev_people.yaml", "kworkflow.dev_groups.yaml"} {
+		crd, err := os.ReadFile(filepath.Join("..", "..", "deploy", "crds", file))
+		require.NoError(t, err)
+		text, err := sigsyaml.YAMLToJSON(crd)
+		require.NoError(t, err)
+		require.Contains(t, string(text), "!(self in "+want+")", file)
+		require.Contains(t, string(text), "source can't be "+strings.Join(ReservedSources[:len(ReservedSources)-1], ", ")+" or "+ReservedSources[len(ReservedSources)-1], file)
+	}
+	helpers, err := os.ReadFile(filepath.Join("..", "..", "charts", "kworkflow", "templates", "_helpers.tpl"))
+	require.NoError(t, err)
+	list := `(list "` + strings.Join(ReservedSources, `" "`) + `")`
+	require.Contains(t, string(helpers), list)
+	require.Contains(t, string(helpers), "other than "+ReservedSourcesText+`"`)
+	require.Equal(t, ReservedSourcesText, strings.Join(ReservedSources[:len(ReservedSources)-1], ", ")+" and "+ReservedSources[len(ReservedSources)-1])
+}
+
+// A displayName keeps umlauts and blanks inside, and the CRD refuses control characters and a blank at
+// either end.
+func TestADisplayNameTakesWhatPocketIDSendsAndNothingElse(t *testing.T) {
+	_, kube := cluster(t)
+	for name, ok := range map[string]bool{"Ärzte Süd": true, "Site  Team": true, " Site": false, "Site ": false, "Site\tTeam": false, "Site\nTeam": false, "Site\x00": false} {
+		g := group("pocket-id", name, name)
+		err := kube.Create(t.Context(), &g)
+		if ok {
+			require.NoError(t, err, name)
+		} else {
+			require.ErrorContains(t, err, "displayName", name)
+		}
+	}
+}
+
+func TestTheCRDRefusesWhatItCanOfAGroup(t *testing.T) {
+	_, kube := cluster(t)
+	create := func(g v1alpha1.Group) error { return kube.Create(t.Context(), &g) }
+	many := make([]types.UID, 10001)
+	for i := range many {
+		many[i] = types.UID(fmt.Sprintf("%08d-0000-4000-8000-000000000000", i))
+	}
+
+	ok := group("pocket-id", "g1", "Site Team")
+	require.NoError(t, create(ok))
+	for name, c := range map[string]struct {
+		group v1alpha1.Group
+		want  string
+	}{
+		"a source in capitals":      {group("Pocket_ID", "g2", "x"), "should match"},
+		"a source with a colon":     {group("a:b", "g3", "x"), "should match"},
+		"a source that is reserved": {group("kubeadm", "g4", "x"), "source can't be system, kworkflow, machine, oidc or kubeadm"},
+		"more than 10,000 members":  {group("pocket-id", "g6", "x", many...), "at most 10000"},
+		"a blank at the end":        {group("pocket-id", "g7", "Site "), "displayName"},
+		"no externalID":             {group("pocket-id", "", "x"), "spec.externalID"},
+	} {
+		require.ErrorContains(t, create(c.group), c.want, name)
+	}
+	wrong := group("pocket-id", "g8", "x")
+	wrong.Name = "site-team"
+	require.ErrorContains(t, create(wrong), "metadata.name must be g-", "a name of another shape")
+	require.ErrorContains(t, create(group("pocket-id", "g9", "x", "same", "same")), "Duplicate", "a member twice")
+
+	for name, change := range map[string]func(*v1alpha1.Group){
+		"another source":     func(g *v1alpha1.Group) { g.Spec.Source = "entra" },
+		"another externalID": func(g *v1alpha1.Group) { g.Spec.ExternalID = "g2" },
+	} {
+		var live v1alpha1.Group
+		require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKeyFromObject(&ok), &live))
+		change(&live)
+		require.ErrorContains(t, kube.Update(t.Context(), &live), "can't change", name)
 	}
 }

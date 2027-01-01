@@ -95,9 +95,16 @@ func (b *Inbox) personOf(ctx context.Context, system, id string) (Identity, bool
 // identityOf is the person of the record p, with its groups and accounts.
 func (b *Inbox) identityOf(ctx context.Context, p *v1alpha1.Person) (Identity, error) {
 	person := Identity{User: string(p.Spec.User), Accounts: map[string]string{}, source: SourceRecord}
-	for _, g := range p.Spec.Groups {
-		person.Groups = append(person.Groups, string(g))
+	groups, refused, err := b.People.Groups(ctx, p)
+	if err != nil {
+		b.strangers.Do("people", func() { b.Logger.ErrorContext(ctx, "look up the groups of a person", "error", err) })
+		return Identity{}, errUnavailable
 	}
+	if refused != "" {
+		b.Logger.InfoContext(ctx, "person refused", "audit", true, "person", person.User, "reason", refused)
+		return Identity{}, errRefused
+	}
+	person.Groups = groups
 	for _, a := range p.Spec.Accounts {
 		if a.System != v1alpha1.AccountGitHub {
 			// Each account names one person, so a run that any of them started knows the person from every other,

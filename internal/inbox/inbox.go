@@ -278,6 +278,7 @@ type personLookup interface {
 	Lookup(ctx context.Context, user string) (people.Answer, error)
 	Account(ctx context.Context, account v1alpha1.Account) (people.Answer, error)
 	Holds(ctx context.Context, system v1alpha1.AccountSystem) (bool, error)
+	Groups(ctx context.Context, p *v1alpha1.Person) (groups []string, refused string, err error)
 }
 
 // namespaceAccess says which namespaces a person may read.

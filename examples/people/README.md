@@ -1,6 +1,6 @@
 # People
 
-Five `Person` records. A record says who a person is: the name that Workflows and
+Five `Person` records and one `Group`. A record says who a person is: the name that Workflows and
 policies use, groups, and accounts in Slack, in GitHub and at an identity provider. Nobody acts
 in Slack without a record that lists their Slack account. To sign in to the web inbox a person needs none. [`docs/auth.md`](../../docs/auth.md#people-and-their-records)
 has the rules.
@@ -22,9 +22,14 @@ has the rules.
 - **Erin** is handed over to a push, as Dana is, and has an address and no Slack account. With
   `people.connect.byEmail`, the first message from the Slack account whose confirmed address is hers connects it.
 
+- **Site Team** is a `Group` of pushed people. Its members are the UIDs of `Person` records of the same
+  source, and each has the group `pocket-id:Site Team`, which a policy names. Fill the UIDs in from
+  `kubectl get people`. The UIDs in the file are placeholders that nobody has, so replace them. A member who is inactive, such as Dana, gets nothing from it. With SCIM on for the source, the push writes and deletes the Groups of that source, so write one by hand only for a source that no push uses. The name of a Group follows from its
+  source and ID. [`docs/auth.md`](../../docs/auth.md#groups-of-people) has the rules.
+
 ## Files
 
-1. `people.yaml`. The five records.
+1. `people.yaml`. The five records and the group.
 
 ## Fill in
 

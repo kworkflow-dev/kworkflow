@@ -96,3 +96,25 @@ tests:
       - matchRegex:
           path: spec.groups[0].rules[?(@.alert=="KworkflowSlackDisconnected")].expr
           pattern: '^up\{job="kworkflow", container="slack"\} == 1\s+unless'
+
+  - it: has the rule of the identity provider's push only with SCIM on
+    asserts:
+      - lengthEqual:
+          path: spec.groups
+          count: 1
+  - it: has the rule of the identity provider's push with SCIM on
+    set:
+      server.oidc.issuer: https://id.example.com
+      server.oidc.clientID: kw
+      server.oidc.usernameClaim: sub
+      people.scim.tokensSecret: scim-tokens
+    asserts:
+      - lengthEqual:
+          path: spec.groups
+          count: 2
+      - equal:
+          path: spec.groups[1].rules[0].alert
+          value: KworkflowPeoplePushStopped
+      - equal:
+          path: spec.groups[0].name
+          value: kworkflow

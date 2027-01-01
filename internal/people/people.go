@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,10 +35,20 @@ import (
 const (
 	// MaxGroups is the most groups a Person may list.
 	MaxGroups = 32
+	// MaxPushedGroups is the most pushed groups that a Person may be in.
+	MaxPushedGroups = 200
 
 	ConditionNameMismatch = "NameMismatch"
 	ConditionConflict     = "Conflict"
 )
+
+// ReservedSources are the names that no pushed source may have: the reserved prefixes, oidc, which is the
+// prefix of the groups of a token unless the server sets another, and kubeadm, whose cluster-admins group
+// is a real cluster group (TestTheListsOfReservedSourcesAgree).
+var ReservedSources = []string{"system", "kworkflow", "machine", "oidc", "kubeadm"}
+
+// ReservedSourcesText is ReservedSources as a message lists them.
+const ReservedSourcesText = "system, kworkflow, machine, oidc and kubeadm"
 
 var reservedPrefixes = []string{"system:", "kworkflow:", "machine:"}
 
@@ -53,6 +64,15 @@ func NameFor(user string) string {
 	}
 	return "u-" + ids.Short(user)
 }
+
+// GroupName is the object name of the Group with this source and externalID.
+func GroupName(source, externalID string) string {
+	return "g-" + ids.Short(source+"\x00"+externalID)
+}
+
+// pushedName is the group that a member of g has. A source has no colon, so the name
+// says which source it comes from, whatever the displayName holds (TestAGroupNameSaysItsSource).
+func pushedName(g *v1alpha1.Group) string { return g.Spec.Source + ":" + g.Spec.DisplayName }
 
 // Answer is what a lookup found. The zero Answer says that no record matches.
 type Answer struct {
@@ -175,7 +195,10 @@ type Index struct {
 	namespace string
 	logger    *slog.Logger
 	informer  atomic.Pointer[ctrlcache.Informer]
-	changed   chan struct{}
+	groups    atomic.Pointer[ctrlcache.Informer]
+	// noGroups says that this process reads no Groups.
+	noGroups bool
+	changed  chan struct{}
 
 	// confirmed is when the copy last matched the API server's records, or nil before Confirm runs.
 	confirmed atomic.Pointer[time.Time]
@@ -198,12 +221,31 @@ const (
 	systemField  = "spec.accounts.system"
 )
 
+// The cache's indexes of the Groups that are named after their source and externalID: by member UID
+// and by pushed name.
+const (
+	memberField     = "spec.members"
+	pushedNameField = "pushedName"
+)
+
+// named says whether g has the name that its source and externalID give. A Group without it is
+// in no index (TestAGroupNamedWrongCountsForNobody), and neither is one that is being deleted
+// (TestAGroupBeingDeletedCountsForNobody).
+func named(g *v1alpha1.Group) bool { return g.Name == GroupName(g.Spec.Source, g.Spec.ExternalID) }
+
 func accountKey(a v1alpha1.Account) string { return string(a.System) + "/" + a.ID }
 
-// Watch starts following the Persons in namespace. It returns before they are listed, and
+// Option changes what Watch follows.
+type Option func(*Index)
+
+// WithoutGroups has Watch follow the Persons alone. Listed and Confirm then leave Groups out
+// (TestWithoutGroupsTheIndexFollowsPersonsAlone). Groups fails for a pushed person.
+func WithoutGroups() Option { return func(x *Index) { x.noGroups = true } }
+
+// Watch starts following the Persons and the Groups in namespace. It returns before they are listed, and
 // until then a lookup returns ErrNotListed. When the API server doesn't serve the kind, g
 // fails with a message that says to apply the CRDs (TestWatchFailsWithoutTheCRD).
-func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace string, logger *slog.Logger) (*Index, error) {
+func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace string, logger *slog.Logger, options ...Option) (*Index, error) {
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
 		return nil, err
@@ -225,6 +267,9 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 	}
 	x := &Index{cache: c, namespace: namespace, logger: logger, changed: make(chan struct{}, 1),
 		maxAge: 5 * time.Minute, confirmEvery: 30 * time.Second}
+	for _, option := range options {
+		option(x)
+	}
 	g.Go(func() error { return c.Start(ctx) })
 	// Not in g, because discovery ignores ctx and ends only at discoveryTimeout.
 	followed := make(chan error, 1)
@@ -249,7 +294,7 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 			return nil
 		case err := <-followed:
 			if err != nil {
-				return fmt.Errorf("the API server doesn't serve Person: apply the new CRDs, then start this process again: %w", err)
+				return fmt.Errorf("the API server doesn't serve Person and Group: apply the new CRDs, then start this process again: %w", err)
 			}
 			return nil
 		}
@@ -260,9 +305,10 @@ func Watch(ctx context.Context, g *errgroup.Group, cfg *rest.Config, namespace s
 // follow starts the informer. It discovers the kind first, for the reason
 // gateway.informersListed gives.
 func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
-	gvk := v1alpha1.GroupVersion.WithKind("Person")
-	if _, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
-		return err
+	for _, kind := range x.kinds() {
+		if _, err := mapper.RESTMapping(v1alpha1.GroupVersion.WithKind(kind).GroupKind(), v1alpha1.GroupVersion.Version); err != nil {
+			return err
+		}
 	}
 	informer, err := x.cache.GetInformer(ctx, &v1alpha1.Person{}, ctrlcache.BlockUntilSynced(false))
 	if err != nil {
@@ -294,6 +340,36 @@ func (x *Index) follow(ctx context.Context, mapper meta.RESTMapper) error {
 		return err
 	}
 	x.informer.Store(&informer)
+	if x.noGroups {
+		return nil
+	}
+	groups, err := x.cache.GetInformer(ctx, &v1alpha1.Group{}, ctrlcache.BlockUntilSynced(false))
+	if err != nil {
+		return err
+	}
+	valid := func(key func(*v1alpha1.Group) []string) ctrlclient.IndexerFunc {
+		return func(o ctrlclient.Object) []string {
+			if g := o.(*v1alpha1.Group); named(g) && g.DeletionTimestamp == nil {
+				return key(g)
+			}
+			return nil
+		}
+	}
+	for field, key := range map[string]func(*v1alpha1.Group) []string{
+		memberField: func(g *v1alpha1.Group) []string {
+			members := make([]string, len(g.Spec.Members))
+			for i, m := range g.Spec.Members {
+				members[i] = string(m)
+			}
+			return members
+		},
+		pushedNameField: func(g *v1alpha1.Group) []string { return []string{pushedName(g)} },
+	} {
+		if err := x.cache.IndexField(ctx, &v1alpha1.Group{}, field, valid(key)); err != nil {
+			return err
+		}
+	}
+	x.groups.Store(&groups)
 	return nil
 }
 
@@ -316,12 +392,23 @@ func (x *Index) records(ctx context.Context, match ...ctrlclient.ListOption) ([]
 	return list.Items, err
 }
 
-// Listed fails until the records are listed, for the process's readiness.
+// Listed fails until the Persons and the Groups are listed, for the process's readiness.
 func (x *Index) Listed(context.Context) error {
-	if informer := x.informer.Load(); informer == nil || !(*informer).HasSynced() {
-		return ErrNotListed
+	informers := []*atomic.Pointer[ctrlcache.Informer]{&x.informer, &x.groups}
+	for _, informer := range informers[:len(x.kinds())] {
+		if i := informer.Load(); i == nil || !(*i).HasSynced() {
+			return ErrNotListed
+		}
 	}
 	return nil
+}
+
+// kinds are the kinds that x follows, Persons first.
+func (x *Index) kinds() []string {
+	if x.noGroups {
+		return []string{"Person"}
+	}
+	return []string{"Person", "Group"}
 }
 
 // tooOld fails when nothing confirmed the copy for longer than maxAge.
@@ -349,6 +436,52 @@ func (x *Index) Account(ctx context.Context, account v1alpha1.Account) (Answer, 
 		return Answer{}, err
 	}
 	return byAccount(account, records), nil
+}
+
+// Groups are the groups of p: its own, and <source>:<displayName> of each Group that lists p's UID
+// and has p's scim source, sorted and with no name twice (TestGroupsComeSortedAndOnce). It fails when
+// the copy may be too old, as Lookup does. refused says why p gets none, for the log. p is refused with more than
+// MaxPushedGroups pushed groups (TestAPersonInTooManyGroupsIsRefused). A name that two Groups have is left out
+// (TestTwoGroupsWithOneNameStandForNobody).
+func (x *Index) Groups(ctx context.Context, p *v1alpha1.Person) (groups []string, refused string, err error) {
+	if err := cmp.Or(x.Listed(ctx), x.tooOld()); err != nil {
+		return nil, "", err
+	}
+	if reason := Broken(p); reason != "" {
+		return nil, reason, nil
+	}
+	for _, g := range p.Spec.Groups {
+		groups = append(groups, string(g))
+	}
+	if p.Spec.SCIM == nil {
+		return slices.Compact(slices.Sorted(slices.Values(groups))), "", nil
+	}
+	member, err := x.groupsBy(ctx, memberField, string(p.UID))
+	if err != nil {
+		return nil, "", err
+	}
+	member = slices.DeleteFunc(member, func(g v1alpha1.Group) bool { return g.Spec.Source != p.Spec.SCIM.Source })
+	if len(member) > MaxPushedGroups {
+		return nil, fmt.Sprintf("the Person %s is in more than %d pushed groups", p.Name, MaxPushedGroups), nil
+	}
+	for i := range member {
+		name := pushedName(&member[i])
+		same, err := x.groupsBy(ctx, pushedNameField, name)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(same) == 1 {
+			groups = append(groups, name)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(groups))), "", nil
+}
+
+// groupsBy lists the Groups of the cache whose index field has value.
+func (x *Index) groupsBy(ctx context.Context, field, value string) ([]v1alpha1.Group, error) {
+	var list v1alpha1.GroupList
+	err := x.cache.List(ctx, &list, ctrlclient.MatchingFields{field: value}, ctrlclient.InNamespace(x.namespace), ctrlclient.UnsafeDisableDeepCopy)
+	return list.Items, err
 }
 
 // Holds says whether a record lists an account in system of somebody who may act by it. The inbox
@@ -447,7 +580,7 @@ func (x *Index) Confirm(ctx context.Context, live ctrlclient.Reader) {
 		return
 	}
 	x.confirm(time.Now())
-	var before *metav1.PartialObjectMetadataList
+	var before lists
 	var beforeAt time.Time
 	for {
 		at := time.Now()
@@ -455,7 +588,7 @@ func (x *Index) Confirm(ctx context.Context, live ctrlclient.Reader) {
 		if err == nil {
 			if err = missed(copied, now, now); err == nil {
 				x.confirm(at)
-			} else if before != nil && missed(copied, before, now) == nil {
+			} else if before[0] != nil && missed(copied, before, now) == nil {
 				x.confirm(beforeAt)
 				err = nil
 			}
@@ -472,27 +605,60 @@ func (x *Index) Confirm(ctx context.Context, live ctrlclient.Reader) {
 	}
 }
 
-// both reads the metadata of the API server's records, and then the copy.
-func (x *Index) both(ctx context.Context, live ctrlclient.Reader) (*metav1.PartialObjectMetadataList, []v1alpha1.Person, error) {
+// lists are the metadata of the API server's Persons and then its Groups.
+type lists [2]*metav1.PartialObjectMetadataList
+
+// both reads the metadata of the API server's Persons and Groups, and then the versions of the copy.
+func (x *Index) both(ctx context.Context, live ctrlclient.Reader) (lists, [2]map[types.UID]string, error) {
 	inTime, cancel := context.WithTimeout(ctx, x.confirmEvery)
 	defer cancel()
-	list := &metav1.PartialObjectMetadataList{}
-	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("PersonList"))
-	if err := live.List(inTime, list, ctrlclient.InNamespace(x.namespace)); err != nil {
-		return nil, nil, err
+	var now lists
+	var copied [2]map[types.UID]string
+	kinds := x.kinds()
+	for i, kind := range kinds {
+		now[i] = &metav1.PartialObjectMetadataList{}
+		now[i].SetGroupVersionKind(v1alpha1.GroupVersion.WithKind(kind + "List"))
+		if err := live.List(inTime, now[i], ctrlclient.InNamespace(x.namespace)); err != nil {
+			return lists{}, copied, err
+		}
 	}
-	copied, err := x.records(ctx)
-	return list, copied, err
+	if err := x.Listed(ctx); err != nil {
+		return lists{}, copied, err
+	}
+	var people v1alpha1.PersonList
+	var groups v1alpha1.GroupList
+	for i, list := range []ctrlclient.ObjectList{&people, &groups}[:len(kinds)] {
+		if err := x.cache.List(ctx, list, ctrlclient.InNamespace(x.namespace), ctrlclient.UnsafeDisableDeepCopy); err != nil {
+			return lists{}, copied, err
+		}
+		copied[i] = map[types.UID]string{}
+	}
+	for _, p := range people.Items {
+		copied[0][p.UID] = p.ResourceVersion
+	}
+	for _, g := range groups.Items {
+		copied[1][g.UID] = g.ResourceVersion
+	}
+	return now, copied, nil
 }
 
-// missed fails when copied lacks a change that the API server had made when it gave list. A record
-// that now lacks too went later, so copied may be right not to have it
-// (TestAWatchThatIsStuckOnOneRecordStopsTheAnswers).
-func missed(copied []v1alpha1.Person, list, now *metav1.PartialObjectMetadataList) error {
-	versions, there := map[types.UID]string{}, map[types.UID]bool{}
+// missed fails when a copy of the Persons or of the Groups lacks a change that the API server had made
+// when it gave list. A record that now lacks too went later, so the copy may be right not to have it
+// (TestAWatchThatIsStuckOnOneRecordStopsTheAnswers, TestAWatchThatIsStuckOnAGroupStopsTheAnswers).
+func missed(copied [2]map[types.UID]string, list, now lists) error {
 	for i := range copied {
-		versions[copied[i].UID] = copied[i].ResourceVersion
+		if list[i] == nil {
+			continue
+		}
+		if err := missedOf(copied[i], list[i], now[i]); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func missedOf(copied map[types.UID]string, list, now *metav1.PartialObjectMetadataList) error {
+	versions, there := maps.Clone(copied), map[types.UID]bool{}
 	for i := range now.Items {
 		there[now.Items[i].UID] = true
 	}

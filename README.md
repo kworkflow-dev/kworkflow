@@ -37,6 +37,7 @@ JetStream or Kafka message               agent: startRun on the authoring server
 | `EventSource` | A shared ingress: a `webhook` (signed `github` or `genericHMAC`, or Prometheus `alertmanager`), a `direct` CloudEvents endpoint, a JetStream stream (`nats`) or a Kafka topic (`kafka`). A `direct` or `alertmanager` source takes a shared bearer token or a Kubernetes identity allowed to send. `correlation` keys route events to runs in a `waitEvent` step. |
 | `WorkflowTrigger` | Which sources start a workflow, with a filter, an input mapping, and a `concurrency` key that queues, skips or replaces runs about the same thing. A source is an `EventSource` or a `schedule`, a cron or one time. |
 | `Person` | The record of one person: the name that policies use, groups, accounts in Slack, in GitHub and at an identity provider, `suspended`, and a `scim` block that an identity provider's push owns, when `people.scim` is on. With `people.connect.byEmail`, the Slack bridge adds the Slack account of a pushed person from the address that Slack confirms. Whoever signs in or acts in Slack from an account that a record lists is that person. See [auth](docs/auth.md#people-and-their-records). |
+| `Group` | The pushed people of one source who are in a group, by the UID of their `Person`. The identity provider's push writes it. A member has the group `<source>:<displayName>` beside the groups of its record, wherever a group counts. See [auth](docs/auth.md#groups-of-people). |
 
 [`examples/`](examples/) has one directory per scenario. Each README says what to fill in.
 

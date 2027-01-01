@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // GroupVersion is the API group and version of these types.
@@ -19,7 +20,7 @@ var GroupVersion = schema.GroupVersion{Group: "kworkflow.dev", Version: "v1alpha
 // AddToScheme registers these types with s.
 func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,
-		&Workflow{}, &WorkflowList{}, &EventSource{}, &EventSourceList{}, &WorkflowTrigger{}, &WorkflowTriggerList{}, &Person{}, &PersonList{})
+		&Workflow{}, &WorkflowList{}, &EventSource{}, &EventSourceList{}, &WorkflowTrigger{}, &WorkflowTriggerList{}, &Person{}, &PersonList{}, &Group{}, &GroupList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }
@@ -1303,11 +1304,11 @@ const (
 // PersonSCIM is what one identity provider said of a person.
 type PersonSCIM struct {
 	// Source names the provider, as the token that pushes for it does. It is a short name,
-	// not system, kworkflow or machine, and it can't change.
+	// not system, kworkflow, machine, oidc or kubeadm, and it can't change.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="source can't change. Delete the Person and create another"
-	// +kubebuilder:validation:XValidation:rule="!(self in ['system', 'kworkflow', 'machine'])",message="source can't be system, kworkflow or machine"
+	// +kubebuilder:validation:XValidation:rule="!(self in ['system', 'kworkflow', 'machine', 'oidc', 'kubeadm'])",message="source can't be system, kworkflow, machine, oidc or kubeadm"
 	// +required
 	Source string `json:"source"`
 	// ExternalID is the provider's ID of the person. It can't change.
@@ -1381,4 +1382,64 @@ type PersonList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []Person `json:"items"`
+}
+
+// GroupSpec is a group of pushed people.
+type GroupSpec struct {
+	// Source names the identity provider that the group comes from, as the source of a Person's
+	// scim block does. Only a Person with the same source counts as a member. It is a short name,
+	// not system, kworkflow, machine, oidc or kubeadm, and it can't change.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="source can't change. Delete the Group and create another"
+	// +kubebuilder:validation:XValidation:rule="!(self in ['system', 'kworkflow', 'machine', 'oidc', 'kubeadm'])",message="source can't be system, kworkflow, machine, oidc or kubeadm"
+	// +required
+	Source string `json:"source"`
+	// ExternalID is the provider's ID of the group. It can't change.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="externalID can't change. Delete the Group and create another"
+	// +required
+	ExternalID string `json:"externalID"`
+	// DisplayName is the group's name at the provider. A member has the group <source>:<displayName>.
+	// Two Groups with one source and displayName stand for nobody.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="self == self.trim() && !self.matches('[[:cntrl:]]')",message="displayName can't have control characters or start or end with white space"
+	// +required
+	DisplayName string `json:"displayName"`
+	// Members are the UIDs of the Persons in the group, at most 10,000. A UID that no Person has,
+	// or that a Person with another source has, counts for nobody.
+	// +kubebuilder:validation:MaxItems=10000
+	// +listType=set
+	// +optional
+	Members []types.UID `json:"members,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:path=groups
+// +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.source`
+// +kubebuilder:printcolumn:name="Display name",type=string,JSONPath=`.spec.displayName`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^g-[0-9a-f]{32}$')",message="metadata.name must be g- plus the first 32 hex digits of the SHA-256 of the source, a NUL byte and the externalID. https://github.com/kworkflow-dev/kworkflow/blob/main/docs/auth.md#groups-of-people shows how to compute it"
+
+// Group is a group of pushed people, as the identity provider says. The server reads the Groups
+// in its own namespace. A member has the group <source>:<displayName> beside the groups of the record.
+// The name of a Group must be g- and the first 32 hex digits of the SHA-256 of the source, a NUL
+// byte and the externalID. The API server can't hash, so it accepts any g- name of the right shape, and
+// the server ignores a Group with another name without a sign.
+type Group struct {
+	metav1.TypeMeta `json:",inline"`
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// +required
+	Spec GroupSpec `json:"spec"`
+}
+
+// +kubebuilder:object:root=true
+
+// GroupList is a list of Groups.
+type GroupList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Group `json:"items"`
 }

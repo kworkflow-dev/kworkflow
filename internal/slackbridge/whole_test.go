@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,7 +151,7 @@ func with(m map[string]any, key string, value any) map[string]any {
 
 // TestAClickInAWholeChannel presses a button of a post in C9, without replies and with them. The note for the person
 // is in the channel, not in a thread. In C1, a listed channel, and in a direct message, it is in the thread of the post,
-// as before.
+// as before. A click on a post in a thread inside C9 is answered in that thread.
 func TestAClickInAWholeChannel(t *testing.T) {
 	r := newRoom(t)
 	stop := chat.Post{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("A run")}, Buttons: []chat.Button{{Action: chat.Stop, Label: "Stop", Value: stubRun}}}
@@ -174,10 +175,17 @@ func TestAClickInAWholeChannel(t *testing.T) {
 		}
 		require.Equal(t, want, notes[len(notes)-1].Thread, fmt.Sprint(tt.channel, " with replies: ", tt.replies))
 	}
+	root := r.fs.Add(fakeslack.Post{Channel: "C9", User: "UALICE", Bot: fakeslack.Human, Text: "a question"})
+	id := r.fs.Add(fakeslack.Post{Channel: "C9", Thread: root, Bot: fakeslack.Bot, Text: "A run"})
+	p := r.post(id)
+	p.Blocks, p.Thread = slack.Blocks{BlockSet: r.layout(t.Context(), stop, true)[0].blocks}, root
+	require.NoError(t, r.TakeClick(t.Context(), pressed(t, p, "UNOBODY", "Stop"), deliver(func(context.Context, chat.Event) error { return nil })))
+	notes := toldTo(r.fs, "UNOBODY")
+	require.Equal(t, root, notes[len(notes)-1].Thread)
 }
 
-// TestAWholeChannelHasNoThread posts, changes a post and tells a person in a whole channel: all in the channel. Slack
-// shows a status line only in a thread, so the bridge refuses one.
+// TestAWholeChannelHasNoThread posts, changes a post and tells a person in a whole channel: all in the channel. A long
+// post there takes several messages, as in a thread. The bridge shows no status line in a whole channel.
 func TestAWholeChannelHasNoThread(t *testing.T) {
 	e, c, place := chatting(t)
 	whole := wholeIn(place)
@@ -186,6 +194,8 @@ func TestAWholeChannelHasNoThread(t *testing.T) {
 	require.Equal(t, chat.Done, out.Outcome)
 	require.Equal(t, chat.Done, c.Change(t.Context(), chat.ChangeCall{Place: whole, Post: post, Message: out.Messages[0]}).Outcome)
 	require.Equal(t, chat.Done, c.Tell(t.Context(), chat.TellCall{Place: whole, Person: "UALICE", Post: post}).Outcome)
+	long := chat.Post{Key: "reply/1", Parts: slices.Repeat([]chat.Part{{Markdown: strings.Repeat("a ", 1500)}}, 3)}
+	require.Len(t, c.Post(t.Context(), chat.PostCall{Place: whole, Post: long}, nil).Messages, 3)
 	sent := e.slack.Sent(func(p fakeslack.Post) bool { return p.Channel == "C9" && p.Bot == "" })
 	require.NotEmpty(t, sent)
 	for _, p := range sent {
@@ -195,26 +205,52 @@ func TestAWholeChannelHasNoThread(t *testing.T) {
 	require.Equal(t, chat.Done, c.Status(t.Context(), chat.StatusCall{Place: place, Text: "is reading"}).Outcome)
 }
 
-// In a whole channel the agent reads what came before it in the channel. When that is long, it keeps the newest.
-func TestAWholeChannelsContext(t *testing.T) {
-	e := newTraced(t)
-	fs := e.slack
-	for i := range 100 {
-		adds(fs, "", "UBOB", fmt.Sprintf("m%d %s", i, strings.Repeat("x", 900)))
-	}
-	ask := adds(fs, "", "UALICE", "and?")
-	adds(fs, "", "UBOB", "later")
+// asksInC1 has Alice write text at the top of C1 and the bridge give it to the agent, with what came before in C1.
+func (e *traced) asksInC1(text string) []string {
+	e.Helper()
+	ask := adds(e.slack, "", "UALICE", text)
+	adds(e.slack, "", "UBOB", "later")
 	place := chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "C1"}
-	out := e.Chat().MessageAgent(e.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: ask, Text: "and?"})
-	require.Equal(t, chat.Done, out.Outcome)
-	c := e.talks.last()
+	out := e.Chat().MessageAgent(e.Context(), chat.AgentMessageCall{Place: place, Person: "UALICE", Message: ask, Text: text})
+	require.Equal(e, chat.Done, out.Outcome)
 	var kept []string
-	for _, m := range c.Messages {
+	for _, m := range e.talks.last().Messages {
 		name, _, _ := strings.Cut(m.Text, " ")
 		kept = append(kept, name)
 	}
+	return kept
+}
+
+// In a whole channel the agent reads what came before it in the channel. When that is long, it keeps the newest.
+func TestAWholeChannelsContext(t *testing.T) {
+	e := newTraced(t)
+	for i := range 100 {
+		adds(e.slack, "", "UBOB", fmt.Sprintf("m%d %s", i, strings.Repeat("x", 900)))
+	}
+	kept := e.asksInC1("and?")
 	require.Equal(t, "m99", kept[len(kept)-1])
 	require.Equal(t, fmt.Sprint("m", 100-len(kept)), kept[0], "the newest, with no gap and no first message")
-	require.Equal(t, 100-len(kept), c.Omitted)
+	require.Equal(t, 100-len(kept), e.talks.last().Omitted)
 	require.Greater(t, len(kept), 12)
+}
+
+// The context of a message in a whole channel costs one read however old the channel is. It is the page of the newest
+// messages up to that message, oldest first.
+func TestAWholeChannelReadsOnePageForContext(t *testing.T) {
+	e := newTraced(t)
+	e.slack.PageCap = 7
+	for i := range 30 {
+		adds(e.slack, "", "UBOB", fmt.Sprint("m", i))
+	}
+	calls := e.slack.calls("/api/conversations.history")
+	require.Equal(t, []string{"m24", "m25", "m26", "m27", "m28", "m29"}, e.asksInC1("and?"))
+	require.Equal(t, calls+1, e.slack.calls("/api/conversations.history"))
+}
+
+// Slack's copy of the message a channel was made for stays in the agent's context, because nothing else in the
+// channel shows what the person asked for.
+func TestTheAgentReadsSlacksCopy(t *testing.T) {
+	e := newTraced(t)
+	e.slack.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: "Context from C1: make a channel", Bot: fakeslack.Human, Blocks: originBlocks()})
+	require.Equal(t, []string{"Context"}, e.asksInC1("and?"))
 }

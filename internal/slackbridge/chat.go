@@ -256,7 +256,7 @@ func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 func (c *Chat) Status(ctx context.Context, call chat.StatusCall) chat.Result {
 	at := spotOf(call.Place, "")
 	if at.ts == "" {
-		// Slack shows a status line only in a thread (TestAWholeChannelHasNoThread).
+		// The bridge shows no status line in a whole channel (TestAWholeChannelHasNoThread).
 		return c.refuse(ctx, "status", at, chat.Invalid)
 	}
 	if r, ok := c.serves(ctx, "status", at, call.Place); !ok {
@@ -331,8 +331,9 @@ func originCopy(m slack.Msg) bool {
 	return len(blocks) > 0 && blocks[0].BlockType() == slack.MBTContext && blocks[0].ID() == originID
 }
 
-// ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. The cursor is then the one that page
-// returns, and the timestamp of the last message that the caller has.
+// ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. In a thread the cursor is then the one
+// that Slack returns with the page. In a whole channel it is the timestamp of the page's newest message
+// (TestAChannelReadsInOrder). Either comes with the timestamp of the last message that the caller has.
 func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 	return c.read(ctx, call, true)
 }
@@ -534,7 +535,7 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 // mentions of those who wrote there. When Slack doesn't show that message yet, or shows nothing, it is text alone.
 func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (named string, around *engine.MessageContext, elsewhere bool, err error) {
 	in := spotOf(at, "")
-	thread, unread := c.readAround(ctx, in.channel, in.ts)
+	thread, unread := c.readAround(ctx, in.channel, in.ts, message)
 	msg := slack.Msg{Timestamp: message, ThreadTimestamp: in.ts, Text: escape(text)}
 	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
 		msg = thread[i].Msg

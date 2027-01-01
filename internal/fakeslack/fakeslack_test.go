@@ -10,7 +10,8 @@ import (
 
 // TestHistoryPagesAsSlackDoes pins what Slack answered to conversations.history in a channel of 10 messages with a
 // limit of 3: newest first in each page, from the newest message back without oldest or with 0, and from the page
-// nearest to oldest forward with it.
+// nearest to oldest forward with it. As Slack documents latest, it ends the newest page, and inclusive keeps the
+// message at latest.
 func TestHistoryPagesAsSlackDoes(t *testing.T) {
 	f := New(t, []string{"channels:history"})
 	t.Cleanup(f.Close)
@@ -45,4 +46,14 @@ func TestHistoryPagesAsSlackDoes(t *testing.T) {
 
 	page, _ = read(all[4], "")
 	require.Equal(t, []string{all[7], all[6], all[5]}, page, "oldest leaves out the message of that time")
+
+	for inclusive, want := range map[bool][]string{true: {all[6], all[5], all[4]}, false: {all[5], all[4], all[3]}} {
+		res, err := api.GetConversationHistoryContext(context.Background(), &slack.GetConversationHistoryParameters{ChannelID: "C1", Latest: all[6], Inclusive: inclusive, Limit: 3})
+		require.NoError(t, err)
+		var page []string
+		for _, m := range res.Messages {
+			page = append(page, m.Timestamp)
+		}
+		require.Equal(t, want, page, "latest, inclusive %v", inclusive)
+	}
 }

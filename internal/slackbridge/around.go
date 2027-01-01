@@ -121,7 +121,7 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 		if _, ok := threads[l.thread]; ok || l.channel != channel {
 			continue
 		}
-		found, err := b.readAround(ctx, l.channel, l.thread)
+		found, err := b.readAround(ctx, l.channel, l.thread, "")
 		if err != nil {
 			missing(engine.MissingLink, err)
 		}
@@ -253,9 +253,19 @@ func byWorth(msgs []*engine.ContextMessage, first bool) []*engine.ContextMessage
 	return out
 }
 
-// readAround reads a thread for context.
-func (b *apis) readAround(ctx context.Context, channel, ts string) (all []slack.Message, err error) {
+// readAround reads a thread for context. With ts "", it reads one page of the channel's newest messages up to the
+// one at latest, oldest first, because a channel grows without end (TestAWholeChannelReadsOnePageForContext).
+func (b *apis) readAround(ctx context.Context, channel, ts, latest string) (all []slack.Message, err error) {
 	err = b.whenAllowed(func() error {
+		if ts == "" {
+			res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: channel, Latest: latest, Inclusive: true, Limit: 999, IncludeAllMetadata: true})
+			if err != nil {
+				return err
+			}
+			slices.Reverse(res.Messages)
+			all = res.Messages
+			return nil
+		}
 		read, err := b.readThread(ctx, channel, ts)
 		all = read.all
 		return err

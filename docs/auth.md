@@ -1685,9 +1685,10 @@ token's name and that lists no sign-in, only with `usernameClaim` of `sub` or `e
 
 A test has each row (`TestALinkAddsOneSlackAccount`), and none makes a record or changes a group (`TestALinkMakesNoRecordAndNoGroup`).
 To undo a link, take the account out of the record. Nothing brings it back without a new OK, unless `people.connect.byEmail` finds it again. No
-address goes into a log, metric or answer (`TestNoAddressGetsIntoALogOrAnAnswer`), and no link goes into the inbox's logs. The server's traces leave
+address goes into a log or metric (`TestNoAddressGetsIntoALogOrAnAnswer`), and no link goes into the inbox's logs. An answer never has
+Slack's address. It has the reader's own user name, which is their address with `usernameClaim: email`. The server's traces leave
 the query out, so the link is not in them. It is in the address bar, and in the access logs of proxies in front of the inbox, where it
-opens nothing for anybody else, because the reader needs a sign-in with the same verified address.
+opens nothing without a sign-in that has the same verified address.
 
 Like `byEmail`, the link trusts an address. Where people may edit their own address at the identity provider, a person could type somebody
 else's, and with `usernameClaim: email` the address is the name of a record. Two things protect: the provider must send `email_verified: true`,
@@ -1696,8 +1697,8 @@ which the link needs in the token, and the same address must be the one that Sla
 
 | Somebody | Can | Answer |
 |---|---|---|
-| Edits their own address at the provider to Jane's, with SCIM | Nothing new. A pushed record is found by its sign-in, the issuer and the subject, and not by the address, so they can add a Slack account only to their own record, and only if Slack confirmed the same address for it | The match of both verified addresses |
-| Edits their own address at the provider to Jane's, with `usernameClaim: email` and no SCIM | If they also have a Slack account that Slack confirmed for Jane's address, they get the record that is named Jane's address, and what it gives | `email_verified: true` at the provider, and `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID |
+| Edits their own address at the provider to Jane's, with SCIM | If they also get a link that the bridge made for Jane, they connect Jane's Slack account to their own record. What Jane does in Slack then runs as them, and Jane can't connect it to hers. They get nothing that Jane may do | `email_verified: true` at the provider, and `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID |
+| Edits their own address at the provider to Jane's, with `usernameClaim: email` and no SCIM | If they also have a Slack account that Slack confirmed for Jane's address, they get the record that is named Jane's address, and what it gives. On the web they have that without a link. The link adds Slack, and that stays when their address is corrected | `email_verified: true` at the provider, and `ALLOW_OWN_ACCOUNT_EDIT=false` at Pocket ID |
 | Has the bridge's token | Can ask for a link with any address. It gets less than from `byEmail`: the person must still open it, match and press OK | The protection of the token, as for every bridge grant |
 | Took over the server, without SCIM | Can add a Slack account of its choice to a record that has none and is on. The access outlives the takeover. It can't create, delete or change anything else | The policy (`TestThePolicyLetsALinkAddOneSlackAccount`). Look for `slack account connected by link` in the log, and look at every record that lists a Slack account |
 

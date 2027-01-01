@@ -1560,6 +1560,7 @@ and what it risks. The Slack side and the page come in later releases, and until
 | `slack account offered a link` | `account`. The bridge asked for a link for an account that no record lists |
 | `slack account connected by link` (`"audit":true`) | `record` and `account`. Check that the Slack account is the person's |
 | `slack account not connected by link` | `account` and `reason`: `no_match`, `taken`, `has_account`, `refused`, `none` (no record lists the sign-in), `several` (two records fit) or `operator` (the policy keeps the server from writing that record) |
+| `the API server refused the write of a link` | `account` and `error`, the API server's reason. The server writes this line also when the page only asks whether the accounts match |
 
 `kw_people_connected_total` has the label `by`, which is `address` or `link`.
 

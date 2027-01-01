@@ -33,7 +33,7 @@ type Links struct {
 
 const (
 	linkPrefix = "kw1."
-	// A signature under another label, and a mac under another label, fail (TestAnOldOrChangedLinkIsRefused, TestALinkNeedsTheSameVerifiedAddress).
+	// A signature under another label, and a mac under another label, fail (TestAnOldOrChangedLinkIsRefused, TestAMacUnderAnotherLabelDoesNotMatch).
 	linkLabel    = "kworkflow connect link v1\n"
 	addressLabel = "kworkflow connect address v1\n"
 	// linkLife is how long a link works, and a link dated over a minute ahead is refused too (TestAnOldOrChangedLinkIsRefused, TestALinkFromTheFutureIsRefused).
@@ -127,7 +127,7 @@ func (b *Inbox) offerLink(w http.ResponseWriter, r *http.Request, account v1alph
 // connected (it is added), no_match (the addresses differ or aren't verified), taken (another record lists the
 // account), has_account (the record lists another Slack account), no_record (no record lists the sign-in),
 // operator (the API server's policy keeps the server from writing this record) or refused (the record is
-// suspended, inactive or broken, or several records fit). It has no address.
+// suspended, inactive or broken, or several records fit). User is the reader's own name, and nothing in it is Slack's address.
 type linkAnswer struct {
 	State string `json:"state"`
 	Match bool   `json:"match"`

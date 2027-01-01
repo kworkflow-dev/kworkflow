@@ -1723,12 +1723,20 @@ token's name and that lists no sign-in, only with `usernameClaim` of `sub` or `e
 | Inactive, suspended or broken | Nothing. The sign-in gets `403` |
 | No record | Nothing. The page shows the sign-in to copy |
 
+The inbox's page opens the link behind the sign-in, takes it out of the address bar, and asks with `connect: false`, which writes nothing. It shows a
+button only for `ready`, and a text with a next step for every other state and refusal. For `no_match` and `no_record` it shows the reader's own
+sign-in as the line that an operator adds to the record, and never the Slack account, because somebody else can have sent the link. The page's
+cases in `testdata/page.test.js` have each state, and run in `TestThePageSignsInWithAProxyAndWithAToken`.
+[Sign in](sign-in.md#connect-a-slack-account-from-the-page) has the setup.
+
 A test has each row (`TestALinkAddsOneSlackAccount`), and none makes a record or changes a group (`TestALinkMakesNoRecordAndNoGroup`).
 To undo a link, take the account out of the record. Nothing brings it back without a new OK, unless `people.connect.byEmail` finds it again. No
 address goes into a log or metric (`TestNoAddressGetsIntoALogOrAnAnswer`), and no link goes into the inbox's logs. An answer never has
-Slack's address. It has the reader's own user name, which is their address with `usernameClaim: email`. The server's traces leave
-the query out, so the link is not in them. It is in the address bar, and in the access logs of proxies in front of the inbox, where it
-opens nothing without a sign-in that has the same verified address.
+Slack's address. It has the reader's own user name, which is their address with `usernameClaim: email`, and their own sign-in from the
+token of that request, for the line that the page shows an operator (`TestALinkAnswerNamesTheSignInOfItsOwnRequest`). The server's traces leave
+the query out, so the link is not in them. The page takes it out of the address bar, but it stays in the browser's history, in the access logs of
+proxies in front of the inbox, and in the state that a login proxy sends to the identity provider. It shows the Slack account, the handle and the workspace. It opens nothing
+without a sign-in that has the same verified address, and it ends after 30 minutes.
 
 Like `byEmail`, the link trusts an address. Where people may edit their own address at the identity provider, a person could type somebody
 else's, and with `usernameClaim: email` the address is the name of a record. Two things protect: the provider must send `email_verified: true`,

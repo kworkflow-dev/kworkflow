@@ -187,6 +187,16 @@ func (w *linkWorld) slackOf(user string) (ids []string) {
 	return ids
 }
 
+func TestALinkAnswerNamesTheSignInOfItsOwnRequest(t *testing.T) {
+	w := newLinkWorld(t, person("jane", signedUp))
+	link := w.link("alice@example.com")
+	for _, sub := range []string{"s1", "s2"} {
+		code, out := w.answer(w.token(map[string]any{"sub": sub}), link, false)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, w.ib.OIDC.Issuer+"#"+sub, out.SignIn)
+	}
+}
+
 // TestALinkAddsOneSlackAccount has each row of the rule: the record is the one that lists the sign-in, or else the one
 // of the token's name with no sign-in, and a link adds the account only when nothing else is in the way. Asking first
 // writes nothing.

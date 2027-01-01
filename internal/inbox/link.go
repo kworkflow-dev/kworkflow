@@ -128,6 +128,9 @@ func (b *Inbox) offerLink(w http.ResponseWriter, r *http.Request, account v1alph
 // account), has_account (the record lists another Slack account), no_record (no record lists the sign-in),
 // operator (the API server's policy keeps the server from writing this record) or refused (the record is
 // suspended, inactive or broken, or several records fit). User is the reader's own name, and nothing in it is Slack's address.
+// SignIn is the issuer, # and the subject of the ID token of this request, as a Person lists an oidc account. The page shows
+// it as the line for an operator, so it comes from the request and not from an earlier one that another person in the same
+// browser made (TestALinkAnswerNamesTheSignInOfItsOwnRequest).
 type linkAnswer struct {
 	State string `json:"state"`
 	Match bool   `json:"match"`
@@ -135,7 +138,8 @@ type linkAnswer struct {
 		Handle    string `json:"handle"`
 		Workspace string `json:"workspace,omitempty"`
 	} `json:"slack"`
-	User string `json:"user"`
+	User   string `json:"user"`
+	SignIn string `json:"signIn"`
 }
 
 // linkRequest takes a link and the sign-in of the person who opened it, and with connect: true adds the Slack account
@@ -195,7 +199,7 @@ func (b *Inbox) linkRequest(w http.ResponseWriter, r *http.Request) error {
 		b.auditLink(ctx, outcome, added, account)
 		people.CountConnect(ctx, "link", outcome)
 	}
-	out := linkAnswer{State: linkState(outcome, in.Connect), Match: match, User: token.User}
+	out := linkAnswer{State: linkState(outcome, in.Connect), Match: match, User: token.User, SignIn: token.signIn}
 	out.Slack.Handle, out.Slack.Workspace = l.Handle, l.Workspace
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil

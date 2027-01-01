@@ -69,6 +69,8 @@ put the sign-in on the page and the inbox's API only.
 | `/hooks/<namespace>/<source>` | GitHub and other webhook senders | No. The server checks the signature or the token |
 | `/v1/events/<namespace>/<source>` | Programs that send direct events with a token | No |
 | `/scim/v2/` | Pocket ID, to push people, with a token of its own | No. The server checks the token |
+| `/v1/connect/link` | The page, for the person who opens a link from Slack | Yes. Without the sign-in the page can't tell who opened the link |
+| `/v1/connect` | The Slack bridge, inside the cluster | No. Leave it off the public host |
 | `/v1/chat/` | The Slack bridge, inside the cluster | No. Leave it off the public host |
 | `/codec/` | Temporal's UI, from the browser, with the person's token | No. The server checks the token |
 | `/healthz` | The kubelet | No |
@@ -233,7 +235,7 @@ metadata:
 spec:
   entryPoints: [websecure]
   routes:
-    - match: Host(`inbox.example.com`) && (Path(`/`) || PathPrefix(`/v1/`)) && !PathPrefix(`/v1/events/`) && !PathPrefix(`/v1/chat/`)
+    - match: Host(`inbox.example.com`) && (Path(`/`) || PathPrefix(`/v1/`)) && !PathPrefix(`/v1/events/`) && !PathPrefix(`/v1/chat/`) && !Path(`/v1/connect`)
       kind: Rule
       middlewares: [{name: inbox-sign-in}]
       services: [{name: <release>-server, port: 8080}]
@@ -407,6 +409,59 @@ the person of their record from the first sign-in. This is why the chart needs `
 and the setting `ALLOW_OWN_ACCOUNT_EDIT=false` that Pocket ID needs before you turn it on. With
 `people.connect.byEmail`, a pushed person's Slack account also connects by the address that Pocket ID pushed, when Slack has confirmed
 that address for the account. That person then writes to kworkflow in Slack with no operator. [Connect Slack by address](operations.md#connect-slack-by-address) has the steps, and why that setting must be off for editing one's own account.
+
+## Connect a Slack account from the page
+
+With [`people.connect.byLink`](operations.md#connect-slack-with-a-link), the inbox can hand a person a private link. The page
+opens it behind the sign-in and takes it out of the address bar at once, so it isn't there to copy by accident. The browser's history
+still holds it, and the login proxy carries the path to the identity provider in its state. The link shows the Slack account, the handle and the workspace.
+It opens nothing for anybody whose verified address differs, and it ends after 30 minutes.
+
+The page shows the Slack account beside the sign-in, and asks nothing of the server that changes a record until the person presses "Yes, connect them". That
+button shows only when the two addresses match and the record can take the account. Otherwise the page says why, and what to do. The card works
+even when the task list doesn't load, and when a request fails it says so and offers "Try again".
+
+A person who opened the link with the wrong account opens it in a private window and signs in with the other account. The page has no sign-out link of its own, and
+signing out at the identity provider doesn't help: the login proxy's cookie still names the first account, and `/oauth2/sign_out` alone would sign the person in again at once.
+A shared token can't connect an account, but a person's own ID token can. Where no proxy adds the token, the first visit shows the token box and the card says "Sign in below, and I'll check the link."
+It asks again once the person pastes a token.
+
+When the addresses don't match, or no record lists the sign-in, the page shows one line for an operator to put under `accounts` in the
+person's record, such as `- {system: oidc, id: "https://id.example.com#a1b2"}`, with a Copy button. It shows only the sign-in's line and never the Slack
+account's, because somebody else can have sent the link. The line comes from the answer to the request for that link, so it is the sign-in of the person who is
+on the page now, even after another person signed in earlier in the same browser. The operator gets the Slack line from the person, who types `/kw whoami` in Slack, and checks that
+it came from that account. [A Slack account by a link](auth.md#a-slack-account-by-a-link) has the rule.
+
+## Sign in with Slack
+
+The link matches the address in the ID token with the address that Slack confirmed for the Slack account, so a person who signs in with Slack and writes
+from the same account matches. Slack's ID token has `email` and `email_verified`, and its claims `https://slack.com/user_id` and
+`https://slack.com/team_id` name the account
+([Sign in with Slack](https://docs.slack.dev/authentication/sign-in-with-slack/)). The inbox doesn't use those two claims.
+
+- Slack's discovery document names the issuer `https://slack.com` and RS256 keys ([document](https://slack.com/.well-known/openid-configuration)),
+  and the app asks for the scopes `openid`, `email` and `profile`. So `server.oidc.issuer` can be `https://slack.com`, or oauth2-proxy's `oidc`
+  provider can stand in front with it. Nobody has tried either against a real workspace yet.
+- Keep the Slack app that signs people in undistributed. Slack says that a user ID [is unique only to its workspace](https://docs.slack.dev/reference/objects/user-object),
+  and its docs don't say what `sub` is for people of another workspace. If people of other workspaces could sign in, two of them could be one sign-in.
+- Slack's example ID token lives 300 seconds, and its docs give no lifetime. They say that [token rotation](https://docs.slack.dev/authentication/sign-in-with-slack/)
+  gets a new token from a refresh token. Nobody has checked that the proxy's refresh (`--cookie-refresh=55m`) gets a new ID token. Try it before you rely on Slack without Dex.
+
+## Dex with GitHub
+
+GitHub's sign-in for OAuth apps gives an [access token](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
+and shows no ID token, and the inbox needs one. [Dex](https://dexidp.io/docs/connectors/github/) stands between: it signs people in at GitHub and
+issues the ID token.
+
+- Dex's code marks every address `email_verified: true`, and takes the public address of the GitHub profile first. GitHub's docs don't say that this address is verified.
+  So with GitHub the address proves little, and the link's match is only as good as what each person typed at GitHub.
+- Set `preferredEmailDomain` in Dex's GitHub connector to your company's domain, such as `example.com`. Dex then reads all of a person's addresses and returns
+  the first one of that domain that GitHub verified (its [code](https://github.com/dexidp/dex/blob/master/connector/github/github.go) checks this, and its docs don't say so),
+  or the primary address if none fits. A person needs the work address on their GitHub account, as one of
+  [several](https://docs.github.com/en/rest/users/emails), to match.
+- Dex's docs say that the setting has no effect for a person with a public address. Its code looks at all addresses first, and nobody has tried which is right. Check with a person who has a public address.
+
+A person whose addresses still differ gets the page's "no match" text and the line for an operator.
 
 ## Sign out
 

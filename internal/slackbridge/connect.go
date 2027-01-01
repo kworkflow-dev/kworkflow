@@ -189,7 +189,7 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 	defer stopServer()
 	body := map[string]string{"address": u.Profile.Email, "handle": truncate(cmp.Or(u.Profile.DisplayName, u.Name), maxHandle), "workspace": truncate(me.Team, maxHandle)}
 	if err := b.inbox.call(serverCtx, http.MethodPost, "/v1/connect", p, body, &out); err != nil {
-		if reasonOf(err) == inbox.NoRecord || statusOf(err) == http.StatusNotFound {
+		if reasonOf(err) == inbox.NoRecord {
 			return attempt{outcome: notAsked}
 		}
 		return b.couldNot(ctx, p, "connect a Slack account by address", err)

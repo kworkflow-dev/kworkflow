@@ -1110,7 +1110,7 @@ else as before.
 To [connect people by their address](#connect-people-by-their-address), add `users:read` and `users:read.email` to the app's
 scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
 Leave both out when neither `people.connect.byEmail` nor `people.connect.byLink` is on. Without them the bridge can't read an address, so nobody connects by address
-or with a link, everybody reads today's note. A message or `/kw runs` says "I can't match your Slack account", and `/kw whoami` says "I don't know you yet" with the line to give an operator. The bridge logs `slack refuses users.info` once. Without `users:read.email` alone it logs `slack gave no address for a member`.
+or with a link, and everybody reads the note that asks for a Person record. A message or `/kw runs` says "I can't match your Slack account", and `/kw whoami` says "I don't know you yet" with the line to give an operator. The bridge logs `slack refuses users.info` once. Without `users:read.email` alone it logs `slack gave no address for a member`.
 
 ## Webhook mode
 

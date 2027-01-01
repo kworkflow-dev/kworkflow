@@ -409,7 +409,9 @@ Each rule prevents a failure that the schema alone does not catch.
    ask for in Slack and talk over while it runs, such as a coding task, set `spec.conversation.place: channel`. The
    bridge then opens a channel of its own for each run that somebody asked for with `allowedStarters.requests`, and
    the thread where they asked links there. The compiler refuses `channel` without `allowedStarters.requests`. A run
-   that nobody asked for in a chat, or whose channel the bridge can't open within 5 minutes, shows in a thread. The thread opens with `spec.conversation.title`, so set one that says what the run is
+   that nobody asked for in a chat, or whose channel the bridge can't open within 5 minutes, shows in a thread. A
+   channel of its own suits `spec.conversation.detail: full`, described below, when the agent's commands may be read,
+   but set each one for itself. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
    input. When the title doesn't say enough for someone who doesn't know the work, set `spec.conversation.about` to at

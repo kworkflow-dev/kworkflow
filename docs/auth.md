@@ -728,7 +728,7 @@ Tests: `TestASignInIsThePersonOfItsRecord`, `TestARefusedSignInDoesNotFallBackTo
 #### A Slack account and its record
 
 A `slack` account is `<team>/<user>`, such as `T0123/U0456`, with the IDs as Slack shows them.
-`/kw whoami` in Slack shows it to a person whom kworkflow doesn't know. The Slack bridge sends
+`/kw whoami` in Slack shows it to a person whom kworkflow doesn't know, as the line `- {system: slack, id: T…/U…}` to add under `accounts`. The Slack bridge sends
 the account of whoever wrote, clicked or typed a command, as the header
 `Kworkflow-Account: slack:<team>/<user>` on a call to the inbox, and as the workspace and the
 person's ID in a chat event. The server looks the account up in the records. It reads no name or
@@ -1706,6 +1706,10 @@ sign-in. The bridge asks `POST /v1/connect` with the address, the handle and the
 added nothing, no record lists the account, and it sent a handle. The link holds the account, the handle, the workspace, the time
 and a keyed hash of the address that Slack confirmed. The inbox signs it with its key under its own prefix, it works for 30 minutes, and it is
 stored nowhere, so each copy of the server takes any link (`TestTwoServersTakeOneLink`, `TestAnOldOrChangedLinkIsRefused`).
+
+The bridge shows the link only to the person whose Slack account it is, as the button of a private note
+([Connect people with a link](slack.md#connect-people-with-a-link)). It shows the link to nobody else, and puts it in no public message, log, trace, metric or error
+(`TestNoLinkGetsIntoALogOrATrace`). It keeps the link in memory for 30 seconds, so that a second message shows the same one, and the link itself ends after 30 minutes.
 
 The person opens the link and signs in. `POST /v1/connect/link` takes only an ID token, and not a static token, a ServiceAccount or a
 person acted for (`TestOnlyASignInTakesALink`). It shows both accounts and whether they match, and with `connect: true` decides

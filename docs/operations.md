@@ -1520,7 +1520,7 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
    only at a reinstall. Without them the bridge logs `slack refuses users.info` and everybody reads
    today's note.
 3. Roll out the release, then set `people.connect.byEmail: true`. The chart refuses it without
-   `people.scim.tokensSecret`. It gives the server `CONNECT_BY_EMAIL`, the bridge `connectByEmail` in its config,
+   `people.scim.tokensSecret`. It gives the server `CONNECT_BY_EMAIL`, the bridge `connect` in its config,
    and the admission policy the right to add one `slack` account to a pushed record that has none and is on.
 
 **What a person's note says, and why.** Somebody whose account the bridge doesn't connect reads today's
@@ -1531,7 +1531,7 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
 | `slack account connected by address` from the server, and `connected a Slack account by address` from the bridge (`"audit":true`) | `record`, `system` and `account`. Check that the Slack account is the person's |
 | `slack account not connected by address` | `account` and `reason`: no pushed record has the address, more than one has, or the record is suspended, inactive or broken, or lists another Slack account |
 | `slack account not connected by address: another record lists it` (WARN) | `account`, `record` and `other`. A record made by hand lists the account that a push's record would get. Nothing connects. Hand the record over, or take the account out of one of them |
-| `slack refuses users.info, so nobody connects by address` (ERROR) or `slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
+| `slack refuses users.info, so nobody connects by address or with a link` (ERROR) or `slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
 | `couldn't ask Slack who a user is`, `couldn't connect a Slack account by address` (WARN, the bridge) | `account` and `cause`. Slack or the server didn't answer. The bridge tries that account again after 30 seconds, and at once after a try that ran out of time |
 
 A person who was deleted at the provider and made again stays unconnected: the old record, which is `inactive: Removed`, keeps the Slack
@@ -1544,7 +1544,8 @@ both by outcome and with no address, name or account in a label.
 
 With `people.connect.byLink: true`, a person whose Slack account no Person lists gets a private link, and connects the account to
 the record that their sign-in finds. It works with or without SCIM, and it makes no record. [auth](auth.md#a-slack-account-by-a-link) has the rule
-and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#connect-a-slack-account-from-the-page) describes it. The Slack button comes in a later release, and until then nothing sends a person to the page.
+and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#connect-a-slack-account-from-the-page) describes it. The bridge sends a person there with a private button
+in Slack, as [Connect people with a link](slack.md#connect-people-with-a-link) says.
 
 **Turn it on:**
 
@@ -1552,7 +1553,10 @@ and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#c
 2. Make sure that the provider sends `email_verified: true`, and that the route `/v1/connect/link` is behind the sign-in.
    Where people may edit their own address at the provider, a person could take somebody else's: in Pocket ID, set `ALLOW_OWN_ACCOUNT_EDIT=false`
    and look at each address first, as for `byEmail`.
-3. Without SCIM, write a record with `user` and `groups` for each person. The link gives a person no record. The server gets `patch`
+3. Add the scopes `users:read` and `users:read.email` to the Slack app, and reinstall it, as
+   [Update an app you already have](slack.md#update-an-app-you-already-have) says. Without them the bridge logs `slack refuses users.info`, nobody gets a button, and everybody reads today's note, which asks for a Person record. The chart gives the bridge `connect` in its config
+   when `byLink` or `byEmail` is on, and the server decides for each person whether they are connected or get a link.
+4. Without SCIM, write a record with `user` and `groups` for each person. The link gives a person no record. The server gets `patch`
    on `people` only, and the admission policy holds it to one `slack` account on a record that has none and is on.
 
 | Log line | Meaning |
@@ -1562,14 +1566,16 @@ and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#c
 | `slack account not connected by link` | `account` and `reason`: `no_match`, `taken`, `has_account`, `refused`, `none` (no record lists the sign-in), `several` (two records fit) or `operator` (the policy keeps the server from writing that record) |
 | `the API server refused the write of a link` | `account` and `error`, the API server's reason. The server writes this line also when the page only asks whether the accounts match |
 
-`kw_people_connected_total` has the label `by`, which is `address` or `link`.
+`kw_people_connected_total` has the label `by`, which is `address` or `link`. `kw_slack_connect_total` has the outcome `link` for each time that the server gave the bridge a link, and
+`kw_slack_gave_up_total` with the kind `private_note` counts a note to a click or a command that Slack refused, with a button or not. It doesn't count the note to a message, so a stranger can't set off the alert: a log line and a failed span show it, with Slack's error code.
+The link is in none of them. The server takes the messages of strangers, up to 20 in a burst and then one every 6 seconds for each bridge. The rest get no note.
 
 ## Upgrading
 
 A new worker replays an open run's history before it continues the run. When a release changes
 the commands a workflow issues, the worker can't replay a run that the old code recorded. The
 run stays open, and each of its workflow tasks fails with `[TMPRL1100]`. The worker then logs `Workflow panic` at
-ERROR with the run's `WorkflowID`, and [`KworkflowRunsStuck`](#alerts) fires.
+ERROR with the run's `WorkflowID`, and [`KworkflowRunsStuck`](#alerts) fires after 30 minutes of failures.
 
 **Open runs.** Before 1.0, a release may change those commands. Its notes then say so under
 `BREAKING CHANGES`. Before you upgrade to such a release, or roll back from one, stop the
@@ -2442,7 +2448,7 @@ When runs fail or stand still:
 |---|---|---|---|
 | `KworkflowRunsFailing` | A run ended without its result. Fires on the first one, and not for a run that a person rejected | [Diagnose a failed run](#diagnose-a-failed-run). Nothing starts a failed run again | 15 minutes. The Workflow's next run ends as `completed` |
 | `KworkflowStepsFailing` | A step failed or timed out. With `onFailure: continue`, the run goes on | The same. `failure_type` says why | 15 minutes. The step's next one ends as `succeeded` |
-| `KworkflowRunsStuck` | Runs stay open, do nothing and don't fail | Find the runs by the `WorkflowID` in the worker's lines `Workflow panic` and `Failed to process workflow task.` After `NonDeterminismError`, roll the worker back, or terminate the runs and start them again, as [Upgrading](#upgrading) says. `ExternalStorageError` means that the bucket doesn't answer. Report any other reason as a bug | 15 minutes for `NonDeterminismError`, and up to an hour for another reason. Temporal tries again at least every 10 minutes, so no new line in 15 minutes means that no run is stuck |
+| `KworkflowRunsStuck` | Runs stay open, do nothing and don't fail | Find the runs by the `WorkflowID` in the worker's lines `Workflow panic` and `Failed to process workflow task.` First look whether the run is still open: `temporal workflow describe --namespace <namespace> --workflow-id <id>` shows its status. A finished run needs nothing. A read of it, such as a status call or a page that opens it, made the worker replay it, and a release that can't replay it fails that read with `NonDeterminismError` or `cannot replay query`. For an open run, after `NonDeterminismError`, roll the worker back, or terminate the runs and start them again, as [Upgrading](#upgrading) says. `ExternalStorageError` means that the bucket doesn't answer. Report any other reason on an open run as a bug | It fires when runs have failed for 30 minutes without a break, so one read of a finished run, or two reads less than 15 minutes apart, don't fire it. A worker that restarts between tries can delay it by up to 30 minutes more. It stays until 15 minutes after the last failure, and up to an hour for another reason. Temporal tries again at most 10 minutes and 10 seconds apart, so no new line in 15 minutes means that no run is stuck |
 | `KworkflowPayloadUndecryptable` (critical) | Runs stand still or fail, and an event can be lost | Put the key that the line `payload not decrypted` names back in the key ring. See [Rotate a key](#rotate-a-key) | 15 minutes after the last read, also when the key is still missing. It's over when the key is back and the runs that stood still go on |
 | `KworkflowKagentErrors` | Agent steps wait, then fail | For `UNAUTHORIZED`, check the worker's token, as [Deploying](#deploying) says. For `unknown`, check that kagent's controller runs, and read `Activity error.` in the worker's log | Up to 15 minutes. `kw_kagent_calls_total{reason="ok"}` grows for the same `method` |
 | `KworkflowSessionLocked` (critical) | A person's answer or a message doesn't reach the agent. Fires on the second refusal within 15 minutes, because kagent refuses one call when an agent's worker restarts | [Locked sessions](#locked-sessions) | Up to 15 minutes. It's over when the step goes on. After 30 minutes the worker stops trying, and the step fails with `SessionLocked` |

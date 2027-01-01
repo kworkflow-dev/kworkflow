@@ -139,7 +139,8 @@ linked user's refresh token. So the question is which attacks a design leaves op
 
 ## Alternatives
 
-**Account linking through an IdP.** Each person signs in once through an IdP from Slack, and
+**Account linking through an IdP.** The bridge now has a small form of this: with `people.connect.byLink` a person who has no record for their Slack account opens a private link, signs in, and the server
+adds the Slack account to their record. It stores no token and gives the bridge no way to act as the person later ([Connect people with a link](slack.md#connect-people-with-a-link)). What follows is the larger design. Each person signs in once through an IdP from Slack, and
 the bridge stores their refresh token and calls as them. It adds MFA at link time, revocation
 and offboarding at the IdP, and IdP audit, and the bridge cannot act for someone who never
 linked. It does not protect against a compromised Slack account, because after linking the

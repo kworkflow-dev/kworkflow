@@ -135,7 +135,7 @@ func TestARecordAloneIsEnough(t *testing.T) {
 
 		p.pressAs("UERIN", task, "Approve")
 		p.soon("words about no match", func() bool { return p.told("UERIN", runUnmapped) > 0 })
-		require.Equal(t, "I don't know you yet. Ask an operator for a Person record with your Slack account, `T1/UERIN`.", p.whoami("UERIN"))
+		require.Equal(t, "I don't know you yet. Ask an operator to add this line to the accounts of your Person record:\n`- {system: slack, id: T1/UERIN}`", p.whoami("UERIN"))
 
 		says := func(status int) {
 			p.bridge.known.Clear()
@@ -165,7 +165,7 @@ func TestARecordAloneIsEnough(t *testing.T) {
 		p.answers(erinsAccount, erinsRecord())
 		require.Equal(t, "You are *erin* in kworkflow. You are in these groups: ops. Your accounts: GitHub user ID 42, Slack T1/UERIN. I know this from your Person record.", p.whoami("UERIN"))
 		require.Equal(t, "You are *alice* in kworkflow. You are in no group. Your accounts: Slack T1/UALICE. I know this from your Person record.", p.whoami("UALICE"))
-		require.Equal(t, "I don't know you yet. Ask an operator for a Person record with your Slack account, `T1/UDORA`.", p.whoami("UDORA"), "she has no record")
+		require.Equal(t, "I don't know you yet. Ask an operator to add this line to the accounts of your Person record:\n`- {system: slack, id: T1/UDORA}`", p.whoami("UDORA"), "she has no record")
 		p.pressAs("UDORA", task, "Approve")
 		p.soon("the same for what she does", func() bool { return p.told("UDORA", runUnmapped) > 0 })
 		p.pressAs("UERIN", task, "Approve")

@@ -44,6 +44,9 @@ const (
 	// Clicked is a click on a button of the message. The bridge has the inbox take an Answer or a Stop
 	// first, and tells of it only once the inbox did. It tells the person itself when the inbox refused.
 	Clicked Kind = "clicked"
+	// Closed says that the whole channel of the place takes no more posts, because somebody archived it. Message is
+	// the chat service's note of that, and it has no Person.
+	Closed Kind = "closed"
 )
 
 // Event is something that a person did in a thread. Its Kind, its channel, Message.ID and

@@ -308,3 +308,32 @@ func TestAWorkflowThatLoadsLate(t *testing.T) {
 		})
 	}
 }
+
+// TestAnArchivedChannel has somebody archive the run's channel. Its thread tells the thread where somebody asked, once.
+// After the run's ending it tells nothing, as when the bot archives the channel itself.
+func TestAnArchivedChannel(t *testing.T) {
+	for name, ended := range map[string]bool{"while the run works": false, "after the ending": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, wantsAChannel())
+			at := w.channelIn()
+			w.place = at
+			told := w.shownRuns()
+			archived := chat.Event{Kind: chat.Closed, Place: at, Message: chat.Message{ID: "1798736139.767139", At: w.env.Now()}}
+			if ended {
+				// The thread told how the run ended, and still has a read of the channel to come.
+				w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(State{Run: stubRun, At: at, Told: map[string]bool{closedKey: true}, Missed: w.env.Now().Add(time.Hour), Read: w.env.Now()}, nil)
+			} else {
+				w.after(0, func() { w.opened(Shows{Run: stubRun, At: at}) })
+			}
+			w.then(func() { w.deliver(archived) })
+			w.then(func() { w.deliver(archived) })
+			w.after(time.Hour, w.close)
+			w.lives()
+			if ended {
+				require.Empty(t, *told)
+				return
+			}
+			require.Equal(t, []Call[Shows]{{Place: homeOf(at), Call: Shows{Run: stubRun, Gone: at}}}, *told)
+		})
+	}
+}

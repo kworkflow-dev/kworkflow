@@ -69,6 +69,12 @@ func (c *Chat) eventOf(workspace, team string, msg *slackevents.MessageEvent) (e
 		Place: chat.Place{Service: service, Workspace: workspace, Channel: msg.Channel, Thread: threadOf(msg)}}
 	m, was := msg.Message, msg.PreviousMessage
 	switch msg.SubType {
+	case slack.MsgSubTypeChannelArchive:
+		// Its user is whoever archived the channel, the bot included, and it is nobody's message
+		// (TestAnArchiveIsNobodysMessage). A channel that the config names is the operator's.
+		e.Kind, e.Place.Thread = chat.Closed, msg.Channel
+		e.Message = chat.Message{ID: msg.TimeStamp, At: when(msg.TimeStamp)}
+		return e, !c.config.serves(msg.Channel)
 	case slack.MsgSubTypeMessageDeleted:
 		e.Kind = chat.Deleted
 	case slack.MsgSubTypeMessageChanged:

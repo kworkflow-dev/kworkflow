@@ -48,12 +48,28 @@ type Threads struct {
 // the thread some history.
 func (s Threads) Deliver(ctx context.Context, e chat.Event) error {
 	switch {
-	case e.Place.Thread == "" || e.Message.ID == "" || !slices.Contains([]chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked}, e.Kind) || (e.Kind == chat.Clicked) != (e.Click != nil):
+	case e.Place.Thread == "" || e.Message.ID == "" || !slices.Contains([]chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked, chat.Closed}, e.Kind) || (e.Kind == chat.Clicked) != (e.Click != nil):
 		return ErrInvalid
 	case sizeOf(e) > MaxEvent:
 		return ErrTooLarge
+	case e.Kind == chat.Closed:
+		return s.tellRunning(ctx, e)
 	}
 	return s.signal(ctx, e.Place, eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
+}
+
+// tellRunning gives e to its thread only while the thread runs. A channel that somebody archives after its thread
+// ended starts nothing (TestAnArchivedChannel).
+func (s Threads) tellRunning(ctx context.Context, e chat.Event) error {
+	d, err := s.describe(ctx, e.Place.ThreadID())
+	if d == nil || err != nil || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+		return err
+	}
+	err = s.Client.SignalWorkflow(ctx, e.Place.ThreadID(), "", eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
+	if _, ended := errors.AsType[*serviceerror.NotFound](err); ended {
+		return nil
+	}
+	return err
 }
 
 // Refuse tells the thread of e, a message or an edit of one, that the server refused its writer. The thread gets

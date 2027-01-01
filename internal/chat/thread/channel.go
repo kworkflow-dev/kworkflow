@@ -212,9 +212,17 @@ func (t *thread) sayMoved(ctx workflow.Context, run inbox.RunDetail) {
 	}
 }
 
-// lostChannel tells the thread where somebody asked for the run, once, that the bot can't write in this channel.
+// lostChannel tells home that the bot can't write in this channel, when Slack refused a post for access.
 func (t *thread) lostChannel(ctx workflow.Context, r chat.Result) {
-	if r.Outcome != chat.Refused || r.Reason != chat.Access || !t.in.Place.Whole() || t.in.Place.Home.Channel == "" || t.Run == "" || t.Told[goneKey] {
+	if r.Outcome == chat.Refused && r.Reason == chat.Access {
+		t.tellGone(ctx)
+	}
+}
+
+// tellGone tells the thread where somebody asked for the run, once, that the bot can't write in this channel. After
+// the run's ending it tells nothing, as when the bot archives the channel itself (TestAnArchivedChannel).
+func (t *thread) tellGone(ctx workflow.Context) {
+	if !t.in.Place.Whole() || t.in.Place.Home.Channel == "" || t.Run == "" || t.Told[goneKey] || t.over() {
 		return
 	}
 	var a *Activities

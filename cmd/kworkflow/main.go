@@ -845,7 +845,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	ready := func(ctx context.Context) error { return cmp.Or(triggersListed(ctx), persons.Listed(ctx)) }
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, ready) })
 	g.Go(func() error {
-		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, otelhttp.NewHandler(mux, "server"))
+		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, httpx.Traced(mux, "server"))
 	})
 	g.Go(func() error { return once(ctx, logger, 10*time.Second, persons.Listed, consumers.Run) })
 	return g.Wait()
@@ -944,7 +944,7 @@ func authoringHandler(srv *authoring.Server, verify auth.TokenVerifier) http.Han
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("/mcp", srv.Handler(verify))
-	return otelhttp.NewHandler(mux, "authoring")
+	return httpx.Traced(mux, "authoring")
 }
 
 type authoringFlags struct {

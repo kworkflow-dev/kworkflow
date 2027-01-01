@@ -56,3 +56,30 @@ func TestHistoryPagesAsSlackDoes(t *testing.T) {
 		require.Equal(t, want, page, "latest, inclusive %v", inclusive)
 	}
 }
+
+// TestCreateAsSlackDid pins what Slack answered to agents.conversations.create. Without an origin it makes a public
+// channel. An origin that isn't a message is invalid_origin_link. The same session gives the same channel.
+func TestCreateAsSlackDid(t *testing.T) {
+	f := New(t, []string{"code_channels:manage", "channels:read"})
+	t.Cleanup(f.Close)
+	api := slack.New("xoxb-test", slack.OptionAPIURL(f.URL+"/api/"))
+	bare, err := api.CreateAgentConversationContext(t.Context(), "bare", slack.CreateAgentConversationOptionSessionID("s1"))
+	require.NoError(t, err)
+	info, err := api.GetConversationInfoContext(t.Context(), &slack.GetConversationInfoInput{ChannelID: bare.ChannelID})
+	require.NoError(t, err)
+	require.True(t, info.IsChannel)
+	require.False(t, info.IsPrivate)
+
+	_, err = api.CreateAgentConversationContext(t.Context(), "lost", slack.CreateAgentConversationOptionSessionID("s2"),
+		slack.CreateAgentConversationOptionOriginChannelID("C1"), slack.CreateAgentConversationOptionOriginMessageTimestamp("1.1"))
+	require.ErrorContains(t, err, "invalid_origin_link")
+
+	origin := f.Add(Post{Channel: "C1", User: "U1", Text: "hi", Bot: Human})
+	made, err := api.CreateAgentConversationContext(t.Context(), "made", slack.CreateAgentConversationOptionSessionID("s3"),
+		slack.CreateAgentConversationOptionOriginChannelID("C1"), slack.CreateAgentConversationOptionOriginMessageTimestamp(origin))
+	require.NoError(t, err)
+	again, err := api.CreateAgentConversationContext(t.Context(), "another name", slack.CreateAgentConversationOptionSessionID("s3"))
+	require.NoError(t, err)
+	require.Equal(t, made.ChannelID, again.ChannelID)
+	require.NotEqual(t, bare.ChannelID, made.ChannelID)
+}

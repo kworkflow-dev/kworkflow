@@ -94,6 +94,18 @@ type Server struct {
 	// in Slack's place, unless it returns false.
 	Methods map[string]int
 	Broken  func(method string, w http.ResponseWriter, r *http.Request) bool
+	// Channels holds what conversations.info says of each channel that isn't a public one. A post to an archived
+	// one gets is_archived.
+	Channels map[string]map[string]any
+	// StuckCreate, when set, runs while agents.conversations.create makes a channel. LoseCreate loses the answer
+	// after it did.
+	StuckCreate func()
+	LoseCreate  bool
+	// opened is the channel of each session ID, opening the session IDs whose channel is being made, and origins
+	// the message that each channel was made for.
+	opened  map[string]string
+	opening map[string]bool
+	origins map[string]Post
 }
 
 // allowed says whether the app has the scope method needs in channel. The caller holds f.Mu.
@@ -138,7 +150,8 @@ const (
 // New starts a Slack whose app has scopes. It reports a wrong call to t. The caller closes it,
 // because a command without a test can't use Cleanup.
 func New(t T, scopes []string) *Server {
-	f := &Server{t: t, Acks: map[string]bool{}, statuses: map[string]string{}, reacted: map[string]bool{}, Calls: map[string]int{}, Methods: map[string]int{}, PageCap: 1000, Scopes: scopes}
+	f := &Server{t: t, Acks: map[string]bool{}, statuses: map[string]string{}, reacted: map[string]bool{}, Calls: map[string]int{}, Methods: map[string]int{}, PageCap: 1000, Scopes: scopes,
+		Channels: map[string]map[string]any{}, opened: map[string]string{}, opening: map[string]bool{}, origins: map[string]Post{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		f.Mu.Lock()
@@ -156,6 +169,8 @@ func New(t T, scopes []string) *Server {
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
+	mux.HandleFunc("POST /api/conversations.info", f.info)
+	mux.HandleFunc("POST /api/agents.conversations.create", f.create)
 	mux.HandleFunc("POST /api/{method}", f.api)
 	mux.HandleFunc("POST /response", func(w http.ResponseWriter, r *http.Request) {
 		var msg slack.WebhookMessage
@@ -312,6 +327,11 @@ func (f *Server) api(w http.ResponseWriter, r *http.Request) {
 	if !f.allowed(p.Method, p.Channel) {
 		f.Mu.Unlock()
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "missing_scope"})
+		return
+	}
+	if strings.HasPrefix(p.Method, "chat.") && f.Channels[p.Channel]["is_archived"] == true {
+		f.Mu.Unlock()
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "is_archived"})
 		return
 	}
 	if on := p.Method == "reactions.add"; on || p.Method == "reactions.remove" {

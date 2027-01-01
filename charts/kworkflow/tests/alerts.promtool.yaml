@@ -953,6 +953,25 @@ tests:
           - exp_labels: {severity: critical, method: reactions.add, error: missing_scope}
             exp_annotations: {summary: "Slack refuses reactions.add with missing_scope", description: "Whatever the bridge calls reactions.add for is missing in Slack until someone fixes the app, its token or the channel. In Tempo, search { span.error.type = \"missing_scope\" }. See \"Slack alerts\" in docs/operations.md."}
       - {eval_time: 80m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+  # Slack refuses a code channel, and then a post. Only the post fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x210'
+      - series: 'kw_slack_calls_total{method="agents.conversations.create",outcome="denied",error="feature_disabled",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x20 1x40 2x40'
+      - series: 'kw_slack_calls_total{method="conversations.info",outcome="denied",error="missing_scope",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x20 1x40 2x40'
+      - series: 'kw_slack_calls_total{method="chat.postMessage",outcome="denied",error="not_in_channel",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x50 1x50'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - eval_time: 51m
+        alertname: KworkflowSlackAccessRefused
+        exp_alerts:
+          - exp_labels: {severity: critical, method: chat.postMessage, error: not_in_channel}
+            exp_annotations: {summary: "Slack refuses chat.postMessage with not_in_channel", description: "Whatever the bridge calls chat.postMessage for is missing in Slack until someone fixes the app, its token or the channel. In Tempo, search { span.error.type = \"not_in_channel\" }. See \"Slack alerts\" in docs/operations.md."}
   # The connection is lost and opened again twice a minute, and is up at each scrape.
   - interval: 1m
     input_series:

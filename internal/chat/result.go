@@ -180,6 +180,10 @@ func (c AgentMessageCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("chat.message", c.Message))
 }
 
+func (c OpenCall) attributes() []attribute.KeyValue {
+	return append(attributesOf(c.Home), attribute.String("kworkflow.run", c.Run))
+}
+
 func (c TurnsCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("kworkflow.run", c.Run))
 }

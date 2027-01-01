@@ -62,6 +62,7 @@ func (h *Handler) Routes() http.Handler {
 	route(h, mux, "interrupt_run", h.Bridge.InterruptRun)
 	route(h, mux, "message_agent", h.Bridge.MessageAgent)
 	route(h, mux, "read_turns", h.Bridge.ReadTurns)
+	route(h, mux, "open_channel", h.Bridge.OpenChannel)
 	return otelhttp.NewHandler(mux, "chat bridge")
 }
 

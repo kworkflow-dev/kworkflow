@@ -40,14 +40,15 @@ func countCall(ctx context.Context, c metric.Int64Counter, err error, attrs ...a
 const denied = "denied"
 
 // accessCodes are Slack's errors that last until someone changes the app, its token or the channel.
-var accessCodes = []string{"access_denied", "account_inactive", "channel_not_found", "ekm_access_denied", "invalid_auth", "is_archived",
-	"missing_scope", "no_permission", "not_allowed_token_type", "not_authed", "not_in_channel", "org_login_required", "restricted_action",
-	"team_access_not_granted", "token_expired", "token_revoked"}
+var accessCodes = []string{"access_denied", "account_inactive", "channel_not_found", "ekm_access_denied", "feature_disabled", "invalid_auth",
+	"invalid_origin_link", "is_archived", "missing_scope", "no_permission", "not_allowed_token_type", "not_authed", "not_in_channel",
+	"org_login_required", "origin_channel_externally_shared", "origin_channel_is_file_channel", "restricted_action", "team_access_not_granted",
+	"token_expired", "token_revoked", "user_not_enabled"}
 
 // labelCodes are the errors of Slack that kw_slack_calls_total names. Any other is "other" there, since
 // a proxy can answer with anything, and the call's span has it.
 var labelCodes = slices.Concat(accessCodes, contentRefusals, unsureCodes, []string{"already_reacted", "cannot_reply_to_message",
-	"cant_update_message", "edit_window_closed", metadataTooLarge, "message_not_found", "no_reaction", "ratelimited", "request_timeout", "thread_not_found", "user_not_in_channel"})
+	"cant_update_message", "edit_window_closed", "invite_failed", metadataTooLarge, "message_not_found", "no_reaction", "open_failed", "ratelimited", "request_timeout", "thread_not_found", "user_not_in_channel"})
 
 // metadataTooLarge is Slack's error about the metadata of a message.
 const metadataTooLarge = "metadata_too_large"

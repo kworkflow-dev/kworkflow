@@ -265,6 +265,9 @@ type cloudEvent struct {
 	Subject     string `json:"subject"`
 	Initiator   string `json:"initiator"`
 	Data        any    `json:"data"`
+	// DataBase64 is the payload as base64, for bytes that JSON can't carry. An event holds
+	// it or Data, not both.
+	DataBase64 *string `json:"data_base64"`
 }
 
 func directSource(src *v1alpha1.EventSource) (ingress, error) {
@@ -296,6 +299,17 @@ func (ce cloudEvent) event() (Event, error) {
 	if ce.ID == "" || ce.Source == "" || ce.Type == "" {
 		return Event{}, httpx.Error(http.StatusBadRequest, "id, source and type are required")
 	}
+	data := ce.Data
+	if ce.DataBase64 != nil {
+		if data != nil {
+			return Event{}, httpx.Error(http.StatusBadRequest, "data and data_base64 are both set")
+		}
+		raw, err := base64.StdEncoding.DecodeString(*ce.DataBase64)
+		if err != nil {
+			return Event{}, httpx.Error(http.StatusBadRequest, "data_base64 is not base64")
+		}
+		data = messageData(raw)
+	}
 	return Event{
 		// CloudEvents identity is source + id.
 		ID:        ce.Source + "\x00" + ce.ID,
@@ -303,6 +317,6 @@ func (ce cloudEvent) event() (Event, error) {
 		Type:      ce.Type,
 		Subject:   ce.Subject,
 		Initiator: ce.Initiator,
-		Data:      ce.Data,
+		Data:      data,
 	}, nil
 }

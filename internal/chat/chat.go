@@ -357,6 +357,8 @@ type StartCall struct {
 	Workflow  string         `json:"workflow"`
 	Version   string         `json:"version,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
+	// ThreadInput is the key of Input that gets what the thread said, which the bridge reads when it starts the run.
+	ThreadInput string `json:"threadInput,omitempty"`
 }
 
 // Started is what became of a StartCall. Why has the inbox's words when it refused, for the person

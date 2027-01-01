@@ -481,3 +481,26 @@ func TestAThreadOnTheDevServer(t *testing.T) {
 		t.Errorf("a new conversation and each new session get the whole thread: got %q, want %q", got, want)
 	}
 }
+
+// TestWhatAThreadGivesARun has a run's input say how many messages were left out of the thread, of every kind that
+// the bridge leaves out, and has it lack the phrases that the agent may get, and always have a list of messages.
+func TestWhatAThreadGivesARun(t *testing.T) {
+	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	talk := (&engine.MessageContext{At: at, Omitted: 2, OmittedReplies: 1, LinkedOmitted: 3, Requests: []string{"build this"},
+		LastOmitted: at, Messages: []engine.ContextMessage{{Author: "alice", Kind: engine.KindPerson, At: at, Text: "hi"}}}).Talk()
+	b, err := json.Marshal(talk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["omitted"] != float64(6) || len(got["messages"].([]any)) != 1 || got["messages"].([]any)[0].(map[string]any)["author"] != "alice" {
+		t.Errorf("the thread is %s, want 6 left out and alice's message", b)
+	}
+	empty, _ := json.Marshal((&engine.MessageContext{At: at}).Talk())
+	if want := `{"omitted":0,"messages":[]}`; string(empty) != want {
+		t.Errorf("an empty thread is %s, want %s", empty, want)
+	}
+}

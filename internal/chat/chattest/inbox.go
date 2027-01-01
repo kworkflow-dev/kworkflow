@@ -58,6 +58,9 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 		var run inbox.RunDetail
 		run.ID, run.Workflow, run.Status = id, call.Workflow, string(engine.ExecutionRunning)
 		run.Title = fmt.Sprint(call.Input)
+		if call.ThreadInput != "" {
+			run.Title += " with the thread as " + call.ThreadInput
+		}
 		if f.Starts != nil {
 			f.Starts(&run)
 		}

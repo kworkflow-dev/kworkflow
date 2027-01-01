@@ -125,7 +125,8 @@ has both cases.
   about this run." The channel's agent still posts a reply it was working on, and answers nothing later in the
   thread (`TestARunStartsInAConversation`). When the Workflow names
   [an agent that answers](#an-agent-that-answers), that one answers from then on. What was said
-  before isn't sent to the run, but that agent sees it, with the message that asked for the run
+  before isn't sent to the run, unless the phrase has [`threadInput`](#give-the-run-the-conversation). The agent
+  that answers sees it, with the message that asked for the run
   (`TestARunInAThreadThatWasThere`).
 - **One thread, one run.** In a run's thread, even one that is over, a request starts nothing, and
   a private note says so. Ask outside the thread to start another. That note is the only answer:
@@ -169,6 +170,65 @@ the same private answer, and the card loses its buttons (`TestASecondAskGetsTheO
 request for work that a trigger with the same key started.
 [Concurrency keys](runtime.md#runs-that-people-and-agents-ask-for) says how to share a key with a
 trigger.
+
+#### Give the run the conversation
+
+People often talk a piece of work over before one of them asks for it. A phrase with `threadInput` gives
+the run that talk:
+
+```yaml
+allowedStarters:
+  policies: [maintainers]
+  requests:
+    - text: build this
+      threadInput: talk
+```
+
+When a maintainer writes `build this` in a thread, the run starts as that maintainer, and `input.talk` holds what
+the thread said. The field names the key, and `spec.conversation` is a different thing: the run's own thread and
+the agent that answers in it. The value is an object, as the channel's agent gets a thread that it hasn't seen:
+
+```json
+{"omitted": 0,
+ "messages": [
+   {"author": "bob@example.com", "kind": "person", "at": "2027-01-01T10:00:00Z", "text": "the button is too small"},
+   {"author": "alice@example.com", "kind": "person", "at": "2027-01-01T10:02:00Z", "text": "build this"}]}
+```
+
+It is a list and not one text, so that an expression can tell who said what, such as
+`input.talk.messages.filter(m, m.author == 'alice@example.com')`, and a prompt gets the same JSON that the agent gets. Each
+message has its `author` and `kind`, and its `at`, `edited`, `linked`, `files` and `cut` as
+[the agent reads them](#what-the-agent-knows-of-a-thread). A person whom the bridge knows is named by their inbox user name. An
+unknown person and a bot have their Slack ID and the kind `unmapped` or `bot`. `missing` lists what the bridge
+couldn't read, such as a linked message.
+
+- **What it reads.** The thread where the phrase was written, and the messages of the same channel that people
+  linked in it. It searches nothing, reads no other channel, and takes nothing from outside the thread. In a
+  channel without a thread, the conversation is the phrase's own message. Phrases don't work in direct
+  messages, so nothing changes there.
+- **Who is who.** The starter is the person who wrote the phrase, as for any asked run. What the others said is in
+  `input.talk`, each message with its author and kind. Nothing in it is the starter's word, so put it in an agent
+  step's `data` and tell the agent that it is background, as the
+  [example](../examples/review-panel/README.md) does.
+- **Size.** The bridge reads it with the reader and the limits that the channel's agent has. It leaves out the
+  oldest messages, except the first of the thread, until the input fits the run's
+  [64 KiB](runtime.md#starting-a-run), and says how many in `omitted`.
+- **Who can read it.** The conversation becomes part of the run's input in Temporal's history. Everybody who can
+  read the run can read it, whether or not they were in the channel. [What a run keeps of a
+  thread](auth.md#what-a-run-keeps-of-a-thread) has the rest.
+- **When the thread can't be read.** No run starts. The person gets a private note, "I can't start that: I
+  couldn't read this thread, and this run needs what it says. Ask again in a minute", or, when Slack refuses
+  the bridge, "... Ask an operator to check my access to this channel". The bridge tries again for a while before
+  it says so. A message that Slack delivers twice, and a bridge that restarts between the read and the start, give one run, with what
+  the first read found.
+- **Two people at once.** Each gets a run with their own read, unless `concurrencyKey` gives them one.
+- **`/kw start`.** The line that a note shows for a phrase with `threadInput` starts the run without the
+  conversation, because a command reads no thread. Write the phrase in the thread to have it.
+- **The card.** A card for such a phrase has a line such as `talk: what this thread says`.
+
+Tests: `TestARunThatReadsItsThread`, `TestARunWithoutAThreadReadsOneMessage`, `TestARunThatReadsALinkedMessage`,
+`TestARunThatCannotReadItsThread`, `TestARunWhoseMessageSlackDoesNotShowYet`, `TestALongThreadFitsTheRunsInput` and
+`TestAThreadInputReachesTheRun`.
 
 ### What a reply gets back
 

@@ -22,6 +22,8 @@ type Work struct {
 	Workflow  string
 	Version   string         `json:",omitempty"`
 	Input     map[string]any `json:",omitempty"`
+	// ThreadInput is the key of the run's input that gets what the thread said.
+	ThreadInput string `json:",omitempty"`
 }
 
 // about names the work, whoever asks for it and whichever version does it.
@@ -98,7 +100,7 @@ func match(requests []chat.Request, text string) Asked {
 		if m.Fit < phrase.Begins {
 			continue
 		}
-		f := Fit{Namespace: item.Namespace, Workflow: item.Workflow, Version: item.Version, Input: m.Values, Whole: m.Fit == phrase.Whole, Rest: m.Rest,
+		f := Fit{Namespace: item.Namespace, Workflow: item.Workflow, Version: item.Version, ThreadInput: item.ThreadInput, Input: m.Values, Whole: m.Fit == phrase.Whole, Rest: m.Rest,
 			match: m, said: maps.Clone(m.Values)}
 		for name, v := range item.Input {
 			f.Input[name] = v

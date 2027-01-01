@@ -52,17 +52,20 @@ func TestWhatAnAskGets(t *testing.T) {
 		change     func(*world, *chat.Event)
 		note, card string
 	}{
-		"a value is missing":          {text: "fix issue", note: number},
-		"a value is wrong":            {text: "fix issue seven", note: number},
-		"a question":                  {text: "can you fix issue 78?", card: card},
-		"a question mark":             {text: "fix issue 78?", card: card},
-		"struck out":                  {text: "~fix issue 78~", card: card},
-		"quoted":                      {text: `"fix issue 78"`, card: card},
-		"a link to a page":            {text: "fix issue https://example.com/a/b/issues/78", card: card},
-		"a link in other case":        {text: "fix issue https://example.com/A/B/issues/78", card: card},
-		"a link to another project":   {text: "fix issue https://example.com/x/y/issues/78", note: elsewhere("https://example.com/x/y/issues/78")},
-		"a link to a longer name":     {text: "fix issue https://example.com/a/bc/issues/78", note: elsewhere("https://example.com/a/bc/issues/78")},
-		"it says more":                {text: "fix issue 78, the plan is in https://example.com/1", card: strings.Replace(card, "\n[Start]", "\n~ Left out: \"the plan is in https://example.com/1\". Once it has started, reply here with anything it should know.\n[Start]", 1)},
+		"a value is missing":        {text: "fix issue", note: number},
+		"a value is wrong":          {text: "fix issue seven", note: number},
+		"a question":                {text: "can you fix issue 78?", card: card},
+		"a question mark":           {text: "fix issue 78?", card: card},
+		"struck out":                {text: "~fix issue 78~", card: card},
+		"quoted":                    {text: `"fix issue 78"`, card: card},
+		"a link to a page":          {text: "fix issue https://example.com/a/b/issues/78", card: card},
+		"a link in other case":      {text: "fix issue https://example.com/A/B/issues/78", card: card},
+		"a link to another project": {text: "fix issue https://example.com/x/y/issues/78", note: elsewhere("https://example.com/x/y/issues/78")},
+		"a link to a longer name":   {text: "fix issue https://example.com/a/bc/issues/78", note: elsewhere("https://example.com/a/bc/issues/78")},
+		"it says more":              {text: "fix issue 78, the plan is in https://example.com/1", card: strings.Replace(card, "\n[Start]", "\n~ Left out: \"the plan is in https://example.com/1\". Once it has started, reply here with anything it should know.\n[Start]", 1)},
+		"it reads the thread": {text: "can you build this?", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+		}, card: "<@UALICE>, shall I start this?\nteam-a/build\ntalk: what this thread says\n[Start]\n[Cancel]"},
 		"it has a file":               {text: "fix issue 78", change: func(_ *world, e *chat.Event) { e.Message.Files = []string{"log.txt"} }, card: strings.Replace(card, "\n[Start]", "\n~ Left out: what you attached. Once it has started, reply here with anything it should know.\n[Start]", 1)},
 		"nothing that anybody offers": {text: "hello", note: "I don't know what to start for that. You can ask me one of these:\n{c:fix issue <issue>}\n{c:audit <repo>}"},
 		"nothing is offered":          {text: "hello", change: func(w *world, _ *chat.Event) { w.Offer() }},
@@ -302,4 +305,18 @@ func TestAChangeWithoutACardReadsNothing(t *testing.T) {
 	w.lives()
 	require.Zero(t, w.Calls("ReadThread"))
 	require.Zero(t, w.Calls("Requests"))
+}
+
+// TestAPhraseThatReadsTheThreadStartsWithIt passes the key of the run's input to the start, and the run keeps what the
+// phrase's values say.
+func TestAPhraseThatReadsTheThreadStartsWithIt(t *testing.T) {
+	w, e := newAsk(t, bot+"build this")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", Input: map[string]string{"repo": "a/b"}, ThreadInput: "talk"})...)
+	w.after(0, func() { w.deliver(e) })
+	w.after(time.Minute, func() {
+		require.Len(t, w.Started(), 1)
+		require.Equal(t, "map[repo:a/b] with the thread as talk", w.Run(w.Started()[0]).Title)
+	})
+	w.after(2*time.Minute, w.endAsked)
+	w.lives()
 }

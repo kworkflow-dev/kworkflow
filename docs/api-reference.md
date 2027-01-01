@@ -1099,6 +1099,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `text` _string_ | Text is the phrase, such as "fix issue <issue:number>". It starts with a word. Each value<br />in angle brackets becomes a key of the run's input. <name> takes one word, <name:number> a<br />whole number with or without a # before it, or a link that ends in one, and <name:text> the rest of the message, so it<br />goes last. Case doesn't matter. |  | MaxLength: 200 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `input` _object (keys:string, values:string)_ | Input is the rest of the run's input: a fixed text for each key that no value in text sets.<br />It can't hold a $\{\{ \}\} expression. |  | Optional: \{\} <br /> |
+| `threadInput` _string_ | ThreadInput names a key of the run's input that gets what was said in the Slack thread<br />where the person wrote the phrase, as the agent of the channel reads it. In a channel<br />without a thread, it is the phrase's own message. The value is an object with a list of<br />messages, each with its author, kind, time and text, and with the number left out of<br />it, oldest first, when the thread is too long. It holds what people and bots wrote there and<br />the messages they linked to in the same channel, and nothing else. The run starts only when the<br />thread can be read. Everyone who can read the run can read it. The key can't be one that<br />text or input sets. |  | MaxLength: 63 <br />Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 
 
 #### Starters

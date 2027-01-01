@@ -1432,7 +1432,8 @@ order. Test: `TestStartRun`.
     with the same key is open, the answer is 200 with its ID and `alreadyOpen`, and nothing starts.
 
 `GET /v1/requests/{namespace}` runs checks 1 and 4 to 8 and lists the phrases of the Workflows that
-pass (`internal/inbox/start.go:Inbox.listRequests`). It leaves out the others without saying so.
+pass (`internal/inbox/start.go:Inbox.listRequests`). It leaves out the others without saying so. It also gives each
+phrase's `threadInput`, which tells the bridge to read the thread before it starts the run.
 A namespace the person may not read gets 404.
 
 The run's initiator is the person's inbox user name, in the system `inbox`, and the run
@@ -1908,6 +1909,16 @@ these copies. To remove them early, delete the workflows in Temporal and the ses
 
 The inbox never returns a context. No log, span or metric holds a chat message's text
 (`TestAnAnswerIsInTheTraceOfItsMessage`).
+
+### What a run keeps of a thread
+
+A phrase with [`threadInput`](slack.md#give-the-run-the-conversation) puts the thread's messages into the run's
+input. The copy is in Temporal's history for the namespace's retention, and [payload
+encryption](operations.md#payload-encryption) hides it from someone without the keys. Everyone who can read the run
+can read it, whether or not they were in the channel, and so can anyone who can read the namespace in Temporal. An
+agent step that puts it in `data` sends it to kagent and the model provider, as for any input. The bridge reads
+the thread with its own token and only what the channel's agent may read. No log, span or metric holds a
+message's text (`TestARunThatReadsItsThread`). Deleting a message in Slack changes no copy.
 
 ### Who may start and message a run through the run tools
 

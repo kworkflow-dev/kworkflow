@@ -90,13 +90,24 @@ const maxMentions = 20
 // maxRequests bounds the phrases in a context. One takes up to about 200 bytes.
 const maxRequests = 20
 
+// aimed says what a context is for. The zero value is a message to an agent, whose context leaves out the message
+// itself and takes at most engine.MaxContextSize bytes of JSON.
+type aimed struct {
+	// requests are the phrases by which the person can start a run.
+	requests []string
+	// size, when it is set, is the most JSON that the context takes.
+	size int
+	// includeMessage keeps msg among the messages, for a run whose input the thread is.
+	includeMessage bool
+}
+
 // around is the context of msg, a message from a mapped person in team. thread is what the
 // bridge read at at, msg's thread or its whole channel, or unread is why it couldn't. elsewhere says that the person
 // linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel). requests
 // are the phrases by which the person can start a run. known is who wrote in the threads it read,
 // and whom the bridge's own posts there mention. It fails when the inbox doesn't say who one of them is (TestAnAgentSeesAPersonByTheirRecord).
-func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, known map[string]writer, elsewhere bool, err error) {
-	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files), Requests: requests[:min(len(requests), maxRequests)]}
+func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, thread []slack.Message, unread error, want aimed) (around *engine.MessageContext, known map[string]writer, elsewhere bool, err error) {
+	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files), Requests: want.requests[:min(len(want.requests), maxRequests)]}
 	channel, root := at.channel, at.ts
 	missing := func(what string, err error) {
 		if err != nil {
@@ -152,7 +163,7 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	var own, others []*engine.ContextMessage
 	for _, m := range b.said(team, whole, known) {
 		// What the person forwards with msg is context. The rest of msg is the request.
-		if m.At.Before(around.At) || m.At.Equal(around.At) && m.Kind == engine.KindForwarded {
+		if m.At.Before(around.At) || m.At.Equal(around.At) && (m.Kind == engine.KindForwarded || want.includeMessage) {
 			own = append(own, m)
 			if !m.FromBridge() {
 				others = append(others, m)
@@ -195,7 +206,8 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	}
 
 	// The counts of what is left out and the messages' own key take under 160 bytes.
-	room := engine.MaxContextSize - sizeOf(around) - 160
+	size := cmp.Or(want.size, engine.MaxContextSize)
+	room := size - sizeOf(around) - 160
 	kept := map[*engine.ContextMessage]bool{}
 	take := func(msgs []*engine.ContextMessage, leave int) {
 		for _, m := range msgs {
@@ -212,7 +224,7 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	}
 	take(targets, 0)
 	for _, thread := range linked {
-		take(byWorth(thread, true), engine.MaxContextSize/2)
+		take(byWorth(thread, true), size/2)
 	}
 	// The bridge's own long posts don't push out what others said.
 	take(byWorth(others, root != ""), room/2)

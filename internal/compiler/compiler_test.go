@@ -197,7 +197,7 @@ func TestCompileTitle(t *testing.T) {
 	}
 }
 
-// TestRequestsAreNotInTheDefinition shows that a new phrase or concurrency key leaves the digest of a Workflow alone.
+// TestRequestsAreNotInTheDefinition shows that a new phrase, threadInput or concurrency key leaves the digest of a Workflow alone.
 func TestRequestsAreNotInTheDefinition(t *testing.T) {
 	wf := valid()
 	requested(nil)(wf)
@@ -205,7 +205,7 @@ func TestRequestsAreNotInTheDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requested(nil, v1alpha1.StartRequest{Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}})(wf)
+	requested(nil, v1alpha1.StartRequest{Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}, ThreadInput: "talk"})(wf)
 	wf.Spec.AllowedStarters.ConcurrencyKey = "${{ input.repo }}"
 	with, err := Compile(wf, 0)
 	if err != nil {
@@ -1071,6 +1071,13 @@ func TestCompileErrors(t *testing.T) {
 		{"a request that isn't a phrase", requested(nil, v1alpha1.StartRequest{Text: "<issue>"}), "allowedStarters.requests[0].text: a phrase starts with a word"},
 		{"a request's input repeats a value", requested(nil, v1alpha1.StartRequest{Text: "fix <issue>", Input: map[string]string{"issue": "7"}}), `allowedStarters.requests[0].input: text sets "issue" too`},
 		{"a request's input holds an expression", requested(nil, v1alpha1.StartRequest{Text: "fix <issue>", Input: map[string]string{"repo": "${{ input.repo }}"}}), `allowedStarters.requests[0].input: "repo" is a fixed text`},
+		{"a threadInput that an expression can't read", requested(nil, v1alpha1.StartRequest{Text: "build this", ThreadInput: "the-talk"}), `allowedStarters.requests[0].threadInput: "the-talk" isn't a key that an expression can read as input.the-talk, so use letters, digits and _, starting with a letter`},
+		{"a threadInput that a value of the phrase sets", requested(nil, v1alpha1.StartRequest{Text: "build <talk>", ThreadInput: "talk"}), `allowedStarters.requests[0].threadInput: text sets "talk" too, so pick a key that its values don't use`},
+		{"a threadInput that the fixed input sets", requested(nil, v1alpha1.StartRequest{Text: "build this", Input: map[string]string{"talk": "none"}, ThreadInput: "talk"}), `allowedStarters.requests[0].threadInput: input sets "talk" too, so remove it there or pick another key`},
+		{"a threadInput in a run without a thread", func(wf *v1alpha1.Workflow) {
+			requested(nil, v1alpha1.StartRequest{Text: "build this", ThreadInput: "talk"})(wf)
+			wf.Spec.Conversation = &v1alpha1.Conversation{Place: v1alpha1.PlaceNone}
+		}, "conversation.place: none can't go with allowedStarters.requests"},
 		{"a concurrency key that reads the event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}, ConcurrencyKey: "${{ event.id }}"}
 		}, "allowedStarters.concurrencyKey: "},

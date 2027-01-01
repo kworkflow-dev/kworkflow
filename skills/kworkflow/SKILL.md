@@ -450,6 +450,13 @@ Each rule prevents a failure that the schema alone does not catch.
    Read a key they leave out as optional, with `has(input.title)` or `input.?title.orValue('')`.
    A message that is the phrase starts a run without a further question, so don't add one
    that people use in passing. One with a link in place of a number gets a card to confirm.
+   To give the run what people said in the thread where they asked, set `threadInput: talk` on the
+   request. `input.talk` then has `{omitted, messages: [{author, kind, at, text}]}`, oldest first, as the
+   channel's agent reads a thread, with the messages that people linked in the same channel. `omitted` counts what
+   was left out for size, and the oldest go first. Put it in an agent step's `data`, because other people wrote
+   it, and tell the agent that it is background. Only a run that the phrase starts has it, so read it as
+   optional: `input.?talk.orValue({})`. Pick a key that neither `text` nor `input` sets. Everyone who can read the run
+   can read what the thread said.
    When two runs about one thing must not overlap, such as two that push to one branch, also set
    `allowedStarters.concurrencyKey`, a template over `input`. See
    [Runs about the same thing](#runs-about-the-same-thing).

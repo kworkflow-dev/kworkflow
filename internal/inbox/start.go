@@ -239,6 +239,8 @@ type RequestItem struct {
 	Version  string            `json:"version"`
 	Text     string            `json:"text"`
 	Input    map[string]string `json:"input,omitempty"`
+	// ThreadInput is the key of the run's input that gets what the thread said.
+	ThreadInput string `json:"threadInput,omitempty"`
 }
 
 // listRequests lists the phrases of the Workflows in a namespace that person may start now
@@ -266,7 +268,7 @@ func (b *Inbox) listRequests(w http.ResponseWriter, r *http.Request, person Iden
 			continue
 		}
 		for _, req := range wf.Spec.AllowedStarters.Requests {
-			items = append(items, RequestItem{Workflow: wf.Name, Version: compiler.WorkflowVersion(&wf), Text: req.Text, Input: req.Input})
+			items = append(items, RequestItem{Workflow: wf.Name, Version: compiler.WorkflowVersion(&wf), Text: req.Text, Input: req.Input, ThreadInput: req.ThreadInput})
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"requests": items})

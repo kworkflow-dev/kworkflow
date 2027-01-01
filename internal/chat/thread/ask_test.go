@@ -334,5 +334,5 @@ func TestACardForAThreadThatTheServiceRefuses(t *testing.T) {
 	w.Always("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Content}})
 	w.after(0, func() { w.deliver(e) })
 	w.lives()
-	require.Equal(t, []string{askNoCardThread}, w.told(alice))
+	require.Equal(t, []string{askWrite}, w.told(alice))
 }

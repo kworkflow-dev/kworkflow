@@ -800,14 +800,13 @@ type StartRequest struct {
 	// It can't hold a ${{ }} expression.
 	// +optional
 	Input map[string]string `json:"input,omitempty"`
-	// ThreadInput names a key of the run's input that gets what was said in the Slack thread
-	// where the person wrote the phrase, as the agent of the channel reads it. In a channel
-	// without a thread, it is the phrase's own message. The value is an object with a list of
-	// messages, each with its author, kind, time and text, and with the number left out of
-	// it, oldest first, when the thread is too long. It holds what people and bots wrote there and
-	// the messages they linked to in the same channel, and nothing else. The run starts only when the
-	// thread can be read. Everyone who can read the run can read it. The key can't be one that
-	// text or input sets.
+	// ThreadInput names the key of the run's input that gets what the Slack thread said, where the
+	// person wrote the phrase. In a channel without a thread, it gets that message alone. The value
+	// is an object with a list of messages, each with its author, kind, time and text, oldest first,
+	// and the number that the bridge left out when the thread is too long. It holds what people and bots
+	// wrote there and the messages they linked to in the same channel, and nothing else. The run
+	// starts only when the bridge can read the thread. Everyone who can read the run can read it.
+	// The key can't be one that text or input sets.
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +kubebuilder:validation:MaxLength=63
 	// +optional

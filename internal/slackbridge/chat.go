@@ -542,10 +542,8 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 			out.Why = unreadWhy(out.Outcome)
 			return out
 		}
-		r.Input = maps.Clone(call.Input)
-		if r.Input == nil {
-			r.Input = map[string]any{}
-		}
+		r.Input = map[string]any{}
+		maps.Copy(r.Input, call.Input)
 		r.Input[call.ThreadInput] = talk
 	}
 	var err error

@@ -1917,7 +1917,7 @@ input. The copy is in Temporal's history for the namespace's retention, and [pay
 encryption](operations.md#payload-encryption) hides it from someone without the keys. Everyone who can read the run
 can read it, whether or not they were in the channel, and so can anyone who can read the namespace in Temporal. An
 agent step that puts it in `data` sends it to kagent and the model provider, as for any input. The bridge reads
-the thread with its own token and only what the channel's agent may read. No log, span or metric holds a
+the thread with its own token, and reads what the channel's agent reads. No log, span or metric holds a
 message's text (`TestARunThatReadsItsThread`). Deleting a message in Slack changes no copy.
 
 ### Who may start and message a run through the run tools

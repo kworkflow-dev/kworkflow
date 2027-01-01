@@ -29,6 +29,9 @@ const (
 	// (linkLife in the server) and the note may show one that is 30 seconds old, so "30 minutes" is the most it says.
 	connectNote   = "I can't act for you yet, because I don't know who you are in kworkflow. This button connects your Slack account to your sign-in. Only you can see it, and the link works for 30 minutes. When you're done, ask me again."
 	connectButton = "Connect my account"
+	// tryAgain is what a person reads when the try failed for a reason that isn't theirs. It asks for more than the 30 seconds
+	// that triedFor rests an account.
+	tryAgain = "I can't tell right now. Try again in a minute."
 	// triedFor is how long the bridge leaves an account alone that it didn't connect, so that a person who
 	// writes again and again costs one call to Slack and one to the server (TestAnAccountThatIsNotConnectedCostsOneCall),
 	// and sees the same link (TestASecondNoteShowsTheSameLink).
@@ -86,6 +89,8 @@ func (a attempt) told() (text string, blocks []slack.Block, ok bool) {
 		return connectNote, []slack.Block{slack.NewSectionBlock(mrkdwn(connectNote), nil, nil), slack.NewActionBlock("", button)}, true
 	case a.outcome == didConnect:
 		return fmt.Sprintf(connectedNote, escape(a.name)), nil, true
+	case a.outcome == trouble || a.outcome == timedOut:
+		return tryAgain, nil, true
 	}
 	return "", nil, false
 }
@@ -101,7 +106,7 @@ func withBlocks(text string, blocks []slack.Block) []slack.MsgOption {
 
 // unknown is what the Slack user of team hears when no Person lists their account: today's note, or with Connect that
 // the bridge connected them, or a button with their private link. A first message, a click, /kw and whoami say it. The
-// message or click behind it does nothing else.
+// message or click behind it does nothing else (TestAFirstMessageOnlyConnects, TestAStrangerGetsTheButtonWhereverTheyWrite).
 func (b *apis) unknown(ctx context.Context, team, user, today string) (string, []slack.Block) {
 	if text, blocks, ok := b.connect(ctx, team, user).told(); ok {
 		return text, blocks
@@ -119,7 +124,7 @@ func (b *apis) connect(ctx context.Context, team, user string) attempt {
 	p := account(team + "/" + user)
 	if v, hit := b.tried.Get(p); hit {
 		connects.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", skipped)))
-		return b.waiting(p, v.(attempt))
+		return v.(attempt)
 	}
 	flight := b.connecting.DoChan(string(p), func() (any, error) {
 		// The try belongs to every waiting caller, so no caller's context ends it (TestACancelledFirstCallerCostsNobodyTheAnswer).
@@ -141,19 +146,10 @@ func (b *apis) connect(ctx context.Context, team, user string) attempt {
 	})
 	select {
 	case r := <-flight:
-		return b.waiting(p, r.Val.(attempt))
+		return r.Val.(attempt)
 	case <-ctx.Done():
 		return attempt{}
 	}
-}
-
-// waiting is c, and forgets that the inbox said the account is unknown when c holds a link, so that the next message
-// asks again and a person who has just connected is served (TestAPersonWhoConnectedIsServedAtOnce).
-func (b *apis) waiting(p account, c attempt) attempt {
-	if c.link != "" {
-		b.known.Delete(p)
-	}
-	return c
 }
 
 func (b *apis) connectOnce(ctx context.Context, p account, team, user string) attempt {
@@ -193,7 +189,7 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 	defer stopServer()
 	body := map[string]string{"address": u.Profile.Email, "handle": truncate(cmp.Or(u.Profile.DisplayName, u.Name), maxHandle), "workspace": truncate(me.Team, maxHandle)}
 	if err := b.inbox.call(serverCtx, http.MethodPost, "/v1/connect", p, body, &out); err != nil {
-		if reasonOf(err) == inbox.NoRecord {
+		if reasonOf(err) == inbox.NoRecord || statusOf(err) == http.StatusNotFound {
 			return attempt{outcome: notAsked}
 		}
 		return b.couldNot(ctx, p, "connect a Slack account by address", err)

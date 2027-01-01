@@ -1554,7 +1554,7 @@ in Slack, as [Connect people with a link](slack.md#connect-people-with-a-link) s
    Where people may edit their own address at the provider, a person could take somebody else's: in Pocket ID, set `ALLOW_OWN_ACCOUNT_EDIT=false`
    and look at each address first, as for `byEmail`.
 3. Add the scopes `users:read` and `users:read.email` to the Slack app, and reinstall it, as
-   [Update an app you already have](slack.md#update-an-app-you-already-have) says. Without them the bridge logs `slack refuses users.info`, and nobody gets a button. The chart gives the bridge `connect` in its config
+   [Update an app you already have](slack.md#update-an-app-you-already-have) says. Without them the bridge logs `slack refuses users.info`, nobody gets a button, and everybody reads today's note, which asks for a Person record. The chart gives the bridge `connect` in its config
    when `byLink` or `byEmail` is on, and the server decides for each person whether they are connected or get a link.
 4. Without SCIM, write a record with `user` and `groups` for each person. The link gives a person no record. The server gets `patch`
    on `people` only, and the admission policy holds it to one `slack` account on a record that has none and is on.
@@ -1567,7 +1567,8 @@ in Slack, as [Connect people with a link](slack.md#connect-people-with-a-link) s
 | `the API server refused the write of a link` | `account` and `error`, the API server's reason. The server writes this line also when the page only asks whether the accounts match |
 
 `kw_people_connected_total` has the label `by`, which is `address` or `link`. `kw_slack_connect_total` has the outcome `link` for each time that the server gave the bridge a link, and
-`kw_slack_gave_up_total` with the kind `private_note` counts each note, with a button or not, that Slack refused. The link is in none of them, and in no log line or span.
+`kw_slack_gave_up_total` with the kind `private_note` counts a note to a click or a command that Slack refused, with a button or not. It doesn't count the note to a message, so a stranger can't set off the alert: a log line and a failed span show it, with Slack's error code.
+The link is in none of them. The server takes the messages of strangers, up to 20 in a burst and then one every 6 seconds for each bridge. The rest get no note.
 
 ## Upgrading
 

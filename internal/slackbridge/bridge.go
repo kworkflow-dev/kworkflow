@@ -394,8 +394,14 @@ func (b *Bridge) whoami(ctx context.Context, team, user string) (string, []slack
 		}
 		return fmt.Sprintf("You are *%s* in kworkflow. %s I know this from your Person record.", escape(who.User), escape(said)), nil, nil
 	case reasonOf(err) == inbox.NoRecord:
-		today := fmt.Sprintf("I don't know you yet. Ask an operator to add this line to the accounts of your Person record:\n`- {system: %s, id: %s/%s}`", service, team, user)
+		line := fmt.Sprintf("`- {system: %s, id: %s/%s}`", service, team, user)
+		today := "I don't know you yet. Ask an operator to add this line to the accounts of your Person record:\n" + line
 		if said, blocks := b.unknown(ctx, team, user, today); said != today {
+			if len(blocks) > 0 {
+				// A link may not help, for instance when the addresses differ, so the operator's line stands under the button.
+				more := "If the button doesn't help, an operator can add this line to your Person record:\n" + line
+				said, blocks = said+"\n"+more, append(blocks, slack.NewSectionBlock(mrkdwn(more), nil, nil))
+			}
 			return said, blocks, nil
 		}
 		return today, nil, err

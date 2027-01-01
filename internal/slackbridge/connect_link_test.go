@@ -2,18 +2,22 @@ package slackbridge
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
@@ -95,7 +99,8 @@ func TestAStrangerGetsAButtonOnlyTheySee(t *testing.T) {
 			bridge.HandleCommand(t.Context(), cmd)
 		}
 		replies := c.fs.CommandReplies()
-		require.Equal(t, []string{connectNote, connectNote}, replies)
+		require.Equal(t, connectNote, replies[0])
+		require.Equal(t, connectNote+"\nIf the button doesn't help, an operator can add this line to your Person record:\n`- {system: slack, id: T1/UKIM}`", replies[1], "whoami adds the line, for a link that can't help")
 		for _, blocks := range c.fs.ReplyBlocks {
 			label, link := buttonIn(blocks.BlockSet)
 			require.Equal(t, "Connect my account", label)
@@ -125,22 +130,39 @@ func TestASecondNoteShowsTheSameLink(t *testing.T) {
 	require.Equal(t, "https://inbox.example.com/?link=kw1.secret2", link(), "after the rest, a new link")
 }
 
-// TestAPersonWhoConnectedIsServedAtOnce has the bridge forget that the inbox said an account is unknown when it shows a
-// link, so that the message after the connect asks the inbox again and is served. Otherwise it would read the old answer for whoFor.
-func TestAPersonWhoConnectedIsServedAtOnce(t *testing.T) {
+// TestAPersonWhoConnectedIsServedWhenTheAnswerIsOld has a person read the note, connect, and write again. The bridge
+// takes its earlier answer for unknown for whoFor, and asks the server again after that, so the message is served.
+func TestAPersonWhoConnectedIsServedWhenTheAnswerIsOld(t *testing.T) {
 	c := linking(t)
 	p := account("T1/UKIM")
-	c.b.known.Store(p, lookup{known: false, at: time.Now()})
-	_, blocks := c.b.unknown(t.Context(), "T1", "UKIM", runUnmapped)
-	_, link := buttonIn(blocks)
-	require.NotEmpty(t, link)
-	_, stale := c.b.known.Load(p)
-	require.False(t, stale, "the next message asks the inbox")
-	// The same, when the link is the one from the rest.
-	c.b.known.Store(p, lookup{known: false, at: time.Now()})
-	c.b.unknown(t.Context(), "T1", "UKIM", runUnmapped)
-	_, stale = c.b.known.Load(p)
-	require.False(t, stale)
+	_, known := c.b.who(t.Context(), "T1", "UKIM")
+	require.False(t, known)
+	c.dir.list("slack:T1/UKIM")
+	_, known = c.b.who(t.Context(), "T1", "UKIM")
+	require.False(t, known, "within whoFor the bridge still reads its earlier answer")
+	c.b.known.Store(p, lookup{known: false, at: time.Now().Add(-whoFor)})
+	_, known = c.b.who(t.Context(), "T1", "UKIM")
+	require.True(t, known, "after whoFor it asks the server, and she is served")
+}
+
+// TestAFailedTryIsNotAnAskForARecord has a person whose try failed for a reason that isn't theirs, such as Slack's rate
+// limit, read to try again in a minute, and not to ask an operator for a record.
+func TestAFailedTryIsNotAnAskForARecord(t *testing.T) {
+	c := linking(t)
+	c.fs.Broken = func(method string, w http.ResponseWriter, r *http.Request) bool {
+		if method != "users.info" {
+			return false
+		}
+		fakeslack.TooMany(w)
+		return true
+	}
+	for range 2 {
+		text, blocks := c.b.unknown(t.Context(), "T1", "UKIM", runUnmapped)
+		require.Equal(t, tryAgain, text, "also within the rest of 30 seconds, which is under the minute it asks for")
+		require.Empty(t, blocks)
+	}
+	require.Equal(t, 1, c.fs.Methods["users.info"], "the rest leaves the account alone")
+	require.Zero(t, c.dir.calls())
 }
 
 // TestNoButtonForAGuestOrAnUnconfirmedAddress has a server that would give a link hear nothing of a guest, a bot, a
@@ -176,8 +198,10 @@ func TestNoLinkWithoutTheSetting(t *testing.T) {
 	require.Zero(t, c.dir.calls())
 }
 
-// TestNoLinkGetsIntoALogOrATrace has Slack refuse the note with the link, and wants the link in no log line, span
-// attribute, metric label or public message, and the refusal counted as a private note that was lost.
+// TestNoLinkGetsIntoALogOrATrace has Slack refuse the note with the link, for a message and for a click, and wants the
+// link in no log line, span attribute, metric label or public message. A refused note to a writer is in a log line and a
+// failed span with Slack's error code and nothing else. Only the note to a click counts in kw_slack_gave_up_total,
+// because a stranger's message can't set off the alert.
 func TestNoLinkGetsIntoALogOrATrace(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tp := otel.GetTracerProvider()
@@ -192,16 +216,30 @@ func TestNoLinkGetsIntoALogOrATrace(t *testing.T) {
 		return ""
 	}
 	lost := func() float64 {
-		return metricstest.Value(t, "kw_slack_gave_up_total", map[string]string{"kind": lostPrivate}) + metricstest.Value(t, "kw_slack_connect_total", map[string]string{"outcome": linked})
+		return metricstest.Value(t, "kw_slack_gave_up_total", map[string]string{"kind": lostPrivate})
 	}
-	before := lost()
+	before, offered := lost(), metricstest.Value(t, "kw_slack_connect_total", map[string]string{"outcome": linked})
 	ts := c.fs.Add(fakeslack.Post{Channel: "C1", User: "UKIM", Text: "hi", Bot: fakeslack.Human})
 	c.b.config.Agents = map[string]Agent{"C1": {Namespace: "team-a", Name: "w"}}
 	call := chatTell(chatPlace(ts), true)
 	call.Person = "UKIM"
 	require.NotEqual(t, chat.Done, (&Chat{c.b}).Tell(t.Context(), call).Outcome, "the person did not get the note")
-	c.b.tell(t.Context(), "C1", "", "UKIM", "a second note", slack.NewSectionBlock(mrkdwn("x"), nil, nil))
-	require.Equal(t, 1, c.dir.calls())
+	require.Equal(t, before, lost(), "a message's refused note isn't counted")
+	require.EqualValues(t, 1, metricstest.Value(t, "kw_slack_connect_total", map[string]string{"outcome": linked})-offered, "the link counts by itself")
+	require.Contains(t, c.log.String(), `"cause":"channel_not_found"`, "but it is in the log")
+	failed := false
+	for _, span := range rec.Ended() {
+		failed = failed || span.Status().Code == codes.Error && span.Status().Description == "channel_not_found"
+	}
+	require.True(t, failed, "and in a failed span")
+
+	var cb slack.InteractionCallback
+	cb.Type, cb.User, cb.Team = slack.InteractionTypeBlockActions, slack.User{ID: "UKIM", TeamID: "T1"}, slack.Team{ID: "T1"}
+	cb.Container = slack.Container{ChannelID: "C1", MessageTs: ts, ThreadTs: ts}
+	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: answerAction + "0", Value: `{"id":"t1","approved":true}`, ActionTs: "1700000009.000007"}}
+	require.NoError(t, (&Chat{c.b}).TakeClick(t.Context(), cb, nil))
+	require.Equal(t, before+1, lost(), "a click's is")
+	require.Equal(t, 1, strings.Count(strings.Join(c.dir.named, ","), "kim in Acme"), "the same link served both")
 
 	require.NotContains(t, c.log.String(), "secret")
 	require.NotContains(t, c.log.String(), "kw1.")
@@ -221,7 +259,6 @@ func TestNoLinkGetsIntoALogOrATrace(t *testing.T) {
 		}
 	}
 	require.Empty(t, c.fs.Sent(func(q fakeslack.Post) bool { return strings.Contains(fmt.Sprint(q.Text, q.Blocks), "secret") }), "no public message holds it")
-	require.Greater(t, lost(), before+1, "the refusal is counted as a private note lost, and the link as given")
 }
 
 // TestAServerWithoutLinksLeavesTodaysNote has a server that gives no link and knows no address leave a person with
@@ -233,4 +270,56 @@ func TestAServerWithoutLinksLeavesTodaysNote(t *testing.T) {
 	require.Equal(t, runUnmapped, text)
 	require.Empty(t, blocks)
 	require.Equal(t, 1, c.dir.calls(), "a server that gives no link needs no handle to say so")
+}
+
+// TestAStrangerGetsTheButtonWhereverTheyWrite has a person whom no record lists mention the bot in a channel, write in a
+// direct message and press a task's button, over Socket Mode and over the webhook. Each time they get the private note
+// with the button that opens their link, and the server is asked for one link.
+func TestAStrangerGetsTheButtonWhereverTheyWrite(t *testing.T) {
+	onBothTransports(t, func(t *testing.T, p *wholePath) {
+		p.connectByEmail = true
+		p.inbox.Links = &inbox.Links{URL: "https://inbox.example.com", Kube: p.kube, Namespace: "team-a"}
+		p.fs.SetUser("UKIM", member("kim@example.com"))
+		defer p.serve()()
+		bridge, stopBridge := p.connect()
+		defer stopBridge()
+		defer p.work(bridge)()
+		run, task := p.shipIt("for-kim", fromGitHub, "kim")
+		bot := "<@" + fakeslack.BotUser + "> "
+
+		var link string
+		shows := func(where string, act func()) {
+			t.Helper()
+			before := p.told("UKIM", connectNote)
+			act()
+			p.soon("the button after "+where, func() bool { return p.told("UKIM", connectNote) > before })
+			notes := toldTo(p.fs, "UKIM")
+			label, got := buttonIn(notes[len(notes)-1].Blocks.BlockSet)
+			require.Equal(t, "Connect my account", label, where)
+			require.True(t, strings.HasPrefix(got, "https://inbox.example.com/?link=kw1."), "%s: %s", where, got)
+			require.Contains(t, []string{"", got}, link, "the same link within the rest")
+			link = got
+		}
+		shows("a mention", func() { p.untilAcked(p.sayIn("CTALK", "", "UKIM", bot+"why is it red?")) })
+		shows("a direct message", func() { p.untilAcked(p.sayIn("D1", "", "UKIM", "hello")) })
+		shows("a click", func() { p.pressAs("UKIM", task, "Approve") })
+		require.Zero(t, p.told("UKIM", runUnmapped), "nobody told her to ask an operator")
+		require.Empty(t, p.agent.Opens(), "the mention and the message went no further")
+		p.stillOpen(run.GetID())
+	})
+}
+
+// TestALongNameIsCutForTheLink has a person whose Slack name is much longer than the server takes in a link. The bridge
+// sends 32 characters, which are at most 128 bytes, so that the server gives the link and not a refusal.
+func TestALongNameIsCutForTheLink(t *testing.T) {
+	c := linking(t)
+	u := member("kim@example.com")
+	u["name"] = strings.Repeat("\u00fc", 300)
+	c.fs.SetUser("UKIM", u)
+	_, blocks := c.b.unknown(t.Context(), "T1", "UKIM", runUnmapped)
+	_, link := buttonIn(blocks)
+	require.NotEmpty(t, link)
+	handle, _, _ := strings.Cut(c.dir.named[0], " in ")
+	require.Equal(t, 32, utf8.RuneCountInString(handle))
+	require.LessOrEqual(t, len(handle), 128)
 }

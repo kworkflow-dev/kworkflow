@@ -49,8 +49,8 @@ type Server struct {
 	replies                   []string
 	// ReplyBlocks are the blocks of each command reply, in the order of CommandReplies.
 	ReplyBlocks []slack.Blocks
-	Acks                      map[string]bool
-	Next                      int
+	Acks        map[string]bool
+	Next        int
 	// Wrong, when set, says what is wrong with a message the bridge sends, or "". That fails the test.
 	Wrong func(Post) string
 	// Fail, when set, makes each Web API call it returns true for answer ok:false.

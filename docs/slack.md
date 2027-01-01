@@ -1078,14 +1078,20 @@ when they write to the bot, press a button of a task or use `/kw`. Only they see
 > I can't act for you yet, because I don't know who you are in kworkflow. This button connects your Slack account to your sign-in. Only you can see it, and the link works for 30 minutes. When you're done, ask me again.
 
 The message, click or command does nothing else (`TestAStrangerGetsAButtonOnlyTheySee`). A second message within 30 seconds shows the same link and costs no call, and one after that gets a new
-link (`TestASecondNoteShowsTheSameLink`). After the person connects, they ask once more and it works: a note with a link makes the bridge forget that it
-took the account for unknown, so the next message asks the server again (`TestAPersonWhoConnectedIsServedAtOnce`). Guests, bots, strangers and unconfirmed addresses get no
-link (`TestNoButtonForAGuestOrAnUnconfirmedAddress`). The bridge has no setting for this beyond `connect`, which the chart sets when `byEmail` or `byLink` is on: the server's answer says
-whether the person is connected or gets a link. In a direct message the note is ephemeral too, as every note of the bridge to one person is.
+link (`TestASecondNoteShowsTheSameLink`). After the person connects, they ask once more and it works, once the bridge's earlier answer about the account is 5 seconds old
+(`whoFor`, `TestAPersonWhoConnectedIsServedWhenTheAnswerIsOld`). Connecting takes longer than that, and a message within those 5 seconds shows the note again. When
+Slack's rate limit, the server or a timeout keeps the bridge from finding out, the person reads "I can't tell right now. Try again in a minute." and not a request for a
+record (`TestAFailedTryIsNotAnAskForARecord`). Guests, bots, strangers and unconfirmed addresses get no
+link (`TestNoButtonForAGuestOrAnUnconfirmedAddress`). The chart sets `connect` in the bridge's config when `byEmail` or `byLink` is on, and the bridge asks the server only then. The server's answer says
+whether the person is connected or gets a link. `/kw whoami` shows the button and, under it, the line to add to a record, for a link that can't help, such as one for a different address. In a direct message the note is ephemeral too, as every note of the bridge to one person is.
 
 The link is in the button and nowhere else. It is in no public message, log line, trace attribute, metric label or error text
-(`TestNoLinkGetsIntoALogOrATrace`). When Slack refuses the note, the bridge gives the note up, counts it in `kw_slack_gave_up_total` with the kind `private_note`, and
-posts nothing in its place. The person then gets no note, and `/kw whoami` still answers them, through the command's own reply. A person who doesn't press the button reads the note again on their next message.
+(`TestNoLinkGetsIntoALogOrATrace`). When Slack refuses the note, the bridge posts nothing in its place, and the person gets no note. `/kw whoami` still answers them, through the command's own reply. A refused note to
+a click or a command counts in `kw_slack_gave_up_total` with the kind `private_note`. A refused note to a message does not, because a stranger must not be able to set off the alert. It is in a
+log line (`a thread's call`, with the error code of Slack) and in a failed span (`TestNoLinkGetsIntoALogOrATrace`). A person who doesn't press the button reads the note again on their next message.
+
+The server takes the messages of strangers, who have no record, up to 20 in a burst and then one every 6 seconds for each bridge. The rest get no note and start nothing.
+A button shows on a mention, in a direct message and on a click, over Socket Mode and over the webhook (`TestAStrangerGetsTheButtonWhereverTheyWrite`).
 
 ### Update an app you already have
 
@@ -1104,7 +1110,7 @@ else as before.
 To [connect people by their address](#connect-people-by-their-address), add `users:read` and `users:read.email` to the app's
 scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
 Leave both out when neither `people.connect.byEmail` nor `people.connect.byLink` is on. Without them the bridge can't read an address, so nobody connects by address
-or with a link, everybody reads the note "I don't know you yet" with the line to give an operator, and the bridge logs `slack refuses users.info` once. Without `users:read.email` alone it logs `slack gave no address for a member`.
+or with a link, everybody reads today's note. A message or `/kw runs` says "I can't match your Slack account", and `/kw whoami` says "I don't know you yet" with the line to give an operator. The bridge logs `slack refuses users.info` once. Without `users:read.email` alone it logs `slack gave no address for a member`.
 
 ## Webhook mode
 

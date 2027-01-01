@@ -46,6 +46,14 @@ type directory struct {
 	// offers has the server give a link, numbered by the call, to an address that no record has, as one that runs with links does.
 	offers bool
 	named  []string // the handle and the workspace of each call
+	// listed is the account header of the account that a record lists now, if any.
+	listed string
+}
+
+func (d *directory) list(account string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.listed = account
 }
 
 func (d *directory) calls() int {
@@ -62,12 +70,16 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.asked = append(d.asked, r.Header.Get(inbox.AccountHeader)+" "+in.Address)
 	d.named = append(d.named, in.Handle+" in "+in.Workspace)
 	name, ok := d.by[in.Address]
-	delay, link := d.delay, d.offers && in.Handle != ""
+	delay, link, listed := d.delay, d.offers && in.Handle != "", d.listed != "" && d.listed == r.Header.Get(inbox.AccountHeader)
 	n := len(d.asked)
 	d.mu.Unlock()
 	select {
 	case <-time.After(delay):
 	case <-r.Context().Done():
+		return
+	}
+	if listed && r.URL.Path == "/v1/admitted" {
+		writeJSON(w, inbox.Admitted{Identity: inbox.Identity{User: "kim"}, Source: inbox.SourceRecord})
 		return
 	}
 	if !ok && link && r.URL.Path == "/v1/connect" {
@@ -221,7 +233,7 @@ func TestAnAccountThatIsNotConnectedCostsOneCall(t *testing.T) {
 	}
 	before := c.fs.Methods["users.info"]
 	for range 5 {
-		require.Equal(t, runUnmapped, c.say(t, "T1", "ULIMIT"))
+		require.Equal(t, tryAgain, c.say(t, "T1", "ULIMIT"))
 	}
 	require.Equal(t, before+1, c.fs.Methods["users.info"], "one call that Slack limited, and no more")
 	require.Contains(t, c.log.String(), `"account":"T1/ULIMIT"`, "the log says whose account it was")
@@ -273,7 +285,7 @@ func TestATryThatRanOutOfTimeIsAskedAgain(t *testing.T) {
 	c.dir.by["other@example.com"] = "Other"
 	serverWithin = testutil.Scale(300 * time.Millisecond)
 	c.dir.delay = testutil.Scale(5 * time.Second)
-	require.Equal(t, runUnmapped, c.say(t, "T1", "UOTHER"))
+	require.Equal(t, tryAgain, c.say(t, "T1", "UOTHER"))
 	c.dir.mu.Lock()
 	c.dir.delay = 0
 	c.dir.mu.Unlock()

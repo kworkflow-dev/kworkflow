@@ -149,7 +149,7 @@ func (c *Chat) serves(ctx context.Context, what string, at spot, place chat.Plac
 	switch {
 	case err != nil:
 		return c.ended(ctx, what, at, err, false), false
-	case place.Workspace != me.TeamID || !c.config.serves(place.Channel):
+	case place.Workspace != me.TeamID || !c.config.serves(place.HomeChannel()):
 		return c.refuse(ctx, what, at, chat.Access), false
 	}
 	return chat.Result{}, true
@@ -470,8 +470,8 @@ func (c *Chat) ReadRun(ctx context.Context, call chat.RunCall) (out chat.RunRead
 }
 
 func (c *Chat) Requests(ctx context.Context, call chat.RequestsCall) (out chat.Requests) {
-	at, namespaces := spotOf(call.Place, ""), c.config.namespaces(call.Place.Channel)
-	_, out.Agent = c.config.agent(call.Place.Channel)
+	at, namespaces := spotOf(call.Place, ""), c.config.namespaces(call.Place.HomeChannel())
+	_, out.Agent = c.config.agent(call.Place.HomeChannel())
 	if len(namespaces) == 0 && !out.Agent {
 		out.Result = c.refuse(ctx, "requests", at, chat.NotShown)
 		return out
@@ -490,7 +490,7 @@ func (c *Chat) Requests(ctx context.Context, call chat.RequestsCall) (out chat.R
 			return chat.Requests{Result: c.ended(ctx, "requests", at, err, false), Agent: out.Agent}
 		}
 		for _, item := range items {
-			if c.config.shows(call.Place.Channel, namespace, item.Workflow) {
+			if c.config.shows(call.Place.HomeChannel(), namespace, item.Workflow) {
 				out.Requests = append(out.Requests, chat.Request{Namespace: namespace, RequestItem: item})
 			}
 		}
@@ -508,7 +508,7 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	switch {
 	case !ok:
 		return chat.Started{Result: c.refuse(ctx, "start_run", at, chat.Unmapped)}
-	case !c.config.shows(at.channel, call.Namespace, call.Workflow):
+	case !c.config.shows(call.Place.HomeChannel(), call.Namespace, call.Workflow):
 		return chat.Started{Result: c.refuse(ctx, "start_run", at, chat.NotShown)}
 	}
 	r := request{Namespace: call.Namespace, Workflow: call.Workflow, Version: call.Version, Input: call.Input, Key: at.channel + "/" + call.Message}
@@ -571,7 +571,7 @@ func (c *Chat) InterruptRun(ctx context.Context, call chat.InterruptCall) chat.R
 
 func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (out chat.AgentMessaged) {
 	at := spotOf(call.Place, "")
-	agent, ok := c.config.agent(at.channel)
+	agent, ok := c.config.agent(call.Place.HomeChannel())
 	if !ok {
 		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.NoAgent)}
 	}
@@ -605,7 +605,7 @@ func (c *Chat) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 	at := spotOf(call.Place, call.Run)
 	path := runPath(call.Run) + "/messages"
 	if call.Run == "" {
-		agent, ok := c.config.agent(at.channel)
+		agent, ok := c.config.agent(call.Place.HomeChannel())
 		if !ok {
 			return chat.Turns{Result: c.refuse(ctx, "read_turns", at, chat.NoAgent)}
 		}

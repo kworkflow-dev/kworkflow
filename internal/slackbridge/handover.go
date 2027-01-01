@@ -42,6 +42,10 @@ const (
 	personRefusedNote = "I can't act for you right now. Ask an operator to check your kworkflow account."
 	// suspendedEvery is how often Deliver sends a person refusedNote.
 	suspendedEvery = time.Minute
+	// notOursFor is how long the bridge sends no event of a channel that the server called nobody's, and maxNotOurs how
+	// many channels it remembers.
+	notOursFor = 5 * time.Second
+	maxNotOurs = 1000
 )
 
 // Deliver has the server store e. It tries again until ctx is over, or the server refuses e
@@ -52,9 +56,16 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	because := func(reason string) {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.reason", reason))
 	}
-	if !c.config.serves(e.Place.Channel) {
+	listed := c.config.serves(e.Place.Channel)
+	switch {
+	case e.Direct && !listed:
 		because("not_served")
 		return nil
+	case !listed:
+		if _, known := c.notOurs.Get(e.Place.Channel); known {
+			because(intake.NotOurChannel)
+			return nil
+		}
 	}
 	who := e.Message.Person
 	if e.Click != nil {
@@ -66,6 +77,12 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 		if err == nil {
 			if !out.Stored {
 				because(out.Reason)
+			}
+			if out.Reason == intake.NotOurChannel {
+				if listed {
+					return &inboxError{status: http.StatusForbidden, message: "the server has no grant for a channel in the config"}
+				}
+				c.notOurs.Add(e.Place.Channel, true, notOursFor)
 			}
 			toOthers := e.Message.Others && !e.Message.Mention && !e.Direct
 			if out.Reason == inbox.PersonRefused && who != nil && (e.Kind == chat.Written && !toOthers || e.Kind == chat.Clicked) {
@@ -172,10 +189,11 @@ func (d deliver) Deliver(ctx context.Context, e chat.Event) error { return d(ctx
 // notStored tells whoever wrote e to the bot that nobody has it yet, when Slack sends it for the first time. Nobody can
 // say then whether a record lists their account. After the last time it counts the message as lost, whoever wrote it
 // (TestAMentionWhileTheServerIsDown). It does neither for a reply that findMissed finds
-// (TestAReplyWhileTheServerIsDown).
+// (TestAReplyWhileTheServerIsDown). It does neither for a channel that the config doesn't name
+// (TestUnlistedChannelsHaveNoNoteWhileTheServerIsDown).
 func (c *Chat) notStored(ctx context.Context, e chat.Event, retry int, err error) {
 	who, forBot := e.Message.Person, e.Direct || e.Message.Mention
-	if e.Kind != chat.Written || !forBot || who == nil {
+	if e.Kind != chat.Written || !forBot || who == nil || !c.config.serves(e.Place.Channel) {
 		return
 	}
 	if between := retry > 0 && retry < lastRetry; between || c.answersIn(ctx, e.Place, e.Message.ID) {

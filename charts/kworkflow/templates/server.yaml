@@ -177,7 +177,7 @@ spec:
             - name: OIDC_ISSUER
               value: {{ .issuer | quote }}
             - name: OIDC_CLIENT_ID
-              value: {{ required "server.oidc.clientID is required with an issuer" .clientID | quote }}
+              value: {{ prepend (default list .otherClientIDs) (required "server.oidc.clientID is required with an issuer" .clientID) | join "," | quote }}
             - name: OIDC_USERNAME_CLAIM
               value: {{ .usernameClaim | quote }}
             - name: OIDC_USERNAME_PREFIX

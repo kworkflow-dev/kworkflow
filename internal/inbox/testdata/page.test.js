@@ -289,6 +289,76 @@ cases['an approval at version 1 has no earlier versions to open'] = async () => 
   assert.equal(page.created.some(e => e.textContent === 'Earlier versions'), false);
 };
 
+// The runs list draws rows from created elements, so a case reads the ones drawn since
+// a mark, in the order they were drawn. The server answers each page in its own order;
+// the page sorts the rows it shows by start.
+const runIDs = (page, mark) => page.created.slice(mark).map(e => e.textContent).filter(t => typeof t === 'string' && t.startsWith('run/'));
+const runStarts = (page, mark) => page.created.slice(mark).map(e => e.textContent).filter(t => typeof t === 'string' && /^\d{4}-\d{2}-\d{2} /.test(t));
+const runsCalls = page => page.calls.filter(c => c.path.startsWith('/v1/runs')).length;
+const twoPages = (first, second, third) => path => path === '/v1/runs' ? json(200, { ...first, next: 'c2' })
+  : path === '/v1/runs?cursor=c2' ? json(200, third ? { ...second, next: 'c3' } : second)
+  : path === '/v1/runs?cursor=c3' ? json(200, third)
+  : tasks;
+const run = (id, start) => ({ id, status: 'Running', start });
+
+cases['Show more adds the next page, and hides the button when there is none'] = async () => {
+  const page = await load(twoPages({ runs: [run('run/team-a/t/a', '2026-01-03 03:04:05Z')] }, { runs: [run('run/team-a/t/b', '2026-01-02 03:04:05Z')] }));
+  assert.deepEqual(runIDs(page, 0), ['run/team-a/t/a']);
+  assert.equal(page.elements['runs-more'].hidden, false);
+  const mark = page.created.length;
+  page.elements['runs-more'].onclick();
+  await page.idle();
+  assert.deepEqual(runIDs(page, mark), ['run/team-a/t/a', 'run/team-a/t/b']);
+  assert.equal(page.elements['runs-more'].hidden, true, 'no next page is left');
+  assert.equal(page.elements['runs-cut'].textContent, '');
+};
+cases['a refresh keeps the pages Show more opened'] = async () => {
+  const page = await load(twoPages({ runs: [run('run/team-a/t/a', '2026-01-03 03:04:05Z')] }, { runs: [run('run/team-a/t/b', '2026-01-02 03:04:05Z')] }));
+  page.elements['runs-more'].onclick();
+  await page.idle();
+  const asked = runsCalls(page), mark = page.created.length;
+  page.timers[1]();
+  await page.idle();
+  assert.equal(runsCalls(page), asked + 2, 'the refresh re-fetches both pages');
+  assert.deepEqual(runIDs(page, mark), ['run/team-a/t/a', 'run/team-a/t/b'], 'each run once');
+};
+cases['the rows of two pages show newest start first'] = async () => {
+  const page = await load(twoPages(
+    { runs: [run('run/team-a/t/older', '2026-01-02 03:04:05Z'), run('run/team-a/t/mid', '2026-01-03 03:04:05Z')] },
+    { runs: [run('run/team-a/t/newest', '2026-01-04 03:04:05Z')] }));
+  const mark = page.created.length;
+  page.elements['runs-more'].onclick();
+  await page.idle();
+  assert.deepEqual(runStarts(page, mark), ['2026-01-04 03:04:05Z', '2026-01-03 03:04:05Z', '2026-01-02 03:04:05Z']);
+};
+cases['a run that two pages both list shows once'] = async () => {
+  const a = run('run/team-a/t/a', '2026-01-03 03:04:05Z');
+  const page = await load(twoPages({ runs: [a] }, { runs: [a, run('run/team-a/t/b', '2026-01-02 03:04:05Z')] }));
+  const mark = page.created.length;
+  page.elements['runs-more'].onclick();
+  await page.idle();
+  assert.deepEqual(runIDs(page, mark), ['run/team-a/t/a', 'run/team-a/t/b']);
+};
+cases['a refresh leaves the Show more button on, so it keeps the focus'] = async () => {
+  const page = await load(twoPages({ runs: [] }, { runs: [] }));
+  page.timers[1]();
+  assert.ok(!page.elements['runs-more'].disabled);
+  await page.idle();
+};
+cases['a double click on Show more counts once'] = async () => {
+  const page = await load(twoPages(
+    { runs: [run('run/team-a/t/a', '2026-01-03 03:04:05Z')] },
+    { runs: [run('run/team-a/t/b', '2026-01-02 03:04:05Z')] },
+    { runs: [run('run/team-a/t/c', '2026-01-01 03:04:05Z')] }));
+  page.elements['runs-more'].onclick();
+  assert.equal(page.elements['runs-more'].disabled, true, 'the button waits for the answer');
+  page.elements['runs-more'].onclick();
+  await page.idle();
+  assert.equal(page.elements['runs-more'].disabled, false);
+  assert.equal(runsCalls(page), 3, 'one click, two pages, not three');
+  assert.equal(page.elements['runs-more'].hidden, false, 'the third page is still there to open');
+};
+
 (async () => {
   for (const [name, run] of Object.entries(cases)) {
     try { await run(); } catch (e) { console.error('FAIL ' + name + '\n' + e.message); process.exitCode = 1; }

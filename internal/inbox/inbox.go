@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -924,11 +925,63 @@ const listTime = "2006-01-02 15:04:05Z"
 // TestListRunsReadsRunningAndRecentlyClosedRuns shows.
 const ClosedRunsListed = 24 * time.Hour
 
+// runsCursorQuery is where one query of the runs list goes on: at Token, or nowhere when Done
+// (TestListRunsFollowsACursor).
+type runsCursorQuery struct {
+	Token []byte `json:"token,omitempty"`
+	Done  bool   `json:"done,omitempty"`
+}
+
+// runsCursor is what the next page of the runs list needs, as base64 JSON in ?cursor=. ClosedBefore is the
+// cutoff of the first page (TestListRunsKeepsTheFirstPagesCutoff). Queries has four entries for each group of
+// up to maxPrefixes namespaces, about 1,000 characters in all for a group.
+type runsCursor struct {
+	V            int               `json:"v"`
+	ClosedBefore string            `json:"closedBefore"`
+	Queries      []runsCursorQuery `json:"queries"`
+}
+
+var errBadCursor = httpx.Error(http.StatusBadRequest, "cursor is invalid")
+
+func encodeRunsCursor(c runsCursor) (string, error) {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// maxCursorAge is how old a cursor's cutoff may be, so that a made-up one can't list runs that finished long ago
+// (TestListRunsRefusesAnOldCursor). It leaves an hour to page through the list.
+const maxCursorAge = ClosedRunsListed + time.Hour
+
+// decodeRunsCursor reads a ?cursor= value for a list of want queries.
+func decodeRunsCursor(value string, want int, now time.Time) (runsCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return runsCursor{}, errBadCursor
+	}
+	var c runsCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.V != 1 {
+		return runsCursor{}, errBadCursor
+	}
+	before, err := time.Parse(time.RFC3339Nano, c.ClosedBefore)
+	if err != nil || now.Sub(before) > maxCursorAge {
+		return runsCursor{}, errBadCursor
+	}
+	if len(c.Queries) != want {
+		return runsCursor{}, errBadCursor
+	}
+	return c, nil
+}
+
 // listRuns reads one page of running runs and one page of runs closed in the last day for each
 // group of up to maxPrefixes readable namespaces, however many runs Temporal retains, as
 // TestListRunsReadsRunningAndRecentlyClosedRuns and TestListRunsPastPrefixLimit show. Runs that
 // another run called have pages of their own, so a wave of them can't push out the rest
-// (TestAWaveLeavesRoomForOtherRuns).
+// (TestAWaveLeavesRoomForOtherRuns). With ?cursor= it reads the next page of each query
+// that is not done, and answers with a next cursor while any query is not done
+// (TestListRunsFollowsACursor).
 func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	filters := []string{""}
 	var readable map[string]bool
@@ -949,31 +1002,66 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 			filters = append(filters, " AND ("+strings.Join(group, " OR ")+")")
 		}
 	}
+	now := b.now()
+	closed := now.Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
+	states := make([]runsCursorQuery, 4*len(filters))
+	if values, ok := r.URL.Query()["cursor"]; ok {
+		cursor, err := decodeRunsCursor(values[0], len(states), now)
+		if err != nil {
+			return err
+		}
+		closed = cursor.ClosedBefore
+		states = cursor.Queries
+	}
 	all := fmt.Sprintf("WorkflowType = '%s'", engine.RunWorkflowName)
-	closed := b.now().Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
+	var queries []string
+	for _, filter := range filters {
+		queries = append(queries,
+			all+" AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NULL"+filter,
+			all+" AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NOT NULL"+filter,
+			all+" AND CloseTime > '"+closed+"' AND ParentWorkflowId IS NULL"+filter,
+			all+" AND CloseTime > '"+closed+"' AND ParentWorkflowId IS NOT NULL"+filter,
+		)
+	}
 	// A run that closes between the two calls is in both pages, so key them by run ID.
 	byRun := map[string]*workflowpb.WorkflowExecutionInfo{}
-	truncated := false
-	for _, filter := range filters {
-		for _, query := range []string{
-			all + " AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NULL" + filter,
-			all + " AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NOT NULL" + filter,
-			all + " AND CloseTime > '" + closed + "' AND ParentWorkflowId IS NULL" + filter,
-			all + " AND CloseTime > '" + closed + "' AND ParentWorkflowId IS NOT NULL" + filter,
-		} {
-			resp, err := b.Temporal.ListWorkflow(r.Context(), &workflowservice.ListWorkflowExecutionsRequest{PageSize: 50, Query: query})
-			if err != nil {
-				b.Logger.ErrorContext(r.Context(), "list runs", "error", err)
-				return errUnavailable
-			}
-			truncated = truncated || len(resp.NextPageToken) > 0
-			for _, e := range resp.Executions {
-				// A run's workflow ID is run/<namespace>/<trigger>/<event>.
-				ns, _, _ := strings.Cut(strings.TrimPrefix(e.Execution.WorkflowId, "run/"), "/")
-				if readable == nil || readable[ns] {
-					byRun[e.Execution.RunId] = e
+	for i, query := range queries {
+		if states[i].Done {
+			continue
+		}
+		resp, err := b.Temporal.ListWorkflow(r.Context(), &workflowservice.ListWorkflowExecutionsRequest{PageSize: 50, Query: query, NextPageToken: states[i].Token})
+		if err != nil {
+			if len(states[i].Token) > 0 {
+				if _, bad := errors.AsType[*serviceerror.InvalidArgument](err); bad {
+					return errBadCursor
 				}
 			}
+			b.Logger.ErrorContext(r.Context(), "list runs", "error", err)
+			return errUnavailable
+		}
+		if len(resp.NextPageToken) == 0 {
+			states[i] = runsCursorQuery{Done: true}
+		} else {
+			states[i].Token = resp.NextPageToken
+		}
+		for _, e := range resp.Executions {
+			// A run's workflow ID is run/<namespace>/<trigger>/<event>.
+			ns, _, _ := strings.Cut(strings.TrimPrefix(e.Execution.WorkflowId, "run/"), "/")
+			if readable == nil || readable[ns] {
+				byRun[e.Execution.RunId] = e
+			}
+		}
+	}
+	next := ""
+	for _, state := range states {
+		if !state.Done {
+			encoded, err := encodeRunsCursor(runsCursor{V: 1, ClosedBefore: closed, Queries: states})
+			if err != nil {
+				b.Logger.ErrorContext(r.Context(), "encode runs cursor", "error", err)
+				return errUnavailable
+			}
+			next = encoded
+			break
 		}
 	}
 	// Sort here because standard SQL visibility rejects ORDER BY.
@@ -1000,7 +1088,11 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 		}
 		runs = append(runs, item)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})
+	answer := map[string]any{"runs": runs, "truncated": next != ""}
+	if next != "" {
+		answer["next"] = next
+	}
+	httpx.WriteJSON(w, http.StatusOK, answer)
 	return nil
 }
 

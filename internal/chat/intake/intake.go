@@ -3,6 +3,7 @@
 package intake
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"golang.org/x/time/rate"
@@ -37,6 +39,9 @@ const (
 	ThreadPath = "/v1/chat/thread"
 	// MissedPath takes a Missed, and has the bridge's threads look for what nobody delivered.
 	MissedPath = "/v1/chat/missed"
+
+	// NotOurChannel is the Outcome reason for an event of a channel that is not the bridge's, by its grants or by a home.
+	NotOurChannel = "not_our_channel"
 
 	// Direct stands for the channels of direct messages, which nobody can list before they begin.
 	Direct = "direct"
@@ -121,6 +126,8 @@ var (
 	errMissed   = httpx.Error(http.StatusBadRequest, "the body must name a service, a workspace and channels")
 	errTooLarge = httpx.Error(http.StatusRequestEntityTooLarge, "the event is over 256 KiB")
 	errChannel  = httpx.Error(http.StatusForbidden, "not allowed to speak for this channel")
+	// errNotOurs is no refusal. It says only that the channel isn't the bridge's.
+	errNotOurs  = errors.New("the channel is not the bridge's")
 	errAccounts = httpx.Error(http.StatusForbidden, "not allowed to act for the accounts of this chat")
 	errTooMany  = httpx.Error(http.StatusTooManyRequests, "too many calls")
 	errFull     = httpx.Error(http.StatusTooManyRequests, "too many events wait for this thread")
@@ -146,27 +153,48 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request, v any) (inbox.Ide
 	return bridge, err
 }
 
-// admit refuses a bridge that calls too often, and one that doesn't serve the channel of p.
-func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) error {
+// admit refuses a bridge that calls too often, and returns p with its home. A channel with no grant of its own is the
+// bridge's when the memo of its whole channel's thread names a home that the bridge has a grant for. That is one look
+// at Temporal for each event of such a channel. The bridge's own Home is dropped (TestABridgeCantNameAHome). The
+// error is errNotOurs when no home gives the bridge the channel, and errChannel for a direct message it may not take.
+func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) (chat.Place, error) {
+	p.Home = chat.Home{}
 	if p.Service == "" || p.Workspace == "" || p.Channel == "" || len(p.ThreadID()) > maxID {
-		return errInvalid
+		return p, errInvalid
 	}
 	if !h.limitsOf(bridge).calls.Allow() {
-		return errTooMany
+		return p, errTooMany
 	}
 	ok, err := h.serves(ctx, bridge, p, direct)
-	if err == nil && !ok {
-		err = errChannel
+	if err != nil || ok {
+		return p, err
 	}
-	return err
+	if direct {
+		return p, errChannel
+	}
+	if p.Home, err = h.Threads.Home(ctx, p); err != nil || p.Home == (chat.Home{}) {
+		return p, cmp.Or(err, errNotOurs)
+	}
+	if ok, err = h.mayReport(ctx, bridge, p.Service, p.Home.Channel); err == nil && !ok {
+		err = errNotOurs
+	}
+	return p, err
 }
 
+// serves says whether bridge may report for the channel of p, for the direct messages that p is in, or for p's home.
 func (h *Handler) serves(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) (bool, error) {
-	ok, err := h.Grants.MayReport(ctx, bridge, p.Service+"/"+p.Channel)
+	ok, err := h.mayReport(ctx, bridge, p.Service, p.Channel)
 	if err == nil && !ok && direct {
-		ok, err = h.Grants.MayReport(ctx, bridge, p.Service+"/"+Direct)
+		ok, err = h.mayReport(ctx, bridge, p.Service, Direct)
+	}
+	if err == nil && !ok && p.Home.Channel != "" {
+		ok, err = h.mayReport(ctx, bridge, p.Service, p.Home.Channel)
 	}
 	return ok, err
+}
+
+func (h *Handler) mayReport(ctx context.Context, bridge inbox.Identity, service, channel string) (bool, error) {
+	return h.Grants.MayReport(ctx, bridge, service+"/"+channel)
 }
 
 func (h *Handler) findThread(w http.ResponseWriter, r *http.Request) error {
@@ -229,7 +257,9 @@ func (h *Handler) takeMissed(w http.ResponseWriter, r *http.Request) error {
 	if len(served) == 0 {
 		return errChannel
 	}
-	look, err := h.Threads.Missed(ctx, m.Service, m.Workspace, m.Threads, func(p chat.Place, direct bool) bool { return served[p.Channel] || direct && served[Direct] })
+	look, err := h.Threads.Missed(ctx, m.Service, m.Workspace, m.Threads, func(p chat.Place, direct bool) bool {
+		return served[p.Channel] || p.Home.Channel != "" && served[p.Home.Channel] || direct && served[Direct]
+	})
 	if err != nil {
 		return fmt.Errorf("have the chat threads look for missed messages: %w", err)
 	}
@@ -306,7 +336,12 @@ func (h *Handler) takeEvent(w http.ResponseWriter, r *http.Request) error {
 		}
 		return err
 	}
-	h.Logger.InfoContext(ctx, "chat event", line...)
+	if reason == NotOurChannel {
+		// Each message of a channel that nobody serves comes here (TestAFloodOfRefusedEventsHidesNothing).
+		h.limitsOf(bridge).lines.Do(outcome+"/"+reason, func() { h.Logger.InfoContext(ctx, "chat event", line...) })
+	} else {
+		h.Logger.InfoContext(ctx, "chat event", line...)
+	}
 	httpx.WriteJSON(w, http.StatusOK, Outcome{Stored: reason == "", Reason: reason})
 	return nil
 }
@@ -350,8 +385,13 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 		e.Kind != chat.Deleted && (who == nil || who.ID == ""):
 		return "", "", errInvalid
 	}
-	if err := h.admit(ctx, bridge, e.Place, e.Direct); err != nil {
+	if e.Place, err = h.admit(ctx, bridge, e.Place, e.Direct); errors.Is(err, errNotOurs) {
+		return NotOurChannel, "", nil
+	} else if err != nil {
 		return "", "", err
+	}
+	if e.Place.Home.Channel != "" {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("chat.home", e.Place.Home.Channel))
 	}
 	author := e.Message.Person
 	for _, person := range []*chat.Person{who, author} {

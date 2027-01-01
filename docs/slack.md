@@ -1017,6 +1017,11 @@ You need a Slack workspace where you may install apps, and the kworkflow chart w
 
 5. Invite the bot to each channel the bridge posts to or an agent answers in, with
    `/invite @kworkflow`. The bot posts only to channels it is a member of.
+   The bridge also sends the server a message from a channel that the config doesn't name, and the server answers
+   `not_our_channel` and stores nothing. That costs an HTTP call, one look at Temporal and an access review, which the
+   server keeps for 10 seconds. After that answer the bridge sends no event of that channel for 5 seconds, so a busy
+   channel costs one call every 5 seconds. Direct messages that no agent takes, messages of bots and messages of
+   shared channels that the config doesn't name stay in the bridge.
 6. Set the chart values and upgrade the release. Set `slack.channels`, `slack.agents` or both. Each person who acts in
    Slack needs a [Person record](auth.md#people-and-their-records) with their Slack account:
 

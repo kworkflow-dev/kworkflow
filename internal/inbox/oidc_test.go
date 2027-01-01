@@ -57,13 +57,13 @@ func testIssuerAt(t *testing.T, issuer string) (*OIDC, func(claims map[string]an
 	require.NoError(t, err)
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
 	require.NoError(t, err)
-	verifier := oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{key.Public()}}, &oidc.Config{ClientID: "inbox"})
+	verifier := oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{key.Public()}}, verifierConfig)
 	sign := func(claims map[string]any) string {
 		token, err := jwt.Signed(signer).Claims(claims).Serialize()
 		require.NoError(t, err)
 		return token
 	}
-	o := &OIDC{Issuer: issuer, UserClaim: "email", GroupsClaim: "groups", GroupsPrefix: "oidc:"}
+	o := &OIDC{Issuer: issuer, clientIDs: []string{"inbox", "kw"}, UserClaim: "email", GroupsClaim: "groups", GroupsPrefix: "oidc:"}
 	o.verifier.Store(verifier)
 	return o, sign
 }
@@ -108,6 +108,33 @@ func TestOIDCIdentifiesFromTheConfiguredClaims(t *testing.T) {
 		_, err := o.identify(bearer(token))
 		require.Error(t, err, name)
 	}
+}
+
+func TestOIDCAcceptsEachOfItsClients(t *testing.T) {
+	o, sign := testIssuer(t)
+	for name, c := range map[string]struct {
+		aud any
+		ok  bool
+	}{
+		"the web page's":   {"inbox", true},
+		"kw's":             {"kw", true},
+		"one of several":   {[]string{"other", "kw"}, true},
+		"another client's": {"other", false},
+		"part of a name":   {"inbox,kw", false},
+		"empty":            {"", false},
+		"none":             {nil, false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", "Bearer "+sign(standard(map[string]any{"aud": c.aud})))
+		_, err := o.identify(r)
+		require.Equal(t, c.ok, err == nil, "%s: %v", name, err)
+	}
+
+	o.clientIDs = nil
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Authorization", "Bearer "+sign(standard(nil)))
+	_, err := o.identify(r)
+	require.ErrorContains(t, err, "not for a client of the inbox")
 }
 
 func TestOIDCReadsAccountsInOtherSystemsFromTheirClaims(t *testing.T) {
@@ -278,7 +305,7 @@ func unreachable(t *testing.T, dial func(context.Context, string, string) (net.C
 	transport.Proxy, transport.DialContext = nil, dial
 	o := &OIDC{UserClaim: "email"}
 	o.verifier.Store(oidc.NewVerifier(issuer,
-		oidc.NewRemoteKeySet(oidc.ClientContext(t.Context(), client), "http://idp.example/keys"), &oidc.Config{ClientID: "inbox"}))
+		oidc.NewRemoteKeySet(oidc.ClientContext(t.Context(), client), "http://idp.example/keys"), verifierConfig))
 	return o
 }
 
@@ -451,7 +478,7 @@ func oidcInbox(t *testing.T, idp *testutil.Issuer, logger *slog.Logger) (*OIDC, 
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	o, err := NewOIDC(ctx, idp.URL, "inbox", "", logger)
+	o, err := NewOIDC(ctx, idp.URL, []string{"inbox"}, "", logger)
 	require.NoError(t, err)
 	o.UserClaim, o.UserPrefix = "email", ""
 	o.GroupsClaim, o.GroupsPrefix = "groups", "oidc:"
@@ -489,7 +516,7 @@ func TestNewOIDCStartsWhenIssuerIsDownAndRecovers(t *testing.T) {
 func TestNewOIDCFailsWhenFirstDiscoveryNamesAnotherIssuer(t *testing.T) {
 	idp := testutil.NewIssuer(t)
 	idp.SetMode(testutil.IssuerWrong)
-	o, err := NewOIDC(t.Context(), idp.URL, "inbox", "", slog.New(slog.DiscardHandler))
+	o, err := NewOIDC(t.Context(), idp.URL, []string{"inbox"}, "", slog.New(slog.DiscardHandler))
 	require.Error(t, err)
 	require.Nil(t, o)
 	var mismatch *oidc.IssuerMismatchError
@@ -561,14 +588,14 @@ func TestNewOIDCTrustsTheGivenCA(t *testing.T) {
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idp.Certificate().Raw}), 0o600))
 
 	discard := slog.New(slog.DiscardHandler)
-	o, err := NewOIDC(t.Context(), idp.URL, "inbox", ca, discard)
+	o, err := NewOIDC(t.Context(), idp.URL, []string{"inbox"}, ca, discard)
 	require.NoError(t, err)
 	require.Equal(t, idp.URL, o.Issuer)
 	require.NotNil(t, o.verifier.Load())
-	untrusted, err := NewOIDC(t.Context(), idp.URL, "inbox", "", discard)
+	untrusted, err := NewOIDC(t.Context(), idp.URL, []string{"inbox"}, "", discard)
 	require.NoError(t, err)
 	require.Nil(t, untrusted.verifier.Load(), "the system roots trusted a private CA")
-	_, err = NewOIDC(t.Context(), idp.URL, "inbox", filepath.Join(t.TempDir(), "missing.pem"), discard)
+	_, err = NewOIDC(t.Context(), idp.URL, []string{"inbox"}, filepath.Join(t.TempDir(), "missing.pem"), discard)
 	require.Error(t, err, "a CA file that is not there")
 }
 
@@ -598,8 +625,8 @@ func TestAPersonsRefusedIDTokenGets401WithTokenReviewOn(t *testing.T) {
 	src := &v1alpha1.EventSource{Namespace: "kw", Name: "api", Spec: v1alpha1.EventSourceSpec{Direct: &v1alpha1.DirectSource{}}}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(src).Build()
 	mux := http.NewServeMux()
-	oidcInbox := &OIDC{UserClaim: "email", GroupsClaim: "groups"}
-	oidcInbox.verifier.Store(oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{person.Public()}}, &oidc.Config{ClientID: "inbox"}))
+	oidcInbox := &OIDC{clientIDs: []string{"inbox"}, UserClaim: "email", GroupsClaim: "groups"}
+	oidcInbox.verifier.Store(oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{person.Public()}}, verifierConfig))
 	(&Inbox{Temporal: &fakeTemporal{}, Logger: slog.New(slog.DiscardHandler),
 		OIDC:        oidcInbox,
 		TokenReview: &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox", Keys: keys}}).Routes(mux)

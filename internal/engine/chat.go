@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -40,13 +41,31 @@ const (
 func OpenerID(run string) string { return "chat-run/" + url.PathEscape(run) }
 
 // ChatPlace is a thread in a chat service. Thread is the ID of its first message, or "" for the channel
-// itself.
+// itself. A place whose Thread is its Channel is a whole channel.
 type ChatPlace struct {
 	Service   string `json:"service"`
 	Workspace string `json:"workspace"`
 	Channel   string `json:"channel"`
 	Thread    string `json:"thread,omitempty"`
+	// Home is where the channel came from, and is empty for a thread. Only the server sets it, from the memo of the
+	// whole channel's thread. A bridge's Home counts for nothing (TestABridgeCantNameAHome in intake).
+	// ThreadID leaves it out.
+	Home ChatHome `json:"home,omitzero"`
 }
+
+// ChatHome is the message in a channel that a run began from, which another channel was made for.
+type ChatHome struct {
+	Channel string `json:"channel"`
+	Message string `json:"message"`
+}
+
+// WholeChannel is the whole channel that p is in.
+func (p ChatPlace) WholeChannel() ChatPlace {
+	return ChatPlace{Service: p.Service, Workspace: p.Workspace, Channel: p.Channel, Thread: p.Channel}
+}
+
+// HomeChannel is the channel whose settings and rights count in p: its home, or else the channel itself.
+func (p ChatPlace) HomeChannel() string { return cmp.Or(p.Home.Channel, p.Channel) }
 
 // ThreadID is the workflow ID of the thread at p.
 func (p ChatPlace) ThreadID() string {
@@ -82,6 +101,9 @@ func (p ChatPlace) Check() error {
 	}
 	if len(p.ThreadID()) > maxThreadID {
 		return fmt.Errorf("the place's names are over %d bytes", maxThreadID)
+	}
+	if h := p.Home; h != (ChatHome{}) && (h.Channel == "" || h.Message == "" || !utf8.ValidString(h.Channel+h.Message) || len(h.Channel+h.Message) > maxThreadID) {
+		return errors.New("a place's home needs a channel and a message, in UTF-8")
 	}
 	return nil
 }

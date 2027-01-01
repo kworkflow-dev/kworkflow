@@ -30,6 +30,11 @@ func (c *Chat) TakeEvent(ctx context.Context, event slackevents.EventsAPIEvent, 
 		return nil
 	}
 	span.SetAttributes(append(inThread(msg.Channel, threadOf(msg)), attribute.String("slack.message", msg.TimeStamp))...)
+	if event.IsExtSharedChannel && !c.config.serves(msg.Channel) {
+		// No text of another company leaves the bridge for a channel that the config doesn't name.
+		conclude(ctx, ignored, "shared_channel")
+		return nil
+	}
 	me, err := c.self(ctx)
 	if err != nil {
 		return c.lost(ctx, err)

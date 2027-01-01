@@ -314,7 +314,7 @@ func TestAGroupWriteDecidesAgainAfterAConflict(t *testing.T) {
 	// The group is deleted in between.
 	id = made("r2", "Two")
 	p.h.Kube = between(kube, func() {
-		require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: people.GroupName(source, "r2")}}))
+		require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r2")}))
 	})
 	p.expect(404, "PUT", "/scim/v2/Groups/"+id, `{"externalId":"r2","displayName":"Two","members":[{"value":"m"}]}`)
 	// The group is deleted and made again in between. A DELETE for the old group deletes nothing of the new one.
@@ -322,7 +322,7 @@ func TestAGroupWriteDecidesAgainAfterAConflict(t *testing.T) {
 	var once sync.Once
 	p.h.Kube = interceptor.NewClient(kube, interceptor.Funcs{Delete: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
 		once.Do(func() {
-			require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: people.GroupName(source, "r6")}}))
+			require.NoError(t, admin.Delete(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6")}))
 			require.NoError(t, admin.Create(ctx, &v1alpha1.Group{Namespace: namespace, Name: people.GroupName(source, "r6"), Spec: v1alpha1.GroupSpec{Source: source, ExternalID: "r6", DisplayName: "Six"}}))
 		})
 		return c.Delete(ctx, obj, opts...)

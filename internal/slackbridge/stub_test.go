@@ -458,9 +458,13 @@ func reactions(fs *fakeSlack, method, ts string) []string {
 
 // reads counts the bridge's reads of threads.
 func (f *fakeSlack) reads() int {
+	return f.calls("/api/conversations.replies")
+}
+
+func (f *fakeSlack) calls(path string) int {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
-	return f.Calls["/api/conversations.replies"]
+	return f.Calls[path]
 }
 
 // last is the context of the last message the inbox got.

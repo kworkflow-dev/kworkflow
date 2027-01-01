@@ -24,9 +24,9 @@ finish() {
   local status=$?
   [ -z "$temporal_pid" ] || kill "$temporal_pid" 2>/dev/null || true
   rm -rf "$tmp"
-  $plan && return 0
   local s
   for s in ${skipped[@]+"${skipped[@]}"}; do echo "SKIPPED: $s"; done
+  $plan && return 0
   if [ "$status" -eq 0 ]; then
     echo "OK: $ran steps passed in $((SECONDS - started))s"
   else
@@ -54,8 +54,27 @@ fi
 changed=$(printf '%s\n' ${files[@]+"${files[@]}"})
 touched() { grep -qE "$1" <<<"$changed"; }
 
-# A change to a file that Go tests read from outside their own package tests every package.
-if touched '^(api|deploy|examples|internal/engine/testdata|charts|skills|test/crds)/|^go\.(mod|sum)$'; then
+# The packages whose Go files name a changed file, or a directory or prefix of it, in a "../" path.
+# filepath.Join("..", "a") counts as "../a". A path to the whole repository selects nothing.
+readers() {
+  python3 -c '
+import posixpath, re, subprocess, sys
+changed = sys.stdin.read().splitlines()
+found = subprocess.run(["git", "-c", "core.quotePath=false", "grep", "-E", r"\"\.\.[\"/]", "--", "*.go"], stdout=subprocess.PIPE, text=True)
+if found.returncode > 1:
+    sys.exit("git grep failed")
+for line in found.stdout.splitlines():
+    file, code = line.split(":", 1)
+    package = posixpath.dirname(file)
+    code = re.sub(r"\"[./]*\.\.\"(, *\"[^\"]*\")+", lambda join: re.sub(r"\", *\"", "/", join[0]), code)
+    for path in re.findall(r"\"(\.\./[^\"*?\[]*)", code):
+        path = posixpath.normpath(posixpath.join(package, path))
+        if path != "." and any(f.startswith(path) for f in changed):
+            print(package)
+' <<<"$changed"
+}
+
+if touched '^go\.(mod|sum)$'; then
   pkgs=(./...)
 else
   # These read the source or docs of the whole repository, so no import graph selects them.
@@ -76,8 +95,12 @@ else
       BEGIN { while ((getline p < want) > 0) changed[p] = 1 }
       { p = $1; sub(/\.test$/, "", p); sub(/_test$/, "", p)
         for (i = 1; i <= NF; i++) if ($i in changed) { print p; next } }' <<<"$deps" |
-    { grep -vE "^$module/test/(e2e|load)$" || true; } | sort -u)
-  while IFS= read -r p; do [ -z "$p" ] || pkgs+=("./${p#"$module"/}"); done <<<"$affected"
+    sort -u)
+  read_by=$(readers)
+  while IFS= read -r p; do
+    p=${p#"$module"/}
+    case $p in '' | test/e2e | test/load) ;; *) pkgs+=("./$p") ;; esac
+  done <<<"$affected"$'\n'"$read_by"
   read -ra pkgs <<<"$(printf '%s\n' "${pkgs[@]}" | sort -u | tr '\n' ' ')"
 fi
 workflows=()
@@ -169,15 +192,23 @@ if [ "${pkgs[0]}" = ./... ]; then
   pkgs=()
   while IFS= read -r p; do pkgs+=("./${p#"$module"/}"); done <<<"$all"
 fi
-others=()
-engine=false
-for p in "${pkgs[@]}"; do if [ "$p" = ./internal/engine ]; then engine=true; else others+=("$p"); fi; done
+# The engine's tests take 11 to 17 minutes, so a change outside the engine leaves them to CI.
+others=() engine=false
+for p in "${pkgs[@]}"; do
+  if [ "$p" != ./internal/engine ]; then
+    others+=("$p")
+  elif touched '^internal/engine/|^go\.(mod|sum)$'; then
+    engine=true
+  else
+    skipped+=("the tests of internal/engine, because the change is outside it. CI runs them")
+  fi
+done
 # The four packages that always run keep others from being empty. The label is the command, so a test sees its flags.
 test_step() { step "$*" "$@"; }
 test_step go test -race $short -count=1 -timeout 20m "${others[@]}"
 ! $engine || test_step go test -race $short -parallel 16 -count=1 -timeout 20m ./internal/engine
 # -race skips the dispatch test, so CI runs it again without it.
-[ -n "$short" ] || step "dispatches without -race" go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
+! $engine || [ -n "$short" ] || step "dispatches without -race" go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 # internal/expr skips its size and cost-limit tests under -race.
 step "go test ./internal/expr without -race" go test ./internal/expr -count=1
 $plan || echo "The test/e2e and test/load tests don't run here. CI runs them, and test/e2e/README.md says how to run them yourself."

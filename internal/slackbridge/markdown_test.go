@@ -19,6 +19,13 @@ import (
 )
 
 // posted is an agent's text as the bridge posts it.
+// threadHints are the hints of internal/chat/thread that no older bridge posted.
+var threadHints = []string{
+	"Write here to go on.",
+	"Write here to go on. You don't need to mention me. I don't answer a message that mentions only other people, but I read it with the next one I answer.",
+	"Write here to go on. You don't need to mention me. I don't get a message that mentions only other people.",
+}
+
 func posted(t testing.TB, text string) []replyPost {
 	t.Helper()
 	parts, _ := split(new(Bridge).pieces(t.Context(), text, markdown))
@@ -111,7 +118,7 @@ func harm(blocks []slack.Block) string {
 			}
 		case *slack.ContextBlock:
 			for _, e := range block.ContextElements.Elements {
-				if text, ok := e.(*slack.TextBlockObject); !ok || withoutHints("\n\n"+text.Text) != "" && withoutHints(text.Text+"\n\n") != "" && withoutHints("\n\n_"+text.Text+"_") != "" && text.Text != strings.TrimSpace(cutShort) && text.Text != strings.Trim(cutShort, "\n_") {
+				if text, ok := e.(*slack.TextBlockObject); !ok || withoutHints("\n\n"+text.Text) != "" && withoutHints(text.Text+"\n\n") != "" && withoutHints("\n\n_"+text.Text+"_") != "" && text.Text != strings.TrimSpace(cutShort) && text.Text != strings.Trim(cutShort, "\n_") && !slices.Contains(threadHints, strings.Trim(text.Text, "_")) {
 					return "a hint that isn't the bridge's own"
 				}
 			}

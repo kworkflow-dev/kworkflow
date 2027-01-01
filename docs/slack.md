@@ -1762,6 +1762,25 @@ arrive either.
   Marketplace 1 call a minute and 15 messages a call. The bridge reads a thread a page at a time and waits as long as
   Slack asks after a refused call, so with such an app a long thread takes many minutes to read. Use the manifest's
   app for one workspace.
+- **A whole channel.** No release opens one yet. When a channel has a thread for the whole channel, the server gives
+  that thread every event of the channel. The bridge reads and writes there like this:
+  - The bot takes every message at the top of the channel, as in a thread that began with a mention. It doesn't answer
+    a message that mentions only other people, but reads it with the next message that it answers.
+  - When its first event comes, the thread reads the channel once from its oldest message. So it has what people
+    wrote before the thread began.
+  - For each message that it answers, the agent reads one page of the channel: up to 999 of the newest messages, up
+    to the one it answers. Slack's copy of the message that the channel was made for is one of them until newer
+    messages fill the page.
+  - In a thread inside the channel, the bot takes a reply under its own message and a reply that mentions it. It
+    answers in the channel.
+  - The bot ignores a reply without a mention under a person's message. It also ignores one under Slack's copy of the
+    message that the channel was made for, because Slack names that person as the copy's writer.
+  - The bot doesn't take Slack's copy of that message as a message from a person.
+  - Posts and private notes go into the channel. Only the answers and notes for a click on a message in a thread
+    inside the channel go into that thread.
+  - The bot shows no status line in a whole channel.
+  - When the bridge was down, the thread finds what was written at the top of the channel. It doesn't find a reply
+    that was written in a thread inside the channel then.
 - **Reading a thread's first message.** For a reply that doesn't mention the bot, the thread's first
   message is read from Slack, one call for one message. When the call fails, the thread keeps the reply, up to 50 of them, and takes it
   when a later read of the first message works. After a 429, no such call is made for as long as Slack asks. Clicks and

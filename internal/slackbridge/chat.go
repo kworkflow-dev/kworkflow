@@ -155,7 +155,11 @@ func (c *Chat) serves(ctx context.Context, what string, at spot, place chat.Plac
 	return chat.Result{}, true
 }
 
+// spotOf is where place is in Slack. A whole channel has no thread there.
 func spotOf(place chat.Place, run string) spot {
+	if place.Whole() {
+		return spot{run: run, channel: place.Channel}
+	}
 	return spot{run: run, channel: place.Channel, ts: place.Thread}
 }
 
@@ -203,7 +207,7 @@ func (c *Chat) Post(ctx context.Context, call chat.PostCall, have []string) (out
 	if r, ok := c.serves(ctx, "post", at, call.Place); !ok {
 		return chat.Posted{Result: r}
 	}
-	messages := c.layout(ctx, call.Post, at.ts == "")
+	messages := c.layout(ctx, call.Post, call.Place.Thread == "")
 	for _, p := range messages[min(len(have), len(messages)):] {
 		var id string
 		_, err := c.show(ctx, at, p, c.trying(ctx, p, func(p threadPost, blocks []slack.Block) (err error) {
@@ -251,6 +255,10 @@ func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 // Status shows call.Text after the bot's name in Slack's status line.
 func (c *Chat) Status(ctx context.Context, call chat.StatusCall) chat.Result {
 	at := spotOf(call.Place, "")
+	if at.ts == "" {
+		// The bridge shows no status line in a whole channel (TestAWholeChannelHasNoThread).
+		return c.refuse(ctx, "status", at, chat.Invalid)
+	}
 	if r, ok := c.serves(ctx, "status", at, call.Place); !ok {
 		return r
 	}
@@ -296,7 +304,7 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 	}
 	text := c.unmentioned(m.Text)
 	out.Text = strings.TrimSpace(asTyped(text))
-	if !byPerson(m.BotID, m.User, m.SubType) {
+	if !byPerson(m.BotID, m.User, m.SubType) || originCopy(m) {
 		msg := slack.Message{Msg: m}
 		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
 			if !strings.HasPrefix(out.Run, "run/") {
@@ -320,8 +328,18 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 	return out
 }
 
-// ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. The cursor is then Slack's,
-// and the timestamp of the last message that the caller has.
+// originID is the block_id of the first block of Slack's copy of the message that a channel was made for. The copy names
+// the person who wrote the message as its user (TestSlacksCopyIsNobodysMessage).
+const originID = "agent_channel_origin_context"
+
+func originCopy(m slack.Msg) bool {
+	blocks := m.Blocks.BlockSet
+	return len(blocks) > 0 && blocks[0].BlockType() == slack.MBTContext && blocks[0].ID() == originID
+}
+
+// ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. In a thread the cursor is then the one
+// that Slack returns with the page. In a whole channel it is the timestamp of the page's newest message
+// (TestAChannelReadsInOrder). Either comes with the timestamp of the last message that the caller has.
 func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 	return c.read(ctx, call, true)
 }
@@ -368,15 +386,13 @@ func (c *Chat) read(ctx context.Context, call chat.ReadCall, gated bool) chat.Th
 			continue // A reply that its writer also sent to the channel.
 		case m.SubType == removed, !call.Since.IsZero() && when(m.Timestamp).Before(call.Since):
 			continue
-		case at.ts != "" && call.Cursor != "" && (m.Timestamp == at.ts || m.Timestamp <= last):
-			continue
-		case at.ts == "" && last != "" && m.Timestamp >= last:
+		case call.Cursor != "" && (m.Timestamp == at.ts || m.Timestamp <= last):
 			continue
 		}
 		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
 		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
 		messages = append(messages, message)
-		if p := message.Person; gated && at.ts != "" && p != nil {
+		if p := message.Person; gated && call.Place.Thread != "" && p != nil {
 			ids = append(ids, p.ID)
 		}
 	}
@@ -524,12 +540,13 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 // contextOf is what the thread says around the message with the ID message, whose text gets names in place of
 // mentions of those who wrote there. When Slack doesn't show that message yet, or shows nothing, it is text alone.
 func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (named string, around *engine.MessageContext, elsewhere bool, err error) {
-	thread, unread := c.readAround(ctx, at.Channel, at.Thread)
-	msg := slack.Msg{Timestamp: message, ThreadTimestamp: at.Thread, Text: escape(text)}
+	in := spotOf(at, "")
+	thread, unread := c.readAround(ctx, in.channel, in.ts, message)
+	msg := slack.Msg{Timestamp: message, ThreadTimestamp: in.ts, Text: escape(text)}
 	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
 		msg = thread[i].Msg
 	}
-	around, known, elsewhere, err := c.around(ctx, at.Workspace, at.Channel, msg, thread, unread, requests)
+	around, known, elsewhere, err := c.around(ctx, at.Workspace, in, msg, thread, unread, requests)
 	return withNames(text, func(user string) string { return known[user].user }), around, elsewhere, err
 }
 

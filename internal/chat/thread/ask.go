@@ -101,8 +101,8 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 		return "unplaced"
 	case q.aside():
 		return "mentions_others"
-	case t.Called.IsZero() || m.At.Before(t.Called) || m.Person.User == "":
-		// Only a thread that began with a mention of the bot is a conversation with it.
+	case !t.in.Place.Whole() && (t.Called.IsZero() || m.At.Before(t.Called)) || m.Person.User == "":
+		// Only a thread that began with a mention of the bot, or a whole channel, is a conversation with it.
 		return "not_mentioned"
 	}
 	asked := t.request(ctx, m, q)

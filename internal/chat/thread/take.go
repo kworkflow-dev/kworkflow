@@ -267,7 +267,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		t.place()
 	}
 	switch {
-	case t.Run != "" || t.Rooted || root:
+	case t.Run != "" || t.Rooted || root || t.in.Place.Whole():
 		t.Rooted, t.Ordered = true, began
 	case began.After(first.Came.Add(holdFor)):
 		t.Rooted, t.Blind, t.Ordered = true, true, began

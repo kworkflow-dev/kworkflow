@@ -36,7 +36,7 @@ class PlanTest(unittest.TestCase):
 
     def test_a_package_change_tests_its_importers(self):
         pkgs = go_test_packages(self.plan("internal/ids/ids.go"))
-        for pkg in ("./internal/ids", "./internal/engine", "./cmd/kworkflow"):
+        for pkg in ("./internal/ids", "./internal/gateway", "./cmd/kworkflow"):
             self.assertIn(pkg, pkgs)
         self.assertNotIn("./...", pkgs)
 
@@ -51,16 +51,29 @@ class PlanTest(unittest.TestCase):
         pkgs = go_test_packages(self.plan(".github/workflows/ci.yaml"))
         self.assertEqual(pkgs, ["./internal/compiler", "./internal/expr", "./internal/metrics", "./test/docnames"])
 
-    def test_files_go_tests_read_test_everything(self):
-        for f in ("api/v1alpha1/types.go", "deploy/crds/x.yaml", "examples/pr-review/workflow.yaml",
-                  "internal/engine/testdata/x.json", "charts/kworkflow/files/alerts.yaml",
-                  "skills/kworkflow/SKILL.md", "test/crds/x.yaml", "go.mod", "go.sum"):
-            steps = self.plan(f)
-            self.assertIn("./internal/engine", go_test_packages(steps), f)
-            self.assertIn("./internal/ids", go_test_packages(steps), f)
+    def test_a_module_change_tests_everything(self):
+        for f in ("go.mod", "go.sum"):
+            pkgs = go_test_packages(self.plan(f))
+            self.assertIn("./internal/engine", pkgs, f)
+            self.assertIn("./internal/ids", pkgs, f)
+
+    def test_a_file_tests_the_packages_that_read_it(self):
+        for f, readers in {
+            "charts/kworkflow/templates/people.yaml": ["cmd/kworkflow", "internal/people", "internal/scim"],
+            "deploy/crds/kworkflow.dev_people.yaml": ["api/v1alpha1", "internal/controller", "internal/people"],
+            "examples/ops-triage/workflow.yaml": ["cmd/kworkflow", "internal/gateway"],
+            "skills/kworkflow/SKILL.md": ["internal/authoring"],
+            "test/crds/x.yaml": ["cmd/kworkflow", "internal/inbox"],
+            "docs/slack-app-manifest.yaml": ["internal/slackbridge"],
+            "internal/compiler/testdata/review-loop.yaml": ["api/v1alpha1"],
+        }.items():
+            pkgs = go_test_packages(self.plan(f))
+            for pkg in readers:
+                self.assertIn("./" + pkg, pkgs, f)
+            self.assertNotIn("./internal/ids", pkgs, f)
 
     def test_the_engine_tests_run_in_a_step_of_their_own(self):
-        for files in (("internal/engine/x.go",), ("go.mod",), ("internal/ids/ids.go",)):
+        for files in (("internal/engine/x.go",), ("internal/engine/testdata/x.json",), ("go.mod",)):
             steps = self.plan(*files)
             [engine] = engine_steps(steps)
             self.assertIn("-race", engine.split())
@@ -69,10 +82,18 @@ class PlanTest(unittest.TestCase):
             self.assertNotIn("./internal/engine", first.split())
             self.assertIn("./internal/compiler", first.split())
 
-    def test_a_change_that_misses_the_engine_has_no_engine_step(self):
-        steps = self.plan("cmd/kw/main.go")
-        self.assertEqual(engine_steps(steps), [])
-        self.assertNotIn("./internal/engine", go_test_packages(steps))
+    def test_only_a_change_to_the_engine_runs_its_tests(self):
+        for f in ("cmd/kw/main.go", "internal/ids/ids.go", "charts/kworkflow/templates/quickstart.yaml",
+                  ".github/workflows/ci.yaml"):
+            steps = self.plan(f)
+            self.assertNotIn("./internal/engine", " ".join(steps), f)
+            self.assertNotIn("dispatches without -race", steps, f)
+
+    def test_the_plan_says_that_it_skips_the_engine(self):
+        said = "SKIPPED: the tests of internal/engine, because the change is outside it. CI runs them"
+        self.assertIn(said, self.plan("internal/ids/ids.go"))
+        for f in ("internal/engine/x.go", "cmd/kw/main.go"):
+            self.assertNotIn(said, self.plan(f), f)
 
     def test_every_package_is_tested_once(self):
         listed = subprocess.run(["go", "list", "./..."], cwd=ROOT, capture_output=True, text=True, check=True).stdout
@@ -81,7 +102,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(sorted(go_test_packages(self.plan("go.mod"))), want)
 
     def test_end_to_end_tests_are_left_to_ci(self):
-        pkgs = go_test_packages(self.plan("test/e2e/helpers_test.go", "test/load/main.go"))
+        pkgs = go_test_packages(self.plan("test/e2e/helpers_test.go", "test/load/main.go",
+                                           "charts/kworkflow/templates/credentials-policy.yaml"))
         self.assertFalse([p for p in pkgs if p.startswith(("./test/e2e", "./test/load"))], pkgs)
 
     def test_actionlint_runs_on_changed_workflows_that_exist(self):
@@ -165,6 +187,32 @@ class ChangeDetectionTest(unittest.TestCase):
         pkgs = go_test_packages(self.plan())
         for pkg in ("./lib", "./other", "./user"):
             self.assertIn(pkg, pkgs)
+
+    def test_a_path_in_a_go_file_selects_its_package(self):
+        self.write("joined/j_test.go", 'package joined\n\nvar f = filepath.Join("..", "docs", "a.md")\n')
+        self.write("globbed/g_test.go", 'package globbed\n\nvar f = "../docs/*.md"\n')
+        self.write("listed/l_test.go", 'package listed\n\nvar f = []string{"-f", "../docs/a.md", "../docs/b.md", "-v"}\n')
+        self.write("naïve/n_test.go", 'package n\n\nvar f = "../docs/a.md"\n')
+        self.write("elsewhere/e_test.go", 'package elsewhere\n\nvar f, root = "../charts/a.md", "../"\n')
+        self.commit("readers")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write("docs/a.md", "a\n")
+        self.commit("docs")
+        pkgs = go_test_packages(self.plan())
+        for pkg in ("./joined", "./globbed", "./listed", "./naïve"):
+            self.assertIn(pkg, pkgs)
+        self.assertNotIn("./elsewhere", pkgs)
+
+    def test_a_failing_git_grep_fails_the_script(self):
+        self.write("lib/lib.go", "package lib\n")
+        self.commit("change")
+        stub = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stub)
+        (stub / "git").write_text(f'#!/bin/sh\ncase "$*" in *grep*) exit 2 ;; esac\nexec {shutil.which("git")} "$@"\n')
+        (stub / "git").chmod(0o755)
+        out = subprocess.run(["hack/check.sh", "--plan"], cwd=self.dir, capture_output=True, text=True,
+                             env={**os.environ, "PATH": f"{stub}:{os.environ['PATH']}"})
+        self.assertNotEqual(out.returncode, 0)
 
     def test_paths_with_spaces_and_non_ascii_letters(self):
         self.write(".github/workflows/naïve flow.yaml", "on: push\n")

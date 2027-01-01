@@ -153,10 +153,11 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request, v any) (inbox.Ide
 	return bridge, err
 }
 
-// admit refuses a bridge that calls too often, and returns p with its home. A channel with no grant of its own is the
-// bridge's when the memo of its whole channel's thread names a home that the bridge has a grant for. That is one look
-// at Temporal for each event of such a channel. The bridge's own Home is dropped (TestABridgeCantNameAHome). The
-// error is errNotOurs when no home gives the bridge the channel, and errChannel for a direct message it may not take.
+// admit refuses a bridge that calls too often, and returns the place of p's event. A channel with no grant of its own is
+// the bridge's when the memo of its whole channel's thread names a home that the bridge has a grant for, and the place
+// is then that whole channel with its home. That is one look at Temporal for each event of such a channel. The bridge's
+// own Home is dropped (TestABridgeCantNameAHome). The error is errNotOurs when no home gives the bridge the channel, and
+// errChannel for a direct message it may not take.
 func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place, direct bool) (chat.Place, error) {
 	p.Home = chat.Home{}
 	if p.Service == "" || p.Workspace == "" || p.Channel == "" || len(p.ThreadID()) > maxID {
@@ -172,12 +173,16 @@ func (h *Handler) admit(ctx context.Context, bridge inbox.Identity, p chat.Place
 	if direct {
 		return p, errChannel
 	}
-	if p.Home, err = h.Threads.Home(ctx, p); err != nil || p.Home == (chat.Home{}) {
+	home, err := h.Threads.Home(ctx, p)
+	if err != nil || home == (chat.Home{}) {
 		return p, cmp.Or(err, errNotOurs)
 	}
-	if ok, err = h.mayReport(ctx, bridge, p.Service, p.Home.Channel); err == nil && !ok {
+	if ok, err = h.mayReport(ctx, bridge, p.Service, home.Channel); err == nil && !ok {
 		err = errNotOurs
 	}
+	// Every event of the channel goes to the whole channel's thread (TestAChannelOfAHomeIsServedByTheGrantForItsHome).
+	p = p.WholeChannel()
+	p.Home = home
 	return p, err
 }
 

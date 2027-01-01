@@ -438,6 +438,7 @@ true
 {{- if $on -}}
 {{- if not .Values.server.oidc.issuer }}{{ fail "people.connect.byLink needs server.oidc.issuer: the person signs in with it" }}{{ end -}}
 {{- if not .Values.worker.inboxURL }}{{ fail "people.connect.byLink needs worker.inboxURL: the link opens it" }}{{ end -}}
+{{- if not (regexMatch "^https?://[^/]+" .Values.worker.inboxURL) }}{{ fail "people.connect.byLink needs worker.inboxURL to be an http or https address with a host, such as https://inbox.example.com" }}{{ end -}}
 true
 {{- end -}}
 {{- end -}}

@@ -40,6 +40,16 @@ tests:
       - failedTemplate:
           errorMessage: "people.connect.byLink needs worker.inboxURL: the link opens it"
 
+  - it: refuses people.connect.byLink with an address that has no scheme and host
+    template: templates/server.yaml
+    set:
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow}
+      worker.inboxURL: inbox.example.com
+      people.connect.byLink: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "people.connect.byLink needs worker.inboxURL to be an http or https address with a host, such as https://inbox.example.com"
+
   - it: refuses a people.connect.byLink that isn't a boolean
     template: templates/server.yaml
     set:

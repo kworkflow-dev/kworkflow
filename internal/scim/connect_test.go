@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -307,7 +308,11 @@ func TestThePolicyLetsALinkAddOneSlackAccount(t *testing.T) {
 				"a suspension":  func(p *v1alpha1.Person) { slackOne(p); p.Spec.Suspended = true },
 				"a label":       func(p *v1alpha1.Person) { slackOne(p); p.Labels = map[string]string{"a": "b"} },
 				"an annotation": func(p *v1alpha1.Person) { slackOne(p); p.Annotations = map[string]string{"a": "b"} },
-				"a finalizer":   func(p *v1alpha1.Person) { slackOne(p); p.Finalizers = []string{"example.com/x"} },
+				"an owner": func(p *v1alpha1.Person) {
+					slackOne(p)
+					p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "gone", UID: "00000000-0000-0000-0000-000000000000"}}
+				},
+				"a finalizer": func(p *v1alpha1.Person) { slackOne(p); p.Finalizers = []string{"example.com/x"} },
 				"a github ID": func(p *v1alpha1.Person) {
 					p.Spec.Accounts = append(p.Spec.Accounts, v1alpha1.Account{System: v1alpha1.AccountGitHub, ID: "1"})
 				},

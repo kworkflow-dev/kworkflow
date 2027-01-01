@@ -402,12 +402,14 @@ people:
     # take over the Slack account of the person whose address they type: Pocket ID needs
     # ALLOW_OWN_ACCOUNT_EDIT=false. See docs/slack.md#connect-people-by-their-address.
     byEmail: false
-    # -- Lets a person whom no Person lists connect their Slack account with a private link. They open it, sign in,
+    # -- Lets a person connect a Slack account that no Person lists with a private link. They open it, sign in,
     # see both accounts, and press OK. It adds the account to the Person that their sign-in finds, and makes no Person.
-    # The link works for 30 minutes and is stored nowhere. It needs server.oidc.issuer and worker.inboxURL, where it
-    # opens, and the provider must send email_verified: true. Without SCIM, the server may patch a Person that has no
+    # The link works for 30 minutes and is stored nowhere. It needs server.oidc.issuer and worker.inboxURL, an http or
+    # https address with a host, where it opens. Without SCIM, the server may patch a Person that has no
     # Slack account and is on, to add one, and nothing else. The Slack app needs the scopes users:read and users:read.email.
-    # See docs/auth.md#a-slack-account-by-a-link.
+    # Where people may edit their own address at the identity provider, a person could take somebody else's, and with
+    # usernameClaim email that is the name of a record. The provider must send email_verified: true, and Pocket ID needs
+    # ALLOW_OWN_ACCOUNT_EDIT=false. See docs/auth.md#a-slack-account-by-a-link.
     byLink: false
 
 # -- The authoring servers, through which agents add Workflows and WorkflowTriggers. Each mode

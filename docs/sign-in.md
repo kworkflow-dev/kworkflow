@@ -413,15 +413,22 @@ that address for the account. That person then writes to kworkflow in Slack with
 ## Connect a Slack account from the page
 
 With [`people.connect.byLink`](operations.md#connect-slack-with-a-link), the inbox can hand a person a private link. The page
-opens it behind the sign-in and takes it out of the address bar at once. It then shows the Slack account beside the
-sign-in, and asks nothing of the server that changes a record until the person presses "Yes, connect them". That button shows only when the
-two addresses match and the record can take the account. Otherwise the page says why, and what to do. The person can "Sign out" from the card when
-they opened the link with the wrong account. That link goes to `/oauth2/sign_out`, so an install with no oauth2-proxy has none: the page hides
-it for a person who pasted a token, and such a person can't connect an account anyway.
+opens it behind the sign-in and takes it out of the address bar at once, so it isn't there to copy by accident. The browser's history
+still holds it, and the login proxy carries the path to the identity provider in its state. The link shows the Slack account, the handle and the workspace.
+It opens nothing for anybody whose verified address differs, and it ends after 30 minutes.
+
+The page shows the Slack account beside the sign-in, and asks nothing of the server that changes a record until the person presses "Yes, connect them". That
+button shows only when the two addresses match and the record can take the account. Otherwise the page says why, and what to do. The card works
+even when the task list doesn't load, and when a request fails it says so and offers "Try again".
+
+A person who opened the link with the wrong account signs out at the identity provider and opens the link in Slack again. The page has no sign-out link of its own: the proxy's
+`/oauth2/sign_out` alone would sign the person in again at once, and the provider would pick the same account. A person who pasted a token is told to open the inbox through the
+identity provider's sign-in instead, because a pasted token can't connect an account.
 
 When the addresses don't match, or no record lists the sign-in, the page shows one line for an operator to put under `accounts` in the
 person's record, such as `- {system: oidc, id: "https://id.example.com#a1b2"}`, with a Copy button. It shows only the sign-in's line and never the Slack
-account's, because somebody else can have sent the link. The operator gets the Slack line from the person, who types `/kw whoami` in Slack, and checks that
+account's, because somebody else can have sent the link. The line comes from the answer to the request for that link, so it is the sign-in of the person who is
+on the page now, even after another person signed in earlier in the same browser. The operator gets the Slack line from the person, who types `/kw whoami` in Slack, and checks that
 it came from that account. [A Slack account by a link](auth.md#a-slack-account-by-a-link) has the rule.
 
 ## Sign in with Slack
@@ -448,7 +455,8 @@ issues the ID token.
 - Dex's code marks every address `email_verified: true`, and takes the public address of the GitHub profile first. GitHub's docs don't say that this address is verified.
   So with GitHub the address proves little, and the link's match is only as good as what each person typed at GitHub.
 - Set `preferredEmailDomain` in Dex's GitHub connector to your company's domain, such as `example.com`. Dex then reads all of a person's addresses and returns
-  the first one of that domain, or the primary address if none fits. A person needs the work address on their GitHub account, as one of
+  the first one of that domain that GitHub verified (its [code](https://github.com/dexidp/dex/blob/master/connector/github/github.go) checks this, and its docs don't say so),
+  or the primary address if none fits. A person needs the work address on their GitHub account, as one of
   [several](https://docs.github.com/en/rest/users/emails), to match.
 - Dex's docs say that the setting has no effect for a person with a public address. Its code looks at all addresses first, and nobody has tried which is right. Check with a person who has a public address.
 

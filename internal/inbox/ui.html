@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Workflow Inbox</title>
 <style>
-  :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #2563eb; --bad: #b91c1c; }
+  :root { color-scheme: light dark; --line: #8884; --muted: light-dark(#595959, #a3a3a3); --accent: #2563eb; --bad: #b91c1c; }
   body { font: 15px/1.5 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 16px; }
   h1 { font-size: 20px; } h2 { font-size: 15px; margin-top: 28px; color: var(--muted); }
   .card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 10px 0; }
@@ -28,7 +28,7 @@
   <div class="note" id="link-line" hidden>Send an operator this line. It goes under <code>accounts</code> in your record:<br><code id="link-code" tabindex="0"></code> <button id="link-copy">Copy</button><br>Then type <code>/kw whoami</code> in Slack, and send them my answer too.</div>
   <button class="primary" id="link-yes" hidden>Yes, connect them</button>
   <button id="link-retry" hidden>Try again</button>
-  <div class="note" id="link-out">Not you? <a href="/oauth2/sign_out">Sign out</a></div>
+  <div class="note" id="link-out"></div>
 </section>
 <div id="login" class="card" hidden>
   <label for="token">Access token</label>
@@ -75,7 +75,7 @@ async function api(path, options = {}) {
   if (signedIn && !token && (res.type === 'opaqueredirect' || res.status === 401 || res.ok && body === null)) {
     $('ended').hidden = false;
     ended = true;
-    throw new Error('Your sign-in ended.' + (options.method ? " Your answer wasn't sent." : ''));
+    throw Object.assign(new Error('Your sign-in ended.' + (options.method ? " Your answer wasn't sent." : '')), { ended: true });
   }
   if (!res.ok || body === null) throw Object.assign(new Error(body?.error || res.statusText || 'The inbox sent no answer.'), { status: res.status, reason: res.headers.get('Kworkflow-Reason') ?? '' });
   return body;
@@ -205,7 +205,7 @@ async function refresh() {
     unlisted = data.user.source === 'sign-in' && data.user.signIn || '';
     $('who').textContent = user !== unlisted ? 'Signed in as ' + user + (unlisted ? '. No record lists you yet.' : '')
       : "You're signed in, but no record lists you yet.";
-    $('unlisted').hidden = !unlisted;
+    $('unlisted').hidden = !unlisted || linkText !== null;
     $('sign-in').textContent = unlisted;
     // Leave the forms alone unless the list changed, so polling can't clear a half-typed answer.
     const snapshot = JSON.stringify(data.tasks);
@@ -266,16 +266,22 @@ const LINK = {
   refused: "I can't act for you right now. Your record may be suspended, inactive or broken, or more than one record may fit. Ask an operator to check your kworkflow account.",
   link_invalid: "This isn't a link that I made, or somebody changed it. Ask me again in Slack, and I'll send you a new one.",
   link_expired: "This link is over 30 minutes old. Ask me again in Slack, and I'll send you a new one.",
-  401: "I can't tell who you are from this sign-in, and a shared token can't be connected. Sign out, sign in with your own account, and open the link from Slack again.",
+  401: "I can't tell who you are from this sign-in, and a shared token can't be connected. Sign in with your own account at your identity provider, then open the link from Slack again.",
   403: "I can't act for you right now. Ask an operator to check your kworkflow account.",
   404: "This server doesn't connect accounts with a link. Ask an operator to connect them for you, or to turn the link on.",
   retry: "I couldn't connect you just now. Try again in a minute.",
+  network: "I couldn't reach the server. Check your connection, then try again.",
+  ended: "Your sign-in ended, so I didn't connect you. Sign in again, then try again.",
 };
+const notYou = "Not you? Sign out at your identity provider, then open the link in Slack again.";
+const notYouPasted = "Not you? A pasted token can't connect an account. Open the inbox through your identity provider's sign-in instead, then open the link in Slack again.";
 
-// The link leaves the address bar before anything is asked, so it stays out of the history, of what the person
-// copies and of a screenshot. The page holds it until the tab closes. The "address bar" case in testdata/page.test.js,
-// run by TestThePageSignsInWithAProxyAndWithAToken, checks it.
-let mine = '', linkText = null;
+// The link leaves the address bar before anything is asked, so the person doesn't copy or share it by accident. It
+// stays in the browser's own history, and a login proxy carries the path to the identity provider in its state. It shows
+// the Slack account, the handle and the workspace, it opens nothing for anybody whose verified address differs, and it
+// ends after 30 minutes. The page holds it until the tab closes. The "address bar" case in testdata/page.test.js, run by
+// TestThePageSignsInWithAProxyAndWithAToken, checks it.
+let linkText = null;
 if (new URLSearchParams(location.search).has('link')) {
   linkText = new URLSearchParams(location.search).get('link');
   history.replaceState(null, '', location.pathname);
@@ -285,7 +291,7 @@ if (new URLSearchParams(location.search).has('link')) {
 // in testdata/page.test.js, run by the same test, checks it.
 async function askLink(connect) {
   $('link').hidden = false;
-  $('link-out').hidden = !!token;
+  $('link-out').textContent = token ? notYouPasted : notYou;
   for (const id of ['link-accounts', 'link-line', 'link-yes', 'link-retry']) $(id).hidden = true;
   $('link-text').textContent = 'Checking the link…';
   let text = LINK.retry, answer = null;
@@ -293,18 +299,18 @@ async function askLink(connect) {
     answer = await api('/v1/connect/link', { method: 'POST', body: JSON.stringify({ link: linkText, connect }) });
     text = answer.state === 'connected' && connect ? LINK.done : LINK[answer.state] ?? text;
   } catch (e) {
-    text = LINK[e.reason] ?? LINK[e.status] ?? (e.status ? text : e.message);
+    text = LINK[e.reason] ?? LINK[e.status] ?? (e.status ? text : e.ended ? LINK.ended : LINK.network);
   }
   $('link-text').textContent = text;
-  $('link-retry').hidden = text !== LINK.retry;
+  $('link-retry').hidden = ![LINK.retry, LINK.network, LINK.ended].includes(text);
   $('link-retry').onclick = () => askLink(connect);
   if (answer && LINK[answer.state]) {
     $('link-slack').textContent = 'Slack: ' + visible(answer.slack.handle) + (answer.slack.workspace ? ' in ' + visible(answer.slack.workspace) : '');
     $('link-you').textContent = 'Signed in here: ' + visible(answer.user);
     $('link-accounts').hidden = false;
     $('link-yes').hidden = answer.state !== 'ready';
-    $('link-line').hidden = !mine || !['no_match', 'no_record'].includes(answer.state);
-    $('link-code').textContent = `- {system: oidc, id: ${JSON.stringify(mine)}}`;
+    $('link-line').hidden = !answer.signIn || !['no_match', 'no_record'].includes(answer.state);
+    $('link-code').textContent = `- {system: oidc, id: ${JSON.stringify(answer.signIn)}}`;
   }
   $('link-title').focus();
 }
@@ -312,8 +318,9 @@ $('link-yes').onclick = () => askLink(true);
 $('link-copy').onclick = () => navigator.clipboard.writeText($('link-code').textContent);
 
 async function signIn() {
-  let first;
-  try { first = await api('/v1/tasks'); } catch (e) {
+  // The card asks on its own, so /v1/tasks failing can't hide it, and a reload can't lose the link.
+  if (linkText !== null) askLink(false);
+  try { await api('/v1/tasks'); } catch (e) {
     // A first visit with no proxy and no token is no error. It gets the token box.
     $('error').textContent = token || e.status !== 401 ? e.message : '';
     $('login').hidden = false;
@@ -321,8 +328,6 @@ async function signIn() {
     return;
   }
   signedIn = true;
-  mine = first.user?.signIn || '';
-  if (linkText !== null) askLink(false);
   $('error').textContent = '';
   $('login').hidden = true; $('app').hidden = false;
   refresh(); setInterval(() => ended || refresh(), 4000);

@@ -365,7 +365,7 @@ cases['a double click on Show more counts once'] = async () => {
 // The card that a link from Slack opens. The server's answers are in internal/inbox/link.go.
 const signIn = 'https://id.example.com#a1b2';
 const asked = page => page.calls.filter(c => c.path === '/v1/connect/link');
-const linkAnswer = (state, extra = {}) => json(200, { state, match: state === 'ready', slack: { handle: '@jane', workspace: 'Acme' }, user: 'jane@example.com', ...extra });
+const linkAnswer = (state, extra = {}) => json(200, { state, match: state === 'ready', slack: { handle: '@jane', workspace: 'Acme' }, user: 'jane@example.com', signIn, ...extra });
 // withLink answers the page's own requests, and the request for the link with answer, which may be a function of its body.
 const withLink = answer => (path, options) => path === '/v1/runs' ? runs
   : path === '/v1/connect/link' ? (typeof answer === 'function' ? answer(JSON.parse(options.body)) : answer)
@@ -426,9 +426,9 @@ cases['the link leaves the address bar before the page asks anything'] = async (
 };
 cases['handle, workspace and name from outside are text'] = async () => {
   const evil = '<img src=x onerror=alert(1)>';
-  const page = await opened(linkAnswer('ready', { slack: { handle: evil, workspace: '<b>' + '\u202e' + 'x' }, user: evil + '\u202e' }));
+  const page = await opened(linkAnswer('ready', { slack: { handle: evil + '\u202e', workspace: '<b>' + '\u202e' + 'x' }, user: evil + '\u202e' }));
   assert.equal(page.html, undefined, 'the page never writes HTML');
-  assert.equal(page.elements['link-slack'].textContent, 'Slack: ' + evil + ' in <b><U+202E>x');
+  assert.equal(page.elements['link-slack'].textContent, 'Slack: ' + evil + '<U+202E> in <b><U+202E>x');
   assert.equal(page.elements['link-you'].textContent, 'Signed in here: ' + evil + '<U+202E>');
 };
 const failures = {
@@ -460,20 +460,65 @@ cases['when the server is away the card offers to try again, with the same link'
 // pasted signs in with a pasted token, which an ID token is not, and opens a link.
 async function pasted(answer) {
   const page = await load((path, options) => options.headers.Authorization ? withLink(answer)(path, options) : refused, '?link=kw1.abc.def');
-  assert.equal(page.elements.link.hidden, true, 'no card before the person signs in');
   page.elements.token.value = 'pasted';
   page.elements.signin.onclick();
   await page.idle();
   return page;
 }
-cases['a pasted token is told that a shared token cannot be connected, and has no Sign out'] = async () => {
+cases['a pasted token is told that a shared token cannot be connected, and what to do instead of signing out'] = async () => {
   const page = await pasted(json(401, { error: 'unauthenticated' }));
-  assert.equal(shown(page), "I can't tell who you are from this sign-in, and a shared token can't be connected. Sign out, sign in with your own account, and open the link from Slack again.");
+  assert.equal(shown(page), "I can't tell who you are from this sign-in, and a shared token can't be connected. Sign in with your own account at your identity provider, then open the link from Slack again.");
   assert.equal(page.elements['link-retry'].hidden, true);
-  assert.equal(page.elements['link-out'].hidden, true, 'an install with no proxy has no /oauth2/sign_out');
+  assert.equal(page.elements['link-out'].textContent, "Not you? A pasted token can't connect an account. Open the inbox through your identity provider's sign-in instead, then open the link in Slack again.");
 };
-cases['Sign out shows with a link behind a proxy'] = async () => {
-  assert.equal((await opened(linkAnswer('ready'))).elements['link-out'].hidden, false);
+cases['a person behind a proxy is told to sign out at the identity provider'] = async () => {
+  assert.equal((await opened(linkAnswer('ready'))).elements['link-out'].textContent, 'Not you? Sign out at your identity provider, then open the link in Slack again.');
+};
+cases['the line for an operator is the sign-in of the request that the link answered, not of an earlier one'] = async () => {
+  const bob = 'https://id.example.com#b0b0';
+  const page = await opened(linkAnswer('no_match', { signIn: bob }));
+  assert.equal(page.elements['link-code'].textContent, `- {system: oidc, id: "${bob}"}`, '/v1/tasks said alice');
+  page.elements['link-copy'].onclick();
+  assert.equal(page.copied, `- {system: oidc, id: "${bob}"}`);
+};
+cases['an answer with no sign-in gives no line'] = async () => {
+  const page = await opened(linkAnswer('no_record', { signIn: undefined }));
+  assert.equal(page.elements['link-line'].hidden, true);
+};
+cases['a network failure gets its own words and Try again'] = async () => {
+  let down = true;
+  const page = await opened(body => { if (down) throw new TypeError('Failed to fetch'); return linkAnswer(body.connect ? 'connected' : 'ready'); });
+  assert.equal(shown(page), "I couldn't reach the server. Check your connection, then try again.");
+  assert.equal(page.elements['link-retry'].hidden, false);
+  down = false;
+  page.elements['link-retry'].onclick();
+  await page.idle();
+  assert.equal(shown(page), states.ready[0]);
+};
+cases['a session that ends before the click gets the card\'s words and Try again'] = async () => {
+  let ended = false;
+  const page = await opened(body => ended ? redirect : linkAnswer('ready'));
+  ended = true;
+  page.elements['link-yes'].onclick();
+  await page.idle();
+  assert.equal(shown(page), "Your sign-in ended, so I didn't connect you. Sign in again, then try again.");
+  assert.equal(page.elements['link-retry'].hidden, false);
+  ended = false;
+  page.elements['link-retry'].onclick();
+  await page.idle();
+  assert.equal(shown(page), states.ready[0]);
+};
+for (const status of [503, 403]) {
+  cases[`the card shows and asks when /v1/tasks answers ${status}`] = async () => {
+    const page = await load((path, options) => path === '/v1/tasks' ? json(status, { error: 'x' }) : withLink(linkAnswer('ready'))(path, options), '?link=kw1.abc.def');
+    assert.equal(page.elements.link.hidden, false);
+    assert.equal(shown(page), states.ready[0]);
+    assert.equal(page.elements['link-yes'].hidden, false);
+  };
+}
+cases['the general line to send an operator hides while the card is open'] = async () => {
+  const page = await opened(linkAnswer('connected'));
+  assert.equal(page.elements.unlisted.hidden, true, 'the tasks answer says no record lists the sign-in');
 };
 
 (async () => {

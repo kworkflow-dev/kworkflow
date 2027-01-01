@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/rest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -573,6 +574,13 @@ func cluster(t *testing.T) (admin ctrlclient.Client, kube ctrlclient.WithWatch) 
 // clusterWith is cluster with more chart values, as helm's --set takes them.
 func clusterWith(t *testing.T, values string) (admin ctrlclient.Client, kube ctrlclient.WithWatch) {
 	t.Helper()
+	_, admin, kube = clusterCfg(t, values)
+	return admin, kube
+}
+
+// clusterCfg is clusterWith that also returns the administrator's config.
+func clusterCfg(t *testing.T, values string) (cfg *rest.Config, admin ctrlclient.Client, kube ctrlclient.WithWatch) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
@@ -606,7 +614,7 @@ func clusterWith(t *testing.T, values string) (admin ctrlclient.Client, kube ctr
 		return err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
 	}, 30*time.Second, 100*time.Millisecond)
 	require.NoError(t, admin.Delete(t.Context(), probe))
-	return admin, kube
+	return env.Config, admin, kube
 }
 
 func counted(kube ctrlclient.WithWatch, writes *atomic.Int32) ctrlclient.Client {

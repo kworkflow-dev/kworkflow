@@ -20,10 +20,16 @@ release namespace, and no Workflow refers to one. The names in `humanPolicies`,
 Slack only a person whose record lists their Slack account can act. When a record lists a person's
 sign-in or Slack account, they act as its `user`, with its `groups` and GitHub ID, so a policy
 must name that `user`. `/kw whoami` in Slack tells a person whom kworkflow takes them for. The
-inbox refuses a person whose record has `suspended: true`. A fifth kind, `Group`, lists pushed
-people of one `source` by the UID of their `Person`, and a member has the group
-`<source>:<displayName>` beside the record's groups, such as `pocket-id:Site Team`, which the identity provider's push writes from its groups. Name that in a policy, and know that renaming the group at the provider changes the name. When it can't check the records for 5
-minutes, it refuses everyone until it can.
+inbox refuses a person whose record has `suspended: true`. A fifth kind, `Group`, has either `users` or `scim`.
+With `users`, an operator lists people by `spec.user`, and the object's name is the group's name, such as `release-approvers`.
+With `scim`, the identity provider's push writes the group, and a member has `<source>:<displayName>`, such as `pocket-id:Site Team`.
+Renaming a group at the provider changes that name, so a policy that names it stops matching. Both kinds come beside the
+record's own groups.
+
+On the web, a Group by name gives its group only to a person whose record lists their `oidc` sign-in. A token may name the same team
+differently, as `oidc:dev` for `dev`, so a policy lists both names, or only the Group's name once every record lists its `oidc` sign-in.
+In Slack a group that a person lost at the provider counts until an operator edits the Group.
+When the server can't check the records for 5 minutes, it refuses everyone until it can.
 
 [references/schema.md](references/schema.md) lists every field with its type and rules.
 [references/events.md](references/events.md) shows what each source delivers as `event`.

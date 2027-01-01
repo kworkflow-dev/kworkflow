@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/net/netutil"
 	"golang.org/x/time/rate"
@@ -41,6 +43,17 @@ const (
 	// idleTimeout is how long a connection may wait for its next request.
 	idleTimeout = 2 * time.Minute
 )
+
+// Traced records a span for each request to a server, without the query, which can name a person or hold a
+// signed link (TestNoQueryReachesATrace).
+func Traced(h http.Handler, server string, opts ...otelhttp.Option) http.Handler {
+	return otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("url.query", "REDACTED"))
+		}
+		h.ServeHTTP(w, r)
+	}), server, opts...)
+}
 
 // Serve listens on addr until ctx ends, and returns once open requests finish
 // (TestServeFinishesOpenRequests) or 10 seconds pass, and then logs how many it cut off

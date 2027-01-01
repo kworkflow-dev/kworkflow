@@ -35,13 +35,18 @@ const (
 // longWait is how long a run waits for a person or an event before its row says since when.
 const longWait = 24 * time.Hour
 
+// titleOf names run, as the headline of its first message and the name of its channel do.
+func titleOf(run inbox.RunDetail) string {
+	return cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
+}
+
 // firstMessage is the first message of a run's thread at the time at: what the run is about, its checklist and its
 // ID, with a button that stops it while it is open. A line above the checklist says what the run does when no row
 // does. asked leads to the post where a person can answer what run waits for, or is nil.
 func firstMessage(run inbox.RunDetail, asked *chat.Link, at time.Time) chat.Post {
 	// A run whose Workflow isn't loaded yet has only its ID, which has the name of its trigger
 	// or its Workflow.
-	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
+	about := titleOf(run)
 	rows, active := checklist(run, at)
 	answer := line{raw(" "), {Text: "Answer here", Link: asked}}
 	lines := []line{{strong(about)}}

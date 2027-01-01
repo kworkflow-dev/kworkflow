@@ -89,7 +89,7 @@ func TestAnOpenerStaysUntilTheRunIsOver(t *testing.T) {
 	w.after(5*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	told := w.opens(channel, nil)
 	require.Len(t, w.Posts(), 1)
-	require.Equal(t, []Call[Shows]{{Place: w.Posts()[0].Place, Call: Shows{Run: stubRun, First: w.Posts()[0].ID, Began: began.Add(5 * time.Minute).UTC()}}}, told, "from before the try that got through")
+	require.Equal(t, []Call[Shows]{{Place: w.Posts()[0].Place, Call: Shows{Run: stubRun, First: w.Posts()[0].ID, Began: began.Add(5 * time.Minute).UTC(), At: w.Posts()[0].Place}}}, told, "from before the try that got through")
 	require.GreaterOrEqual(t, w.env.Now().Sub(began), 5*time.Hour)
 }
 
@@ -121,7 +121,7 @@ func TestTheOpenerForwardsSignals(t *testing.T) {
 		}
 	})
 	w.then(func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
-	show := Call[Shows]{Place: w.place, Call: Shows{Run: stubRun}}
+	show := Call[Shows]{Place: w.place, Call: Shows{Run: stubRun, At: w.place}}
 	require.Equal(t, []Call[Shows]{show, show}, w.opens(w.place, func(cause string) error {
 		at = append(at, w.env.Now())
 		if got = append(got, cause); len(got) == 2 {

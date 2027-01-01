@@ -68,7 +68,8 @@ func (t *thread) took(ctx workflow.Context, q Queued, outcome string) {
 // takeAll acts on the other events one at a time and in the order of the chat.
 func (t *thread) takeAll(ctx workflow.Context) {
 	for t.begin(ctx, func() bool {
-		return !t.full() && (len(t.Queue) > 0 && !t.urgent(t.Queue[0]) || len(t.Queue) == 0 && (t.Behind != nil || t.readThread))
+		held := len(t.Queue) > 0 && t.holds(t.Queue[0])
+		return !t.full() && (len(t.Queue) > 0 && !t.urgent(t.Queue[0]) && !held || (len(t.Queue) == 0 || held) && (t.Behind != nil || t.readThread))
 	}) {
 		if t.readThread || !t.canGoOn() {
 			t.catchUp(ctx)
@@ -98,7 +99,9 @@ func (t *thread) takeAll(ctx workflow.Context) {
 }
 
 // canGoOn says that the thread can act on the first in its queue.
-func (t *thread) canGoOn() bool { return len(t.Queue) > 0 && t.ready(t.Queue[0]) }
+func (t *thread) canGoOn() bool {
+	return len(t.Queue) > 0 && t.ready(t.Queue[0]) && !t.holds(t.Queue[0])
+}
 
 // waitsLongest is the first in the queue whose writer has to hear that it waits, or none. Nobody knows yet whom the
 // others are for.
@@ -364,6 +367,9 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 		return "started"
 	case t.Run == "" || t.Unsure == m.ID:
 		return t.ask(ctx, q)
+	case t.moved() && m.Person != nil:
+		t.tellWriter(ctx, q, pointTo(t.At, t.Gone.Channel != ""))
+		return "pointed"
 	case m.At.Before(t.Since):
 		return "before_the_run"
 	}

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ type directory struct {
 	mu    sync.Mutex
 	asked []string // the account header and the address of each call
 	by    map[string]string
+	delay time.Duration // how long a call waits before it answers
 }
 
 func (d *directory) calls() int {
@@ -56,7 +58,13 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.asked = append(d.asked, r.Header.Get(inbox.AccountHeader)+" "+in.Address)
 	name, ok := d.by[in.Address]
+	delay := d.delay
 	d.mu.Unlock()
+	select {
+	case <-time.After(delay):
+	case <-r.Context().Done():
+		return
+	}
 	if !ok || r.URL.Path != "/v1/connect" {
 		w.Header().Set(httpx.ReasonHeader, inbox.NoRecord)
 		w.WriteHeader(http.StatusForbidden)
@@ -221,18 +229,41 @@ func TestACancelledFirstCallerCostsNobodyTheAnswer(t *testing.T) {
 		}
 		return false
 	}
+	before := selecting()
 	first, cancel := context.WithCancel(t.Context())
 	left := make(chan bool)
 	go func() { _, ok := c.b.connect(first, "T1", "UJANE"); left <- ok }()
 	<-reached
-	joined := make(chan string, 1)
-	go func() { joined <- c.say(t, "T1", "UJANE") }()
-	time.Sleep(testutil.Scale(200 * time.Millisecond)) // singleflight shows no waiter to wait on; a late one starts its own try
+	joinedCaller := make(chan string, 1)
+	go func() { joinedCaller <- c.say(t, "T1", "UJANE") }()
+	joined(t, before+2)
 	cancel()
 	require.False(t, <-left)
 	release()
-	require.Equal(t, connectedFor, <-joined)
+	require.Equal(t, connectedFor, <-joinedCaller)
 	require.Equal(t, 1, c.fs.Methods["users.info"])
+}
+
+// TestATryThatRanOutOfTimeIsAskedAgain has a server that links the account answer after what Slack left of the try, which
+// still connects, and a server that answers after its own limit, which isn't a no that the bridge remembers.
+func TestATryThatRanOutOfTimeIsAskedAgain(t *testing.T) {
+	slack, server := slackWithin, serverWithin
+	t.Cleanup(func() { slackWithin, serverWithin = slack, server })
+	c := newConnecting(t)
+	c.fs.SetUser("UJANE", member("jane@example.com"))
+	slackWithin, serverWithin = testutil.Scale(time.Second), testutil.Scale(20*time.Second)
+	c.dir.delay = testutil.Scale(1500 * time.Millisecond)
+	require.Equal(t, connectedFor, c.say(t, "T1", "UJANE"), "the server's time isn't Slack's")
+
+	c.fs.SetUser("UOTHER", member("other@example.com"))
+	c.dir.by["other@example.com"] = "Other"
+	serverWithin = testutil.Scale(300 * time.Millisecond)
+	c.dir.delay = testutil.Scale(5 * time.Second)
+	require.Equal(t, runUnmapped, c.say(t, "T1", "UOTHER"))
+	c.dir.mu.Lock()
+	c.dir.delay = 0
+	c.dir.mu.Unlock()
+	require.Equal(t, strings.ReplaceAll(connectedFor, "Jane Doe", "Other"), c.say(t, "T1", "UOTHER"), "the next message asks again")
 }
 
 // TestOneTryServesEveryWaitingCall has many messages of one account wait for one call to Slack and one to the server,
@@ -253,10 +284,12 @@ func TestOneTryServesEveryWaitingCall(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	said := make([]string, 5)
+	before := selecting()
 	for i := range said {
 		wg.Go(func() { said[i] = c.say(t, "T1", "UJANE") })
 	}
 	<-reached
+	joined(t, before+5)
 	other := make(chan string, 1)
 	go func() { other <- c.say(t, "T1", "UOTHER") }()
 	select {
@@ -267,6 +300,7 @@ func TestOneTryServesEveryWaitingCall(t *testing.T) {
 	left, cancel := context.WithCancel(t.Context())
 	done := make(chan bool)
 	go func() { _, ok := c.b.connect(left, "T1", "UJANE"); done <- ok }()
+	joined(t, before+7)
 	cancel()
 	select {
 	case ok := <-done:
@@ -468,4 +502,31 @@ func chatPlace(thread string) chat.Place {
 
 func chatTell(place chat.Place, unmapped bool) chat.TellCall {
 	return chat.TellCall{Place: place, Person: "UJANE", Post: chat.Post{Key: "note/1", Parts: []chat.Part{lineOf("I can't match your account.")}}, Unmapped: unmapped}
+}
+
+// selecting is how many goroutines wait in the select of connect for a try to end. A caller that is there has joined the
+// try, and nothing else shows that (TestOneTryServesEveryWaitingCall).
+func selecting() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	waiting := 0
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		if strings.Contains(g, " [select") && strings.Contains(g, "(*apis).connect(") {
+			waiting++
+		}
+	}
+	return waiting
+}
+
+// joined waits until n goroutines in all wait in connect's select.
+func joined(t *testing.T, n int) {
+	t.Helper()
+	require.Eventually(t, func() bool { return selecting() >= n }, testutil.Scale(30*time.Second), time.Millisecond, "%d callers to join", n)
 }

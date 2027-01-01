@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -26,11 +27,16 @@ const (
 	// triedFor is how long the bridge leaves an account alone that it didn't connect, so that a person who
 	// writes again and again costs one call to Slack and one to the server (TestAnAccountThatIsNotConnectedCostsOneCall).
 	triedFor = 30 * time.Second
-	// connectWithin is the longest that one try may take. It is the timeout of the clients that cmd/kworkflow gives the
-	// bridge for Slack and for the inbox.
-	connectWithin = 30 * time.Second
 	// maxTried is how many accounts tried keeps.
 	maxTried = 10000
+)
+
+// slackWithin is the longest that the calls to Slack in one try may take together. serverWithin is the longest that the
+// call to the server may take, which is more than the 20 seconds that the server takes at most, so that a server that is
+// slow and right isn't read as a server that said no. They are variables for TestATryThatRanOutOfTimeIsAskedAgain.
+var (
+	slackWithin  = 30 * time.Second
+	serverWithin = 25 * time.Second
 )
 
 var connects, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_connect_total",
@@ -49,6 +55,8 @@ const (
 	// refused.
 	notAsked = "not_connected"
 	trouble  = "error"
+	// timedOut is a try whose call ran out of time. It says nothing of the account, so nobody remembers it.
+	timedOut = "timeout"
 )
 
 // attempt is what one try ended in.
@@ -81,17 +89,18 @@ func (b *apis) connect(ctx context.Context, team, user string) (name string, ok 
 	}
 	flight := b.connecting.DoChan(string(p), func() (any, error) {
 		// The try belongs to every waiting caller, so no caller's context ends it (TestACancelledFirstCallerCostsNobodyTheAnswer).
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectWithin)
-		defer cancel()
-		ctx, span := start(ctx, "slack connect", attribute.String("slack.team", team), attribute.String("slack.user", user))
+		ctx, span := start(context.WithoutCancel(ctx), "slack connect", attribute.String("slack.team", team), attribute.String("slack.user", user))
 		defer span.End()
+		defer b.crashed(ctx)
 		c := b.connectOnce(ctx, p, team, user)
 		span.SetAttributes(attribute.String("slack.outcome", c.outcome))
 		connects.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", c.outcome)))
-		if c.outcome == didConnect {
+		switch c.outcome {
+		case didConnect:
 			b.known.Store(p, lookup{known: true, at: time.Now()})
 			b.tried.Remove(p)
-		} else {
+		case timedOut:
+		default:
 			b.tried.Add(p, true, triedFor)
 		}
 		return c, nil
@@ -106,14 +115,16 @@ func (b *apis) connect(ctx context.Context, team, user string) (name string, ok 
 }
 
 func (b *apis) connectOnce(ctx context.Context, p account, team, user string) attempt {
-	me, err := b.self(ctx)
+	slackCtx, stop := context.WithTimeout(ctx, slackWithin)
+	defer stop()
+	me, err := b.self(slackCtx)
 	if err != nil {
 		return b.couldNot(ctx, p, "ask Slack who the bridge is", err)
 	}
 	if team != me.TeamID {
 		return attempt{outcome: notMember}
 	}
-	u, err := b.slack.GetUserInfoContext(ctx, user)
+	u, err := b.slack.GetUserInfoContext(slackCtx, user)
 	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok && e.Err == "missing_scope" {
 		b.noScope.Do(func() {
 			b.logger.ErrorContext(ctx, "slack refuses users.info, so nobody connects by address. Add the scopes users:read and users:read.email to the Slack app and reinstall it", "error", e.Err)
@@ -136,7 +147,9 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 		return attempt{outcome: notConfirmed}
 	}
 	var out struct{ Name string }
-	if err := b.inbox.call(ctx, http.MethodPost, "/v1/connect", p, map[string]string{"address": u.Profile.Email}, &out); err != nil {
+	serverCtx, stopServer := context.WithTimeout(ctx, serverWithin)
+	defer stopServer()
+	if err := b.inbox.call(serverCtx, http.MethodPost, "/v1/connect", p, map[string]string{"address": u.Profile.Email}, &out); err != nil {
 		if reasonOf(err) == inbox.NoRecord {
 			return attempt{outcome: notAsked}
 		}
@@ -150,6 +163,9 @@ func (b *apis) connectOnce(ctx context.Context, p account, team, user string) at
 func (b *apis) couldNot(ctx context.Context, p account, what string, err error) attempt {
 	fail(trace.SpanFromContext(ctx), causeOf(err))
 	b.logger.WarnContext(ctx, "couldn't "+what, "account", string(p), "cause", causeOf(err)) //nolint:sloglint // each caller passes a literal
+	if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
+		return attempt{outcome: timedOut}
+	}
 	return attempt{outcome: trouble}
 }
 

@@ -135,7 +135,7 @@ func (b *apis) giveUp(ctx context.Context, kind, cause string, attrs ...attribut
 
 // crashed puts a panic in the trace and the log, and lets it end the process, since the code that
 // panicked may hold a lock (TestAPanicIsInTheTrace). Kubernetes starts the bridge again.
-func (b *Bridge) crashed(ctx context.Context) {
+func (b *apis) crashed(ctx context.Context) {
 	p := recover()
 	if p == nil {
 		return

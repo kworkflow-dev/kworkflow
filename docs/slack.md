@@ -1065,7 +1065,7 @@ The message, click or command does nothing else, and nothing starts later from i
 thread is read again (`TestAFirstMessageOnlyConnects`, `TestAClickAndACommandOnlyConnect`). The name comes from the
 provider, so the bridge escapes it for Slack's markup (`TestAConnectedNameCantMarkUpAMessage`). The person asks again, and it works.
 Somebody who isn't connected reads the note that they read before: ask an operator. The bridge tries an account
-once in 30 seconds, so a person who writes again and again costs one call to Slack and one to the server
+once in 30 seconds in each bridge process, and again at once after a try that ran out of time, so a person who writes again and again costs one call to Slack and one to the server
 (`TestAnAccountThatIsNotConnectedCostsOneCall`). It needs the scopes `users:read` and `users:read.email`, which both manifests list and which you add
 to an existing app as [below](#update-an-app-you-already-have) says. [Auth](auth.md#a-slack-account-by-address) has the rule, and what an address that
 somebody can edit risks.

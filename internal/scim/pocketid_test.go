@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // pocketIDBinary names Pocket ID's release binary. CI fetches it, checks its SHA-256 and sets this
@@ -51,7 +52,7 @@ func startPocketID(t *testing.T) *pocketID {
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "APP_URL=" + url, "HOST=127.0.0.1", "PORT=" + port, "CLUSTER_PORT=" + clusterPort,
 		"ENCRYPTION_KEY=encryption-key-for-the-test", "STATIC_API_KEY=" + staticAPIKey, "ANALYTICS_DISABLED=true", "VERSION_CHECK_DISABLED=true",
-		"DISABLE_RATE_LIMITING=true", "UI_CONFIG_DISABLED=true"}
+		"DISABLE_RATE_LIMITING=true", "UI_CONFIG_DISABLED=true", "FIDO_CMDS_URL=disabled"}
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = logs, logs, 5*time.Second
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
@@ -67,7 +68,7 @@ func startPocketID(t *testing.T) *pocketID {
 		}
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
-	}, 30*time.Second, 200*time.Millisecond, "Pocket ID did not start")
+	}, testutil.Scale(30*time.Second), 200*time.Millisecond, "Pocket ID did not start")
 	return &pocketID{t: t, url: url}
 }
 

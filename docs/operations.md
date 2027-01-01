@@ -1424,10 +1424,17 @@ take over the Slack account of the person whose address they type, as
 **What a push does.** Pocket ID syncs five minutes after a change, every hour, and when you press "Sync
 now". A person who is disabled, deleted or no longer allowed on the client gets `inactive: Disabled` or
 `Removed`. They come back with the next push that has them active. An empty push that removes everybody is
-obeyed. Each call of a sync is one request log line, and `kw_scim_requests_total` counts them. When no list of users
-has reached any server for 3 hours, `KworkflowPeoplePushStopped` fires, because a person who was disabled at the provider
-may still act until the next push. The Operations dashboard has "Time since the last list of users" and
-"SCIM requests", which shows what the server refused.
+obeyed. Each call of a sync is one request log line, and `kw_scim_requests_total` counts them. The Operations dashboard has "Time since the last list of users" and "SCIM requests", which shows what the
+server refused.
+
+**When the push stops.** A person who was disabled at the provider may still act until the next push, so
+`KworkflowPeoplePushStopped` fires when no list of users has reached the servers of a release for 3 hours. It counts
+lists, not finished syncs. Pocket ID lists `/Users`, then `/Groups`, and stops at a failed list before it writes, so the
+alert stays silent when the groups list fails, when a later page of users fails, and when the server refuses every write.
+Look at "Synced" on the client's SCIM tab in Pocket ID, which moves only after a whole sync, and at `outcome` in
+`kw_scim_requests_total`. With the client or provisioning disabled, Pocket ID lists nothing and the alert fires. A server
+that starts resets the clock, also one of two, so a push that stopped is heard of 3 hours after the last start. When every
+server is down, `KworkflowTargetDown` fires.
 
 **Groups.** With "Sync groups" on, Pocket ID pushes each group of the client as a `Group`, and a person in it has
 `<source>:<friendly name>`, such as `pocket-id:Site Team`, in every Workflow, policy and Slack. Name that in `allowedStarters` or a
@@ -1446,7 +1453,8 @@ the server can't tell whether you want groups.
 
 **Many memberships stop the sync.** Pocket ID reads at most 64 MiB of one listing, and it lists groups before it writes
 any user. A listing of about 1.3 million memberships (1,000 groups of 2,000 members are 93 MiB) fails that limit, and then
-the user sync fails too. Keep the memberships of one client below that.
+the user sync fails too, without `KworkflowPeoplePushStopped`, because the users were listed. Keep the memberships of
+one client below that.
 
 **Groups by hand.** Write a `Group` by hand only for a source that no push uses, as
 [auth](auth.md#groups-of-people) shows. `kubectl get groups` shows the pushed ones. The server
@@ -1488,7 +1496,7 @@ static token or a Slack account. To hold somebody out for good, set `suspended: 
 | A person lacks a group of the provider | Their record was made by hand and not handed over, so the push never lists it. The log line `scim group has members that count for nobody` counts such members |
 | A person lacks a group that a Group lists | The UID is of another record, or of a person of another source, or two Groups have the name, or the record is refused. See [Groups of people](auth.md#groups-of-people) |
 | A person lacks a pushed group, and its Group has a `deletionTimestamp` | A finalizer that an operator put there holds the Group, and it counts for nobody. Take the finalizer off. The next sync makes the Group again |
-| A person is removed at the provider and can still act | Their record was made by hand, or the push stopped, which fires `KworkflowPeoplePushStopped` |
+| A person is removed at the provider and can still act | Their record was made by hand, or the push stopped, which may fire `KworkflowPeoplePushStopped` |
 | A server logs `the API server refused a pushed record` | The policy or the CRD refused a write, and the record stays as it was. The log line says why, and `kind` says if it is a person or a group. The answer is `400` for a push that lets somebody in with a second `oidc` account. A person's push that takes access away is never refused for it |
 
 A record of a person who left stays, with `inactive: Removed` and no address, so the audit log keeps
@@ -2352,6 +2360,7 @@ Watch `kw_events_total{outcome="unavailable"}`, and `kw_event_accept_seconds` as
 ### Alerts
 
 The chart's alerts are in [`files/alerts.yaml`](../charts/kworkflow/files/alerts.yaml), and
+[`files/alerts-scim.yaml`](../charts/kworkflow/files/alerts-scim.yaml) for SCIM, and
 [Load the alerts and dashboards](#load-the-alerts-and-dashboards) says how to turn them on. The alerts about
 the Slack bridge have [their own section](#slack-alerts). Each of these is a `warning` unless it says
 `critical`. The logs named here are JSON lines, and [Logs](#logs) says what they carry.
@@ -2389,7 +2398,7 @@ When events start no runs:
 | `KworkflowGatewayUnavailable` (critical) | The sender got a 503. GitHub doesn't send again, so the event is lost. Fires on the first one | Read `event refused` in the server's log, or `event not accepted` for a broker's message. For the reason `outage`, look at Temporal and the Kubernetes API. For `error`, look for a missing Secret. Then send the event again from the sender. A broker does that itself | 15 minutes. The event you sent again counts as `accepted` |
 | `KworkflowWatchFailing` | The process that `container` names acts on its copy of the [people](auth.md#how-old-the-servers-copy-may-be) or the triggers and misses each change since. At the server, a new trigger does nothing, or a person who is suspended still acts for up to 5 minutes. `KworkflowPeopleOutOfDate` fires before that time is over. At the controller, only `SeparationOfDutiesUnenforced` is out of date. Fires when failed lists or watches keep coming for 10 minutes, and one every 4 minutes is enough. So not for a short outage | Read `Failed to watch` in the process's log, which has the cause. Most often its Role is missing | 5 minutes after the last failed list or watch |
 | `KworkflowPeopleOutOfDate` (critical) | A server can't confirm its copy of the [people](auth.md#how-old-the-servers-copy-may-be), so it may not know who is suspended. 5 minutes after the last confirmation, its inbox answers 503 to everyone. Fires after 2.5 minutes, also when the API server takes no connection. An import of many records doesn't fire it | Read `the copy of the people isn't confirmed` in the server's log, which has the cause: the API server is away, the server's Role is missing, or the watch missed a change. For a missed change, restart the server's pod | At the next confirmation, within 30 seconds or a minute |
-| `KworkflowPeoplePushStopped` | With [SCIM](#take-people-from-an-identity-provider) on, no server has answered a list of users for 3 hours. Pocket ID lists every hour. A person who was disabled or removed at the provider may still act, and a new person has no record. The alert reads the newest list over all servers, so one server may get every call. A server that starts counts as a list, so after every server restarts the alert waits another 3 hours. The chart's PrometheusRule has it only when `people.scim.tokensSecret` is set. It doesn't watch groups: with "Sync groups" off, Pocket ID never asks for `/Groups` again, and the rights of groups stay as they were | Open the client's SCIM tab in Pocket ID and read the sync's error, the token and the endpoint. `kw_scim_requests_total` by `outcome`, on the Operations dashboard, says whether calls arrive: `unauthorized` is a wrong token, `no_tokens` a tokens file that the server can't read. Press "Sync now" after the fix | At the next list of users, within a scrape |
+| `KworkflowPeoplePushStopped` | With [SCIM](#take-people-from-an-identity-provider) on, no list of users reached the servers of a release for 3 hours, so a disabled person may still act. It can stay silent while a sync fails, as [When the push stops](#take-people-from-an-identity-provider) says. The chart's PrometheusRule has it only when `people.scim.tokensSecret` is set | Read `SCIM request failed` and `SCIM sync failed` in Pocket ID's log, check the endpoint, and enter the token again if it may be wrong. `kw_scim_requests_total` by `outcome`, on the Operations dashboard, says whether calls arrive and what is refused. Press "Sync now" after the fix | At the next list of users. A server that starts clears it too |
 | `KworkflowSourceDown` | Fires after 5 minutes, also when only one of two servers can't consume the source. The other then takes the messages, so people notice nothing. When no server can, messages wait in NATS or Kafka | Query `kw_consumer_up == 0`, whose `pod` label names the server. Then read `source not consumed` in that pod's log, which says why. The broker's own metrics have the backlog | Resolves when every server consumes the source. Then it's over |
 | `KworkflowEventGivenUp` | A broker's message started nothing and won't come again | Read `message terminated` for NATS, or `message dead-lettered` for Kafka. Fix the cause, then publish the message again | 15 minutes. The message you published again counts as `accepted` |
 | `KworkflowTriggerSkipped` | An event came in, and one trigger that should have started a run didn't | Read `trigger skipped`, which names the trigger. The Workflow or trigger usually has `Compiled=False`, or an input reads a field that the event lacks. Then send the event again, [with another ID](#send-an-event-again) if another trigger took it | 15 minutes. The trigger's next event starts a run |

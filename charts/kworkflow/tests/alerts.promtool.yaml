@@ -1764,12 +1764,12 @@ tests:
       - eval_time: 241m
         alertname: KworkflowPeoplePushStopped
         exp_alerts:
-          - exp_labels: {severity: warning}
-            exp_annotations: &pushstopped {summary: "No list of users has come from the identity provider for 3 hours", description: "A person who was disabled or removed at the provider can still act here until a push says so. Look at the provider's sync for an error, at its token, and at its endpoint. kw_scim_requests_total by outcome shows whether calls arrive and what is refused. Turning off \"Sync groups\" doesn't fire this, and freezes the rights of groups. See \"Alerts\" in docs/operations.md and \"Take people from an identity provider\"."}
+          - exp_labels: {severity: warning, namespace: kw}
+            exp_annotations: &pushstopped {summary: "No list of users has come from the identity provider for 3 hours", description: "A person who was disabled or removed at the provider can still act here until a push says so. Read `SCIM request failed` and `SCIM sync failed` in Pocket ID's log, check its endpoint, and look at kw_scim_requests_total by outcome. See \"Alerts\" in docs/operations.md."}
       - eval_time: 400m
         alertname: KworkflowPeoplePushStopped
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: warning, namespace: kw}
             exp_annotations: *pushstopped
   # Nothing was ever listed, and the calls that arrive all carry a wrong token.
   - interval: 1m
@@ -1785,7 +1785,7 @@ tests:
       - eval_time: 181m
         alertname: KworkflowPeoplePushStopped
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: warning, namespace: kw}
             exp_annotations: *pushstopped
   # Both servers restart at minute 300 in new pods, 4 hours after the last list. A started server counts
   # as a list, so the alert waits 3 hours after the start.
@@ -1803,19 +1803,60 @@ tests:
       - eval_time: 250m
         alertname: KworkflowPeoplePushStopped
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: warning, namespace: kw}
             exp_annotations: *pushstopped
       - eval_time: 299m
         alertname: KworkflowPeoplePushStopped
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: warning, namespace: kw}
             exp_annotations: *pushstopped
       - {eval_time: 301m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
       - {eval_time: 480m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
       - eval_time: 481m
         alertname: KworkflowPeoplePushStopped
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: warning, namespace: kw}
+            exp_annotations: *pushstopped
+  # One of two servers restarts at minute 300 in a new pod, 4 hours after the last list. The new pod's start counts
+  # as a list, so the alert goes at once and the push that stopped is heard of 3 hours later.
+  - interval: 1m
+    input_series:
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x59 3600x239 stale'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.3:9090",namespace="kw",pod="kw-server-b",container="server"}'
+        values: '0x490'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.4:9090",namespace="kw",pod="kw-server-c",container="server"}'
+        values: '_x300 18000x190'
+    alert_rule_test:
+      - eval_time: 299m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: kw}
+            exp_annotations: *pushstopped
+      - {eval_time: 302m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - eval_time: 481m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: kw}
+            exp_annotations: *pushstopped
+  # Two releases share the job kworkflow. One has a push that lists every hour, and the other's push stopped at the start.
+  - interval: 1m
+    input_series:
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.0.2:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '0x59 3600x59 7200x59 10800x59 14400x59'
+      - series: 'kw_scim_users_listed_timestamp_seconds{job="kworkflow",instance="10.0.1.2:9090",namespace="other",pod="other-server-a",container="server"}'
+        values: '0x299'
+    alert_rule_test:
+      - {eval_time: 150m, alertname: KworkflowPeoplePushStopped, exp_alerts: []}
+      - eval_time: 190m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: other}
+            exp_annotations: *pushstopped
+      - eval_time: 290m
+        alertname: KworkflowPeoplePushStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: other}
             exp_annotations: *pushstopped
   # SCIM is off, so no server has the gauge.
   - interval: 1m

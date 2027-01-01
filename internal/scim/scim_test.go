@@ -120,8 +120,7 @@ func sent(t *testing.T, labels map[string]string) float64 {
 	return metricstest.Value(t, "kw_scim_requests_total", labels)
 }
 
-// KworkflowPeoplePushStopped reads this gauge. A server counts from its start until a list of users
-// answers, and nothing else moves it.
+// KworkflowPeoplePushStopped reads this gauge, which holds the server's start until a list of users answers.
 func TestTheListOfUsersIsTimed(t *testing.T) {
 	listed := func() float64 { return metricstest.Value(t, "kw_scim_users_listed_timestamp_seconds", nil) }
 	p := newPush(t, nil)

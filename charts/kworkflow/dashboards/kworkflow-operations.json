@@ -702,13 +702,13 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "time() - max(kw_scim_users_listed_timestamp_seconds{job=\"kworkflow\"})",
+          "expr": "time() - max by (namespace) (kw_scim_users_listed_timestamp_seconds{job=\"kworkflow\"})",
           "refId": "A",
           "instant": true,
           "range": false
         }
       ],
-      "description": "Since the identity provider last asked a server for its users, or since the servers started. Empty without SCIM. KworkflowPeoplePushStopped fires at 3 hours, and a disabled person may still act until then.",
+      "description": "Since the identity provider last asked a server for its users, or since a server started, for each namespace. Empty without SCIM. KworkflowPeoplePushStopped fires at 3 hours, and a disabled person may still act until then.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -761,7 +761,7 @@
           "legendFormat": "{{resource}} {{method}} {{outcome}}"
         }
       ],
-      "description": "Per hour. Anything but ok is refused: unauthorized is a wrong token, no_tokens a tokens file that can't be read, and conflict, invalid, limit and unsupported are pushes that the server won't store."
+      "description": "Per hour. Anything but ok was not served: unauthorized is a wrong token, no_tokens a tokens file that can't be read, unavailable a failure at the API server, not_found a record that isn't there, and invalid, conflict, limit and unsupported are pushes that the server won't store."
     },
     {
       "type": "logs",

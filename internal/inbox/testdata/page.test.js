@@ -364,6 +364,7 @@ cases['a double click on Show more counts once'] = async () => {
 
 // The card that a link from Slack opens. The server's answers are in internal/inbox/link.go.
 const signIn = 'https://id.example.com#a1b2';
+const NOT_YOU = 'Not you? Open the link in a private window and sign in with the other account.';
 const asked = page => page.calls.filter(c => c.path === '/v1/connect/link');
 const linkAnswer = (state, extra = {}) => json(200, { state, match: state === 'ready', slack: { handle: '@jane', workspace: 'Acme' }, user: 'jane@example.com', signIn, ...extra });
 // withLink answers the page's own requests, and the request for the link with answer, which may be a function of its body.
@@ -457,6 +458,49 @@ cases['when the server is away the card offers to try again, with the same link'
   assert.equal(shown(page), states.ready[0]);
   assert.deepEqual(asked(page).map(c => JSON.parse(c.body).link), ['kw1.abc.def', 'kw1.abc.def']);
 };
+cases['the first visit in token mode says to sign in below, and asks again once a token is pasted'] = async () => {
+  const page = await load((path, options) => options.headers.Authorization ? withLink(linkAnswer('ready'))(path, options) : refused, '?link=kw1.abc.def');
+  assert.equal(page.elements.login.hidden, false);
+  assert.equal(shown(page), "Sign in below, and I'll check the link.");
+  assert.equal(page.elements['link-retry'].hidden, true);
+  assert.equal(page.elements['link-accounts'].hidden, true);
+  page.elements.token.value = 'pasted';
+  page.elements.signin.onclick();
+  await page.idle();
+  assert.equal(shown(page), states.ready[0]);
+};
+cases['a slow answer to an older request does not overwrite the newest'] = async () => {
+  let late;
+  const slow = new Promise(resolve => { late = resolve; });
+  let first = true;
+  const page = await load((path, options) => {
+    if (path !== '/v1/connect/link') return options.headers.Authorization ? withLink(null)(path, options) : refused;
+    if (first) { first = false; return slow; }
+    return linkAnswer('ready');
+  }, '?link=kw1.abc.def');
+  page.elements.token.value = 'pasted';
+  page.elements.signin.onclick();
+  await page.idle();
+  assert.equal(shown(page), states.ready[0]);
+  late(json(401, { error: 'unauthenticated' }));
+  await page.idle();
+  assert.equal(shown(page), states.ready[0], 'the late 401 is ignored');
+  assert.equal(page.elements['link-yes'].hidden, false);
+};
+cases['Try again before sign-in runs the whole sign-in, and clears the token box error'] = async () => {
+  let up = false;
+  const page = await load((path, options) => { if (!up) throw new TypeError('Failed to fetch'); return withLink(linkAnswer('ready'))(path, options); }, '?link=kw1.abc.def');
+  assert.equal(page.elements.error.textContent, 'Failed to fetch');
+  assert.equal(page.elements.login.hidden, false);
+  up = true;
+  page.elements['link-retry'].onclick();
+  await page.idle();
+  assert.equal(page.elements.error.textContent, '');
+  assert.equal(page.elements.login.hidden, true);
+  assert.equal(page.elements.app.hidden, false);
+  assert.equal(shown(page), states.ready[0]);
+};
+
 // pasted signs in with a pasted token, which an ID token is not, and opens a link.
 async function pasted(answer) {
   const page = await load((path, options) => options.headers.Authorization ? withLink(answer)(path, options) : refused, '?link=kw1.abc.def');
@@ -465,14 +509,14 @@ async function pasted(answer) {
   await page.idle();
   return page;
 }
-cases['a pasted token is told that a shared token cannot be connected, and what to do instead of signing out'] = async () => {
+cases['a pasted shared token is told that it cannot be connected'] = async () => {
   const page = await pasted(json(401, { error: 'unauthenticated' }));
-  assert.equal(shown(page), "I can't tell who you are from this sign-in, and a shared token can't be connected. Sign in with your own account at your identity provider, then open the link from Slack again.");
+  assert.equal(shown(page), "I can't tell who you are from this sign-in. A shared token can't be connected. Sign in with your own account, or paste your own ID token, then open the link from Slack again.");
   assert.equal(page.elements['link-retry'].hidden, true);
-  assert.equal(page.elements['link-out'].textContent, "Not you? A pasted token can't connect an account. Open the inbox through your identity provider's sign-in instead, then open the link in Slack again.");
+  assert.equal(page.elements['link-out'].textContent, NOT_YOU);
 };
 cases['a person behind a proxy is told to sign out at the identity provider'] = async () => {
-  assert.equal((await opened(linkAnswer('ready'))).elements['link-out'].textContent, 'Not you? Sign out at your identity provider, then open the link in Slack again.');
+  assert.equal((await opened(linkAnswer('ready'))).elements['link-out'].textContent, NOT_YOU);
 };
 cases['the line for an operator is the sign-in of the request that the link answered, not of an earlier one'] = async () => {
   const bob = 'https://id.example.com#b0b0';

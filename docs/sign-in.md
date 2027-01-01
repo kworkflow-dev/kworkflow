@@ -421,9 +421,10 @@ The page shows the Slack account beside the sign-in, and asks nothing of the ser
 button shows only when the two addresses match and the record can take the account. Otherwise the page says why, and what to do. The card works
 even when the task list doesn't load, and when a request fails it says so and offers "Try again".
 
-A person who opened the link with the wrong account signs out at the identity provider and opens the link in Slack again. The page has no sign-out link of its own: the proxy's
-`/oauth2/sign_out` alone would sign the person in again at once, and the provider would pick the same account. A person who pasted a token is told to open the inbox through the
-identity provider's sign-in instead, because a pasted token can't connect an account.
+A person who opened the link with the wrong account opens it in a private window and signs in with the other account. The page has no sign-out link of its own, and
+signing out at the identity provider doesn't help: the login proxy's cookie still names the first account, and `/oauth2/sign_out` alone would sign the person in again at once.
+A shared token can't connect an account, but a person's own ID token can. Where no proxy adds the token, the first visit shows the token box and the card says "Sign in below, and I'll check the link."
+It asks again once the person pastes a token.
 
 When the addresses don't match, or no record lists the sign-in, the page shows one line for an operator to put under `accounts` in the
 person's record, such as `- {system: oidc, id: "https://id.example.com#a1b2"}`, with a Copy button. It shows only the sign-in's line and never the Slack

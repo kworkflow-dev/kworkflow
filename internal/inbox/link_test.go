@@ -187,9 +187,6 @@ func (w *linkWorld) slackOf(user string) (ids []string) {
 	return ids
 }
 
-// TestALinkAddsOneSlackAccount has each row of the rule: the record is the one that lists the sign-in, or else the one
-// of the token's name with no sign-in, and a link adds the account only when nothing else is in the way. Asking first
-// writes nothing.
 func TestALinkAnswerNamesTheSignInOfItsOwnRequest(t *testing.T) {
 	w := newLinkWorld(t, person("jane", signedUp))
 	link := w.link("alice@example.com")
@@ -200,6 +197,9 @@ func TestALinkAnswerNamesTheSignInOfItsOwnRequest(t *testing.T) {
 	}
 }
 
+// TestALinkAddsOneSlackAccount has each row of the rule: the record is the one that lists the sign-in, or else the one
+// of the token's name with no sign-in, and a link adds the account only when nothing else is in the way. Asking first
+// writes nothing.
 func TestALinkAddsOneSlackAccount(t *testing.T) {
 	jane := func(more ...v1alpha1.Account) v1alpha1.Person {
 		return person("jane", append([]v1alpha1.Account{signedUp}, more...)...)

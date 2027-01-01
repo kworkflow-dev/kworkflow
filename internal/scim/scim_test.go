@@ -446,7 +446,7 @@ func TestTwoServersPushTheSamePersonAtOnce(t *testing.T) {
 
 // A server that somebody took over writes only what a push writes.
 func TestTheAdmissionPolicyHoldsTheServerToAPush(t *testing.T) {
-	admin, kube := cluster(t)
+	admin, kube := clusterWith(t, "people.connect.byEmail=false")
 	ctx := t.Context()
 	p := newPush(t, kube)
 	p.expect(201, "POST", "/scim/v2/Users", alice)
@@ -529,6 +529,12 @@ func TestTheAdmissionPolicyHoldsTheServerToAPush(t *testing.T) {
 // administrator's client and the server's.
 func cluster(t *testing.T) (admin ctrlclient.Client, kube ctrlclient.WithWatch) {
 	t.Helper()
+	return clusterWith(t, "people.connect.byEmail=true")
+}
+
+// clusterWith is cluster with more chart values, as helm's --set takes them.
+func clusterWith(t *testing.T, values string) (admin ctrlclient.Client, kube ctrlclient.WithWatch) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
@@ -538,7 +544,7 @@ func cluster(t *testing.T) (admin ctrlclient.Client, kube ctrlclient.WithWatch) 
 	require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{Name: namespace}))
 	out, err := exec.CommandContext(t.Context(), "helm", "template", "kw", filepath.Join("..", "..", "charts", "kworkflow"), "--namespace", namespace,
 		"-s", "templates/server-people.yaml", "--set", "responseSigning.publicKeys={k},responseSigning.secret=s",
-		"--set", "server.oidc.issuer="+issuer+",server.oidc.clientID=kworkflow,server.oidc.usernameClaim=sub,people.scim.tokensSecret=scim-tokens,people.scim.source="+source).Output()
+		"--set", "server.oidc.issuer="+issuer+",server.oidc.clientID=kworkflow,server.oidc.usernameClaim=sub,people.scim.tokensSecret=scim-tokens,people.scim.source="+source+","+values).Output()
 	require.NoError(t, err)
 	for doc := range strings.SplitSeq(string(out), "\n---\n") {
 		var u unstructured.Unstructured

@@ -163,3 +163,21 @@ on another one. We also turned down sharing the proxy's client, because that one
 
 The price is that somebody can send a person a code and be signed in as them if they enter it. The
 [docs](sign-in.md#sign-in-from-a-terminal) warn about it.
+
+## 9. A pushed address connects a Slack account, with no code
+
+2026-12-31. In use.
+
+With `people.connect.byEmail`, the Slack bridge connects a Slack account that no record lists to the pushed record whose address is the
+address that Slack has confirmed for the account. The first message only connects: the person reads whom the bridge
+connected, and asks again. We chose it over a link to the web page or a code in Slack, because the provider already says who owns
+the address, and a person who has an account there has nothing else to do. The server decides from a live list of the
+records, compares ASCII addresses only, and adds nothing when two records have the address or a record already lists the account.
+An admission policy limits the server to one `slack` account on a pushed record that has none and is on.
+
+The cost is that an address is a right: whoever may edit one at the provider can take over the Slack account of the person whose
+address they type. So the setting is off by default, the docs name `ALLOW_OWN_ACCOUNT_EDIT=false` first, and the log names the record and
+the account of each connect. We did not add `status.connected` or a time window, which the link plan had for records without a
+push, because the provider drops a removed person's address.
+
+We would look again when people without a provider want the same, which needs an address written by an operator.

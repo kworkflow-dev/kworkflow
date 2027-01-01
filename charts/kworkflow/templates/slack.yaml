@@ -78,7 +78,9 @@
 {{- $readers = append $readers .reader.user }}
 {{- $readerGroups = concat $readerGroups (.reader.groups | default list) }}
 {{- end }}
-{{- $config := dict "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
+{{- $config := dict "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) }}
+{{- if include "kworkflow.connectByEmail" . }}{{ $_ := set $config "connectByEmail" true }}{{ end }}
+{{- $config = $config | toPrettyJson }}
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
 automountServiceAccountToken: false
 ---

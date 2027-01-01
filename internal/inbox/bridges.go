@@ -121,24 +121,34 @@ func (b *Inbox) identityOf(ctx context.Context, p *v1alpha1.Person) (Identity, e
 // byAccount is the person of the account that header names, when caller may act for the
 // accounts of its system and a record lists it.
 func (b *Inbox) byAccount(ctx context.Context, caller Identity, header string) (Identity, error) {
-	system, id, ok := strings.Cut(header, ":")
-	if !ok || system == "" || id == "" || len(header) > maxAccount {
-		return Identity{}, httpx.Error(http.StatusBadRequest, AccountHeader+" must be <system>:<id>")
-	}
-	if b.Impersonation == nil {
-		return Identity{}, httpx.Error(http.StatusForbidden, "impersonation is not allowed")
-	}
-	allowed, err := b.Impersonation.MayActForAccounts(ctx, caller, system)
+	system, id, err := b.grantedAccount(ctx, caller, header)
 	if err != nil {
-		b.Logger.ErrorContext(ctx, "check impersonation", "user", caller.User, "system", system, "error", err)
-		return Identity{}, errUnavailable
-	}
-	if !allowed {
-		return Identity{}, httpx.Error(http.StatusForbidden, "not allowed to act for the accounts of this chat")
+		return Identity{}, err
 	}
 	person, found, err := b.Account(ctx, system, id)
 	if err == nil && !found {
 		err = errNoRecord
 	}
 	return person, err
+}
+
+// grantedAccount is the system and the ID of the account that header names, when caller may act for the accounts
+// of its system. No record need list it.
+func (b *Inbox) grantedAccount(ctx context.Context, caller Identity, header string) (system, id string, err error) {
+	system, id, ok := strings.Cut(header, ":")
+	if !ok || system == "" || id == "" || len(header) > maxAccount {
+		return "", "", httpx.Error(http.StatusBadRequest, AccountHeader+" must be <system>:<id>")
+	}
+	if b.Impersonation == nil {
+		return "", "", httpx.Error(http.StatusForbidden, "impersonation is not allowed")
+	}
+	allowed, err := b.Impersonation.MayActForAccounts(ctx, caller, system)
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "check impersonation", "user", caller.User, "system", system, "error", err)
+		return "", "", errUnavailable
+	}
+	if !allowed {
+		return "", "", httpx.Error(http.StatusForbidden, "not allowed to act for the accounts of this chat")
+	}
+	return system, id, nil
 }

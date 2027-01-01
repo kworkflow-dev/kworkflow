@@ -365,6 +365,9 @@ func TestAReaderOnlyReads(t *testing.T) {
 			require.Equal(t, NoRecord, w.Header().Get(httpx.ReasonHeader), "%s with an account", pattern)
 			continue
 		}
+		if path == "/v1/connect" {
+			continue // Only a bridge calls it (TestABridgeConnectsAnAccountByAddress).
+		}
 		paths := []string{path}
 		if strings.HasSuffix(pattern, "{id...}") {
 			paths = append(paths, path+messagesSuffix, path+cancelSuffix, path+interruptSuffix)

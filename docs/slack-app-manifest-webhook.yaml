@@ -37,6 +37,11 @@ oauth_config:
       - metadata.message:read
       # The /kw command.
       - commands
+      # Only with people.connect.byEmail: read a member's address, which Slack has confirmed, to connect their
+      # account to the person that an identity provider pushed with that address. Nothing else needs them, so delete both
+      # lines when people.connect.byEmail stays off.
+      - users:read
+      - users:read.email
 settings:
   event_subscriptions:
     request_url: https://slack.example.com/slack/events

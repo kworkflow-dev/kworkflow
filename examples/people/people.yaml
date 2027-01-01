@@ -45,3 +45,15 @@ metadata:
 spec:
   user: dana
   scim: {source: pocket-id, externalID: a1b2c3, inactive: Disabled}
+---
+# Erin is a pushed person whose Slack account isn't known yet. With people.connect.byEmail, the first
+# message from the Slack account whose address Slack has confirmed as erin@example.com adds it. Her
+# record lists no Slack account and isn't suspended or inactive.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Person
+metadata:
+  name: erin
+  namespace: kworkflow
+spec:
+  user: erin
+  scim: {source: pocket-id, externalID: e4f5a6, email: erin@example.com}

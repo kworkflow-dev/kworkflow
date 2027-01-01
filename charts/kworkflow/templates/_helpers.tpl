@@ -417,6 +417,18 @@ true
 {{- end -}}
 {{- end }}
 
+{{/* "true" when the bridge connects a Slack account by the address of a pushed person. */}}
+{{- define "kworkflow.connectByEmail" -}}
+{{- $on := ((.Values.people).connect | default dict).byEmail -}}
+{{- if not (kindIs "invalid" $on) -}}
+{{- if not (kindIs "bool" $on) }}{{ fail "people.connect.byEmail must be true or false, as a boolean" }}{{ end -}}
+{{- if $on -}}
+{{- if not (include "kworkflow.scim" .) }}{{ fail "people.connect.byEmail needs people.scim.tokensSecret: only a pushed person has an address to connect by" }}{{ end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/* The prefix of a pushed person's user, which the server resolves from server.oidc.usernamePrefix for the sub claim. */}}
 {{- define "kworkflow.scimUserPrefix" -}}
 {{- $p := .Values.server.oidc.usernamePrefix -}}

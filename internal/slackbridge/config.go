@@ -53,6 +53,9 @@ type Config struct {
 	// Agents maps a channel ID, or DirectMessages, to the agent that answers there. No agent
 	// answers anywhere else, as TestAChannelWithoutAnAgent shows.
 	Agents map[string]Agent `json:"agents,omitempty"`
+	// ConnectByEmail has the bridge connect a Slack account that no Person lists, when Slack confirms an address
+	// for it that a pushed Person has. It needs the scopes users:read and users:read.email.
+	ConnectByEmail bool `json:"connectByEmail,omitempty"`
 }
 
 // LoadConfig reads a JSON config file.

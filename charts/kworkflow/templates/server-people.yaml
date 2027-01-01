@@ -16,8 +16,8 @@ rules:
     resources: [people/status]
     verbs: [update]
   {{- if include "kworkflow.scim" . }}
-  # A push is a server-side apply, which creates and patches. The server may not delete a Person, and
-  # the admission policy below holds what it writes.
+  # A push creates a record, and a push or a connect by address patches one. The server may not delete a
+  # Person, and the admission policy below holds what it writes.
   - apiGroups: [kworkflow.dev]
     resources: [people]
     verbs: [create, patch]
@@ -40,7 +40,8 @@ subjects:
 {{- if include "kworkflow.scim" . }}
 ---
 # What the server may write to a Person: a new record has the user and the one sign-in that the
-# subject gives, and an update changes only the scim block and adds that sign-in. A server that
+# subject gives, and an update changes only the scim block and adds that sign-in. With
+# people.connect.byEmail it may also add one slack account to a record that has none and is on. A server that
 # somebody took over can't give a person groups, lift a suspension or touch a record that an
 # operator made. It sees only what the server's own account writes.
 apiVersion: admissionregistration.k8s.io/v1
@@ -86,11 +87,15 @@ spec:
         object.metadata.?annotations == oldObject.metadata.?annotations &&
         object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
         object.metadata.?finalizers == oldObject.metadata.?finalizers
-    - message: the server may add the person's oidc sign-in to a record that has none, and take no account out
+    - message: the server may add the person's oidc sign-in to a record that has none{{ if include "kworkflow.connectByEmail" . }}, or one slack account to a record that has none and isn't inactive or suspended,{{ end }} and take no account out
       expression: >-
         oldObject == null || variables.accounts == variables.before ||
         variables.before.all(a, a in variables.accounts) && variables.accounts.size() == variables.before.size() + 1 &&
-        !variables.before.exists(a, a.system == 'oidc') && variables.accounts.exists(a, a.system == 'oidc' && a.id == variables.signIn)
+        (!variables.before.exists(a, a.system == 'oidc') && variables.accounts.exists(a, a.system == 'oidc' && a.id == variables.signIn)
+        {{- if include "kworkflow.connectByEmail" . }} ||
+        !variables.before.exists(a, a.system == 'slack') && variables.accounts.exists(a, a.system == 'slack') &&
+        !oldObject.spec.?suspended.orValue(false) && oldObject.spec.scim.?inactive.orValue('') == ''
+        {{- end }})
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

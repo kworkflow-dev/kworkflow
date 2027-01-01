@@ -1052,6 +1052,24 @@ You need a Slack workspace where you may install apps, and the kworkflow chart w
 workspace's URL in Slack's web client, `https://app.slack.com/client/T…/…`. A channel's ID
 is at the bottom of its **About** tab.
 
+### Connect people by their address
+
+With [`people.connect.byEmail`](operations.md#connect-slack-by-address) and [SCIM](operations.md#take-people-from-an-identity-provider),
+a person whom the identity provider pushed needs no operator for Slack. Their first message, click or `/kw` command
+from an account that no record lists makes the bridge ask Slack for the account's address. When Slack has confirmed it and a pushed
+record has the same one, the server adds the account to that record, and the person privately reads:
+
+> I've connected your Slack account. In kworkflow you are *Name*. If that's you, ask me again. If not, tell an operator, and don't use me until then.
+
+The message, click or command does nothing else, and nothing starts later from it, also not after the person edits it or the
+thread is read again (`TestAFirstMessageOnlyConnects`, `TestAClickAndACommandOnlyConnect`). The name comes from the
+provider, so the bridge escapes it for Slack's markup (`TestAConnectedNameCantMarkUpAMessage`). The person asks again, and it works.
+Somebody who isn't connected reads the note that they read before: ask an operator. The bridge tries an account
+once in 30 seconds in each bridge process, and again at once after a try that ran out of time, so a person who writes again and again costs one call to Slack and one to the server
+(`TestAnAccountThatIsNotConnectedCostsOneCall`). It needs the scopes `users:read` and `users:read.email`, which both manifests list and which you add
+to an existing app as [below](#update-an-app-you-already-have) says. [Auth](auth.md#a-slack-account-by-address) has the rule, and what an address that
+somebody can edit risks.
+
 ### Update an app you already have
 
 An app made from the manifest of 0.29.1 needs no change for runs, and none for mentions in
@@ -1065,6 +1083,10 @@ channels, because both use the scopes and events it has. Direct messages need mo
 
 Until you reinstall, Slack sends the bridge no direct messages, and the bridge does everything
 else as before.
+
+To [connect people by their address](#connect-people-by-their-address), add `users:read` and `users:read.email` to the app's
+scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
+Leave both out when `people.connect.byEmail` is off.
 
 ## Webhook mode
 
@@ -1585,7 +1607,9 @@ names the person's Slack account, and [their record](auth.md#a-slack-account-and
   workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
   Only members of the workspace that installed the app can run a command, so a command's
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless
-  a Person record lists their account in their own workspace.
+  a Person record lists their account in their own workspace. With
+  [`people.connect.byEmail`](#connect-people-by-their-address), the first message of a member of the
+  workspace without a record may connect their account to the pushed person with their address.
 - **Talking to an agent.** The bridge sends each message as the person who wrote it. It reads
   the turns as one person in the thread, and as a turn's sender while that turn runs, because
   the inbox shows a task only to that person. It reads each conversation as the person who sent the message of

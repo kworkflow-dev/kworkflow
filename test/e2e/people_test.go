@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,7 +23,9 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // TestASuspendedPersonIsRefusedThroughTheBinary starts the server binary against an API server
@@ -316,4 +321,146 @@ func TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary(t *testing.
 		status, _, _ := signedIn("p1")
 		return status == http.StatusOK
 	})
+}
+
+// TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary starts the server binary with SCIM and connect-by-email
+// against an API server. Pocket ID's push makes pia's record, with an address and no Slack account. A bridge that
+// may act for Slack accounts asks for her account: the server knows nobody. The bridge connects it by the address
+// that Slack confirmed, and a wrong address, a second account and a second connect with another address add
+// nothing. Her second message is hers: the server takes her for her record, and her approval of a run's task, which
+// the run's policy gives to her name alone, finishes the run.
+func TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary(t *testing.T) {
+	kube, kubeconfig := testCluster(t)
+	tc := dial(t)
+	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	const bridge = "system:serviceaccount:" + testNS + ":slack-bridge"
+	grant := []ctrlclient.Object{
+		&corev1.Namespace{Name: testNS},
+		&corev1.ServiceAccount{Namespace: testNS, Name: "slack-bridge"},
+		&rbacv1.ClusterRole{Name: "e2e-slack", Rules: []rbacv1.PolicyRule{{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"chataccounts"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"slack"}}}},
+		&rbacv1.ClusterRoleBinding{Name: "e2e-slack", RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "e2e-slack"},
+			Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}}},
+	}
+	apply(t, t.Context(), kube, grant...)
+	bridgeToken := serviceAccountToken(t, t.Context(), kube, testNS, "slack-bridge", "kworkflow-inbox")
+
+	issuer, _ := testutil.OIDCIssuer(t)
+	dir := t.TempDir()
+	inboxTokens, scimTokens := filepath.Join(dir, "tokens.json"), filepath.Join(dir, "scim-tokens")
+	const scimToken = "e2e-scim-token-0123456789abcdef0123456789"
+	for file, content := range map[string]string{inboxTokens: `{"e2e-admin": {"user": "admin"}}`, scimTokens: scimToken + "\n"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := &process{t: t, bin: buildBinary(t, dir), name: "server", log: filepath.Join(t.ArtifactDir(), "people-connect-server.log"),
+		env: []string{"KUBECONFIG=" + kubeconfig}, args: []string{"--inbox-tokens", inboxTokens, "--event-namespaces", testNS, "--oidc-issuer", issuer,
+			"--oidc-client-id", "inbox", "--oidc-username-claim", "sub", "--scim-tokens", scimTokens, "--scim-source", "pocket-id", "--connect-by-email",
+			"--inbox-token-audience", "kworkflow-inbox"}}
+	server.start()
+	t.Cleanup(server.crash)
+	base := "http://" + server.addr("http")
+	call := func(method, path, token, account, body string) (int, string, map[string]any) {
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		if account != "" {
+			req.Header.Set(inbox.AccountHeader, account)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, resp.Header.Get(httpx.ReasonHeader), out
+	}
+	waitFor(t, 30*time.Second, "the server to answer a push", func() bool {
+		status, _, _ := call("GET", "/scim/v2/Users", scimToken, "", "")
+		return status == http.StatusOK
+	})
+	if status, _, out := call("POST", "/scim/v2/Users", scimToken, "", `{"externalId":"p1","userName":"pia","displayName":"Pia *Doe*","active":true,"emails":[{"value":"Pia@example.com","type":"work","primary":true}]}`); status != http.StatusCreated {
+		t.Fatalf("push pia: %d %v", status, out)
+	}
+	pia := issuer + "#p1"
+
+	// The run waits for pia's approval, and nobody else's.
+	queue := testutil.Queue(t)
+	w := testutil.Worker(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+	runID := "connect-e2e-" + queue
+	if _, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: runID, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{
+		Definition: ir.Definition{Version: ir.Version, Namespace: testNS, Name: "connect", Digest: "sha256:connect", Steps: []ir.Step{{
+			Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{pia}}, Title: "Ship it?"}}}},
+		Initiator: "octobob", InitiatorSystem: engine.SystemGitHub,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	account := "slack:T1/UPIA"
+	waitFor(t, 30*time.Second, "the server to tell pia's account from nobody's", func() bool {
+		status, reason, _ := call("GET", "/v1/admitted", bridgeToken, account, "")
+		return status == http.StatusForbidden && reason == inbox.NoRecord
+	})
+	connect := func(account, address string) (int, string, map[string]any) {
+		return call("POST", "/v1/connect", bridgeToken, account, `{"address":"`+address+`"}`)
+	}
+	if status, reason, _ := connect(account, "somebody@example.com"); status != http.StatusForbidden || reason != inbox.NoRecord {
+		t.Fatalf("an address that no pushed person has: %d with the reason %q", status, reason)
+	}
+	if status, _, _ := call("POST", "/v1/connect", bridgeToken, account, `{}`); status != http.StatusBadRequest {
+		t.Fatalf("a connect without an address: %d", status)
+	}
+	if status, _, out := connect(account, "pia@EXAMPLE.com"); status != http.StatusOK || out["name"] != "Pia *Doe*" {
+		t.Fatalf("pia's address in other letters: %d %v", status, out)
+	}
+	if status, _, out := connect(account, "pia@example.com"); status != http.StatusOK || out["name"] != "Pia *Doe*" {
+		t.Fatalf("the same account again: %d %v", status, out)
+	}
+	if status, reason, _ := connect("slack:T1/UOTHER", "pia@example.com"); status != http.StatusForbidden || reason != inbox.NoRecord {
+		t.Fatalf("a second Slack account for her record: %d with the reason %q", status, reason)
+	}
+
+	// Her second message is hers, and so is her approval.
+	waitFor(t, 30*time.Second, "the server to take pia's account for her record", func() bool {
+		status, _, out := call("GET", "/v1/admitted", bridgeToken, account, "")
+		return status == http.StatusOK && out["user"] == pia
+	})
+	if status, reason, _ := call("GET", "/v1/admitted", bridgeToken, "slack:T1/UOTHER", ""); status != http.StatusForbidden || reason != inbox.NoRecord {
+		t.Fatalf("the other account: %d with the reason %q", status, reason)
+	}
+	var task string
+	waitFor(t, 30*time.Second, "pia to see the task", func() bool {
+		status, _, out := call("GET", "/v1/tasks", bridgeToken, account, "")
+		items, _ := out["tasks"].([]any)
+		if status == http.StatusOK && len(items) == 1 {
+			task, _ = items[0].(map[string]any)["id"].(string)
+		}
+		return task != ""
+	})
+	if status, _, out := call("POST", "/v1/tasks/respond", bridgeToken, account, `{"id":"`+task+`","approved":true}`); status != http.StatusOK {
+		t.Fatalf("pia approving %s: %d %v", task, status, out)
+	}
+	waitFor(t, time.Minute, "the run to complete", func() bool {
+		d, err := tc.DescribeWorkflow(t.Context(), runID, "")
+		return err == nil && d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	})
+	var people v1alpha1.PersonList
+	if err := kube.List(t.Context(), &people, ctrlclient.InNamespace(testNS)); err != nil || len(people.Items) != 1 {
+		t.Fatalf("records: %d, want 1: %v", len(people.Items), err)
+	}
+	if got := people.Items[0].Spec.Accounts; len(got) != 2 || got[1] != (v1alpha1.Account{System: v1alpha1.AccountSlack, ID: "T1/UPIA"}) {
+		t.Fatalf("pia's accounts: %+v", got)
+	}
 }

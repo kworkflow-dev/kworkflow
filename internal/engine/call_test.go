@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
@@ -255,6 +256,40 @@ func (env *callEnv) run(def ir.Definition, input map[string]any) (res runResult,
 		return res, err
 	}
 	return res, env.GetWorkflowResult(&res)
+}
+
+// A called run with a wrong input fails before its first step, and the worker's log says why.
+func TestACalledRunTakesTheDeclaredInputs(t *testing.T) {
+	def := one("other", false)
+	def.Inputs = []ir.Input{{Name: "brief", Type: "string"}, {Name: "n", Type: "string", Default: "five"}}
+	def.Output = map[string]string{"got": "${{ input.brief + ' ' + input.n }}"}
+	for name, tt := range map[string]struct {
+		input      map[string]any
+		kind, want string
+	}{
+		"right":                       {map[string]any{"brief": "x", "n": nil}, "", ""},
+		"too large with the defaults": {map[string]any{"brief": strings.Repeat("x", 1536<<10-15)}, engine.ErrInputTooLarge, "the input with its defaults is"},
+		"misspelled":                  {map[string]any{"breef": "x"}, engine.ErrCallRefused, `the input "brief" is missing; there is no input "breef", only brief, n`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newCallEnv()
+			env.OnActivity("LoadDefinition", mock.Anything, mock.Anything).Return(&def, nil)
+			env.ExecuteWorkflow("parent", engine.RunInput{Input: tt.input, Call: &engine.Call{Ancestors: []string{"wave"}, Timeout: time.Hour, MaxOutput: 1000}})
+			err := env.GetWorkflowError()
+			if tt.kind == "" {
+				require.NoError(t, err)
+				var res engine.RunResult
+				require.NoError(t, env.GetWorkflowResult(&res))
+				require.Equal(t, map[string]any{"got": "x five"}, res.Output)
+				require.Len(t, env.started, 1)
+				return
+			}
+			require.Equal(t, tt.kind, engine.ErrorType(err))
+			require.ErrorContains(t, err, tt.want)
+			require.Empty(t, env.started)
+			require.Equal(t, tt.kind == engine.ErrCallRefused, strings.Contains(env.logs.String(), "call refused"))
+		})
+	}
 }
 
 func TestARunReadsItsHistoryBeforeAStep(t *testing.T) {

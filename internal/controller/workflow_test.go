@@ -201,6 +201,9 @@ func TestACallThatWouldFailIsReported(t *testing.T) {
 	}
 	elsewhere, closed, broken := calledBy("wave"), calledBy(), calledBy("other")
 	elsewhere.Namespace, closed.Spec.AllowedStarters = "other", nil
+	typo, declares := calling("wave", "change"), calledBy("wave")
+	typo.Spec.Steps[0].Workflow.Input = map[string]string{"breef": "${{ input.brief }}"}
+	declares.Spec.Inputs = []v1alpha1.WorkflowInput{{Name: "brief"}}
 	broken.Spec.AllowedStarters.Users, broken.Spec.AllowedStarters.Agents = []string{"wave"}, []string{"wave"}
 	for name, tt := range map[string]struct {
 		caller, target *v1alpha1.Workflow
@@ -215,6 +218,7 @@ func TestACallThatWouldFailIsReported(t *testing.T) {
 		"two calls that fail":    {twice, calledBy("other"), `step "call": Workflow "chnage" does not exist` + "\n" + `step "again": Workflow "change" does not list "wave" in allowedStarters.workflows`},
 		"twelve calls that fail": {many, calledBy("other"), wantMany + "\nand 2 more"},
 		"a caller with no call":  {workflow("p"), calledBy(), ""},
+		"a misspelled input":     {typo, declares, `step "call": input for workflow "change": the input "brief" is missing; there is no input "breef", only brief`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// What an earlier reconcile left must go when the calls are fine.
@@ -231,6 +235,34 @@ func TestACallThatWouldFailIsReported(t *testing.T) {
 				t.Errorf("condition = %+v, want %q", cond, tt.want)
 			}
 		})
+	}
+}
+
+// The API server refuses a status with a longer message, and then no condition shows.
+func TestALongConditionIsCut(t *testing.T) {
+	_, kube := startAPIServer(t)
+	target, wave := calledBy("wave"), calling("wave", "change")
+	for i := range 50 {
+		target.Spec.Inputs = append(target.Spec.Inputs, v1alpha1.WorkflowInput{Name: fmt.Sprintf("%s%02d", strings.Repeat("a", 61), i)})
+	}
+	for i := range 9 {
+		wave.Spec.Steps = append(wave.Spec.Steps, wave.Spec.Steps[0])
+		wave.Spec.Steps[i+1].Name = fmt.Sprintf("call%d", i)
+	}
+	for _, wf := range []*v1alpha1.Workflow{target, wave} {
+		if err := kube.Create(t.Context(), wf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := (&WorkflowReconciler{Client: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wave)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(wave), wave); err != nil {
+		t.Fatal(err)
+	}
+	blocked := meta.FindStatusCondition(wave.Status.Conditions, "CallsBlocked")
+	if !meta.IsStatusConditionTrue(wave.Status.Conditions, "Compiled") || blocked == nil || len(blocked.Message) != maxMessage {
+		t.Errorf("the conditions are %.300v, want Compiled and a CallsBlocked of %d bytes", wave.Status.Conditions, maxMessage)
 	}
 }
 

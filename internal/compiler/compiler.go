@@ -54,6 +54,9 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		SessionIdleBudget: idleBudget,
 	}
 	var errs []error
+	inputs, err := lowerInputs(wf.Spec.Inputs)
+	def.Inputs = inputs
+	errs = append(errs, err)
 	policies := map[string]ir.Policy{}
 	for name, p := range wf.Spec.HumanPolicies {
 		pol, err := lowerPolicy(p)
@@ -70,12 +73,12 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	if s := wf.Spec.AllowedStarters; s != nil {
 		var err error
 		def.Starters, err = lowerPeople("allowedStarters", starters(s), s.Policies, policies)
-		errs = append(errs, err, checkStarters(s))
+		errs = append(errs, err, checkStarters(s, inputs))
 	}
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
 	// name. After a forEach, only the forEach is, because its steps ran once per item.
-	l := &lowerer{workflow: wf.Name, agentWritten: agentWritten(wf), policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
+	l := &lowerer{inputs: inputNames(inputs), workflow: wf.Name, agentWritten: agentWritten(wf), policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
 	if wf.Spec.AllowedStarters != nil {
 		l.hidden = map[string]string{"event": "allowedStarters is set, and a run started through the inbox or by another Workflow has no event; read input instead, or read event only in a waitEvent filter"}
 	}
@@ -214,9 +217,9 @@ func starters(s *v1alpha1.Starters) *ir.Senders {
 
 // checkStarters refuses a phrase that nobody could start a run with, and a key that can't be
 // evaluated. They aren't in the definition, because a run doesn't read them.
-func checkStarters(s *v1alpha1.Starters) error {
+func checkStarters(s *v1alpha1.Starters, inputs []ir.Input) error {
 	var errs []error
-	if err := expr.CheckTemplate(s.ConcurrencyKey, expr.Scope{Vars: []string{"input"}}); err != nil {
+	if err := expr.CheckTemplate(s.ConcurrencyKey, expr.Scope{Vars: []string{"input"}, Inputs: inputNames(inputs)}); err != nil {
 		errs = append(errs, fmt.Errorf("allowedStarters.concurrencyKey: %w", err))
 	}
 	if len(s.Requests) > 0 && len(s.Policies)+len(s.Users)+len(s.Groups) == 0 {
@@ -229,6 +232,16 @@ func checkStarters(s *v1alpha1.Starters) error {
 		}
 		if err := checkThreadInput(i, r, p); err != nil {
 			errs = append(errs, err)
+		}
+		given := p.Types()
+		for name := range r.Input {
+			given[name] = string(v1alpha1.InputString)
+		}
+		if r.ThreadInput != "" {
+			given[r.ThreadInput] = string(v1alpha1.InputObject)
+		}
+		if err := ir.CheckInputs(inputs, given); err != nil {
+			errs = append(errs, fmt.Errorf("allowedStarters.requests[%d]: %w", i, err))
 		}
 		for _, name := range slices.Sorted(maps.Keys(r.Input)) {
 			switch {
@@ -296,7 +309,60 @@ func CompileApproved(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow, idleBud
 	if err != nil {
 		return nil, fmt.Errorf("workflow %q: %w", wf.Name, err)
 	}
+	if err := CheckInput(wf, t.Spec.Input); err != nil {
+		return nil, err
+	}
 	return def, nil
+}
+
+// CheckInput compares the input that a trigger or a call gives to wf with the inputs that wf declares. Only a
+// text without an expression has a known type before it runs.
+func CheckInput(wf *v1alpha1.Workflow, templates map[string]string) error {
+	given := map[string]string{}
+	for name, tpl := range templates {
+		if given[name] = ""; !expr.HasHole(tpl) {
+			given[name] = string(v1alpha1.InputString)
+		}
+	}
+	// The Workflow's own Compiled condition has the error.
+	inputs, _ := lowerInputs(wf.Spec.Inputs)
+	if err := ir.CheckInputs(inputs, given); err != nil {
+		return fmt.Errorf("input for workflow %q: %w", wf.Name, err)
+	}
+	return nil
+}
+
+func lowerInputs(inputs []v1alpha1.WorkflowInput) ([]ir.Input, error) {
+	var out []ir.Input
+	var errs []error
+	seen := map[string]bool{}
+	for _, in := range inputs {
+		if seen[in.Name] {
+			errs = append(errs, fmt.Errorf("inputs: %q is there twice", in.Name))
+		}
+		seen[in.Name] = true
+		low := ir.Input{Name: in.Name, Type: string(cmp.Or(in.Type, v1alpha1.InputString))}
+		if in.Default != nil {
+			if err := json.Unmarshal(in.Default.Raw, &low.Default); err != nil {
+				errs = append(errs, fmt.Errorf("inputs: the default of %q: %w", in.Name, err))
+			} else if got := ir.TypeOf(low.Default); got != low.Type {
+				errs = append(errs, fmt.Errorf("inputs: the default of %q is of type %s, not %s", in.Name, got, low.Type))
+			}
+		}
+		out = append(out, low)
+	}
+	return out, errors.Join(errs...)
+}
+
+func inputNames(inputs []ir.Input) map[string]bool {
+	if len(inputs) == 0 {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, in := range inputs {
+		names[in.Name] = true
+	}
+	return names
 }
 
 // A Workflow deleted and created again gets a new UID, so it gets a new version.
@@ -585,6 +651,8 @@ func lowerPeople(path string, people *ir.Senders, names []string, policies map[s
 // lowerer lowers steps and checks that each step name is used once in the workflow, which
 // the CRD checks only within one list.
 type lowerer struct {
+	// inputs are the names that the Workflow declares, or nil.
+	inputs map[string]bool
 	// workflow is the Workflow's name, and agentWritten its definition's AgentWritten.
 	workflow     string
 	agentWritten bool
@@ -602,7 +670,7 @@ type lowerer struct {
 }
 
 func (l *lowerer) hide(s expr.Scope) expr.Scope {
-	s.Hidden = l.hidden
+	s.Hidden, s.Inputs = l.hidden, l.inputs
 	s.Stages = l.stages
 	s.Documents, s.DocumentReads = l.documents, l.documentReads
 	return s

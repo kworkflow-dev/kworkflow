@@ -4,8 +4,6 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 ## Workflow language
 
-**Declared inputs.** A Workflow doesn't declare the inputs it reads, so a typo such as `input.titel` fails only at run time. Add `spec.inputs`, a list of names with a type, a default and a description, and have the compiler check each `input.x` read and each trigger's `input` keys against it.
-
 **One expression form for conditions.** `if` and `filter` take bare CEL while most other fields take `${{ }}` templates, and mixing them up is the most common compile error. Accept a condition that is exactly one `${{ }}` hole, keep rejecting mixed text, and let `forEach.items` take bare CEL too.
 
 **One vocabulary for step outcomes.** `onReject`, `onTimeout` and `onFailure` take `fail` or `continue`, while `onDeadline` takes `reject` or `fail`. Make them all `fail` or `continue`, in the same breaking release as the next item.

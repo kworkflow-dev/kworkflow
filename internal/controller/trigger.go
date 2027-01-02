@@ -133,10 +133,10 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			compiled = *old
 		}
 		if s := meta.FindStatusCondition(t.Status.Conditions, "Scheduled"); s != nil && s.ObservedGeneration != t.Generation {
-			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{Type: "Scheduled", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotApplied", Message: "the controller can't read the Workflow, so the schedules may not match this generation"})
+			setCondition(&t.Status.Conditions, metav1.Condition{Type: "Scheduled", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotApplied", Message: "the controller can't read the Workflow, so the schedules may not match this generation"})
 		}
 	}
-	changed := meta.SetStatusCondition(&t.Status.Conditions, compiled)
+	changed := setCondition(&t.Status.Conditions, compiled)
 	if readErr != nil {
 		// A failed read says nothing about the Workflow. The schedules stay as they are
 		// unless the trigger is suspended, and the error comes back for a retry
@@ -160,12 +160,12 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if owns {
 		var scheduled metav1.Condition
 		scheduled, temporalErr = r.syncSchedules(ctx, &t, trig, def, err)
-		meta.SetStatusCondition(&t.Status.Conditions, scheduled)
+		setCondition(&t.Status.Conditions, scheduled)
 		if scheduled.Status == metav1.ConditionTrue {
 			recheck, temporalErr = r.reportFired(ctx, &t, trig)
 		}
 		if fired := meta.FindStatusCondition(t.Status.Conditions, "Fired"); fired != nil && fired.ObservedGeneration != t.Generation {
-			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{Type: "Fired", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotChecked", Message: "the controller has not checked the schedules of this generation"})
+			setCondition(&t.Status.Conditions, metav1.Condition{Type: "Fired", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotChecked", Message: "the controller has not checked the schedules of this generation"})
 		}
 	} else {
 		meta.RemoveStatusCondition(&t.Status.Conditions, "Scheduled")
@@ -247,7 +247,7 @@ func (r *WorkflowTriggerReconciler) reportFired(ctx context.Context, t *v1alpha1
 	case recheck == 0:
 		cond.Status, cond.Reason = metav1.ConditionTrue, "Fired"
 	}
-	meta.SetStatusCondition(&t.Status.Conditions, cond)
+	setCondition(&t.Status.Conditions, cond)
 	return recheck, nil
 }
 
@@ -374,7 +374,7 @@ func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context,
 	if len(policies) > 1 {
 		noun = "policies"
 	}
-	meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{
+	setCondition(&t.Status.Conditions, metav1.Condition{
 		Type: "SeparationOfDutiesUnenforced", Status: metav1.ConditionTrue, ObservedGeneration: t.Generation, Reason: engine.ErrInitiatorUnmapped,
 		Message: fmt.Sprintf("human tasks under %s %s fail for runs from %s: excludeInitiator is set, and the inbox can't map these sources' initiators to its people",
 			noun, strings.Join(policies, ", "), strings.Join(sources, ", ")),

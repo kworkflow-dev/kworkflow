@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -529,6 +530,15 @@ func (s *Stage) Step(name string) Step {
 // +kubebuilder:validation:XValidation:rule="(has(self.steps) ? 1 : 0) + (has(self.stages) ? 1 : 0) == 1",message="set exactly one of steps or stages"
 // +kubebuilder:validation:XValidation:rule="has(self.start) == has(self.stages)",message="set start with stages, and only with stages"
 type WorkflowSpec struct {
+	// Inputs are the values that a run takes, which expressions read as input.<name>. When it is set, a
+	// run starts only with these, each of its type, and the compiler refuses an input.<name> that
+	// isn't here. When it is unset, a run takes any input and nothing checks it.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Inputs []WorkflowInput `json:"inputs,omitempty"`
 	// HumanPolicies names the policies that approval and agent steps refer to.
 	// +optional
 	HumanPolicies map[string]HumanPolicy `json:"humanPolicies,omitempty"` //nolint:kubeapilinter // nomaps: a list keyed by name is on the roadmap
@@ -562,6 +572,38 @@ type WorkflowSpec struct {
 	// waitEvent's filter.
 	// +optional
 	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
+}
+
+// InputType is what an input holds. Nothing checks what is inside a list or an object.
+// +kubebuilder:validation:Enum=string;number;boolean;list;object
+type InputType string
+
+const (
+	InputString  InputType = "string"
+	InputNumber  InputType = "number"
+	InputBoolean InputType = "boolean"
+	InputList    InputType = "list"
+	InputObject  InputType = "object"
+)
+
+// WorkflowInput is a value that a run takes.
+type WorkflowInput struct {
+	// Name is how expressions read the value, as input.<name>.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Name string `json:"name"`
+	// Type defaults to string. A value of another type is refused and never converted.
+	// +optional
+	Type InputType `json:"type,omitempty"`
+	// Default is the value for a run that gets none or null. It has to be of the input's type. An input
+	// without a default is required.
+	// +optional
+	Default *apiextensionsv1.JSON `json:"default,omitempty"`
+	// Description says what the input is for, for the people and agents that start runs.
+	// +kubebuilder:validation:MaxLength=500
+	// +optional
+	Description string `json:"description,omitempty"`
 }
 
 // Conversation configures a run's thread and the messages people send to the run.

@@ -182,7 +182,9 @@ requests:
 ```
 
 When a maintainer writes `build this` in a thread, the run starts as that maintainer. `spec.conversation` is
-a different thing: the run's own thread. `input.talk` is a list, so that an expression can tell who said what,
+a different thing: the run's own thread. A Workflow that [declares its inputs](runtime.md#declared-inputs) also
+declares this key, as `{name: talk, type: object, default: {}}`. The default is for runs that start another way.
+`input.talk.messages` is a list, so that an expression can tell who said what,
 and a prompt gets the JSON that the channel's agent gets:
 
 ```json

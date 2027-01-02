@@ -26,7 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
-// MaxStartInput bounds a started run's input in the JSON encoding Temporal stores, where
+// MaxStartInput bounds a started run's input, defaults included, in the JSON encoding Temporal stores, where
 // encoding/json writes each <, > and & as a 6-byte escape.
 const MaxStartInput = 64 << 10
 
@@ -41,7 +41,7 @@ var (
 	errNoWorkflow   = httpx.Error(http.StatusNotFound, "no such workflow")
 	errBodyTooBig   = httpx.Error(http.StatusRequestEntityTooLarge, "the body is over 1 MiB")
 	errBadStart     = httpx.Error(http.StatusBadRequest, `the body must be one JSON object with an "input" object and an optional "id", "version" and "thread"`)
-	errInputTooBig  = httpx.Error(http.StatusRequestEntityTooLarge, "the input is over 64 KiB as stored JSON, where each <, > and & counts 6 bytes")
+	errInputTooBig  = httpx.Error(http.StatusRequestEntityTooLarge, "the input with its defaults is over 64 KiB as stored JSON, where each <, > and & counts 6 bytes")
 	errStartRefused = httpx.Error(http.StatusForbidden, "not allowed to start this workflow")
 )
 
@@ -125,9 +125,6 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (_ Started, err
 			b.refused(ctx, "run not started", c, err, "namespace", s.Namespace, "workflow", s.Workflow, "system", c.system())
 		}
 	}()
-	if encoded, _ := json.Marshal(s.Input); len(encoded) > MaxStartInput {
-		return Started{}, errInputTooBig
-	}
 	// An agent can't tell a missing Workflow from one that doesn't name it (TestStartRun).
 	noWorkflow := errNoWorkflow
 	if c.agent != "" {
@@ -169,6 +166,12 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (_ Started, err
 	}
 	if c.agent != "" && def.ExcludesInitiator() {
 		return Started{}, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
+	}
+	if s.Input, err = def.FillInput(s.Input); err != nil {
+		return Started{}, httpx.Error(http.StatusBadRequest, err.Error())
+	}
+	if encoded, _ := json.Marshal(s.Input); len(encoded) > MaxStartInput {
+		return Started{}, errInputTooBig
 	}
 	suffix := uuid.NewString()
 	if key := s.Key; key != "" {

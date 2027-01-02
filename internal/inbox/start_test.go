@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,8 @@ func TestStartRun(t *testing.T) {
 		startable(t, "team-a", name+"-asked", asked),
 		startable(t, "team-a", name+"-asked-broken", asked+broken),
 		startable(t, "team-a", name+"-asked-gated", asked, v1alpha1.ApprovalGatedAnnotation),
+		startable(t, "team-a", name+"-declared", "  inputs: [{name: issue, type: number}, {name: repo, default: a/b}]\n  allowedStarters: {policies: [maintainers], agents: [factory], concurrencyKey: \"${{ input.repo }}\"}\n"),
+		startable(t, "team-a", name+"-large-default", "  inputs: [{name: issue, default: "+strings.Repeat("x", 70<<10)+"}]\n  allowedStarters: {policies: [maintainers]}\n"),
 		startable(t, "team-b", name, asked),
 		startable(t, "team-a", name+"-agents", "  allowedStarters: {users: [alice], agents: [alice]}\n"),
 		startable(t, "team-a", name+"-only-agents", "  allowedStarters: {agents: [alice]}\n"),
@@ -348,6 +351,27 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, code)
 	})
 
+	t.Run("a start gives the inputs that the workflow declares", func(t *testing.T) {
+		for input, want := range map[string]string{
+			`{"issue": "7"}`:             `the input "issue" is of type string, not number`,
+			`{"issue": null, "isue": 7}`: `the input "issue" is missing; there is no input "isue", only issue, repo`,
+		} {
+			code, body := start(path+"-declared", "alice-token", `{"input": `+input+`}`, "")
+			require.Equal(t, http.StatusBadRequest, code, body)
+			require.JSONEq(t, `{"error": `+strconv.Quote(want)+`}`, body)
+		}
+		ib := *ib
+		ib.Access = nil
+		_, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: name + "-declared", Input: map[string]any{"issue": "7"}})
+		require.EqualError(t, err, `the input "issue" is of type string, not number`)
+
+		code, id := start(path+"-declared", "alice-token", `{"input": {"issue": 7, "repo": null}}`, "")
+		require.Equal(t, http.StatusCreated, code, id)
+		in := started(id)
+		require.Equal(t, map[string]any{"issue": 7.0, "repo": "a/b"}, in.Input)
+		require.Equal(t, engine.LaneKey{Namespace: "team-a", Group: name + "-declared", Key: "a/b"}.ID(), in.Lane, "the key reads the default")
+	})
+
 	t.Run("a start for an earlier version of the workflow", func(t *testing.T) {
 		code, body := start(path+"-asked", "alice-token", `{"input": {}, "version": "old/0"}`, "")
 		require.Equal(t, http.StatusConflict, code, body)
@@ -518,6 +542,7 @@ spec:
 		{"a workflow that doesn't compile", path + "-broken", "alice-token", empty, "", http.StatusConflict, ""},
 		{"a workflow an agent applied", path + "-gated", "alice-token", empty, "", http.StatusConflict, ""},
 		{"input over 64 KiB as stored JSON, where < counts 6 bytes", path, "alice-token", fmt.Sprintf(`{"input": {"x": %q}}`, strings.Repeat("<", MaxStartInput/5)), "", http.StatusRequestEntityTooLarge, "as stored JSON"},
+		{"a default over 64 KiB", path + "-large-default", "alice-token", empty, "", http.StatusRequestEntityTooLarge, "the input with its defaults is over 64 KiB"},
 		{"a body over 1 MiB", path, "alice-token", fmt.Sprintf(`{"input": {"x": %q}}`, strings.Repeat("a", 1<<20)), "", http.StatusRequestEntityTooLarge, "the body is over 1 MiB"},
 		{"input that isn't an object", path, "alice-token", `{"input": [1]}`, "", http.StatusBadRequest, ""},
 		{"no input", path, "alice-token", `{"id": "k2"}`, "", http.StatusBadRequest, ""},

@@ -74,6 +74,7 @@ func TestParseRejectsWhatTheAgentCannotDecide(t *testing.T) {
 		{"another kind", watch + "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n", "not Workflow or WorkflowTrigger"},
 		{"a lone workflow", strings.SplitN(watch, "---", 2)[0], "one Workflow and one WorkflowTrigger"},
 		{"a compile error", strings.Replace(watch, "${{ input.dashboard }}", "${{ steps.later.output }}", 1), "step \"diff\""},
+		{"an input that the trigger leaves out", strings.Replace(watch, "spec:\n  steps:", "spec:\n  inputs: [{name: dashboard}, {name: project}]\n  steps:", 1), `trigger "jira-dashboard-watch": input for workflow "jira-dashboard-watch": the input "project" is missing`},
 		{"a bad cron", strings.Replace(watch, "*/10 * * * *", "every ten minutes", 1), "cron"},
 		{"an annotation the platform sets", strings.Replace(watch, "  namespace: kagent\n", "  namespace: kagent\n  annotations: {kworkflow.dev/approved-workflow: \"uid/1\"}\n", 1), `annotation "kworkflow.dev/approved-workflow": the platform sets`},
 		{"annotations past the limit", strings.Replace(watch, "  namespace: kagent\n", "  namespace: kagent\n  annotations: {a: &v "+strings.Repeat("x", 40<<10)+", b: *v}\n", 1), "annotations total 81922 bytes, the limit is 65536"},

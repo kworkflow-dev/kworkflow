@@ -172,7 +172,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `place` _[ConversationPlace](#conversationplace)_ | Place says where people see the run's work. thread, the default, gives the run a thread when it<br />starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it<br />ends well before that. none gives it no thread, so its human tasks show only in the inbox. When<br />someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with<br />allowedStarters.requests. With none, conversation.agent answers only messages sent through the<br />inbox API. |  | Enum: [thread whenNeeded none] <br />Optional: \{\} <br /> |
+| `place` _[ConversationPlace](#conversationplace)_ | Place says where people see the run's work. thread, the default, gives the run a thread when it<br />starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it<br />ends well before that. none gives it no thread, so its human tasks show only in the inbox. When<br />someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with<br />allowedStarters.requests. channel shows a run that someone asked for in a Slack thread in a channel of<br />its own, which the bridge opens from that thread, and needs allowedStarters.requests. Such a run stays<br />in the thread where it was asked when the bridge can't open the channel within 5 minutes, and a run that<br />nobody asked for in a chat gets a thread as with thread. With none, conversation.agent answers only<br />messages sent through the inbox API. |  | Enum: [thread whenNeeded none channel] <br />Optional: \{\} <br /> |
 | `detail` _[ConversationDetail](#conversationdetail)_ | Detail says how much of an agent's work the run's Slack thread shows. short, the default, shows<br />none of it: the first message counts the agent's tool calls and says when the latest was. full<br />also posts what the agent writes between tool calls, and for each tool call its name, whether<br />it failed, and one line of one input (command, file_path, pattern, query, path or url) that is<br />cut to 150 characters. Never a result, reasoning or another input. The same people read the<br />run's thread, so with full they read the commands that an agent runs. kworkflow hides secrets<br />of known shapes, such as tokens, keys, passwords in a URL and Authorization headers, in the<br />words, the tool names and the inputs. It can't hide a secret that looks like any other word,<br />and may not hide one that the agent spreads over two texts, so don't use full with agents<br />whose commands or words can hold one. |  | Enum: [short full] <br />Optional: \{\} <br /> |
 | `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine drops invisible format characters, folds the title to<br />one line and cuts it to 200 characters. Everyone who may read the run sees it. When it<br />fails to evaluate, the run goes on without a title. |  | Optional: \{\} <br /> |
 | `about` _string_ | About says in a sentence or two what the run is about, such as a summary of the issue it works<br />on. It is Markdown, and the first message of the run's Slack thread quotes it under the title.<br />May contain $\{\{ \}\} expressions over input, run, event and any step. The engine evaluates it<br />each time that a top-level step it reads has succeeded, and at the start when it reads none. A<br />step that hasn't run yet has the status pending, so check steps.<name>.status before you read<br />the output of a later one. When the text fails to evaluate or comes out empty, the thread shows<br />what it had before, and the run goes on. A text over 500 characters is cut to 350 or fewer.<br />Everyone who may read the run and everyone in its Slack channel sees it. |  | Optional: \{\} <br /> |
@@ -208,7 +208,7 @@ _Underlying type:_ _string_
 ConversationPlace is where people see a run's work.
 
 _Validation:_
-- Enum: [thread whenNeeded none]
+- Enum: [thread whenNeeded none channel]
 
 _Appears in:_
 - [Conversation](#conversation)
@@ -218,6 +218,7 @@ _Appears in:_
 | `thread` |  |
 | `whenNeeded` |  |
 | `none` |  |
+| `channel` |  |
 
 
 #### ConversationResult

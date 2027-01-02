@@ -81,8 +81,7 @@ const (
 	// PlaceWhenNeeded gives a run a thread when it needs a person or fails.
 	PlaceWhenNeeded Place = "whenNeeded"
 	PlaceNone       Place = "none"
-	// PlaceChannel shows a run that a person asked for in a channel of its own. Neither the API nor the compiler takes
-	// it yet.
+	// PlaceChannel shows a run that a person asked for in a channel of its own.
 	PlaceChannel Place = "channel"
 )
 

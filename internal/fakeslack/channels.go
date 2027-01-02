@@ -73,7 +73,14 @@ func (f *Server) create(w http.ResponseWriter, r *http.Request) {
 	defer f.Mu.Unlock()
 	delete(f.opening, session)
 	f.Next++
-	id := fmt.Sprintf("CC%d", f.Next)
+	// Each fake has channel IDs of its own, as Slack's are unique, so that threads that a Temporal server keeps from
+	// an earlier test never share one.
+	id := fmt.Sprintf("CC%s%d", strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, f.URL), f.Next)
 	f.Channels[id] = map[string]any{"id": id, "is_channel": true, "name": r.Form.Get("name")}
 	f.opened[session] = id
 	if i >= 0 {

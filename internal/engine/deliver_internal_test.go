@@ -40,9 +40,17 @@ func deliverToLockedSession(t *testing.T, spent deliveryTime) *temporal.Applicat
 	if err := v.Get(&ref); err != nil {
 		t.Fatal(err)
 	}
+	v, err = env.ExecuteActivity(a.AwaitTask, AwaitTaskInput{Namespace: "n", Agent: "a", TaskID: ref.TaskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap TaskSnapshot
+	if err := v.Get(&snap); err != nil || snap.Request == nil {
+		t.Fatalf("snapshot = %+v, %v", snap, err)
+	}
 	env.SetHeartbeatDetails(spent)
 	_, err = env.ExecuteActivity(a.DeliverAnswer, DeliverInput{
-		Namespace: "n", Agent: "a", TaskID: ref.TaskID, ContextID: ref.ContextID, MessageID: "answer-1", RequestKey: "r1",
+		Namespace: "n", Agent: "a", TaskID: ref.TaskID, ContextID: ref.ContextID, MessageID: "answer-1", RequestKey: snap.Request.Key(),
 		Answer: kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: "r1", Answers: [][]string{{"A"}}},
 	})
 	app, ok := errors.AsType[*temporal.ApplicationError](err)

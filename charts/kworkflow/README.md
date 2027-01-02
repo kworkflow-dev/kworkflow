@@ -4,7 +4,7 @@ Declarative workflows across kagent agents and humans, run on Temporal. [docs/op
 explains how to deploy and run it.
 
 helm-docs generates this file from the comments in values.yaml. Edit those, then run
-`go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file`
+`go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.16.1 --chart-search-root charts --sort-values-order file`
 from the repository root.
 
 ## Values

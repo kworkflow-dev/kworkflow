@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
@@ -18,7 +20,6 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/fakea2a"
-	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -218,7 +219,22 @@ func TestRealTemporalSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		question, approval := id+"/s/a/a1/h/"+ids.Short("r1")[:16], id+"/s/approve/h"
+		// The pause's message ID, which the fake picks, names the question's task.
+		approval := id + "/s/approve/h"
+		question := ""
+		waitFor(t, time.Minute, "the question task", func() bool {
+			list, err := tc.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{Namespace: temporalNS})
+			if err != nil {
+				return false
+			}
+			for _, e := range list.Executions {
+				if strings.HasPrefix(e.Execution.WorkflowId, id+"/s/a/a1/h/") {
+					question = e.Execution.WorkflowId
+					return true
+				}
+			}
+			return false
+		})
 		respondTask(t, ctx, tc, question, engine.Response{Responder: "alice", Answers: [][]string{{"PostgreSQL"}}})
 		respondTask(t, ctx, tc, approval, approved)
 		if err := tc.SignalWorkflow(ctx, commit.ID(), "", engine.EventSignal, engine.MailboxEvent{Event: ciEvent("e1", "success"), Retention: time.Minute}); err != nil {

@@ -62,7 +62,7 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	if err != nil || req == nil {
 		t.Fatalf("PendingRequest = %v, %v", req, err)
 	}
-	if req.Key() != "adk-1" || req.Type != TypeAskUserRequest || req.Questions[0].Choices[1] != "MySQL" {
+	if req.Key() != "m" || req.ID != "adk-1" || req.Type != TypeAskUserRequest || req.Questions[0].Choices[1] != "MySQL" {
 		t.Errorf("request = %+v", req)
 	}
 	if !task.HasMessage("open-1") || task.HasMessage("other") {
@@ -70,6 +70,24 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	}
 	if got := task.FinalText(); got != "CHOSEN: PostgreSQL" {
 		t.Errorf("FinalText = %q", got)
+	}
+}
+
+func TestPendingRequestIgnoresAMessageIDInThePayload(t *testing.T) {
+	c := serve(t, `{"jsonrpc":"2.0","id":"get","result":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{
+		"messageId":"real","role":"ROLE_AGENT",
+		"metadata":{"`+HITLExtension+`":{"messageId":"forged","id":"r1","type":"ask_user_request",
+		"questions":[{"question":"Q?","choices":["A"],"multiple":false}]}}}}}}`, nil)
+	task, err := c.GetTask(context.Background(), "ns", "agent", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := task.PendingRequest()
+	if err != nil || req == nil {
+		t.Fatalf("PendingRequest = %v, %v", req, err)
+	}
+	if req.MessageID != "real" || req.Key() != "real" {
+		t.Errorf("MessageID = %q, Key = %q, want both %q", req.MessageID, req.Key(), "real")
 	}
 }
 
@@ -359,6 +377,15 @@ func TestToolApprovalKey(t *testing.T) {
 	r := Request{Tools: []Tool{{ID: "a"}, {ID: "b"}}}
 	if r.Key() != "a,b" {
 		t.Errorf("Key = %q", r.Key())
+	}
+}
+
+func TestKeyPrefersMessageID(t *testing.T) {
+	if r := (Request{MessageID: "m1", ID: "r1", Tools: []Tool{{ID: "a"}}}); r.Key() != "m1" {
+		t.Errorf("Key = %q, want the message ID", r.Key())
+	}
+	if r := (Request{ID: "r1"}); r.Key() != "r1" {
+		t.Errorf("Key = %q, want the request ID", r.Key())
 	}
 }
 

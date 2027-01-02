@@ -34,16 +34,33 @@ func activityEnv(a *engine.Activities) *testsuite.TestActivityEnvironment {
 }
 
 func deliver(a *engine.Activities, ref *engine.TaskRef, key, requestID string) error {
+	return deliverMessage(a, ref, "answer-1", key, requestID)
+}
+
+func deliverMessage(a *engine.Activities, ref *engine.TaskRef, messageID, key, requestID string) error {
 	_, err := activityEnv(a).ExecuteActivity(a.DeliverAnswer, engine.DeliverInput{
 		Namespace:  "n",
 		Agent:      "a",
 		TaskID:     ref.TaskID,
 		ContextID:  ref.ContextID,
-		MessageID:  "answer-1",
+		MessageID:  messageID,
 		RequestKey: key,
 		Answer:     kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: requestID, Answers: [][]string{{"A"}}},
 	})
 	return err
+}
+
+// pendingKey is the Key of the request the task is paused on, as AwaitTask reports it.
+func pendingKey(t *testing.T, a *engine.Activities, ref *engine.TaskRef) string {
+	t.Helper()
+	snap, err := await(a, ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Request == nil {
+		t.Fatalf("snapshot %+v has no pending request", snap)
+	}
+	return snap.Request.Key()
 }
 
 func setup(t *testing.T, stages ...fakea2a.Stage) (*fakea2a.Server, *engine.Activities, *engine.TaskRef) {
@@ -94,11 +111,12 @@ func TestDeliverIsIdempotent(t *testing.T) {
 		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
 		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r2", "Next?", "A")},
 	)
-	if err := deliver(a, ref, "r1", "r1"); err != nil {
+	key := pendingKey(t, a, ref)
+	if err := deliver(a, ref, key, "r1"); err != nil {
 		t.Fatal(err)
 	}
 	// A retry finds our message in history and stops, even though a new request is pending.
-	if err := deliver(a, ref, "r1", "r1"); err != nil {
+	if err := deliver(a, ref, key, "r1"); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if n := len(fake.Answers()); n != 1 {
@@ -112,10 +130,11 @@ func TestDeliverRetryAfterLostResponseSucceeds(t *testing.T) {
 		fakea2a.Stage{State: working},
 	)
 	fake.AnswerFault = []fakea2a.Fault{{Accept: true, Code: -32000, Message: "connection reset"}}
-	if err := deliver(a, ref, "r1", "r1"); err == nil {
+	key := pendingKey(t, a, ref)
+	if err := deliver(a, ref, key, "r1"); err == nil {
 		t.Fatal("first attempt should report the lost response")
 	}
-	if err := deliver(a, ref, "r1", "r1"); err != nil {
+	if err := deliver(a, ref, key, "r1"); err != nil {
 		t.Fatalf("retry should find the answer in history: %v", err)
 	}
 	if n := len(fake.Answers()); n != 1 {
@@ -134,7 +153,7 @@ func TestDeliverToALockedSessionAsksForARetry(t *testing.T) {
 	// A locked session (kagent #3312) reads as paused but refuses every send. The decision
 	// must survive, so the activity asks for a retry instead of failing the step as ended.
 	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A"), Locked: true})
-	err := deliver(a, ref, "r1", "r1")
+	err := deliver(a, ref, pendingKey(t, a, ref), "r1")
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
 	if engine.ErrorType(err) != engine.ErrSessionLocked || !ok || app.NonRetryable() {
 		t.Fatalf("want a retryable %s, got %v", engine.ErrSessionLocked, err)
@@ -155,11 +174,12 @@ func TestDeliverFindsAnEarlierAnswerBeforeHittingTheLock(t *testing.T) {
 		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
 		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A"), Locked: true},
 	)
-	if err := deliver(a, ref, "r1", "r1"); err != nil {
+	key := pendingKey(t, a, ref)
+	if err := deliver(a, ref, key, "r1"); err != nil {
 		t.Fatal(err)
 	}
 	// The answer landed before the lock. A retry sees it in history and sends nothing.
-	if err := deliver(a, ref, "r1", "r1"); err != nil {
+	if err := deliver(a, ref, key, "r1"); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if n := len(fake.Answers()); n != 1 {
@@ -181,7 +201,7 @@ func await(a *engine.Activities, ref *engine.TaskRef, lastKey string) (*engine.T
 
 func TestAwaitTaskIgnoresTheRequestAlreadyHandled(t *testing.T) {
 	_, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
-	_, err := await(a, ref, "r1")
+	_, err := await(a, ref, pendingKey(t, a, ref))
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
 	if !ok || app.NonRetryable() {
 		t.Fatalf("want a retryable no-change error, got %v", err)
@@ -195,6 +215,51 @@ func TestAwaitTaskIgnoresTheRequestAlreadyHandled(t *testing.T) {
 	}
 }
 
+func TestAwaitTaskServesASecondPauseWithTheSameRequestID(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		first string
+		again string
+	}{
+		{"different text", "First?", "Second?"},
+		{"same text", "First?", "First?"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake, a, ref := setup(t,
+				fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", tt.first, "A")},
+				fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", tt.again, "A")},
+			)
+			first, err := await(a, ref, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.Request == nil || first.Request.ID != "r1" {
+				t.Fatalf("first snapshot = %+v", first)
+			}
+			firstKey := first.Request.Key()
+			if err := deliver(a, ref, firstKey, "r1"); err != nil {
+				t.Fatal(err)
+			}
+			second, err := await(a, ref, firstKey)
+			if err != nil {
+				t.Fatalf("second pause was not served with the first key as LastKey: %v", err)
+			}
+			if second.Request == nil || second.Request.ID != "r1" || second.Request.Questions[0].Question != tt.again {
+				t.Fatalf("second snapshot = %+v", second)
+			}
+			if second.Request.Key() == firstKey {
+				t.Errorf("second pause has the first pause's key %q", firstKey)
+			}
+			if err := deliverMessage(a, ref, "answer-2", firstKey, "r1"); engine.ErrorType(err) != engine.ErrRequestChanged {
+				t.Fatalf("stale answer error = %v, want %s", err, engine.ErrRequestChanged)
+			}
+			if n := len(fake.Answers()); n != 1 {
+				t.Errorf("answers = %d, want 1: the stale answer must not be sent", n)
+			}
+		})
+	}
+}
+
 // TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask polls an agent whose task holds words, tool names,
 // arguments and results, and wants none of them in what reaches Temporal.
 func TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask(t *testing.T) {
@@ -204,7 +269,13 @@ func TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask(t *testing.T) {
 		{State: paused, Request: fakea2a.AskUser("r1", "secret question?", "A"), Artifacts: fakea2a.ToolCalls(at, at.Add(time.Minute))},
 	} {
 		_, a, ref := setup(t, stage)
-		_, err := await(a, ref, "r1")
+		snap, err := await(a, ref, "")
+		if err == nil {
+			if snap.Request == nil {
+				t.Fatalf("snapshot %+v has no pending request", snap)
+			}
+			_, err = await(a, ref, snap.Request.Key())
+		}
 		app, ok := errors.AsType[*temporal.ApplicationError](err)
 		if !ok || app.NonRetryable() {
 			t.Fatalf("want a retryable no-change error, got %v", err)
@@ -220,6 +291,13 @@ func TestAwaitTaskTellsOnlyTheCountTheTimeAndTheTask(t *testing.T) {
 func TestAwaitTaskReportsOnlyOutcomesTheWorkflowCanAct(t *testing.T) {
 	nested := fakea2a.AskUser("r1", "Q?", "A")
 	nested["nested"] = map[string]any{"subagent_name": "child"}
+	mixedTools := map[string]any{
+		"type": "tool_approval_request",
+		"tools": []map[string]any{
+			{"id": "t1", "name": "x", "args": map[string]any{}},
+			{"id": "", "name": "y", "args": map[string]any{}},
+		},
+	}
 	tests := []struct {
 		name    string
 		stage   fakea2a.Stage
@@ -233,6 +311,8 @@ func TestAwaitTaskReportsOnlyOutcomesTheWorkflowCanAct(t *testing.T) {
 		{"prose pause", fakea2a.Stage{State: paused}, "", engine.ErrUnanswerable},
 		{"nested request", fakea2a.Stage{State: paused, Request: nested}, "", engine.ErrNested},
 		{"request with no id and no tools", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("", "Q?", "A")}, "", engine.ErrUnanswerable},
+		{"tool approval with no tool ID", fakea2a.Stage{State: paused, Request: fakea2a.ToolApproval("", "x")}, "", engine.ErrUnanswerable},
+		{"tool approval with one tool with no ID", fakea2a.Stage{State: paused, Request: mixedTools}, "", engine.ErrUnanswerable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -253,7 +333,7 @@ func TestAwaitTaskReportsOnlyOutcomesTheWorkflowCanAct(t *testing.T) {
 			if tt.outcome == engine.OutcomeCompleted && snap.Text != "done" {
 				t.Errorf("text = %q", snap.Text)
 			}
-			if tt.outcome == engine.OutcomeNeedsHuman && (snap.Request == nil || snap.Request.Key() != "r1") {
+			if tt.outcome == engine.OutcomeNeedsHuman && (snap.Request == nil || snap.Request.ID != "r1" || snap.Request.Key() == "") {
 				t.Errorf("request = %+v", snap.Request)
 			}
 		})
@@ -348,9 +428,12 @@ func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
 	var ref engine.TaskRef
 	require.NoError(t, v.Get(&ref))
 	require.True(t, ref.Tenant)
-	_, err = activityEnv(a).ExecuteActivity(a.AwaitTask, engine.AwaitTaskInput{Namespace: "team-a", Agent: "a", TaskID: ref.TaskID, Tenant: ref.Tenant})
+	v, err = activityEnv(a).ExecuteActivity(a.AwaitTask, engine.AwaitTaskInput{Namespace: "team-a", Agent: "a", TaskID: ref.TaskID, Tenant: ref.Tenant})
 	require.NoError(t, err)
-	_, err = activityEnv(a).ExecuteActivity(a.DeliverAnswer, engine.DeliverInput{Namespace: "team-a", Agent: "a", TaskID: ref.TaskID, Tenant: ref.Tenant, ContextID: ref.ContextID, MessageID: "answer-1", RequestKey: "r1",
+	var snap engine.TaskSnapshot
+	require.NoError(t, v.Get(&snap))
+	require.NotNil(t, snap.Request)
+	_, err = activityEnv(a).ExecuteActivity(a.DeliverAnswer, engine.DeliverInput{Namespace: "team-a", Agent: "a", TaskID: ref.TaskID, Tenant: ref.Tenant, ContextID: ref.ContextID, MessageID: "answer-1", RequestKey: snap.Request.Key(),
 		Answer: kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: "r1", Answers: [][]string{{"A"}}}})
 	require.NoError(t, err)
 	_, err = activityEnv(a).ExecuteActivity(a.CancelTask, "team-a", "a", ref.TaskID, ref.Tenant)
@@ -420,7 +503,7 @@ func TestDeliverToATaskThatEndsDuringTheSendIsFinal(t *testing.T) {
 	// The task was paused when checked and had ended by the time the answer arrived.
 	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
 	fake.AnswerFault = []fakea2a.Fault{{Code: -32004, Message: "task is in a terminal state"}}
-	err := deliver(a, ref, "r1", "r1")
+	err := deliver(a, ref, pendingKey(t, a, ref), "r1")
 	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrTaskEnded || !ok || !app.NonRetryable() {
 		t.Fatalf("error = %v, want non-retryable %s", err, engine.ErrTaskEnded)
 	}
@@ -430,7 +513,7 @@ func TestDeliverToACrashedRuntimeFailsTheAttempt(t *testing.T) {
 	// ErrRuntimeCrashed in go/core/internal/service/session/interactions.go at kagent v1.1.0.
 	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
 	fake.AnswerFault = []fakea2a.Fault{{Code: -32603, Message: "The runtime crashed before this turn completed.", Metadata: map[string]string{"reason": "KAGENT_RUNTIME_CRASHED"}}}
-	err := deliver(a, ref, "r1", "r1")
+	err := deliver(a, ref, pendingKey(t, a, ref), "r1")
 	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrAgentFailed || !ok || !app.NonRetryable() {
 		t.Fatalf("error = %v, want non-retryable %s, which retries the step", err, engine.ErrAgentFailed)
 	}
@@ -505,7 +588,7 @@ spec:
 	require.NoError(t, err)
 	var ref engine.TaskRef
 	require.NoError(t, v.Get(&ref))
-	refused(deliver(a, &ref, "r1", "r1"))
+	refused(deliver(a, &ref, pendingKey(t, a, &ref), "r1"))
 	require.Empty(t, fake.Answers(), "the answer reached the gateway")
 }
 

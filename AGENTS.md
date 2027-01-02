@@ -144,7 +144,7 @@ Check for unreachable code. The command must print nothing. It exits 0 even when
 some, so read its output:
 
 ```shell
-go run golang.org/x/tools/cmd/deadcode@v0.51.0 -test -tags e2e,load ./...
+go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test -tags e2e,load ./...
 ```
 
 Regenerate the deepcopy code and the CRDs. If `git diff` then shows a change, commit it:
@@ -160,7 +160,7 @@ key with such a comment, it leaves out each key without one, so give every key a
 its own comment. Run:
 
 ```shell
-go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
+go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.16.1 --chart-search-root charts --sort-values-order file
 go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
 go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
 ```
@@ -175,7 +175,7 @@ TEMPORAL_ADDRESS=localhost:7233 go test ./... -race -count=1 -timeout 20m -cover
 go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out && tail -n +2 expr.out >> coverage.out
 TEMPORAL_ADDRESS=localhost:7233 go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
 hack/coverage.sh coverage.out
-go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 python3 -B -m unittest discover -s hack
 ```
 

@@ -102,7 +102,7 @@ jobs:
       - name: Vet
         run: go vet ./... && go vet -tags e2e ./test/e2e && go vet -tags load ./test/load
       - name: Check for known vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       # go fix -diff exits 1 when a modernizer would change a file.
       - name: Check modernizers have nothing left to do
         run: go fix -diff ./... && go fix -diff -tags e2e ./test/e2e && go fix -diff -tags load ./test/load
@@ -117,7 +117,7 @@ jobs:
       # aren't reported. The tags include the end-to-end and load tests that use some of them.
       - name: Check for unreachable code
         run: |
-          out=$(go run golang.org/x/tools/cmd/deadcode@v0.51.0 -test -tags e2e,load ./...)
+          out=$(go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test -tags e2e,load ./...)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       - name: Check generated files
         run: |
@@ -586,7 +586,7 @@ jobs:
           name: docs
       - name: Check the generated references
         run: |
-          go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
+          go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.16.1 --chart-search-root charts --sort-values-order file
           go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
           go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
           git diff --exit-code

@@ -1082,6 +1082,9 @@ func TestCompileErrors(t *testing.T) {
 			wf.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
 			wf.Spec.Conversation = &v1alpha1.Conversation{Place: v1alpha1.PlaceChannel}
 		}, "conversation.place: channel needs allowedStarters.requests"},
+		{"a channel for a run without allowedStarters", func(wf *v1alpha1.Workflow) {
+			wf.Spec.Conversation = &v1alpha1.Conversation{Place: v1alpha1.PlaceChannel}
+		}, "conversation.place: channel needs allowedStarters.requests"},
 		{"requests for agents only", requested(&v1alpha1.Starters{Agents: []string{"factory"}}, v1alpha1.StartRequest{Text: "fix <issue>"}), "allowedStarters.requests: only a person asks this way"},
 		{"allowedStarters with a step that reads event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}

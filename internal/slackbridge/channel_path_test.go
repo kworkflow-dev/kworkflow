@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,6 +41,8 @@ func TestARunInAChannelOfItsOwnOnTheWholePath(t *testing.T) {
 	t.Cleanup(func() {
 		_ = p.client.TerminateWorkflow(context.Background(), "chat/slack/T1/"+channel+"/"+channel, "", "the test is over")
 	})
+	first := p.fs.Sent(func(q fakeslack.Post) bool { return q.Channel == channel })[0]
+	require.True(t, originCopy(slack.Msg{Blocks: first.Blocks}), "the channel begins with Slack's copy of alice's message")
 	p.soon("the checklist in the channel", func() bool {
 		return len(p.fs.Sent(func(q fakeslack.Post) bool {
 			return q.Channel == channel && q.Bot == "" && strings.Contains(q.Text, "Ship 5?")

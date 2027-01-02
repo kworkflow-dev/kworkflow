@@ -32,7 +32,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tsenart/vegeta/v12 v12.13.0
 	github.com/twmb/franz-go v1.22.5
-	github.com/twmb/franz-go/pkg/kfake v0.0.0-20270102052127-21a899dc4498
+	github.com/twmb/franz-go/pkg/kfake v0.0.0-20270102061328-7f1884f99cc3
 	github.com/twmb/franz-go/pkg/kmsg v1.15.3
 	github.com/yuin/goldmark/v2 v2.2.1
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.73.0

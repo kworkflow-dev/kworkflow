@@ -2632,6 +2632,7 @@ What to change after an access error:
 | `feature_disabled`, `user_not_enabled` | Ask an admin of the Slack workspace to turn the feature on for the app. Slack may refuse any method with these, posts too |
 | `missing_scope` on `agents.conversations.create` or `conversations.info` | Add `code_channels:manage` or `channels:read`, as the [manifest](slack-app-manifest.yaml) has them. Then install the app again. It fires no alert: `kw_chat_gave_up_total{kind="channel"}` counts the run, and the bridge's line `no code channel` has the error |
 | `invalid_origin_link`, `origin_channel_externally_shared`, `origin_channel_is_file_channel` | Only a code channel gets these, and they fire no alert. Its run goes on in its thread |
+| `not_authorized` on `agents.conversations.setView` or `agents.conversations.setProperties` | Slack gives this for a channel that isn't a code channel of this app. Nothing for you to change, unless somebody pointed a run at a channel by hand |
 
 Each failure is in three places. The metric fires the alert, and has only the method and Slack's error.
 The bridge's log line has the detail and a `TraceID`. The trace has the failed span, with its cause, and

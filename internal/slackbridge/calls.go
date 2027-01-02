@@ -41,7 +41,7 @@ const denied = "denied"
 
 // accessCodes are Slack's errors that last until someone changes the app, its token or the channel.
 var accessCodes = []string{"access_denied", "account_inactive", "channel_not_found", "ekm_access_denied", "feature_disabled", "invalid_auth",
-	"invalid_origin_link", "is_archived", "missing_scope", "no_permission", "not_allowed_token_type", "not_authed", "not_in_channel",
+	"invalid_origin_link", "is_archived", "missing_scope", "no_permission", "not_allowed_token_type", "not_authed", "not_authorized", "not_in_channel",
 	"org_login_required", "origin_channel_externally_shared", "origin_channel_is_file_channel", "restricted_action", "team_access_not_granted",
 	"token_expired", "token_revoked", "user_not_enabled"}
 

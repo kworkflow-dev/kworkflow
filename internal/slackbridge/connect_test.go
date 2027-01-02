@@ -34,7 +34,7 @@ import (
 // Slack leaves out is_stranger for a member.
 func member(address string) map[string]any {
 	return map[string]any{"team_id": "T1", "deleted": false, "is_bot": false, "is_restricted": false, "is_ultra_restricted": false,
-		"is_email_confirmed": true, "profile": map[string]any{"email": address}}
+		"is_email_confirmed": true, "name": strings.Split(address, "@")[0], "profile": map[string]any{"email": address}}
 }
 
 // server is a server whose /v1/connect gives name for the address jane@example.com, as a record's would.
@@ -43,6 +43,17 @@ type directory struct {
 	asked []string // the account header and the address of each call
 	by    map[string]string
 	delay time.Duration // how long a call waits before it answers
+	// offers has the server give a link, numbered by the call, to an address that no record has, as one that runs with links does.
+	offers bool
+	named  []string // the handle and the workspace of each call
+	// listed is the account header of the account that a record lists now, if any.
+	listed string
+}
+
+func (d *directory) list(account string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.listed = account
 }
 
 func (d *directory) calls() int {
@@ -52,17 +63,27 @@ func (d *directory) calls() int {
 }
 
 func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Address string }
+	var in struct{ Address, Handle, Workspace string }
 	body, _ := io.ReadAll(r.Body)
 	_ = json.Unmarshal(body, &in)
 	d.mu.Lock()
 	d.asked = append(d.asked, r.Header.Get(inbox.AccountHeader)+" "+in.Address)
+	d.named = append(d.named, in.Handle+" in "+in.Workspace)
 	name, ok := d.by[in.Address]
-	delay := d.delay
+	delay, link, listed := d.delay, d.offers && in.Handle != "", d.listed != "" && d.listed == r.Header.Get(inbox.AccountHeader)
+	n := len(d.asked)
 	d.mu.Unlock()
 	select {
 	case <-time.After(delay):
 	case <-r.Context().Done():
+		return
+	}
+	if listed && r.URL.Path == "/v1/admitted" {
+		writeJSON(w, inbox.Admitted{User: "kim", Source: inbox.SourceRecord})
+		return
+	}
+	if !ok && link && r.URL.Path == "/v1/connect" {
+		writeJSON(w, map[string]string{"url": fmt.Sprintf(linkFor, n)})
 		return
 	}
 	if !ok || r.URL.Path != "/v1/connect" {
@@ -72,6 +93,9 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]string{"name": name})
 }
+
+// linkFor is the link that the n-th call gets. Its secret part must show in no log, span or metric.
+const linkFor = "https://inbox.example.com/?link=kw1.secret%d"
 
 type connecting struct {
 	b   *apis
@@ -88,14 +112,16 @@ func newConnecting(t *testing.T, scopes ...string) *connecting {
 	}
 	srv := httptest.NewServer(c.dir)
 	t.Cleanup(srv.Close)
-	c.b = &apis{slack: c.fs.web(), inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: Config{ConnectByEmail: true}, tried: cache.NewLRUExpireCache(maxTried),
+	c.b = &apis{slack: c.fs.web(), inbox: &Inbox{URL: srv.URL, TokenFile: tokenFile(t), HTTP: srv.Client()}, config: Config{Connect: true}, tried: cache.NewLRUExpireCache(maxTried),
 		logger: slog.New(slog.NewJSONHandler(c.log, nil))}
 	return c
 }
 
 func (c *connecting) say(t *testing.T, team, user string) string {
 	t.Helper()
-	return c.b.unknown(t.Context(), team, user, runUnmapped)
+	text, blocks := c.b.unknown(t.Context(), team, user, runUnmapped)
+	require.Empty(t, blocks, "a note without a link has no button")
+	return text
 }
 
 const connectedFor = "I've connected your Slack account. In kworkflow you are *Jane Doe*. If that's you, ask me again. If not, tell an operator, and don't use me until then."
@@ -159,7 +185,7 @@ func TestWhatSlackSaysOfAMemberDecides(t *testing.T) {
 	})
 	t.Run("without the setting nothing is asked", func(t *testing.T) {
 		c := newConnecting(t)
-		c.b.config.ConnectByEmail = false
+		c.b.config.Connect = false
 		c.fs.SetUser("UJANE", member("jane@example.com"))
 		require.Equal(t, runUnmapped, c.say(t, "T1", "UJANE"))
 		require.Zero(t, c.fs.Methods["users.info"])
@@ -207,7 +233,7 @@ func TestAnAccountThatIsNotConnectedCostsOneCall(t *testing.T) {
 	}
 	before := c.fs.Methods["users.info"]
 	for range 5 {
-		require.Equal(t, runUnmapped, c.say(t, "T1", "ULIMIT"))
+		require.Equal(t, tryAgain, c.say(t, "T1", "ULIMIT"))
 	}
 	require.Equal(t, before+1, c.fs.Methods["users.info"], "one call that Slack limited, and no more")
 	require.Contains(t, c.log.String(), `"account":"T1/ULIMIT"`, "the log says whose account it was")
@@ -232,7 +258,7 @@ func TestACancelledFirstCallerCostsNobodyTheAnswer(t *testing.T) {
 	before := selecting()
 	first, cancel := context.WithCancel(t.Context())
 	left := make(chan bool)
-	go func() { _, ok := c.b.connect(first, "T1", "UJANE"); left <- ok }()
+	go func() { left <- c.b.connect(first, "T1", "UJANE").outcome == didConnect }()
 	<-reached
 	joinedCaller := make(chan string, 1)
 	go func() { joinedCaller <- c.say(t, "T1", "UJANE") }()
@@ -259,7 +285,7 @@ func TestATryThatRanOutOfTimeIsAskedAgain(t *testing.T) {
 	c.dir.by["other@example.com"] = "Other"
 	serverWithin = testutil.Scale(300 * time.Millisecond)
 	c.dir.delay = testutil.Scale(5 * time.Second)
-	require.Equal(t, runUnmapped, c.say(t, "T1", "UOTHER"))
+	require.Equal(t, tryAgain, c.say(t, "T1", "UOTHER"))
 	c.dir.mu.Lock()
 	c.dir.delay = 0
 	c.dir.mu.Unlock()
@@ -299,7 +325,7 @@ func TestOneTryServesEveryWaitingCall(t *testing.T) {
 	}
 	left, cancel := context.WithCancel(t.Context())
 	done := make(chan bool)
-	go func() { _, ok := c.b.connect(left, "T1", "UJANE"); done <- ok }()
+	go func() { done <- c.b.connect(left, "T1", "UJANE").outcome == didConnect }()
 	joined(t, before+7)
 	cancel()
 	select {

@@ -526,7 +526,7 @@ tests:
       - failedTemplate:
           errorMessage: slack.mode must be socket or webhook
 
-  - it: tells the bridge to connect people by address only when the setting is on
+  - it: tells the bridge to connect people only when a way to connect is on
     set:
       slack.enabled: true
       server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
@@ -534,7 +534,7 @@ tests:
     asserts:
       - notMatchRegex:
           path: data["config.json"]
-          pattern: connectByEmail
+          pattern: '"connect"'
         documentSelector: {path: kind, value: ConfigMap}
 
   - it: has the bridge connect people by address with people.connect.byEmail
@@ -546,5 +546,17 @@ tests:
     asserts:
       - matchRegex:
           path: data["config.json"]
-          pattern: '"connectByEmail": true'
+          pattern: '"connect": true'
+        documentSelector: {path: kind, value: ConfigMap}
+
+  - it: has the bridge connect people with a link with people.connect.byLink
+    set:
+      slack.enabled: true
+      server.oidc: {issuer: "https://id.example.com", clientID: kworkflow, usernameClaim: sub}
+      worker.inboxURL: "https://inbox.example.com"
+      people.connect.byLink: true
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"connect": true'
         documentSelector: {path: kind, value: ConfigMap}

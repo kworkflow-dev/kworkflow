@@ -23,11 +23,11 @@ const (
 
 	noText        = "I can only read text, so I didn't get your file."
 	noMore        = "I've stopped taking messages."
-	noReader      = "I'm not reading here any more. Mention me outside this thread if you need something new."
+	noReader      = "I'm not reading here any more. Mention me in another thread or channel if you need something new."
 	noStatus      = "I can't see where this run is right now. Try again in a minute."
 	noNote        = "I couldn't answer you in private."
 	noAsk         = "I couldn't ask you in private whether to stop, so I'm going on. Write "
-	noAskEnd      = " again, or press Stop on this thread's first message if it has the button."
+	noAskEnd      = " again, or press Stop on the first message here if it has the button."
 	unmapped      = "I can't match your account here to a kworkflow user, so I can't act for you. Ask an operator for a Person record with your account here."
 	personRefused = "I can't act for you right now. Ask an operator to check your kworkflow account."
 	// maybeKept is for a call that can follow one whose answer was lost (TestARefusalAfterALostAnswer).
@@ -43,7 +43,7 @@ const (
 	editedLate   = ", you changed your message after I took it, so the change doesn't count. Send the new text as a new message."
 	deletedLate  = ", you deleted your message after I took it, so it still counts."
 	replyRemoved = "The message I replied to was deleted, so I removed my reply."
-	lostTrack    = "So many messages waited here that I lost track of some, and I can't read this thread to find them. Send again what I haven't answered."
+	lostTrack    = "So many messages waited here that I lost track of some, and I can't read the messages here to find them. Send again what I haven't answered."
 	answerCut    = "The rest of my answer is too long to show here."
 
 	// What becomes of an approval's post that a message ended. changedPlan starts the post of a new version.

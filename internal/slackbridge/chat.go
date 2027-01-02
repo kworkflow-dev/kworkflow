@@ -281,8 +281,8 @@ func (c *Chat) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 		return r
 	}
 	if team, user := accountIn(call.Place, call.Person); call.Unmapped {
-		if name, ok := c.connect(ctx, team, user); ok {
-			err := c.tellWith(ctx, at.channel, at.ts, slackUser(call.Person), slack.MsgOptionText(fmt.Sprintf(connectedNote, escape(name)), false))
+		if text, blocks, ok := c.connect(ctx, team, user).told(); ok {
+			err := c.tellWith(ctx, at.channel, at.ts, slackUser(call.Person), withBlocks(text, blocks)...)
 			return c.ended(ctx, "tell", at, err, true)
 		}
 	}

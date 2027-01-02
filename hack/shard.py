@@ -14,9 +14,9 @@ import sys
 ENGINE = "internal/engine"
 
 # Seconds a package took in CI on 2027-01-01, where 20 or more. A package not listed weighs 5.
-# internal/chat/thread weighs more than it took, so that it gets a shard to itself.
+# internal/chat/thread weighs more than it took, so that it gets few others.
 WEIGHTS = {
-    "internal/chat/thread": 1000,
+    "internal/chat/thread": 700,
     "internal/slackbridge": 530,
     "cmd/kworkflow": 360,
     "internal/people": 285,

@@ -194,8 +194,9 @@ and a prompt gets the JSON that the channel's agent gets:
 
 Messages have the fields that [the agent reads](#what-the-agent-knows-of-a-thread), and `missing` lists
 what the bridge couldn't read or left out. The bridge reads the thread up to the moment of the click on the card,
-or up to the phrase when there is no card, and the messages of the same channel that a message of the thread links to,
-the newest link first, up to three. A link over the limit or to another channel is in `missing`. A forwarded message
+or up to the phrase when there is no card, and the messages of the same channel that people linked in the thread, not those that
+bots linked. Links of people with a record come first, and the newest first among them, up to three. A link over the limit is
+in `missing`, and so is one to another channel, which doesn't use up the limit. A forwarded message
 can carry text from another channel. In a channel without a thread, the value is the phrase's own message. What others said is not the starter's word, so put it in an agent step's `data`, as the
 [example](../examples/review-panel/README.md) does.
 
@@ -207,18 +208,20 @@ can carry text from another channel. In a channel without a thread, the value is
 - **Who can read it.** Everybody who can read the run, whether or not they were in the channel. It is in
   Temporal's history as part of the input. [What a run keeps of a thread](auth.md#what-a-run-keeps-of-a-thread)
   has the rest.
-- **When the thread or a link can't be read.** No run starts, and the person gets a private note within about
-  two minutes: "I can't start that: I couldn't read this thread, so I started nothing. Ask again in a minute", or
+- **When the thread or a link can't be read.** No run starts, and the person hears within 30 seconds, in a private note: "I can't start that: I couldn't read this thread, so I started nothing. Ask again in a minute", or
   "... I can't read this thread, so I started nothing. Ask an operator to check my access to this channel". A link that
-  Slack refuses goes to `missing` instead. When an earlier try may have started the run, the bridge asks the inbox
-  for it first, and a run that exists is the answer. A message that Slack delivers twice, or a bridge that restarts
+  Slack refuses, or a linked thread with a post that the bridge didn't write, goes to `missing` instead. Only the first try
+  says that nothing started. A later try may follow one that started the run and lost the answer, so a failed read
+  waits, and the thread says that it isn't sure. A message that Slack delivers twice, or a bridge that restarts
   between the read and the start, gives one run, with what the first read found.
 - **The card.** It doesn't say "Left out" for a phrase with `threadInput`, because the run has that message.
 - **A command reads no thread.** Where a note would show a `/kw start` line, it says to write the phrase here
   instead, or that an operator has to change one of two identical phrases.
 
 Tests: `TestARunThatReadsItsThread`, `TestARunWithoutAThreadReadsOneMessage`, `TestARunThatReadsALinkedMessage`,
-`TestARunThatCannotReadItsThread`, `TestAnEarlierTryThatStartedTheRun`, `TestARunWhoseMessageSlackDoesNotShowYet`,
+`TestARunThatCannotReadItsThread`, `TestAnEarlierTryThatCannotReadTheThreadWaits`, `TestATryAfterAnEarlierOneSaysSo`,
+`TestAReadThatHangsEndsWithinTheTimeOfACall`, `TestLinksOfStrangersAndOfOtherChannelsDoNotUseUpTheLimit`,
+`TestALinkedThreadWithAPostWithoutMetadataIsMissing`, `TestWhatOthersSaidWhileTheCardWasOpenDoesNotCrowdOutThePhrase`, `TestARunWhoseMessageSlackDoesNotShowYet`,
 `TestARunFollowsTheLinksOfTheWholeThread`, `TestALinkThatCannotBeReadForNow`, `TestTheThreadGoesUpToTheClick`,
 `TestARunWithNoRoomForItsMessage`, `TestALongThreadFitsTheRunsInput`, `TestWhatAnAskGets`,
 `TestACardReadsTheThreadUpToTheClick` and `TestAThreadInputReachesTheRun`.

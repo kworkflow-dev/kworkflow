@@ -1405,8 +1405,7 @@ order. Test: `TestStartRun`.
    [impersonation](#who-may-send-a-run-a-message) under the same check as messages. A
    ServiceAccount can't start a run as itself.
 2. **Body.** A body over 1 MiB gets 413. The body must be one JSON object with an `input`
-   object and an optional `id`, `version`, `thread` and `find`, and nothing else. `find` with an `id` starts nothing:
-   it answers with the run that key names, or with 404 and the reason `no_run`. A missing or `null`
+   object and an optional `id`, `version` and `thread`, and nothing else. A missing or `null`
    `input`, an unknown field, or data after the object gets 400. A `thread` from anyone but a bridge
    gets 403, and one over 256 bytes gets 400. An `input` over 64 KiB gets 413. The inbox
    measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6

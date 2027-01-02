@@ -362,6 +362,9 @@ type StartCall struct {
 	// Until is the moment up to which the thread's messages count for ThreadInput: the click on a card, or else the
 	// message that asked. A repeat of the call reads up to the same moment.
 	Until time.Time `json:"until,omitzero"`
+	// Again says that an earlier try of this start may have reached the server. Then a failed read of the thread
+	// can't claim that nothing started.
+	Again bool `json:"again,omitempty"`
 }
 
 // Started is what became of a StartCall. Why has the inbox's words when it refused, for the person

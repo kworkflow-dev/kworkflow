@@ -184,16 +184,6 @@ func (c *Inbox) start(ctx context.Context, r request, at place, person account) 
 	return started, err
 }
 
-// find is the run that r's key names, or false when there is none. It starts nothing.
-func (c *Inbox) find(ctx context.Context, r request, person account) (started inbox.Started, found bool, err error) {
-	body := map[string]any{"input": map[string]any{}, "id": r.Key, "find": true}
-	err = c.call(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(r.Namespace)+"/"+url.PathEscape(r.Workflow), person, body, &started)
-	if statusOf(err) == http.StatusNotFound && reasonOf(err) == inbox.NoRun {
-		return started, false, nil
-	}
-	return started, err == nil, err
-}
-
 func (c *Inbox) send(ctx context.Context, method, path string, as actor, body, out any) error {
 	token, err := os.ReadFile(c.TokenFile)
 	if err != nil {

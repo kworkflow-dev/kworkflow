@@ -425,8 +425,6 @@ const (
 	PersonRefused = "person_refused"
 	// NoRecord is for an account that no Person record lists, and for a name that no record has.
 	NoRecord = "no_record"
-	// NoRun is for a Find of a run that doesn't exist, which answers 404.
-	NoRun = "no_run"
 	// CrossSite is for a request that changes something and comes from another site or subdomain.
 	CrossSite = "cross_site"
 )

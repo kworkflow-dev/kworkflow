@@ -205,7 +205,7 @@ func (f *Fake) Started() []string {
 	return slices.Clone(f.starts)
 }
 
-// StartCalls are the calls that started a run, in order.
+// StartCalls are the calls of StartRun, in order.
 func (f *Fake) StartCalls() []chat.StartCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()

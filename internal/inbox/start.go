@@ -40,9 +40,8 @@ var (
 	errNoNamespace  = httpx.Error(http.StatusNotFound, "no such namespace")
 	errNoWorkflow   = httpx.Error(http.StatusNotFound, "no such workflow")
 	errBodyTooBig   = httpx.Error(http.StatusRequestEntityTooLarge, "the body is over 1 MiB")
-	errBadStart     = httpx.Error(http.StatusBadRequest, `the body must be one JSON object with an "input" object and an optional "id", "version", "thread" and "find"`)
+	errBadStart     = httpx.Error(http.StatusBadRequest, `the body must be one JSON object with an "input" object and an optional "id", "version" and "thread"`)
 	errInputTooBig  = httpx.Error(http.StatusRequestEntityTooLarge, "the input is over 64 KiB as stored JSON, where each <, > and & counts 6 bytes")
-	errNoKeyedRun   = &httpx.StatusError{Status: http.StatusNotFound, Msg: "no run has this id", Reason: NoRun}
 	errStartRefused = httpx.Error(http.StatusForbidden, "not allowed to start this workflow")
 )
 
@@ -54,7 +53,6 @@ type startRequest struct {
 	ID      string         `json:"id"`
 	Version string         `json:"version"`
 	Thread  string         `json:"thread"`
-	Find    bool           `json:"find"`
 }
 
 // startRun starts a run of a Workflow for person, who becomes its initiator in
@@ -77,7 +75,7 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 		return httpx.Error(http.StatusBadRequest, fmt.Sprintf("the thread is over %d bytes", maxThread))
 	}
 	started, err := b.StartRun(r.Context(), Person(person, via), Start{
-		Namespace: r.PathValue("namespace"), Workflow: r.PathValue("workflow"), Input: req.Input, Key: req.ID, Version: req.Version, Thread: req.Thread, Find: req.Find})
+		Namespace: r.PathValue("namespace"), Workflow: r.PathValue("workflow"), Input: req.Input, Key: req.ID, Version: req.Version, Thread: req.Thread})
 	if err != nil {
 		return err
 	}
@@ -99,8 +97,6 @@ type Start struct {
 	Version string
 	// Thread is where a bridge's person asked for the run. GET /v1/runs gives it back.
 	Thread string
-	// Find, with a Key, starts nothing: it answers with the run that the key names, or with 404 and the reason NoRun.
-	Find bool
 }
 
 // Started is what became of a Start.
@@ -125,13 +121,10 @@ const startWait = 10 * time.Second
 // key starts a new run once the Workflow is deleted and created again, as TestStartRun shows.
 func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (_ Started, err error) {
 	defer func() {
-		if err != nil && err != errNoKeyedRun {
+		if err != nil {
 			b.refused(ctx, "run not started", c, err, "namespace", s.Namespace, "workflow", s.Workflow, "system", c.system())
 		}
 	}()
-	if s.Find && (s.Key == "" || c.agent != "") {
-		return Started{}, errBadStart
-	}
 	if encoded, _ := json.Marshal(s.Input); len(encoded) > MaxStartInput {
 		return Started{}, errInputTooBig
 	}
@@ -154,9 +147,6 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (_ Started, err
 			b.Logger.ErrorContext(ctx, "look for a run", "run", id, "error", err)
 			return Started{}, errUnavailable
 		}
-	}
-	if s.Find {
-		return Started{}, errNoKeyedRun
 	}
 	if err := b.checkNamespace(ctx, c.person, s.Namespace, noWorkflow); err != nil {
 		return Started{}, err

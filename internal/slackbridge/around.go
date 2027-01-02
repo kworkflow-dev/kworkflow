@@ -132,18 +132,35 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	}
 	cutoff := max(around.At.UnixNano(), want.until.UnixNano())
 	later := func(m slack.Message) bool { return want.forRun && when(m.Timestamp).UnixNano() > cutoff }
+	place := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: cmp.Or(root, channel)}
 	links := linksIn(msg.Text, b.me.Load().URL)
 	if want.forRun {
+		// A run follows the links of the people that the inbox knows first, newest first, and those of this channel
+		// before others, which only show in missing, so that they don't use up the limit (TestARunFollowsTheLinksOfTheWholeThread).
+		if known, err = b.writers(ctx, place, spotOf(place, ""), authorsIn(team, whole)); err != nil {
+			return nil, nil, false, err
+		}
 		links = nil
-		for _, m := range slices.Backward(whole) {
-			if personWrote(m) && !later(m) {
-				for _, l := range linksIn(m.Text, b.me.Load().URL) {
-					if !slices.Contains(links, l) {
-						links = append(links, l)
+		for _, strangers := range []bool{false, true} {
+			for _, m := range slices.Backward(whole) {
+				if personWrote(m) && !later(m) && (known[writerOf(team, m)].user == "") == strangers {
+					for _, l := range linksIn(m.Text, b.me.Load().URL) {
+						if !slices.Contains(links, l) {
+							links = append(links, l)
+						}
 					}
 				}
 			}
 		}
+		slices.SortStableFunc(links, func(a, b link) int {
+			if (a.channel == channel) == (b.channel == channel) {
+				return 0
+			}
+			if a.channel == channel {
+				return -1
+			}
+			return 1
+		})
 	}
 	for _, l := range links[:min(len(links), maxLinks)] {
 		if _, ok := threads[l.thread]; ok || l.channel != channel {
@@ -151,19 +168,16 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 		}
 		found, err := b.readAround(ctx, l.channel, l.thread, "", 999)
 		if err != nil {
-			if later := resultOf(err, false).Outcome == chat.Later; later && want.forRun {
+			if later := resultOf(err, false).Outcome == chat.Later; later && want.forRun && !errors.Is(err, errNoMetadata) {
 				return nil, nil, false, err
 			}
 			missing(engine.MissingLink, err)
 		}
 		threads[l.thread] = slices.DeleteFunc(found, later)
 	}
-	var ids []string
+	ids := authorsIn(team, slices.Concat(append(slices.Collect(maps.Values(threads)), whole)...))
 	mentions := map[string]bool{}
 	for _, m := range slices.Concat(append(slices.Collect(maps.Values(threads)), whole)...) {
-		if personWrote(m) {
-			ids = append(ids, writerOf(team, m))
-		}
 		if m.BotID != "" && m.BotID == b.me.Load().BotID {
 			for _, mention := range mentioned.FindAllStringSubmatch(m.Text, -1) {
 				mentions[mention[1]] = true
@@ -172,9 +186,14 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	}
 	maps.DeleteFunc(mentions, func(user string, _ bool) bool { return slices.Contains(ids, user) })
 	ids = append(ids, slices.Sorted(maps.Keys(mentions))[:min(len(mentions), maxMentions)]...)
-	place := chat.Place{Service: service, Workspace: team, Channel: channel, Thread: cmp.Or(root, channel)}
-	if known, err = b.writers(ctx, place, spotOf(place, ""), ids); err != nil {
+	more, err := b.writers(ctx, place, spotOf(place, ""), slices.DeleteFunc(ids, func(id string) bool { _, ok := known[id]; return ok }))
+	if err != nil {
 		return nil, nil, false, err
+	}
+	if known == nil {
+		known = more
+	} else {
+		maps.Copy(known, more)
 	}
 	read := map[string][]*engine.ContextMessage{}
 	for ts, msgs := range threads {
@@ -240,6 +259,12 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 			}
 			room -= n
 			kept[m] = true
+		}
+	}
+	if want.forRun {
+		// What the person asked for comes before all else, so that what others said in between can't crowd it out.
+		if i := slices.IndexFunc(own, func(m *engine.ContextMessage) bool { return m.At.Equal(around.At) }); i >= 0 {
+			take(own[i:i+1], 0)
 		}
 	}
 	take(targets, 0)
@@ -638,4 +663,15 @@ func textOf(v any, lost *bool) string {
 		}
 	}
 	return lines(parts)
+}
+
+// authorsIn is the chat.Person.ID of each person who wrote one of msgs.
+func authorsIn(team string, msgs []slack.Message) []string {
+	var ids []string
+	for _, m := range msgs {
+		if personWrote(m) {
+			ids = append(ids, writerOf(team, m))
+		}
+	}
+	return ids
 }

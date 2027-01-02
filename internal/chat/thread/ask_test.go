@@ -379,3 +379,27 @@ func TestACardReadsTheThreadUpToTheClick(t *testing.T) {
 	w.after(2*time.Minute, w.endAsked)
 	w.lives()
 }
+
+// TestATryAfterAnEarlierOneSaysSo has a start tell the bridge that an earlier try may have reached the server, when
+// its first try failed, so that a start that can't read the thread doesn't say that it started nothing.
+func TestATryAfterAnEarlierOneSaysSo(t *testing.T) {
+	for name, fault := range map[string]chattest.Fault{
+		"the activity tries again": {Result: chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		"the thread tries again":   chattest.Limited(90 * time.Second),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, e := newAsk(t, bot+"build this")
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
+			w.Fail("StartRun", fault)
+			w.after(0, func() { w.deliver(e) })
+			w.after(5*time.Minute, func() {
+				calls := w.StartCalls()
+				require.GreaterOrEqual(t, len(calls), 2)
+				require.False(t, calls[0].Again)
+				require.True(t, calls[1].Again)
+			})
+			w.after(6*time.Minute, w.endAsked)
+			w.lives()
+		})
+	}
+}

@@ -224,6 +224,7 @@ func (a *Activities) InterruptRun(ctx context.Context, c Call[chat.InterruptCall
 
 // StartRun can come again, because one message gets one run.
 func (a *Activities) StartRun(ctx context.Context, c Call[chat.StartCall]) (chat.Started, error) {
+	c.Call.Again = c.Call.Again || activity.GetInfo(ctx).Attempt > 1
 	out, ok := do(ctx, a, "start run", c, (*chat.Client).StartRun)
 	if !ok {
 		out.Result = noBridge

@@ -536,13 +536,15 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	// The place names the work by what was asked, and not by what the thread said, which a repeat of the call reads again.
 	about := r.about()
 	if call.ThreadInput != "" {
-		talk, err := c.talkOf(ctx, call.Place, call.Message, call.ThreadInput, call.Input, call.Until)
+		readCtx, stop := context.WithTimeout(ctx, slackWithin)
+		talk, err := c.talkOf(readCtx, call.Place, call.Message, call.ThreadInput, call.Input, call.Until)
+		stop()
 		if errors.Is(err, errNoRoom) {
 			c.logger.InfoContext(ctx, "a thread's call", "call", "start_run", "channel", at.channel, "thread", at.ts, "outcome", chat.Refused, "reason", chat.TooLarge)
 			return chat.Started{Outcome: chat.Refused, Reason: chat.TooLarge, Why: noRoomWhy}
 		}
 		if err != nil {
-			return c.unread(ctx, at, r, person, err)
+			return c.unread(ctx, at, err, call.Again)
 		}
 		r.Input = map[string]any{}
 		maps.Copy(r.Input, call.Input)
@@ -570,23 +572,20 @@ var errNotShownYet = errors.New("slack doesn't show the message yet")
 // errNoRoom is a message that doesn't fit into the run's input beside the rest of it.
 var errNoRoom = errors.New("the message doesn't fit the run's input")
 
-// unread answers a start whose thread couldn't be read. An earlier try may have started the run and lost its answer,
-// so the inbox says first. With no run, nothing started and the person hears that now, not after the thread's
-// retries (TestARunThatCannotReadItsThread).
-func (c *Chat) unread(ctx context.Context, at spot, r request, person account, err error) chat.Started {
-	run, found, askErr := c.inbox.find(ctx, r, person)
-	switch {
-	case askErr != nil:
-		return chat.Started{Result: c.ended(ctx, "start_run", at, askErr, true)}
-	case found:
-		return chat.Started{Outcome: chat.Done, Run: run}
-	}
+// unread answers a start whose thread couldn't be read. The first try sent nothing to the server, so the person hears
+// at once that nothing started. A later try follows one that may have started the run and lost its answer, so it
+// answers Later and the thread goes on as for any start that nobody is sure of (TestARunThatCannotReadItsThread).
+func (c *Chat) unread(ctx context.Context, at spot, err error, again bool) chat.Started {
 	read := c.ended(ctx, "start_run", at, err, false)
-	why := unreadWhy
-	if read.Outcome == chat.Refused {
-		why = noAccessWhy
+	switch {
+	case again && read.Outcome == chat.Refused:
+		return chat.Started{Outcome: chat.Later, Reason: chat.Unreadable}
+	case again:
+		return chat.Started{Result: read}
+	case read.Outcome == chat.Refused:
+		return chat.Started{Outcome: chat.Refused, Reason: chat.Unreadable, Why: noAccessWhy}
 	}
-	return chat.Started{Outcome: chat.Refused, Reason: chat.Unreadable, Why: why}
+	return chat.Started{Outcome: chat.Refused, Reason: chat.Unreadable, Why: unreadWhy}
 }
 
 // talkOf is what the thread says of the message that asks for a run, sized to fit beside input under key. It fails

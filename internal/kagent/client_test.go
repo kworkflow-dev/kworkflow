@@ -73,8 +73,6 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	}
 }
 
-// A messageId in the payload never wins: PendingRequest takes it from the status message,
-// so a payload that names another one can't steer the key.
 func TestPendingRequestIgnoresAMessageIDInThePayload(t *testing.T) {
 	c := serve(t, `{"jsonrpc":"2.0","id":"get","result":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{
 		"messageId":"real","role":"ROLE_AGENT",

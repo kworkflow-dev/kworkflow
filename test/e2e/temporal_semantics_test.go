@@ -219,8 +219,7 @@ func TestRealTemporalSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The question's human task is keyed by the pause's message ID, so find it by its
-		// prefix rather than deriving the key from the request.
+		// The pause's message ID, which the fake picks, names the question's task.
 		approval := id + "/s/approve/h"
 		question := ""
 		waitFor(t, time.Minute, "the question task", func() bool {

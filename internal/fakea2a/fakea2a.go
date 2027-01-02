@@ -72,8 +72,8 @@ type task struct {
 	opening []map[string]any
 	// continues is the session an opening named, or empty for one that opened a session.
 	continues string
-	// pauseID is the message ID of the current pause's status message.
-	pauseID string
+	// pause is the stage in which the current pause began. Its status message's ID has it.
+	pause int
 }
 
 // Server is a fake gateway.
@@ -419,17 +419,9 @@ func (t *task) advance(answered bool) {
 	t.stage++
 	t.polls = 0
 	t.since = time.Now()
-	switch next := t.stages[t.stage]; {
-	case next.Request == nil:
-		t.pauseID = ""
-	case !answered && prev.Request != nil && reflect.DeepEqual(prev.Request, next.Request):
-		// A poll that lands on the same request is the same pause, now unlocked or
-		// otherwise changed, not a new one.
-		if t.pauseID == "" {
-			t.pauseID = fmt.Sprintf("%s/%d", t.id, t.stage-1)
-		}
-	default:
-		t.pauseID = fmt.Sprintf("%s/%d", t.id, t.stage)
+	// The same request without an answer is the same pause, such as one whose lock clears.
+	if answered || prev.Request == nil || !reflect.DeepEqual(prev.Request, t.stages[t.stage].Request) {
+		t.pause = t.stage
 	}
 }
 
@@ -439,12 +431,8 @@ func (s *Server) view(t *task) map[string]any {
 	if t.ended == "" {
 		stage := t.stages[t.stage]
 		if stage.Request != nil {
-			pauseID := t.pauseID
-			if pauseID == "" {
-				pauseID = fmt.Sprintf("%s/%d", t.id, t.stage)
-			}
 			status["message"] = map[string]any{
-				"messageId": pauseID,
+				"messageId": fmt.Sprintf("%s/%d", t.id, t.pause),
 				"role":      "ROLE_AGENT",
 				"metadata":  map[string]any{hitlExtension: stage.Request},
 			}

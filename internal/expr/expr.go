@@ -26,6 +26,7 @@ import (
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/decls"
+	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -1038,6 +1039,8 @@ type Scope struct {
 	// DocumentReads is where Check adds each step with a document that an expression here reads in any way but
 	// as steps.<name>.status, .output or .visits. A scope that has no map doesn't record.
 	DocumentReads map[string]bool
+	// Inputs are the names that input.<name> may select, or nil for any.
+	Inputs map[string]bool
 	// Hidden maps a variable to the reason an expression here may not read it.
 	Hidden map[string]string
 }
@@ -1090,6 +1093,11 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 	celast.PostOrderVisit(ast.NativeRep().Expr(), celast.NewExprVisitor(func(e celast.Expr) {
 		if err != nil {
 			return
+		}
+		if scope.Inputs != nil {
+			if err = scope.checkInput(e); err != nil {
+				return
+			}
 		}
 		switch e.Kind() {
 		case celast.IdentKind:
@@ -1145,6 +1153,44 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 		}
 	}
 	return err
+}
+
+// checkInput refuses e when it reads an input that isn't in s.Inputs, or asks whether one that is there has a
+// value. It can't see a name that an expression computes, as in input[name].
+func (s Scope) checkInput(e celast.Expr) error {
+	var of celast.Expr
+	var name string
+	asks := false
+	switch e.Kind() {
+	case celast.SelectKind:
+		sel := e.AsSelect()
+		of, name, asks = sel.Operand(), sel.FieldName(), sel.IsTestOnly()
+	case celast.CallKind:
+		var key celast.Expr
+		switch args := e.AsCall().Args(); e.AsCall().FunctionName() {
+		case operators.Index:
+			of, key = args[0], args[1]
+		case operators.OptIndex, operators.OptSelect:
+			of, key, asks = args[0], args[1], true
+		case operators.In:
+			of, key, asks = args[1], args[0], true
+		default:
+			return nil
+		}
+		if key.Kind() != celast.LiteralKind {
+			return nil
+		}
+		name, _ = key.AsLiteral().Value().(string)
+	}
+	switch {
+	case of == nil || !isIdent(of, "input"):
+		return nil
+	case !s.Inputs[name]:
+		return fmt.Errorf("input.%s isn't declared in spec.inputs, which has only %s", name, strings.Join(slices.Sorted(maps.Keys(s.Inputs)), ", "))
+	case asks:
+		return fmt.Errorf("input.%s always has a value, because spec.inputs declares it; read it as it is, and compare it with its default", name)
+	}
+	return nil
 }
 
 // stepOf is the name that e selects when e is steps.<name>.

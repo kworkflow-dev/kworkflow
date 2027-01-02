@@ -368,6 +368,10 @@ func NewRun(b *expr.Budget, trig *ir.Trigger, def *ir.Definition, event map[stri
 		}
 		input[k] = v
 	}
+	input, err := def.FillInput(input)
+	if err != nil {
+		return RunInput{}, err
+	}
 	return RunInput{Definition: *def, Input: input, Event: event}, nil
 }
 

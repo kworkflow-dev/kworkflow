@@ -371,6 +371,13 @@ func (r *runner) load(ctx workflow.Context, bound time.Duration) error {
 	err := workflow.ExecuteActivity(actx, a.LoadDefinition, in).Get(ctx, &def)
 	if err == nil {
 		r.in.Definition = def
+		if r.in.Input, err = def.FillInput(r.in.Input); err != nil {
+			workflow.GetLogger(ctx).Warn("call refused", "parent", in.Parent, "reason", err)
+			return finalError(ErrCallRefused, "%s", err)
+		}
+		if f, ok := tooLarge(ErrInputTooLarge, "the input with its defaults", r.in.Input, maxValueBytes); ok {
+			return finalError(f.ErrType, "%s", f.Err)
+		}
 		return nil
 	}
 	if temporal.IsCanceledError(err) {

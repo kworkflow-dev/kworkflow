@@ -14,6 +14,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -423,6 +424,32 @@ func TestInputThatCannotReadTheTickFails(t *testing.T) {
 	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "input.pr")
 	if len(h.schedules.stored) != 0 {
 		t.Errorf("no schedule may start with a failing input: %v", h.schedules.stored)
+	}
+}
+
+// A wrong input pauses the schedule until the trigger gives what the Workflow declares.
+func TestAScheduleGivesTheDeclaredInputs(t *testing.T) {
+	wf, trig := workflow("p"), scheduledTrigger("*/10 * * * *")
+	h := newTriggerHarness(t, wf, trig)
+	h.reconcile(t)
+	h.edit(t, wf, func() { wf.Spec.Inputs = []v1alpha1.WorkflowInput{{Name: "who"}, {Name: "every"}} })
+	got := h.reconcile(t)
+	wantCondition(t, got, "Compiled", metav1.ConditionFalse, `input for workflow "wf": the input "every" is missing; there is no input "cron", only who, every`)
+	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "1 schedules paused")
+	h.edit(t, wf, func() {
+		wf.Spec.Inputs = []v1alpha1.WorkflowInput{{Name: "who"}, {Name: "cron", Type: v1alpha1.InputNumber}}
+	})
+	got = h.reconcile(t)
+	wantCondition(t, got, "Compiled", metav1.ConditionTrue, "")
+	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, `1 schedules paused: the input "cron" is of type string, not number`)
+	h.edit(t, wf, func() {
+		wf.Spec.Inputs = []v1alpha1.WorkflowInput{{Name: "who"}, {Name: "cron"}, {Name: "every", Default: &apiextensionsv1.JSON{Raw: []byte(`"day"`)}}}
+	})
+	got = h.reconcile(t)
+	wantCondition(t, got, "Scheduled", metav1.ConditionTrue, "1 schedules")
+	o, run := h.stored(t, tenMinutesID)
+	if want := map[string]any{"who": "t", "cron": "*/10 * * * *", "every": "day"}; o.Paused || !maps.Equal(run.Input, want) {
+		t.Errorf("paused = %v, input = %v, want %v", o.Paused, run.Input, want)
 	}
 }
 

@@ -410,6 +410,48 @@ spec:
                 description: HumanPolicies names the policies that approval and agent
                   steps refer to.
                 type: object
+              inputs:
+                description: |-
+                  Inputs are the values that a run takes, which expressions read as input.<name>. When it is set, a
+                  run starts only with these, each of its type, and the compiler refuses an input.<name> that
+                  isn't here. When it is unset, a run takes any input and nothing checks it.
+                items:
+                  description: WorkflowInput is a value that a run takes.
+                  properties:
+                    default:
+                      description: |-
+                        Default is the value for a run that gets none or null. It has to be of the input's type. An input
+                        without a default is required.
+                      x-kubernetes-preserve-unknown-fields: true
+                    description:
+                      description: Description says what the input is for, for the
+                        people and agents that start runs.
+                      maxLength: 500
+                      type: string
+                    name:
+                      description: Name is how expressions read the value, as input.<name>.
+                      maxLength: 63
+                      pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                      type: string
+                    type:
+                      description: Type defaults to string. A value of another type
+                        is refused and never converted.
+                      enum:
+                      - string
+                      - number
+                      - boolean
+                      - list
+                      - object
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 50
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               output:
                 additionalProperties:
                   type: string

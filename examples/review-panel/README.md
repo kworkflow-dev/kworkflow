@@ -7,8 +7,11 @@ maintainer says no, the run goes back to the coder, which continues its conversa
 The coder pushes to the branch `kw/<run id>`, and the reviewers read its latest commit.
 
 The phrase `change <repo> to <task>` has `threadInput: talk`. When a maintainer writes it in a Slack thread where people
-talked the change over, `input.talk` holds what they said, and the coder gets it as `slackThread` in its data, apart from the `messages` that are its tasks. A run
-that a call to the inbox starts has no `talk`, so the data reads it with `input.?talk.orValue({})`.
+talked the change over, `input.talk` holds what they said, and the coder gets it as `slackThread` in its data, apart from the `messages` that are its tasks.
+
+`inputs` declares `repo` and `task`, which every run needs, and `talk`, whose default is `{}` for a run that
+a call to the inbox starts. A call with `tsk` in place of `task` gets a 400 that names both
+([Declared inputs](../../docs/runtime.md#declared-inputs)).
 
 People can write to the run at any time, and `conversation.messagesTo: [implement]` says that only the
 coder gets what they write:

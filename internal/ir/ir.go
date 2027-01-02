@@ -31,6 +31,8 @@ type Definition struct {
 	Digest    string
 	Steps     []Step
 	Output    map[string]string
+	// Inputs are what the Workflow declares. Nil means that a run takes anything.
+	Inputs []Input `json:",omitempty"`
 	// SessionIdleBudget is the engine's limit on a human wait in an agent step, pinned here
 	// so a run keeps the one it started with. Zero means DefaultSessionIdleBudget, and is
 	// omitted so a definition compiled without one keeps its digest.

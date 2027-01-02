@@ -82,6 +82,20 @@ func (p Phrase) Names() []string {
 	return out
 }
 
+// Types are the types of the phrase's values by name, as Match gives them.
+func (p Phrase) Types() map[string]string {
+	out := map[string]string{}
+	for _, name := range p.Names() {
+		out[name] = "string"
+	}
+	for _, part := range p.parts {
+		if part.kind == number {
+			out[part.name] = "number"
+		}
+	}
+	return out
+}
+
 // Fit is how a message fits a phrase.
 type Fit int
 

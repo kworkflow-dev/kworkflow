@@ -176,6 +176,8 @@ most common compile error.
 - Reading a field that does not exist is an error, not null. Test optional fields with
   `has(x.field)` first. CEL's `&&` and `||` skip the error when the other side decides
   the result, and `cond ? a : b` evaluates only the branch it takes.
+- When the workflow declares `inputs`, read each one as `input.x`. The compiler refuses
+  `has(input.x)` and `input.?x`, because a declared input always has a value.
 
 Each place may read these variables:
 
@@ -453,7 +455,7 @@ Each rule prevents a failure that the schema alone does not catch.
    To let those people ask for a run in Slack, add a phrase for it, such as
    `requests: [{text: 'fix issue <issue:number>', input: {repo: acme/shop}}]`. The phrase and
    `input` together must give every key the expressions read, because nobody is asked for more.
-   Read a key they leave out as optional, with `has(input.title)` or `input.?title.orValue('')`.
+   Declare a key they leave out in `inputs` with a `default`.
    A message that is the phrase starts a run without a further question, so don't add one
    that people use in passing. One with a link in place of a number gets a card to confirm.
    To give the run what people said in the thread where they asked, set `threadInput: talk` on the
@@ -461,8 +463,8 @@ Each rule prevents a failure that the schema alone does not catch.
    channel's agent reads a thread, with the messages that people linked in the same channel. A forwarded message can
    carry text from another channel. It holds at most 32 KiB, and `omitted` counts what was left out for size, oldest
    first. Put it in an agent step's `data`, because other people wrote
-   it, and tell the agent that it is background. Only a run that the phrase starts has it, so read it as
-   optional: `input.?talk.orValue({})`. Pick a key that neither `text` nor `input` sets. Everyone who can read the run
+   it, and tell the agent that it is background. Only a run that the phrase starts has it, so declare it as
+   `{name: talk, type: object, default: {}}`, or in a workflow without `inputs` read it as `input.?talk.orValue({})`. Pick a key that neither `text` nor `input` sets. Everyone who can read the run
    can read what the thread said.
    When two runs about one thing must not overlap, such as two that push to one branch, also set
    `allowedStarters.concurrencyKey`, a template over `input`. See
@@ -682,6 +684,26 @@ Each rule prevents a failure that the schema alone does not catch.
     stage in `messagesTo` that has one needs a `report`. A document's `text` can read its own document as it was before this visit. A version
     keeps 64 KiB, and an expression can read the latest version, and the text of at most 20 versions and 1 MiB in all. Leave out secrets,
     because approvals show the text and Temporal stores it.
+24. **Declare what a workflow takes in `spec.inputs`.** Then a misspelled `input.x`, and a phrase, trigger or call
+    that leaves an input out, show up when you apply, not in a run:
+
+    ```yaml
+    inputs:
+      - {name: repo, description: "The repository, as owner/name"}
+      - {name: issue, type: number}
+      - {name: labels, type: list, default: []}
+    ```
+
+    - `type` is `string`, the default, `number`, `boolean`, `list` or `object`. Nothing is converted, so map a
+      number that arrives as text with `${{ int(event.data.issue) }}`. A trigger, call or phrase `input` without
+      `${{ }}` is a string, so give a number there as `${{ 7 }}`. A phrase takes no expression, so use `<issue:number>`.
+    - An input without a `default` is required. `null` counts as no value. Compare an optional input with its
+      default, as in `size(input.labels) > 0`.
+    - Declare every input once you declare one. An input that isn't there is refused, also from `POST /v1/runs`.
+    - An event whose value has the wrong type starts no run of that trigger, and the gateway only logs it. So keep the
+      type in the `filter` when a source sends both.
+    - To add a required input to a workflow in use, declare it with a `default`, give it in every trigger and caller,
+      and then remove the `default`.
 
 ## Schedules
 
@@ -1212,7 +1234,7 @@ spec:
   field stands in for it. Listing a caller trusts everyone who can edit, start or steer that
   caller.
 - **Check `CallsBlocked` after you apply both.** The caller's `Compiled` is `True` even when the
-  workflow it calls is missing or doesn't list it. `kubectl describe workflow <name>` then shows
+  workflow it calls is missing, doesn't list it or declares other `inputs`. `kubectl describe workflow <name>` then shows
   the condition `CallsBlocked`, and its message names the step. A call to a missing workflow
   fails after an hour, or at the step's `timeout` when that is shorter.
 - **Never call from a workflow you apply with the authoring tools.** The compiler and the
@@ -1532,6 +1554,25 @@ spec:
       workflow:
         workflowRef:
           name: deploy
+```
+
+A misspelled input, in a workflow that declares what it takes:
+
+```yaml invalid
+# error: input.titel isn't declared in spec.inputs, which has only title
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: misspelled-input
+spec:
+  inputs:
+    - name: title
+  steps:
+    - name: write
+      agent:
+        agentRef:
+          name: writer
+        message: Write about ${{ input.titel }}
 ```
 
 An expression in a `description`, which says the same thing in every run:

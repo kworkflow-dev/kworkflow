@@ -6,6 +6,15 @@ metadata:
   name: review-panel
   namespace: kagent
 spec:
+  inputs:
+    - name: repo
+      description: The repository to change, as owner/name
+    - name: task
+      description: What to change, in a sentence
+    - name: talk
+      type: object
+      default: {}
+      description: What the Slack thread said, when someone asks for the change in one
   humanPolicies:
     maintainers:
       users: [alice, bob]
@@ -46,7 +55,7 @@ spec:
             .filter(s, s.status == 'succeeded' && s.output.data.?verdict.orValue('') != 'approve')
             .map(s, s.output.text) }}
           reason: ${{ steps.approve.output.?reason.orValue('') }}
-          slackThread: ${{ input.?talk.orValue({}) }}
+          slackThread: ${{ input.talk }}
         continueFrom: implement
         policy: maintainers
       report: ${{ string(steps.implement.output.data.?answer.orValue('')) }}

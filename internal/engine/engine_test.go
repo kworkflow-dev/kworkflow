@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
@@ -148,6 +149,8 @@ func (r *runResult) UnmarshalJSON(b []byte) error {
 
 func run(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition, input map[string]any) (*runResult, error) {
 	t.Helper()
+	input, err := def.FillInput(input)
+	require.NoError(t, err)
 	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{
 		Definition: showSteps(def),
 		Input:      input,

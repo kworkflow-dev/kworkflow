@@ -95,6 +95,9 @@ func Parse(yaml, agent, namespace string, idleBudget time.Duration) (Bundle, err
 	if _, err := compiler.CompileTrigger(&b.Trigger); err != nil {
 		return Bundle{}, fmt.Errorf("trigger %q: %w", b.Name, err)
 	}
+	if err := compiler.CheckInput(&b.Workflow, b.Trigger.Spec.Input); err != nil {
+		return Bundle{}, fmt.Errorf("trigger %q: %w", b.Name, err)
+	}
 	if err := workflowSchema.validate(&b.Workflow); err != nil {
 		return Bundle{}, fmt.Errorf("workflow %q: %w", b.Name, err)
 	}

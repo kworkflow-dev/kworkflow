@@ -32,13 +32,18 @@ func condition(typ string, generation int64, err error, failReason, okMessage st
 	cond := metav1.Condition{Type: typ, ObservedGeneration: generation}
 	if err != nil {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, failReason, err.Error()
-		if len(cond.Message) > maxMessage {
-			cond.Message = strings.ToValidUTF8(cond.Message[:maxMessage], "")
-		}
 	} else {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, typ, okMessage
 	}
 	return cond
+}
+
+// setCondition cuts the message to maxMessage, because the API server refuses the whole status for a longer one.
+func setCondition(conditions *[]metav1.Condition, cond metav1.Condition) (changed bool) {
+	if len(cond.Message) > maxMessage {
+		cond.Message = strings.ToValidUTF8(cond.Message[:maxMessage], "")
+	}
+	return meta.SetStatusCondition(conditions, cond)
 }
 
 // ignoreStale drops a conflict or NotFound on a status or finalizer write. The read was
@@ -76,7 +81,7 @@ func (r *WorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_
 	if err == nil {
 		wf.Status.LatestRevision = def.Digest
 	}
-	meta.SetStatusCondition(&wf.Status.Conditions, condition("Compiled", wf.Generation, err, "CompileFailed", "compiled"))
+	setCondition(&wf.Status.Conditions, condition("Compiled", wf.Generation, err, "CompileFailed", "compiled"))
 	if err := r.checkCalls(ctx, &wf); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -110,7 +115,7 @@ func (r *WorkflowReconciler) checkWaits(ctx context.Context, def *ir.Definition)
 	return errors.Join(errs...), nil
 }
 
-// checkCalls sets CallsBlocked when a called Workflow doesn't exist or doesn't list wf. It leaves
+// checkCalls sets CallsBlocked when a called Workflow doesn't exist, doesn't list wf or declares other inputs. It leaves
 // Compiled alone, because the two may be applied in either order and the called run checks again.
 func (r *WorkflowReconciler) checkCalls(ctx context.Context, wf *v1alpha1.Workflow) error {
 	var blocked []string
@@ -129,6 +134,10 @@ func (r *WorkflowReconciler) checkCalls(ctx context.Context, wf *v1alpha1.Workfl
 				return err
 			case target.Spec.AllowedStarters == nil || !slices.Contains(target.Spec.AllowedStarters.Workflows, wf.Name):
 				blocked = append(blocked, fmt.Sprintf("step %q: Workflow %q does not list %q in allowedStarters.workflows", l.Name, name, wf.Name))
+			default:
+				if err := compiler.CheckInput(&target, l.Workflow.Input); err != nil {
+					blocked = append(blocked, fmt.Sprintf("step %q: %v", l.Name, err))
+				}
 			}
 		}
 	}
@@ -136,11 +145,10 @@ func (r *WorkflowReconciler) checkCalls(ctx context.Context, wf *v1alpha1.Workfl
 		meta.RemoveStatusCondition(&wf.Status.Conditions, "CallsBlocked")
 		return nil
 	}
-	// The API server refuses a status whose message is over 32 KiB.
 	if n := len(blocked) - 10; n > 0 {
 		blocked = append(blocked[:10], fmt.Sprintf("and %d more", n))
 	}
-	meta.SetStatusCondition(&wf.Status.Conditions, metav1.Condition{
+	setCondition(&wf.Status.Conditions, metav1.Condition{
 		Type: "CallsBlocked", Status: metav1.ConditionTrue, ObservedGeneration: wf.Generation, Reason: "NotCallable", Message: strings.Join(blocked, "\n"),
 	})
 	return nil

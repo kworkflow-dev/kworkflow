@@ -491,6 +491,27 @@ _Appears in:_
 | `remind` _[Remind](#remind)_ | Remind starts a notifier agent on an interval while the task is open. |  | Optional: \{\} <br /> |
 
 
+#### InputType
+
+_Underlying type:_ _string_
+
+InputType is what an input holds. Nothing checks what is inside a list or an object.
+
+_Validation:_
+- Enum: [string number boolean list object]
+
+_Appears in:_
+- [WorkflowInput](#workflowinput)
+
+| Field | Description |
+| --- | --- |
+| `string` |  |
+| `number` |  |
+| `boolean` |  |
+| `list` |  |
+| `object` |  |
+
+
 #### KafkaSource
 
 
@@ -1317,6 +1338,25 @@ _Appears in:_
 | `status` _[WorkflowStatus](#workflowstatus)_ |  |  | Optional: \{\} <br /> |
 
 
+#### WorkflowInput
+
+
+
+WorkflowInput is a value that a run takes.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name is how expressions read the value, as input.<name>. |  | MaxLength: 63 <br />Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `type` _[InputType](#inputtype)_ | Type defaults to string. A value of another type is refused and never converted. |  | Enum: [string number boolean list object] <br />Optional: \{\} <br /> |
+| `default` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#json-v1-apiextensions-k8s-io)_ | Default is the value for a run that gets none or null. It has to be of the input's type. An input<br />without a default is required. |  | Optional: \{\} <br /> |
+| `description` _string_ | Description says what the input is for, for the people and agents that start runs. |  | MaxLength: 500 <br />Optional: \{\} <br /> |
+
+
 #### WorkflowList
 
 
@@ -1349,6 +1389,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `inputs` _[WorkflowInput](#workflowinput) array_ | Inputs are the values that a run takes, which expressions read as input.<name>. When it is set, a<br />run starts only with these, each of its type, and the compiler refuses an input.<name> that<br />isn't here. When it is unset, a run takes any input and nothing checks it. |  | MaxItems: 50 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `humanPolicies` _object (keys:string, values:[HumanPolicy](#humanpolicy))_ | HumanPolicies names the policies that approval and agent steps refer to. |  | Optional: \{\} <br /> |
 | `steps` _[Step](#step) array_ |  |  | MinItems: 1 <br />Optional: \{\} <br /> |
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |

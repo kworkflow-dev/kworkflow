@@ -1120,8 +1120,9 @@ Later steps read these:
   `concurrency: 10` fails ten calls an hour, for 20 hours or until the `forEach` step's
   `timeout`. Call one repository first.
 - **A warning before the run.** The controller sets the condition `CallsBlocked` on a Workflow
-  that calls one that doesn't exist or doesn't list it, and the message names each such step.
-  The controller removes it once the called Workflow exists and lists the caller. `Compiled`
+  that calls one that doesn't exist, doesn't list it or
+  [declares other inputs](#declared-inputs), and the message names each such step.
+  The controller removes it once none of these is true. `Compiled`
   stays `True` and runs still start, so you can apply the two in either order. The called run
   checks again when it starts.
   Tests: `TestACallThatWouldFailIsReported`, `TestACalledWorkflowsEditReachesItsCallers`.
@@ -1267,6 +1268,64 @@ task while the response is on its way from the inbox to Temporal, the response i
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
 sets the deadline, so keep both synced with NTP.
 
+## Declared inputs
+
+A Workflow can declare what it reads as `input`. kworkflow then finds a misspelled name or a value
+of the wrong type before a step runs:
+
+```yaml
+spec:
+  inputs:
+    - name: repo
+      description: The GitHub repository, as owner/name
+    - name: issue
+      type: number
+    - name: labels
+      type: list
+      default: []
+```
+
+- **Types.** `type` is `string`, `number`, `boolean`, `list` or `object`, and `string` when you
+  leave it out. kworkflow never converts a value, so `"7"` isn't a number. It doesn't check what is
+  inside a list or an object.
+- **Defaults.** An input with a `default` is optional, and one without is required. `null` counts
+  as no value, so it gets the default, or kworkflow refuses the run when the input is required. The compiler
+  refuses a default of another type. Kubernetes drops a `default: null`, so that input is required.
+- **Reading them.** The compiler checks each `input.<name>` and `input['<name>']`, and refuses a name
+  you didn't declare. It doesn't see other ways to read one, such as `input[item]` or `dyn(input).x`,
+  and there a wrong name fails the run. It takes a local variable named `input` for the run's input. A
+  declared input always has a value, so the compiler also refuses `has(input.labels)` and
+  `input.?labels`. Write `input.labels`, and compare it with its default, as in
+  `size(input.labels) > 0`. Fields inside an object can still be missing, so
+  `has(input.talk.missing)` is fine.
+- **Without `inputs`.** A run takes any input, and a missing key fails the expression that reads
+  it. Once you declare one input, declare them all.
+
+A run gets exactly the inputs that its Workflow declares. kworkflow compares the names and the types
+that it can tell from the YAML when you apply it, and the values when a run starts:
+
+| What gives a wrong input | What you see when you apply it | What happens when a run starts |
+|---|---|---|
+| A phrase in `allowedStarters.requests` | The Workflow's `Compiled` is `False`. The fixed `input` is text, a value of `text` is a `string` or a `number`, and the key in `threadInput` needs `type: object` | The inbox checks again. The person reads "I can't start that:" and why |
+| `POST /v1/runs`, `/kw start` or an agent's `startRun` | Nothing, because there is no YAML | The inbox answers 400 and says why |
+| A `WorkflowTrigger` | The trigger's `Compiled` is `False`. It starts no run, and its schedules pause | The gateway skips the trigger for that event and logs `trigger skipped` with the reason. It doesn't try the event again. Other triggers and later events start their runs |
+| A schedule | The same as any trigger. An `at` or `cron` source whose values have a wrong type pauses, and the `Scheduled` condition says why | Nothing, because its input is fixed when you apply it |
+| A [`workflow` step](#calling-another-workflow) | The caller's `CallsBlocked` is `True`. Its `Compiled` stays `True` | The called run fails with `CallRefused` before its first step |
+
+A run keeps the declarations it started with, as it does the rest of its Workflow.
+
+Triggers and callers are separate objects, so change a required input in steps that each work:
+
+1. To add one, declare it with a `default`, give it in every trigger and caller, then remove the
+   `default`.
+2. To remove one, stop reading it in the Workflow and give it a `default`, take it out of every
+   trigger and caller, then remove the declaration.
+
+Tests: `TestFillInput`, `TestAnExpressionReadsOnlyDeclaredInputs`, `TestAPhraseGivesTheDeclaredInputs`,
+`TestAnEventWithAWrongInputStartsNothing`, `TestAScheduleGivesTheDeclaredInputs`,
+`TestACalledRunTakesTheDeclaredInputs`, `TestAWrongInputFromSlackStartsNothing` and
+`TestAWrongInputIsRefusedThroughTheBinaries`.
+
 ## Starting a run
 
 A person, or a bridge acting for one, starts a run of a Workflow with
@@ -1301,14 +1360,13 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
 - **Thread.** Only a bridge may send `thread`, at most 256 bytes that say where the person asked.
   The run keeps it in its memo, and `GET /v1/runs` gives it back, so a bridge that restarts
   still knows. Expressions don't see it.
-- **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. It is at
-  most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
+- **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. With its
+  [defaults](#declared-inputs) it is at most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
   bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that
   passes a message through reaches the limit sooner than its length suggests. The bridge that reads a thread for
-  `threadInput` leaves out the oldest messages until the input fits, and says how many in `omitted`. Workflows don't declare their inputs yet
-  ([ROADMAP](../ROADMAP.md)), so nothing checks the
-  input against what the Workflow reads. Send the keys the Workflow's expressions read. A
-  missing key fails the expression that reads it, as it would with a trigger. Text in the
+  `threadInput` leaves out the oldest messages until the input fits, and says how many in `omitted`. When the Workflow
+  [declares its inputs](#declared-inputs), the inbox answers 400 for an input that doesn't fit. For any
+  other Workflow, send the keys that its expressions read. Text in the
   input is data, so put what a person writes in an agent step's `data`, as for an event.
 - **No event.** A run started this way has no event, so the compiler refuses
   `allowedStarters` on a Workflow whose expressions read `event`. Read `input` instead. A

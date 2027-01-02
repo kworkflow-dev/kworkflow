@@ -262,7 +262,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
 | "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
 | "I've stopped taking messages." | The run is stopping, or it has taken its 200 messages |
-| "This is over. I'm not reading here any more. Mention me outside this thread if you need something new." | The run ended before the message came |
+| "This is over. I'm not reading here any more. Mention me in another thread or channel if you need something new." | The run ended before the message came |
 | "I can't take messages from you here. Ask an operator if you need to write to me." | `allowedSenders` doesn't let Eve send. Only Eve sees it, as a private note, once for each thread (`TestARefusedWriterHearsOnceInPrivate`). It comes again after the run took a message from her. The thread tries for a few minutes and then gives up, and Eve hears it with her next message. It holds up no post. If the thread said in public that a message of hers waits, she gets a note after that line, even when she had one before (`TestALateLineComesBeforeTheNote`) |
 | "I couldn't take your message: this is long over, or you don't have access to it." | Eve has no access to the run. A private note, as above (`TestAReplyAfterTheEnd`) |
 | "I can't match your account here to a kworkflow user" or "I can't act for you right now" | Eve's account has no [Person record](auth.md#people-and-their-records), or the record is suspended. A private note, but it comes for each message |
@@ -1103,7 +1103,7 @@ You need a Slack workspace where you may install apps, and the kworkflow chart w
        C0789IJKL: {namespace: payments, name: coder}   # answers mentions in the channel
    ```
 
-`/kw whoami` shows a person whom kworkflow doesn't know their account in this form. A user's ID is also under
+`/kw whoami` shows a person whom kworkflow doesn't know their account as a line to add under `accounts`, `- {system: slack, id: T…/U…}`. A user's ID is also under
 **Copy member ID** in their Slack profile. The team ID is in the
 workspace's URL in Slack's web client, `https://app.slack.com/client/T…/…`. A channel's ID
 is at the bottom of its **About** tab.
@@ -1126,6 +1126,29 @@ once in 30 seconds in each bridge process, and again at once after a try that ra
 to an existing app as [below](#update-an-app-you-already-have) says. [Auth](auth.md#a-slack-account-by-address) has the rule, and what an address that
 somebody can edit risks.
 
+### Connect people with a link
+
+With [`people.connect.byLink`](operations.md#connect-slack-with-a-link), a person whom no record lists, and for whom Slack has confirmed an address, reads this
+when they write to the bot, press a button of a task or use `/kw`. Only they see it, as an ephemeral note, with a button **Connect my account** that opens their link:
+
+> I can't act for you yet, because I don't know who you are in kworkflow. This button connects your Slack account to your sign-in. Only you can see it, and the link works for 30 minutes. When you're done, ask me again.
+
+The message, click or command does nothing else (`TestAStrangerGetsAButtonOnlyTheySee`). A second message within 30 seconds shows the same link and costs no call, and one after that gets a new
+link (`TestASecondNoteShowsTheSameLink`). After the person connects, they ask once more and it works, once the bridge's earlier answer about the account is 5 seconds old
+(`whoFor`, `TestAPersonWhoConnectedIsServedWhenTheAnswerIsOld`). Connecting takes longer than that, and a message within those 5 seconds shows the note again. When
+Slack's rate limit, the server or a timeout keeps the bridge from finding out, the person reads "I can't tell right now. Try again in a minute." and not a request for a
+record (`TestAFailedTryIsNotAnAskForARecord`). Guests, bots, strangers and unconfirmed addresses get no
+link (`TestNoButtonForAGuestOrAnUnconfirmedAddress`). The chart sets `connect` in the bridge's config when `byEmail` or `byLink` is on, and the bridge asks the server only then. The server's answer says
+whether the person is connected or gets a link. `/kw whoami` shows the button and, under it, the line to add to a record, for a link that can't help, such as one for a different address. In a direct message the note is ephemeral too, as every note of the bridge to one person is.
+
+The link is in the button and nowhere else. It is in no public message, log line, trace attribute, metric label or error text
+(`TestNoLinkGetsIntoALogOrATrace`). When Slack refuses the note, the bridge posts nothing in its place, and the person gets no note. `/kw whoami` still answers them, through the command's own reply. A refused note to
+a click or a command counts in `kw_slack_gave_up_total` with the kind `private_note`. A refused note to a message does not, because a stranger must not be able to set off the alert. It is in a
+log line (`a thread's call`, with the error code of Slack) and in a failed span (`TestNoLinkGetsIntoALogOrATrace`). A person who doesn't press the button reads the note again on their next message.
+
+The server takes the messages of strangers, who have no record, up to 20 in a burst and then one every 6 seconds for each bridge. The rest get no note and start nothing.
+A button shows on a mention, in a direct message and on a click, over Socket Mode and over the webhook (`TestAStrangerGetsTheButtonWhereverTheyWrite`).
+
 ### Update an app you already have
 
 An app made from the manifest of 0.29.1 needs no change for runs, and none for mentions in
@@ -1142,7 +1165,12 @@ else as before.
 
 To [connect people by their address](#connect-people-by-their-address), add `users:read` and `users:read.email` to the app's
 scopes, and reinstall it. Slack gives an app a scope only at a reinstall, and the bridge logs `slack refuses users.info` until you do.
-Leave both out when `people.connect.byEmail` is off.
+Leave both out when neither `people.connect.byEmail` nor `people.connect.byLink` is on. Without them the bridge can't read an address, so nobody connects by address
+or with a link, and everybody reads the note that asks for a Person record. A message or `/kw runs` says "I can't match your Slack account", and `/kw whoami` says "I don't know you yet" with the line to give an operator. The bridge logs `slack refuses users.info` once. Without `users:read.email` alone it logs `slack gave no address for a member`.
+
+For a Workflow with `conversation.place: channel`, add `code_channels:manage` and `channels:read` to the app's scopes, and
+reinstall it. Until you do, such runs stay in the thread where somebody asked for them, and the bridge logs `no code
+channel` with `missing_scope`.
 
 ## Webhook mode
 
@@ -1320,6 +1348,9 @@ people needn't follow. The config still says which channel a thread goes to.
 - **Asking in Slack.** A run with `whenNeeded` that someone [asks for](#ask-for-a-run) shows its checklist
   in their thread at once, because they wait for it (`TestAnAskedRunHasOneThread`). The compiler refuses
   `none` together with `allowedStarters.requests`.
+- **`channel`** starts the run's place at once. A run that somebody asked for in a thread gets a channel of
+  its own, and any other run gets a thread, as the entry "A code channel" under [Limits](#limits) says. The
+  compiler refuses `channel` without `allowedStarters.requests`.
 - **`/kw`.** `/kw start` says in its answer when the run gets no thread, or gets one only if it needs a
   person or fails (`TestACommandStartsOneRun`). `/kw runs` lists these runs like any other.
 
@@ -1435,7 +1466,7 @@ The first reply in a thread says how to go on. What people see:
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestNobodyAnswersWhatTheyCannotSee`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestATurnWithoutAReply`) |
-| The agent's session was gone | "I lost track of this conversation, so I know only what I could read in this thread." above the reply. With `context: none`, the line ends "so I no longer know what was said before" |
+| The agent's session was gone | "I lost track of this conversation, so I know only what I could read here." above the reply. With `context: none`, the line ends "so I no longer know what was said before" |
 | A message links to a message in another channel | A note that only the sender sees. It says that the bot didn't get what the link says |
 
 ### Markdown in a reply
@@ -1665,7 +1696,8 @@ names the person's Slack account, and [their record](auth.md#a-slack-account-and
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless
   a Person record lists their account in their own workspace. With
   [`people.connect.byEmail`](#connect-people-by-their-address), the first message of a member of the
-  workspace without a record may connect their account to the pushed person with their address.
+  workspace without a record may connect their account to the pushed person with their address, and with
+  [`people.connect.byLink`](#connect-people-with-a-link) gets a private button that connects it with their sign-in.
 - **Talking to an agent.** The bridge sends each message as the person who wrote it. It reads
   the turns as one person in the thread, and as a turn's sender while that turn runs, because
   the inbox shows a task only to that person. It reads each conversation as the person who sent the message of
@@ -1817,7 +1849,7 @@ arrive either.
   Marketplace 1 call a minute and 15 messages a call. The bridge reads a thread a page at a time and waits as long as
   Slack asks after a refused call, so with such an app a long thread takes many minutes to read. Use the manifest's
   app for one workspace.
-- **A code channel.** The bridge can open a channel for a run's work, made from a message in a public channel of this workspace alone, and nothing calls it yet. Slack's refusal of one doesn't fire `KworkflowSlackAccessRefused`. A run keeps the ID of the person who asked for it, so that the questions in its channel can mention them. For a person from another workspace, the ID names that workspace too. A link to a channel shows the channel's name. The thread where somebody asked for such a run says where it shows, points whoever writes there to the channel, and says how the run ended. When the bridge can't open a channel within 5 minutes, the run shows in the thread. When somebody archives the channel while the run works, or Slack refuses a post there, that thread says once that the bot can't write in the channel. When the bridge misses the archive, it notices only at the next post that Slack refuses. No Workflow can ask for a channel yet.
+- **A code channel.** A Workflow with `conversation.place: channel` shows a run that somebody asked for in a Slack thread in a channel of its own. The bridge opens it from that thread with `agents.conversations.create`, and only from a public channel of this workspace alone, which it checks with `conversations.info`. Both need scopes that the manifests have: `code_channels:manage` and `channels:read`. Slack's refusal doesn't fire `KworkflowSlackAccessRefused`, because the run goes on in the thread. A run keeps the ID of the person who asked for it, so that the questions in its channel can mention them. For a person from another workspace, the ID names that workspace too. A link to a channel shows the channel's name. The thread where somebody asked for such a run says where it shows, points whoever writes there to the channel, and says how the run ended. When the bridge can't open a channel within 5 minutes, or the app lacks a scope, the run shows in the thread, and `kw_chat_gave_up_total{kind="channel"}` counts it. [Slack alerts](operations.md#slack-alerts) says how to find the cause. When somebody archives the channel while the run works, or Slack refuses a post there, that thread says once that the bot can't write in the channel. When the bridge misses the archive, it notices only at the next post that Slack refuses. A run that nobody asked for in a chat, such as one that `/kw start` or an event starts, gets a thread as with `place: thread`. A channel of its own suits `conversation.detail: full`, which posts what the agent writes and the tools it calls, and which a Workflow sets for itself. When Slack made a channel but its answer got lost, and every later try failed or the run ended or stopped before the next one, that channel stays behind with nobody in it, and the run shows in the thread.
 - **A whole channel.** No release opens one yet. When a channel has a thread for the whole channel, the server gives
   that thread every event of the channel. The bridge reads and writes there like this:
   - The bot takes every message at the top of the channel, as in a thread that began with a mention. It doesn't answer

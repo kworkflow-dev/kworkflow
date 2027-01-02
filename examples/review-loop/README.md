@@ -32,9 +32,10 @@ A maintainer can also start a run without the trigger, through the inbox, as
 the trigger would map, such as `{"input": {"issue": 6, "repo": "o/r", "title": "Issue 6"}}`.
 
 In Slack, a maintainer writes `@kworkflow fix issue 6 in o/r` in the channel that shows this
-Workflow's runs. `allowedStarters.requests` declares that phrase, and the run and its checklist
-are in the thread of the message. The phrase gives no title, so the Workflow does without one. See
-[ask for a run](../../docs/slack.md#ask-for-a-run).
+Workflow's runs. `allowedStarters.requests` declares that phrase. `conversation.place: channel` gives
+the run a channel of its own, with its checklist, questions and answers, and the thread of the
+message links there and says how the run ended. A run that the trigger starts shows in a thread. The
+phrase gives no title, so the Workflow does without one. See [ask for a run](../../docs/slack.md#ask-for-a-run).
 
 When `coder` pauses with a question, `askFirst` sends it to `reviewer` first, in the conversation in
 which it reviewed the last commit. So `coder` can ask what a finding means without a maintainer. The

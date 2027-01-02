@@ -412,7 +412,8 @@ that address for the account. That person then writes to kworkflow in Slack with
 
 ## Connect a Slack account from the page
 
-With [`people.connect.byLink`](operations.md#connect-slack-with-a-link), the inbox can hand a person a private link. The page
+With [`people.connect.byLink`](operations.md#connect-slack-with-a-link), the inbox can hand a person a private link, which the Slack bridge shows them as a button in a
+[note that only they see](slack.md#connect-people-with-a-link). The page
 opens it behind the sign-in and takes it out of the address bar at once, so it isn't there to copy by accident. The browser's history
 still holds it, and the login proxy carries the path to the identity provider in its state. The link shows the Slack account, the handle and the workspace.
 It opens nothing for anybody whose verified address differs, and it ends after 30 minutes.

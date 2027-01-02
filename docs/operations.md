@@ -1520,7 +1520,7 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
    only at a reinstall. Without them the bridge logs `slack refuses users.info` and everybody reads
    today's note.
 3. Roll out the release, then set `people.connect.byEmail: true`. The chart refuses it without
-   `people.scim.tokensSecret`. It gives the server `CONNECT_BY_EMAIL`, the bridge `connectByEmail` in its config,
+   `people.scim.tokensSecret`. It gives the server `CONNECT_BY_EMAIL`, the bridge `connect` in its config,
    and the admission policy the right to add one `slack` account to a pushed record that has none and is on.
 
 **What a person's note says, and why.** Somebody whose account the bridge doesn't connect reads today's
@@ -1531,7 +1531,7 @@ has the rule, and [auth](auth.md#a-slack-account-by-address) what it risks.
 | `slack account connected by address` from the server, and `connected a Slack account by address` from the bridge (`"audit":true`) | `record`, `system` and `account`. Check that the Slack account is the person's |
 | `slack account not connected by address` | `account` and `reason`: no pushed record has the address, more than one has, or the record is suspended, inactive or broken, or lists another Slack account |
 | `slack account not connected by address: another record lists it` (WARN) | `account`, `record` and `other`. A record made by hand lists the account that a push's record would get. Nothing connects. Hand the record over, or take the account out of one of them |
-| `slack refuses users.info, so nobody connects by address` (ERROR) or `slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
+| `slack refuses users.info, so nobody connects by address or with a link` (ERROR) or `slack gave no address for a member` (WARN), from the bridge | Add the scopes and reinstall the app |
 | `couldn't ask Slack who a user is`, `couldn't connect a Slack account by address` (WARN, the bridge) | `account` and `cause`. Slack or the server didn't answer. The bridge tries that account again after 30 seconds, and at once after a try that ran out of time |
 
 A person who was deleted at the provider and made again stays unconnected: the old record, which is `inactive: Removed`, keeps the Slack
@@ -1544,7 +1544,8 @@ both by outcome and with no address, name or account in a label.
 
 With `people.connect.byLink: true`, a person whose Slack account no Person lists gets a private link, and connects the account to
 the record that their sign-in finds. It works with or without SCIM, and it makes no record. [auth](auth.md#a-slack-account-by-a-link) has the rule
-and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#connect-a-slack-account-from-the-page) describes it. The Slack button comes in a later release, and until then nothing sends a person to the page.
+and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#connect-a-slack-account-from-the-page) describes it. The bridge sends a person there with a private button
+in Slack, as [Connect people with a link](slack.md#connect-people-with-a-link) says.
 
 **Turn it on:**
 
@@ -1552,7 +1553,10 @@ and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#c
 2. Make sure that the provider sends `email_verified: true`, and that the route `/v1/connect/link` is behind the sign-in.
    Where people may edit their own address at the provider, a person could take somebody else's: in Pocket ID, set `ALLOW_OWN_ACCOUNT_EDIT=false`
    and look at each address first, as for `byEmail`.
-3. Without SCIM, write a record with `user` and `groups` for each person. The link gives a person no record. The server gets `patch`
+3. Add the scopes `users:read` and `users:read.email` to the Slack app, and reinstall it, as
+   [Update an app you already have](slack.md#update-an-app-you-already-have) says. Without them the bridge logs `slack refuses users.info`, nobody gets a button, and everybody reads today's note, which asks for a Person record. The chart gives the bridge `connect` in its config
+   when `byLink` or `byEmail` is on, and the server decides for each person whether they are connected or get a link.
+4. Without SCIM, write a record with `user` and `groups` for each person. The link gives a person no record. The server gets `patch`
    on `people` only, and the admission policy holds it to one `slack` account on a record that has none and is on.
 
 | Log line | Meaning |
@@ -1562,7 +1566,9 @@ and what it risks. The page is in the inbox, and [the sign-in page](sign-in.md#c
 | `slack account not connected by link` | `account` and `reason`: `no_match`, `taken`, `has_account`, `refused`, `none` (no record lists the sign-in), `several` (two records fit) or `operator` (the policy keeps the server from writing that record) |
 | `the API server refused the write of a link` | `account` and `error`, the API server's reason. The server writes this line also when the page only asks whether the accounts match |
 
-`kw_people_connected_total` has the label `by`, which is `address` or `link`.
+`kw_people_connected_total` has the label `by`, which is `address` or `link`. `kw_slack_connect_total` has the outcome `link` for each time that the server gave the bridge a link, and
+`kw_slack_gave_up_total` with the kind `private_note` counts a note to a click or a command that Slack refused, with a button or not. It doesn't count the note to a message, so a stranger can't set off the alert: a log line and a failed span show it, with Slack's error code.
+The link is in none of them. The server takes the messages of strangers, up to 20 in a burst and then one every 6 seconds for each bridge. The rest get no note.
 
 ## Upgrading
 
@@ -2624,6 +2630,7 @@ What to change after an access error:
 | `is_archived` | Unarchive the channel, or take it out of the chart's values |
 | `access_denied`, `ekm_access_denied`, `org_login_required`, `restricted_action`, `team_access_not_granted` | Ask an admin of the Slack workspace |
 | `feature_disabled`, `user_not_enabled` | Ask an admin of the Slack workspace to turn the feature on for the app. Slack may refuse any method with these, posts too |
+| `missing_scope` on `agents.conversations.create` or `conversations.info` | Add `code_channels:manage` or `channels:read`, as the [manifest](slack-app-manifest.yaml) has them. Then install the app again. It fires no alert: `kw_chat_gave_up_total{kind="channel"}` counts the run, and the bridge's line `no code channel` has the error |
 | `invalid_origin_link`, `origin_channel_externally_shared`, `origin_channel_is_file_channel` | Only a code channel gets these, and they fire no alert. Its run goes on in its thread |
 
 Each failure is in three places. The metric fires the alert, and has only the method and Slack's error.

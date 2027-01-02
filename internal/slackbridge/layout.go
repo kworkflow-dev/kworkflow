@@ -24,7 +24,7 @@ const (
 
 	notWhole = "Slack can't show all of this. Read the rest in the inbox, and answer it there."
 	// textStop goes with a Stop button that Slack doesn't take.
-	textStop = "To stop this run, write " + stopWord + " in this thread."
+	textStop = "To stop this run, reply to this message with " + stopWord + "."
 	// maxUpdate is the longest text chat.update takes.
 	maxUpdate = 4000
 	// linkKey starts the action ID of a button that opens a page.

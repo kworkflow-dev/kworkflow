@@ -25,7 +25,7 @@ const (
 	heardKey = "heard/"
 	keepsOn  = "What I've already started can go on for a while."
 	// howToStop is for the agent that answers in a run's thread.
-	howToStop = "Someone who may send messages here presses Stop on the thread's first message, or replies with only the word stop. Slack then asks them to confirm. A stopped run can't be resumed."
+	howToStop = "Someone who may send messages here presses Stop on the first message here, or replies with only the word stop. Slack then asks them to confirm. A stopped run can't be resumed."
 )
 
 // The replies that are for the bridge and not for the run, when they have no other word.

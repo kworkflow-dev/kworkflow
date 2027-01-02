@@ -126,6 +126,9 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		if s := wf.Spec.AllowedStarters; c.Place == v1alpha1.PlaceNone && s != nil && len(s.Requests) > 0 {
 			errs = append(errs, errors.New("conversation.place: none can't go with allowedStarters.requests, because the person who asks sees the run in their thread; use whenNeeded"))
 		}
+		if s := wf.Spec.AllowedStarters; c.Place == v1alpha1.PlaceChannel && (s == nil || len(s.Requests) == 0) {
+			errs = append(errs, errors.New("conversation.place: channel needs allowedStarters.requests, because only a run that somebody asks for in a chat thread gets a channel of its own; use thread"))
+		}
 		def.Checklist = slices.Clone(c.Checklist)
 		def.MessagesTo = slices.Clone(c.MessagesTo)
 		errs = append(errs, checkMessagesTo(&wf.Spec))

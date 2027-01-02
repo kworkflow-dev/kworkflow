@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,6 +185,7 @@ func TestWhatSlackRefusesAnOpen(t *testing.T) {
 	e.slack.Mu.Unlock()
 	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 1e9}, c.OpenChannel(t.Context(), call).Result)
 	require.Equal(t, 12, e.creates(), "each refusal of a create came from Slack")
+	require.Contains(t, e.logs.String(), `"error":"missing_scope"`, "the log says which scope a run lacked, as docs/operations.md promises")
 	require.NotContains(t, e.logs.String(), title)
 }
 
@@ -209,4 +211,16 @@ func TestAnAnswerWithoutAChannel(t *testing.T) {
 			require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, c.OpenChannel(t.Context(), chat.OpenCall{Home: place, Run: "r1", Title: title}).Result)
 		})
 	}
+}
+
+// TestAChannelsNameIsCut to 200 characters, whatever the run's title.
+func TestAChannelsNameIsCut(t *testing.T) {
+	e, c, place := opening(t)
+	long := strings.Repeat("ä", 250)
+	opened := c.OpenChannel(t.Context(), chat.OpenCall{Home: place, Run: "r1", Title: long})
+	require.Equal(t, chat.Done, opened.Outcome)
+	e.slack.Mu.Lock()
+	name, _ := e.slack.Channels[opened.Place.Channel]["name"].(string)
+	e.slack.Mu.Unlock()
+	require.Equal(t, strings.Repeat("ä", maxChannelName), name)
 }

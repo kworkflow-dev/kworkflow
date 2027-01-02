@@ -570,8 +570,11 @@ type Conversation struct {
 	// starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it
 	// ends well before that. none gives it no thread, so its human tasks show only in the inbox. When
 	// someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with
-	// allowedStarters.requests. With none, conversation.agent answers only messages sent through the
-	// inbox API.
+	// allowedStarters.requests. channel shows a run that someone asked for in a Slack thread in a channel of
+	// its own, which the bridge opens from that thread, and needs allowedStarters.requests. Such a run stays
+	// in the thread where it was asked when the bridge can't open the channel within 5 minutes, and a run that
+	// nobody asked for in a chat gets a thread as with thread. With none, conversation.agent answers only
+	// messages sent through the inbox API.
 	// +optional
 	Place ConversationPlace `json:"place,omitempty"`
 	// Detail says how much of an agent's work the run's Slack thread shows. short, the default, shows
@@ -650,13 +653,14 @@ type Conversation struct {
 }
 
 // ConversationPlace is where people see a run's work.
-// +kubebuilder:validation:Enum=thread;whenNeeded;none
+// +kubebuilder:validation:Enum=thread;whenNeeded;none;channel
 type ConversationPlace string
 
 const (
 	PlaceThread     ConversationPlace = "thread"
 	PlaceWhenNeeded ConversationPlace = "whenNeeded"
 	PlaceNone       ConversationPlace = "none"
+	PlaceChannel    ConversationPlace = "channel"
 )
 
 // ConversationDetail is how much of an agent's work a run's thread shows.

@@ -1464,6 +1464,7 @@ shows runs:
 | `thread`, the default | When it starts | Work that people follow |
 | `whenNeeded` | When it first waits for a person, or when it fails | A scheduled check, or a called run that nobody watches |
 | `none` | Never | A step of other work that people see elsewhere |
+| `channel` | When it starts. A run that somebody asked for in a Slack thread gets a channel of its own, and the thread links there | Long work that people ask for and talk over, such as a coding task |
 
 `GET /v1/runs/{namespace}/{id}` returns it as `place`, and so does the answer to the request that
 started the run. A retry of that request leaves it out. The field changes nothing in the run itself: its

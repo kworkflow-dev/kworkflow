@@ -473,5 +473,11 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 	t.placed(s)
 }
 
-// unread says that the last read of the run or of the conversation with the agent failed, or takes long.
-func (t *thread) unread() bool { return t.runUnread || t.talkUnread }
+// unread says that the read which the thread depends on failed, or takes long: the run's with a run, and otherwise the
+// conversation's while a message waits for an answer (TestWhichReadTheThreadDependsOn).
+func (t *thread) unread() bool {
+	if t.Run != "" {
+		return t.runUnread
+	}
+	return t.talkUnread && len(t.Asked) > 0 && !t.Asked[0].Lost
+}

@@ -169,11 +169,12 @@ func (t *thread) keepGoing(ctx workflow.Context) {
 // (TestTheLineOfTheWorkShowsAHeldChangeWhenTheMinuteIsOver).
 func (t *thread) keepHeld(ctx workflow.Context) {
 	for workflow.Await(ctx, func() bool { g := t.Going; return g != nil && g.Held }) == nil {
-		g := t.Going
-		if workflow.Sleep(ctx, max(g.Edited.Add(statusEvery).Sub(workflow.Now(ctx)), 0)) != nil {
+		g, edited := t.Going, t.Going.Edited
+		if workflow.Sleep(ctx, max(edited.Add(statusEvery).Sub(workflow.Now(ctx)), 0)) != nil {
 			return
 		}
 		t.decide = true
-		_ = workflow.Await(ctx, func() bool { return t.Going != g || !g.Held })
+		// A change that the pass holds comes after an edit, whose time is new (TestTheLineOfTheWorkShowsAHeldChangeAfterARetry).
+		_ = workflow.Await(ctx, func() bool { return t.Going != g || !g.Edited.Equal(edited) })
 	}
 }

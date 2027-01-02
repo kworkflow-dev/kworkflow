@@ -1075,3 +1075,86 @@ func TestTheLineOfAnUnreadableRunLeavesAChangeToAnOlderMessage(t *testing.T) {
 	p.then(p.close)
 	p.lives()
 }
+
+// TestTheLineOfTheWorkShowsAHeldChangeAfterARetry has a change wait for the minute, and a retry that shows at once before the
+// minute is over. A change that comes after the retry waits for the minute since the retry, and no longer.
+func TestTheLineOfTheWorkShowsAHeldChangeAfterARetry(t *testing.T) {
+	g := goingAfter(t, false)
+	var retried, held time.Time
+	in := g.w.OnPost
+	g.w.OnPost = func(p chat.Post) {
+		in(p)
+		switch text := drawnWithLine(p); {
+		case strings.Contains(text, "\n~ Write the fix · I'll try again") && retried.IsZero():
+			retried = g.w.env.Now()
+		case strings.Contains(text, "\n~ Write the fix") && strings.Contains(text, "· 16 tool calls") && held.IsZero():
+			held = g.w.env.Now()
+		}
+	}
+	g.change(called(14, *clock(9, 2)))
+	g.w.after(10*time.Second, func() { g.show(called(15, *clock(9, 3))) })
+	g.w.after(10*time.Second, func() {
+		next := g.w.env.Now().Add(4 * time.Minute)
+		g.show(func(run *inbox.RunDetail) {
+			*run = with(*run, "implement", func(s *engine.StepState) {
+				s.Agents, s.ToolCalls, s.Retries = 0, nil, &engine.Retries{Count: 1, Next: next}
+			})
+		})
+	})
+	g.w.after(10*time.Second, func() {
+		g.show(func(run *inbox.RunDetail) {
+			*run = with(*run, "implement", func(s *engine.StepState) {
+				s.Agents, s.ToolCalls = 1, &engine.ToolCalls{Count: 16, Latest: g.w.env.Now()}
+			})
+		})
+	})
+	g.w.after(5*workRead, func() {
+		require.False(t, retried.IsZero() || held.IsZero())
+		require.Equal(t, retried.Add(statusEvery), held)
+	})
+	g.w.then(g.w.close)
+	g.w.lives()
+}
+
+// TestWhichReadTheThreadDependsOn has the read of the run count for a thread with a run, and the read of the conversation for
+// one without, and only while a message waits for an answer.
+func TestWhichReadTheThreadDependsOn(t *testing.T) {
+	for name, tt := range map[string]struct {
+		th   thread
+		want bool
+	}{
+		"a run that can't be read":                     {thread{Run: "r", runUnread: true}, true},
+		"a run, and a conversation that can't be read": {thread{Run: "r", talkUnread: true}, false},
+		"no run, a conversation that can't be read":    {thread{Asked: []Ask{{ID: "m"}}, talkUnread: true}, true},
+		"no run, a run that can't be read":             {thread{Asked: []Ask{{ID: "m"}}, runUnread: true}, false},
+		"no run, the answer is lost":                   {thread{Asked: []Ask{{ID: "m", Lost: true}}, talkUnread: true}, false},
+		"no run, nothing waits":                        {thread{talkUnread: true}, false},
+	} {
+		t.Run(name, func(t *testing.T) { require.Equal(t, tt.want, tt.th.unread()) })
+	}
+}
+
+// TestTheLineOfTheWorkWithAConversationThatCantBeRead has a thread whose run works, and whose conversation with the agent
+// fails to read. The run is read every minute, and the status line says what the run does.
+func TestTheLineOfTheWorkWithAConversationThatCantBeRead(t *testing.T) {
+	g := goingAfter(t, false)
+	g.change(called(14, *clock(9, 2)))
+	g.w.then(func() { g.w.env.SetCurrentHistoryLength(continueAfter) })
+	next := g.w.continues()
+	next.Asked, next.Turn = []Ask{{ID: "m1", Person: alice.ID, At: g.w.env.Now(), Turn: 1}}, 1
+	g.w.again(*next, time.Second)
+	var reads atomic.Int32
+	g.w.env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name == "ReadRun" {
+			reads.Add(1)
+		}
+	})
+	g.w.Always("ReadTurns", chattest.Unreadable)
+	g.w.after(time.Minute, g.w.showsStatus(statusWorking+"Write the fix"))
+	g.w.after(30*time.Minute, func() {
+		require.GreaterOrEqual(t, reads.Load(), int32(25))
+		g.w.Always("ReadTurns", chattest.Fault{})
+	})
+	g.w.then(g.w.close)
+	g.w.lives()
+}

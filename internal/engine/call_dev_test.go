@@ -551,34 +551,41 @@ func TestATerminatedRunsCallsAreCancelled(t *testing.T) {
 	}
 }
 
-// A cancelled run leaves a called run that can't run after bounds.Cancel. Temporal ends it at
-// its execution timeout.
+// A cancelled run leaves a called run that can't run after bounds.Cancel. Temporal ends such a call at its
+// execution timeout (TestAStuckCallTimesOut). That is over an hour here, so the call is still open on a slow machine.
 func TestACancelDoesNotWaitForAStuckCall(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, hangs, callable("child", leaf(), "wave"))
 	l.stuck = "child"
 	l.worker()
 	def := one("child", true)
-	// Temporal sends a lost workflow task again after 10 seconds, and the call has to outlast that.
-	def.Steps[0].Timeout = labCancel + testutil.Scale(15*time.Second)
+	def.Steps[0].Timeout = time.Hour
 	run := l.start(def, map[string]any{})
 	eventually(t, "the call to start", func() bool { return len(l.calls(run.GetID())) == 1 })
 	begin := time.Now()
 	l.cancel(run.GetID())
-	if err := run.Get(t.Context(), nil); !temporal.IsCanceledError(err) {
+	ctx, cancel := context.WithTimeout(t.Context(), labCancel+testutil.Scale(time.Minute))
+	defer cancel()
+	if err := run.Get(ctx, nil); !temporal.IsCanceledError(err) {
 		t.Fatalf("the run ended with %v, want canceled", err)
 	}
 	if took := time.Since(begin); took < labCancel-time.Second {
 		t.Errorf("the run closed after %s, before the %s it gives a call to clean up", took, labCancel)
 	}
-	child := l.calls(run.GetID())[0]
-	if got := l.status(child); got != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+	child, err := l.DescribeWorkflow(t.Context(), l.calls(run.GetID())[0], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := child.Status; got != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
 		t.Errorf("the stuck run is %s when its caller closes, want Running", got)
 	}
+	if got, want := child.RawResponse.ExecutionConfig.WorkflowExecutionTimeout.AsDuration(), time.Hour+labStuck; got != want {
+		t.Errorf("Temporal ends the stuck run after %s, want %s", got, want)
+	}
 	l.replay(run.GetID())
-	eventually(t, "Temporal to end the stuck run", func() bool {
-		return l.status(child) == enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT
-	})
+	if err := l.TerminateWorkflow(t.Context(), child.WorkflowExecution.ID, "", "test"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A called run that can't run its own timer ends at its execution timeout, so the wave ends.

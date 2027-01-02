@@ -227,7 +227,8 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: |
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
-          go test ./internal/engine -run "$(hack/shard.py engine "$SHARD" "$SHARDS")" -race "$SHORT" -parallel 16 -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
+          tests=$(hack/shard.py engine "$SHARD" "$SHARDS")
+          go test ./internal/engine -run "$tests" -race "$SHORT" -parallel 16 -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
       # The step above skips the dispatch test, whose largest cases take minutes under -race.
       - name: Test the dispatches without the race detector
         if: matrix.shard == 1 && needs.scope.outputs.short != 'true'

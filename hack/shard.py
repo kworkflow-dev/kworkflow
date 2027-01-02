@@ -43,7 +43,7 @@ def packages(shard, count):
 
 
 def engine(shard, count):
-    tests = [t for t in run("go", "test", "-list", ".", "./" + ENGINE) if re.match(r"(Test|Example|Fuzz)\w*$", t)]
+    tests = [t for t in run("go", "test", "-race", "-list", ".", "./" + ENGINE) if re.match(r"(Test|Example|Fuzz)\w*$", t)]
     # Every count-th test in source order, so that the non-parallel size tests spread out.
     return "^(" + "|".join(tests[shard - 1 :: count]) + ")$"
 

@@ -73,6 +73,26 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	}
 }
 
+// A messageId in the payload never wins: PendingRequest takes it from the status message,
+// so a payload that names another one can't steer the key.
+func TestPendingRequestIgnoresAMessageIDInThePayload(t *testing.T) {
+	c := serve(t, `{"jsonrpc":"2.0","id":"get","result":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{
+		"messageId":"real","role":"ROLE_AGENT",
+		"metadata":{"`+HITLExtension+`":{"messageId":"forged","id":"r1","type":"ask_user_request",
+		"questions":[{"question":"Q?","choices":["A"],"multiple":false}]}}}}}}`, nil)
+	task, err := c.GetTask(context.Background(), "ns", "agent", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := task.PendingRequest()
+	if err != nil || req == nil {
+		t.Fatalf("PendingRequest = %v, %v", req, err)
+	}
+	if req.MessageID != "real" || req.Key() != "real" {
+		t.Errorf("MessageID = %q, Key = %q, want both %q", req.MessageID, req.Key(), "real")
+	}
+}
+
 // A tool call's arguments pass through Temporal twice, into the task and into its memo, before
 // a person sees them.
 func TestAToolCallShowsEveryDigit(t *testing.T) {

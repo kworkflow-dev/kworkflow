@@ -144,7 +144,7 @@ Check for unreachable code. The command must print nothing. It exits 0 even when
 some, so read its output:
 
 ```shell
-go run golang.org/x/tools/cmd/deadcode@v0.51.0 -test -tags e2e,load ./...
+go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test -tags e2e,load ./...
 ```
 
 Regenerate the deepcopy code and the CRDs. If `git diff` then shows a change, commit it:

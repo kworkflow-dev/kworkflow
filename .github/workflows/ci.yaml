@@ -117,7 +117,7 @@ jobs:
       # aren't reported. The tags include the end-to-end and load tests that use some of them.
       - name: Check for unreachable code
         run: |
-          out=$(go run golang.org/x/tools/cmd/deadcode@v0.51.0 -test -tags e2e,load ./...)
+          out=$(go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test -tags e2e,load ./...)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       - name: Check generated files
         run: |

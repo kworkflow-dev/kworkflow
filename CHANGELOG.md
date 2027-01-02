@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.39.0-alpha.16](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.15...v0.39.0-alpha.16) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chat:** a run's thread changes a message that it didn't change before, and has a new timer. Threads that are open must finish or be cancelled before the upgrade.
+* **engine:** A question that is open during the upgrade loses its answer, so let open runs finish or cancel them first.
+* **slack:** rename connectByEmail to connect in a hand-made bridge config. The chart writes it.
+* **people:** the source, externalID, displayName and members of a Group move into spec.scim, and a Group can't change between users and scim. The new CRD prunes the old fields, and an old Group keeps the name that the push needs, so the push fails until it is deleted. Upgrade in this order: save the Groups that you wrote by hand, upgrade the CRDs and the chart, delete all Groups once, apply the saved ones again in the new shape (users, or spec.scim), and start a sync at the identity provider. From the CRD upgrade until then nobody has these groups, and open approvals that need them can time out.
+* **chat:** also for runs without a channel: the opener of a run that somebody asked for in a thread reads the run before it tells the thread, and reads it every 5 seconds while the run hasn't loaded its Workflow. Until the opener tells, that thread holds people's messages, and on a slow read it may ask the opener what it chose. An asked thread that is open at the upgrade, above all one whose Workflow hasn't loaded, must finish or be cancelled first.
+* **chat:** the opener of a run that somebody asked for in a thread now reads the run before it tells the thread. Openers of such runs that are open at the upgrade must finish or be cancelled first. chat_asked_opener_v1 is recorded again; the other 10 histories replay unchanged.
+
+### Features
+
+* **api:** let a Workflow show an asked run in a channel of its own ([452a27e](https://github.com/kworkflow-dev/kworkflow/commit/452a27e989b6c8cac00fb44ba2425a788f9c0709))
+* **api:** let a Workflow show an asked run in a channel of its own ([0f90215](https://github.com/kworkflow-dev/kworkflow/commit/0f902153c96b431795646e91499b7a09d9b5887c))
+* **chart:** let the server add one Slack account for a link ([48ed8dd](https://github.com/kworkflow-dev/kworkflow/commit/48ed8dd7e83b2cde3617afd187ed5c75687997c9))
+* **chat:** show an asked run in a channel of its own ([d413f73](https://github.com/kworkflow-dev/kworkflow/commit/d413f73315164261250548f286fa444084c8d690))
+* **chat:** show an asked run in a channel of its own ([e59e474](https://github.com/kworkflow-dev/kworkflow/commit/e59e4741cdedb2c69c3405f60065514669de031f))
+* **chat:** show in my newest message how the work goes ([68e6694](https://github.com/kworkflow-dev/kworkflow/commit/68e66946c949c3f18f9b8df672585d54f2040656))
+* **chat:** show in my newest message how the work goes ([821b18d](https://github.com/kworkflow-dev/kworkflow/commit/821b18d7ee975a17f392a35c3f15dd7208752833))
+* **chat:** tell the asking thread when somebody archives a run's channel ([a30d673](https://github.com/kworkflow-dev/kworkflow/commit/a30d673670ddafa3feeac7579e7f14c0517a6af4))
+* **chat:** tell the asking thread when somebody archives a run's channel ([601020c](https://github.com/kworkflow-dev/kworkflow/commit/601020c4d95c0f65a3d7fc6789fece35dd486d2d))
+* **inbox:** ask whether both accounts are you ([f7451e0](https://github.com/kworkflow-dev/kworkflow/commit/f7451e0b70f1490d51c27dd4e5b2df78d2331ae1))
+* **inbox:** connect a Slack account from a link on the page ([dcfb4a4](https://github.com/kworkflow-dev/kworkflow/commit/dcfb4a4843ef860ef82d9ba886e14f1ae89f919a))
+* **people:** a Group can list people by name ([f0b1790](https://github.com/kworkflow-dev/kworkflow/commit/f0b1790ffa6553b9f0958511c6bf67918a3689cf))
+* **server:** connect a Slack account with a signed link ([22c9926](https://github.com/kworkflow-dev/kworkflow/commit/22c9926d2f9ec3a59dbaf3d40192d3b24b4fb23c))
+* **server:** connect a Slack account with a signed link ([b6e7dfc](https://github.com/kworkflow-dev/kworkflow/commit/b6e7dfcae0687d5fd15d8231c9559e646a61a006))
+* **slack:** a button that connects your Slack account ([ffbd2e8](https://github.com/kworkflow-dev/kworkflow/commit/ffbd2e847df138dcecff3a52e21dd50835ed2ee8))
+* **slackbridge:** know who asked for a run, and link to a channel ([aa7594b](https://github.com/kworkflow-dev/kworkflow/commit/aa7594b62796b78ee687bbce5721611e1108a6ca))
+* **slack:** give a run the conversation it was asked for in ([7657673](https://github.com/kworkflow-dev/kworkflow/commit/7657673cb71625f3eabbdc6ea25f6ac334edde9d))
+* **slack:** give a run the conversation it was asked for in ([86b9757](https://github.com/kworkflow-dev/kworkflow/commit/86b9757e4bd47bd1a604baed133f61a275707a68))
+
+
+### Bug Fixes
+
+* **authoring:** leave the escaping of a tree's path to go-github ([cfba325](https://github.com/kworkflow-dev/kworkflow/commit/cfba325c4bd6e0c2ca48f47642e5d7fe4ca99944))
+* **chart:** don't fire KworkflowRunsStuck on one replay failure ([e27e7bb](https://github.com/kworkflow-dev/kworkflow/commit/e27e7bbfc8b948cd9bdc22a117081c5de75f2211))
+* **chart:** wait 30 minutes before KworkflowRunsStuck fires ([6d84123](https://github.com/kworkflow-dev/kworkflow/commit/6d8412357086859c26456a56f453559cc5fcbdd0))
+* **chart:** wait 30 minutes before KworkflowRunsStuck fires ([953453f](https://github.com/kworkflow-dev/kworkflow/commit/953453f9aa88331c4ff5acfc51b1b3c9396ef07c))
+* **chart:** warn about editable addresses and refuse a link address without a host ([95e8bc4](https://github.com/kworkflow-dev/kworkflow/commit/95e8bc43004f7f2c6f446b7533434d1b3a0cbae4))
+* **chat:** say here in place of this thread, for a channel of its own ([891a0d8](https://github.com/kworkflow-dev/kworkflow/commit/891a0d87b0e3f9774861e92068f4947c7314ab8e))
+* **chat:** say here in place of this thread, for a channel of its own ([add2124](https://github.com/kworkflow-dev/kworkflow/commit/add21245ec620b7dc2df98d3fd34970cb34c2a02))
+* **chat:** tell both threads of a run's end, and count a run without a channel ([41902cd](https://github.com/kworkflow-dev/kworkflow/commit/41902cdcb209be0faa98db5f5d3897408a026cec))
+* **chat:** tell how to stop by a reply, and name another thread or channel ([f5ad6a4](https://github.com/kworkflow-dev/kworkflow/commit/f5ad6a4a9869d76a26b5f765f6417ff84fdbf198))
+* **chat:** tell nothing of an archive once the run ended ([8a5ce15](https://github.com/kworkflow-dev/kworkflow/commit/8a5ce1523e3f682210e59c14418ad032c272d08b))
+* **deps:** update aws-sdk-go-v2 monorepo ([4b63841](https://github.com/kworkflow-dev/kworkflow/commit/4b638412946dfefd47173e18c348b808899c5d68))
+* **deps:** update aws-sdk-go-v2 monorepo ([c44747a](https://github.com/kworkflow-dev/kworkflow/commit/c44747a5e96d9caed0db2b36f68f556c2eca20a7))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 21a899d ([97c3697](https://github.com/kworkflow-dev/kworkflow/commit/97c369790afcfa6a93658fb6e6204f609177b770))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 21a899d ([f654ff8](https://github.com/kworkflow-dev/kworkflow/commit/f654ff87216482f48d3d1fffac1720085acb8d9b))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to b6f40ec ([fa91de3](https://github.com/kworkflow-dev/kworkflow/commit/fa91de3270acfa2a976ae0e5c71b9984538281f1))
+* **deps:** update module charm.land/bubbletea/v2 to v2.5.0 ([7b7af91](https://github.com/kworkflow-dev/kworkflow/commit/7b7af91407afeee16fcf368d4f0e32f0603edadb))
+* **deps:** update module charm.land/bubbletea/v2 to v2.5.0 ([b15dd98](https://github.com/kworkflow-dev/kworkflow/commit/b15dd983c6946afa66d5195c8dce3bbb16ccf655))
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.4 ([c748b6b](https://github.com/kworkflow-dev/kworkflow/commit/c748b6b5fe06b0d5a238e6c34070b9a99a89aea9))
+* **deps:** update module github.com/google/go-github/v93 to v94 ([b34bab3](https://github.com/kworkflow-dev/kworkflow/commit/b34bab32a66b3982e89754ff3925619656102a48))
+* **deps:** update module github.com/google/go-github/v93 to v94 ([d6a19b0](https://github.com/kworkflow-dev/kworkflow/commit/d6a19b0952952ee9c67b330694236db2ee0dcab5))
+* **deps:** update module github.com/rs/cors to v1.12.0 ([c6b6cbf](https://github.com/kworkflow-dev/kworkflow/commit/c6b6cbf09447e3dd9e0738837039cb3a1692cec3))
+* **deps:** update module github.com/rs/cors to v1.12.0 ([298e56e](https://github.com/kworkflow-dev/kworkflow/commit/298e56ec33c090fd8e9524d72e20f2f50a1eb279))
+* **engine:** fail a request with no ID at once again ([4929dd9](https://github.com/kworkflow-dev/kworkflow/commit/4929dd9e3de33748ba1f770ddcb1ab6c6832e7d3))
+* **engine:** key pending requests by the pause message ID ([f0b1049](https://github.com/kworkflow-dev/kworkflow/commit/f0b104942c74170b22f59de2883d10a37baf4613))
+* **engine:** key pending requests by the pause message ID ([b12d4d3](https://github.com/kworkflow-dev/kworkflow/commit/b12d4d38aa6bfb39cfa1726f4e749e20be8f4f9a))
+* **gateway:** read data_base64 in a structured CloudEvent ([c0ea21e](https://github.com/kworkflow-dev/kworkflow/commit/c0ea21e9bf95d647194a92e4a51616cf5ece8b98))
+* **gateway:** read data_base64 in a structured CloudEvent ([094b9a2](https://github.com/kworkflow-dev/kworkflow/commit/094b9a232364a657a8bb859125630dbae9196e9e))
+* **gateway:** refuse data_base64 bytes that are not UTF-8 ([b4ac8b7](https://github.com/kworkflow-dev/kworkflow/commit/b4ac8b7993367ea3128b6c670bdf6d367d5fc897))
+* **inbox:** don't say that no record lists the person beside the link card ([42c6343](https://github.com/kworkflow-dev/kworkflow/commit/42c6343a1794d2f8a506207bfb2926cc5c6bb0e6))
+* **inbox:** say how to switch accounts, and keep the link card right in token mode ([d276a97](https://github.com/kworkflow-dev/kworkflow/commit/d276a97ab62f4872aa18959972c8d31bbe2829d1))
+* **inbox:** show the reader's own sign-in, and leave no dead end on the link card ([d19de45](https://github.com/kworkflow-dev/kworkflow/commit/d19de45072bcebf2609a53af8aad234d48490330))
+* **server:** refuse a SCIM filter, and keep queries out of traces ([ff8ee78](https://github.com/kworkflow-dev/kworkflow/commit/ff8ee78b164dc6f9d8bdf1b725ec3baab5a4a15e))
+* **server:** refuse a SCIM filter, and keep queries out of traces ([06b43bd](https://github.com/kworkflow-dev/kworkflow/commit/06b43bd28d13e3c77430d49d8c65761f37c51476))
+* **server:** settle the link's outcomes, log a refused write, and test the e2e path ([961fc4c](https://github.com/kworkflow-dev/kworkflow/commit/961fc4cd252b3354f923b446bf80a1692557c05d))
+* **slackbridge:** link only to a channel whose whole ID is Slack's ([5a98121](https://github.com/kworkflow-dev/kworkflow/commit/5a98121fc3a03644f954ffc0e063036838f22a0f))
+* **slack:** drop the untested case for a server without the route ([db9a955](https://github.com/kworkflow-dev/kworkflow/commit/db9a955ba286b51fda8eba937937ddecd5be1b23))
+* **slack:** say nothing started only on the first try that read nothing ([3a967d5](https://github.com/kworkflow-dev/kworkflow/commit/3a967d5ce2705e271e174acc8015e0743aed068d))
+* **slack:** say to try again when the try failed, and test the button everywhere ([19abbfc](https://github.com/kworkflow-dev/kworkflow/commit/19abbfc2eda7200a24e8f2aabe0a6ae6819de75a))
+* **slack:** say to write the phrase where a command would lose the thread ([8745f3f](https://github.com/kworkflow-dev/kworkflow/commit/8745f3f2f47e46c42395e66a254718f96ef3f416))
+* **slack:** tell a person at once when a run can't read its thread ([fe2d3f9](https://github.com/kworkflow-dev/kworkflow/commit/fe2d3f98a703db1cc40c5157ec4696bebe97d4e3))
+
 ## [0.39.0-alpha.15](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.14...v0.39.0-alpha.15) (2027-01-01)
 
 

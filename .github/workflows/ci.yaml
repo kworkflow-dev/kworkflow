@@ -176,7 +176,7 @@ jobs:
       # The step above skips internal/expr's size and cost-bound tests, which take minutes
       # under -race.
       - name: Test internal/expr without the race detector
-        if: matrix.shard == 1
+        if: matrix.shard == 3
         run: |
           go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out
           tail -n +2 expr.out >> coverage.out
@@ -324,14 +324,14 @@ jobs:
           TEMPORAL_ADDRESS: localhost:7233
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
-          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestWaitEventRace|TestTraceFromWebhookToKagent|TestAConversationIsListedToItsCaller|TestDisposableClusterRefusesARealCluster|TestABinaryNeverInheritsKUBECONFIG|TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary|TestAPersonConnectsASlackAccountWithALinkThroughTheBinary|TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary|TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount|TestGitHubWebhookStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestAgentStepOutcomesThroughTheBinaries|TestRefactorInWavesThroughTheBinaries|TestReplacedRunIsCancelled|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy'
+          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestWaitEventRace|TestTraceFromWebhookToKagent|TestAConversationIsListedToItsCaller|TestDisposableClusterRefusesARealCluster|TestABinaryNeverInheritsKUBECONFIG|TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary|TestAPersonConnectsASlackAccountWithALinkThroughTheBinary|TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary|TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount|TestGitHubWebhookStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestAgentStepOutcomesThroughTheBinaries|TestRefactorInWavesThroughTheBinaries|TestReplacedRunIsCancelled|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy|TestTokenPassthroughIsRefusedAtRunTime|TestFiredFollowsItsSourceAcrossAReorder|TestAThreadInputReachesTheRun'
       - name: Run the end-to-end tests that need only Temporal, part 2
         if: matrix.shard == 2 && needs.scope.outputs.e2e == 'full'
         env:
           TEMPORAL_ADDRESS: localhost:7233
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
-          -run 'TestAskingAtAPlanApprovalKeepsTheApproval|TestScheduledTriggerStartsAPinnedRun|TestFanOutRespectsLimits|TestTraceFromAConversationMessageToKagent|TestABridgesContextReachesTheAgent|TestFixtureStartsNothingWithoutADisposableCluster|TestASuspendedPersonIsRefusedThroughTheBinary|TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary|TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary|TestAHandMadeGroupAnswersATaskThroughTheBinary|TestPayloadsAreEncryptedAcrossTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestOneShotScheduleFiresOnce|TestReviewLoopThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestASecretIsSentOnlyToASourceItIsSharedWith|TestTokenPassthroughIsRefusedAtRunTime|TestFiredFollowsItsSourceAcrossAReorder|TestAThreadInputReachesTheRun'
+          -run 'TestAskingAtAPlanApprovalKeepsTheApproval|TestScheduledTriggerStartsAPinnedRun|TestFanOutRespectsLimits|TestTraceFromAConversationMessageToKagent|TestABridgesContextReachesTheAgent|TestFixtureStartsNothingWithoutADisposableCluster|TestASuspendedPersonIsRefusedThroughTheBinary|TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary|TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary|TestAHandMadeGroupAnswersATaskThroughTheBinary|TestPayloadsAreEncryptedAcrossTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestOneShotScheduleFiresOnce|TestReviewLoopThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestASecretIsSentOnlyToASourceItIsSharedWith'
       # This test waits 3 minutes for Temporal to repeat a dead worker's call, so it has a step and
       # a timeout of its own.
       - name: Test that runs survive the death of a server and a worker

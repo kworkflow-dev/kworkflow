@@ -366,7 +366,7 @@ func TestACardReadsTheThreadUpToTheClick(t *testing.T) {
 		calls := w.StartCalls()
 		require.Len(t, calls, 1)
 		require.Equal(t, "talk", calls[0].ThreadInput)
-		require.Equal(t, clicked, calls[0].Until)
+		require.Equal(t, clicked.UTC(), calls[0].Until.UTC())
 		require.True(t, calls[0].Until.After(e.Message.At))
 	})
 	w.after(3*time.Minute, w.endAsked)
@@ -375,7 +375,7 @@ func TestACardReadsTheThreadUpToTheClick(t *testing.T) {
 	w, e = newAsk(t, bot+"build this")
 	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
 	w.after(0, func() { w.deliver(e) })
-	w.after(time.Minute, func() { require.Equal(t, e.Message.At, w.StartCalls()[0].Until) })
+	w.after(time.Minute, func() { require.Equal(t, e.Message.At.UTC(), w.StartCalls()[0].Until.UTC()) })
 	w.after(2*time.Minute, w.endAsked)
 	w.lives()
 }

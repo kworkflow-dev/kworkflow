@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.39.0-alpha.17](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.16...v0.39.0-alpha.17) (2027-01-02)
+
+
+### Features
+
+* **api:** let a Workflow declare its inputs ([3a992f9](https://github.com/kworkflow-dev/kworkflow/commit/3a992f9ca773f2d8835f24a7e62cf27fb089e87c))
+* **slack:** start a run from a button under the bot's newest reply ([f8cdfa6](https://github.com/kworkflow-dev/kworkflow/commit/f8cdfa6c940ecbc6e95a48fe14cc418738e122ee))
+* **slack:** start a run from a button under the bot's newest reply ([c4b59bc](https://github.com/kworkflow-dev/kworkflow/commit/c4b59bcbbb1676d98f3c37b5b44a61282276d883))
+
+
+### Bug Fixes
+
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 7f1884f ([a808911](https://github.com/kworkflow-dev/kworkflow/commit/a8089114dcc271e3d4fe3f2630603803bbb8ea92))
+
 ## [0.39.0-alpha.16](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.15...v0.39.0-alpha.16) (2027-01-02)
 
 

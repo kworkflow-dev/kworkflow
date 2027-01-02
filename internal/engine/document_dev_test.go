@@ -17,11 +17,11 @@ import (
 )
 
 // A run that makes a document replays on the current code, and hack/record-histories.sh keeps its history
-// in testdata. The coder gets the second version, and the planner's other spacing makes none.
+// in testdata. The coder gets the second version, and the spaces at the ends of lines make none.
 func TestADocumentOnTheDevServer(t *testing.T) {
 	c := dialTemporal(t)
 	queue := "documents-" + time.Now().Format("150405.000000")
-	replies := []string{`{"plan": "Step one.\n- a"}`, `{"plan": "Step one.\n\n- a "}`, `{"plan": "Step one.\n- b"}`}
+	replies := []string{`{"plan": "Step one.\n- a"}`, `{"plan": "Step one. \n- a\n"}`, `{"plan": "Step one.\n- b"}`}
 	fake := fakea2a.New(func(i int) []fakea2a.Stage {
 		if i < len(replies) {
 			return []fakea2a.Stage{reply(replies[i])}

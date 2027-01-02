@@ -18,8 +18,8 @@ flowchart LR
   result only when it ends, and `plan` ends with the whole plan. It costs one more turn of `planner`. `plan` goes on
   in the same session. A summary that nobody can read shows nothing, and the run goes on. When `planner` fails or takes over 10
   minutes in `read`, the run fails there, before there is a plan. `TestWhatTheThreadSaysOfTheIssue` has the replies.
-- **The plan is a document.** `plan` has a `document`, so the run counts a version each time the words of the plan
-  change. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit when it is prose with
+- **The plan is a document.** `plan` has a `document`, so the run counts a version each time the plan
+  changes. Its text is the `plan` field of `planner`'s reply, or else the first reply of the visit when it is prose with
   no `{"` in it and there is no version yet, or nothing. A later reply, an answer in JSON and a reply with broken JSON
   keep the last version. The approval has no `body`, so it shows the text, and the web inbox adds "Plan, version 2" with the earlier versions behind a click. `coder` gets the same text from
   `steps.plan.document.text`. With no version `plan` runs again, three times at most, and then the thread says "I've

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -36,7 +35,7 @@ const (
 type documentVersion struct {
 	Number int
 	At     time.Time
-	// Hash covers the whole text, also what was cut, with its whitespace collapsed.
+	// Hash covers the whole text, also what was cut.
 	Hash string
 	Text string
 }
@@ -52,7 +51,7 @@ func (l documentLog) latest(step string) documentVersion {
 	return documentVersion{}
 }
 
-// add records text as the next version of step's document unless it has the words of the last one, and says whether
+// add records text as the next version of step's document unless it is the same as the last one, and says whether
 // it did. It then drops the texts that the run no longer keeps, oldest first, and never a document's latest.
 func (l documentLog) add(step string, v documentVersion) bool {
 	last := l.latest(step)
@@ -207,7 +206,7 @@ func (r *runner) documentOf(stage string) (ir.Document, documentVersion, bool) {
 }
 
 // document evaluates the text of a top-level agent step's document after a visit that succeeded, and records
-// it as the next version when its words changed. An empty text, or one that fails, keeps the last version.
+// it as the next version when it changed. An empty text, or one that fails, keeps the last version.
 func (r *runner) document(ctx workflow.Context, step ir.Step) {
 	if step.Document == nil {
 		return
@@ -261,7 +260,7 @@ func (r *runner) documentBody(body string) string {
 // documentText is text as a document's version: cleaned, cut to maxDocumentText, with the hash of the whole.
 func documentText(text string) (cut, hash string) {
 	text = cleaned(text)
-	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(text), " ")))
+	sum := sha256.Sum256([]byte(text))
 	if len(text) > maxDocumentText {
 		n := maxDocumentText
 		for n > 0 && !utf8.RuneStart(text[n]) {

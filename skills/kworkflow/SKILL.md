@@ -673,8 +673,8 @@ Each rule prevents a failure that the schema alone does not catch.
       goes on.
 23. **Give a plan that people approve a `document`.** Add `document: {name: Plan, text: ${{ steps.plan.output.data.?plan.orValue('') }}}`
     to the agent stage that makes it, and ask the agent for the plan in a JSON field. The run counts a version when
-    the words of `text` change, not the spaces or line breaks, and a `text` that is empty or fails keeps the last
-    version. A text of `output.text` makes a version for each answer in prose. Read what people approved as
+    `text` changes, even when only an indent or a line break does, and a `text` that is empty or fails keeps the last
+    version. Spaces at the ends of lines don't count. A text of `output.text` makes a version for each answer in prose. Read what people approved as
     `steps.plan.document.text`, never from `output.data` or `output.text`, which can differ from it in whitespace and
     in the cut at 64 KiB, and which also hold answers. Leave out the `body` of the approval whose messages go to that
     stage, which is the approval after it in `conversation.messagesTo`. It then shows the text, or "There's no Plan yet."

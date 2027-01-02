@@ -336,10 +336,11 @@ plan:
 ```
 
 - The run evaluates `text` after each visit of the stage that succeeds, over the variables that a `report` reads.
-  It is a new version when its words differ from the last version's. Other spaces and line breaks make none, and
-  the version keeps the text that people saw. An empty text or one that fails keeps the last version, and the run
+  It is a new version when it differs from the last version, even when only an indent or a line break does. Spaces at
+  the ends of lines, more than one blank line in a row, and white space around the whole text don't count, and the
+  version leaves them out. An empty text or one that fails keeps the last version, and the run
   goes on. The worker logs `a report, a document's text or a part of the result is left out` with a `field` that
-  ends in `document.text`. Test: `TestADocumentCountsAVersionWhenItsWordsChange`.
+  ends in `document.text`. Test: `TestADocumentCountsAVersionWhenItsTextChanges`.
 - A document's `text` can read its own document as it was before this visit, text and version. The example
   uses the version to take a plan in prose only while there is none, and a text can append to itself. What comes after the cut is lost, while the version goes on.
 - Ask for the plan in a field of JSON. A planner that answers in prose, with a `text` of `steps.plan.output.text`,

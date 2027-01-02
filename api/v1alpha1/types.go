@@ -405,9 +405,10 @@ type Document struct {
 	Name string `json:"name"`
 	// Text is a template for the document's text, such as ${{ steps.plan.output.data.?plan.orValue('') }}.
 	// It reads what the step's report reads. The run evaluates it after each visit of the step that
-	// succeeds, and counts a new version when the words differ from the last version's, whatever the
-	// spaces and line breaks. An empty text, or one that fails to evaluate, keeps the last version,
-	// and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line
+	// succeeds, and counts a new version when the text differs from the last version, even when only an
+	// indent or a line break does. Spaces at the ends of lines, extra blank lines and white space
+	// around the whole text don't count. An empty text, or one that fails to evaluate, keeps the last
+	// version, and the run goes on. The run keeps up to 64 KiB of a text and ends a longer one with a line
 	// that says so. Temporal's history holds every version, and expressions read the latest. The text may
 	// read its own document as it was before the visit.
 	// Read the latest as steps.<name>.document.text and its number as steps.<name>.document.version,

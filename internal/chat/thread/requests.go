@@ -22,6 +22,8 @@ type Work struct {
 	Workflow  string
 	Version   string         `json:",omitempty"`
 	Input     map[string]any `json:",omitempty"`
+	// ThreadInput is the key of the run's input that gets what the thread said.
+	ThreadInput string `json:",omitempty"`
 }
 
 // about names the work, whoever asks for it and whichever version does it.
@@ -41,6 +43,9 @@ type Fit struct {
 	Rest  string `json:",omitempty"`
 	// Elsewhere is a link in the message to something that the run doesn't work on.
 	Elsewhere string `json:",omitempty"`
+
+	// Phrase is the phrase that the message fits.
+	Phrase string `json:",omitempty"`
 
 	match phrase.Match
 	// said are the values that the message gave.
@@ -98,8 +103,8 @@ func match(requests []chat.Request, text string) Asked {
 		if m.Fit < phrase.Begins {
 			continue
 		}
-		f := Fit{Namespace: item.Namespace, Workflow: item.Workflow, Version: item.Version, Input: m.Values, Whole: m.Fit == phrase.Whole, Rest: m.Rest,
-			match: m, said: maps.Clone(m.Values)}
+		f := Fit{Namespace: item.Namespace, Workflow: item.Workflow, Version: item.Version, ThreadInput: item.ThreadInput, Input: m.Values, Whole: m.Fit == phrase.Whole, Rest: m.Rest,
+			match: m, Phrase: p.String(), said: maps.Clone(m.Values)}
 		for name, v := range item.Input {
 			f.Input[name] = v
 		}
@@ -219,6 +224,7 @@ func (a *Activities) InterruptRun(ctx context.Context, c Call[chat.InterruptCall
 
 // StartRun can come again, because one message gets one run.
 func (a *Activities) StartRun(ctx context.Context, c Call[chat.StartCall]) (chat.Started, error) {
+	c.Call.Again = c.Call.Again || activity.GetInfo(ctx).Attempt > 1
 	out, ok := do(ctx, a, "start run", c, (*chat.Client).StartRun)
 	if !ok {
 		out.Result = noBridge

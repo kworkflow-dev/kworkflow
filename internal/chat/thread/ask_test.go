@@ -52,17 +52,23 @@ func TestWhatAnAskGets(t *testing.T) {
 		change     func(*world, *chat.Event)
 		note, card string
 	}{
-		"a value is missing":          {text: "fix issue", note: number},
-		"a value is wrong":            {text: "fix issue seven", note: number},
-		"a question":                  {text: "can you fix issue 78?", card: card},
-		"a question mark":             {text: "fix issue 78?", card: card},
-		"struck out":                  {text: "~fix issue 78~", card: card},
-		"quoted":                      {text: `"fix issue 78"`, card: card},
-		"a link to a page":            {text: "fix issue https://example.com/a/b/issues/78", card: card},
-		"a link in other case":        {text: "fix issue https://example.com/A/B/issues/78", card: card},
-		"a link to another project":   {text: "fix issue https://example.com/x/y/issues/78", note: elsewhere("https://example.com/x/y/issues/78")},
-		"a link to a longer name":     {text: "fix issue https://example.com/a/bc/issues/78", note: elsewhere("https://example.com/a/bc/issues/78")},
-		"it says more":                {text: "fix issue 78, the plan is in https://example.com/1", card: strings.Replace(card, "\n[Start]", "\n~ Left out: \"the plan is in https://example.com/1\". Once it has started, reply here with anything it should know.\n[Start]", 1)},
+		"a value is missing":        {text: "fix issue", note: number},
+		"a value is wrong":          {text: "fix issue seven", note: number},
+		"a question":                {text: "can you fix issue 78?", card: card},
+		"a question mark":           {text: "fix issue 78?", card: card},
+		"struck out":                {text: "~fix issue 78~", card: card},
+		"quoted":                    {text: `"fix issue 78"`, card: card},
+		"a link to a page":          {text: "fix issue https://example.com/a/b/issues/78", card: card},
+		"a link in other case":      {text: "fix issue https://example.com/A/B/issues/78", card: card},
+		"a link to another project": {text: "fix issue https://example.com/x/y/issues/78", note: elsewhere("https://example.com/x/y/issues/78")},
+		"a link to a longer name":   {text: "fix issue https://example.com/a/bc/issues/78", note: elsewhere("https://example.com/a/bc/issues/78")},
+		"it says more":              {text: "fix issue 78, the plan is in https://example.com/1", card: strings.Replace(card, "\n[Start]", "\n~ Left out: \"the plan is in https://example.com/1\". Once it has started, reply here with anything it should know.\n[Start]", 1)},
+		"it reads the thread": {text: "can you build this?", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+		}, card: "<@UALICE>, shall I start this?\nteam-a/build\ntalk: what this thread says\n[Start]\n[Cancel]"},
+		"it reads the thread, so nothing is left out": {text: "build this, the plan is above", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+		}, card: "<@UALICE>, shall I start this?\nteam-a/build\ntalk: what this thread says\n[Start]\n[Cancel]"},
 		"it has a file":               {text: "fix issue 78", change: func(_ *world, e *chat.Event) { e.Message.Files = []string{"log.txt"} }, card: strings.Replace(card, "\n[Start]", "\n~ Left out: what you attached. Once it has started, reply here with anything it should know.\n[Start]", 1)},
 		"nothing that anybody offers": {text: "hello", note: "I don't know what to start for that. You can ask me one of these:\n{c:fix issue <issue>}\n{c:audit <repo>}"},
 		"nothing is offered":          {text: "hello", change: func(w *world, _ *chat.Event) { w.Offer() }},
@@ -70,6 +76,12 @@ func TestWhatAnAskGets(t *testing.T) {
 		"two workflows take it": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "repair", Text: "fix issue <n>"})...)
 		}, note: "More than one workflow takes that, so I started nothing. Start the one you mean:\n{c:/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}}\n{c:/kw start team-a/repair {\"n\":\"78\"}}"},
+		"two workflows take it, and one reads the thread": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "repair", Text: "fix <what> 78", ThreadInput: "talk"})...)
+		}, note: "More than one workflow takes that, so I started nothing. Start the one you mean:\n{c:/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}}\nWrite {c:fix <what> 78} here for team-a/repair, which reads this thread."},
+		"two workflows take the same phrase, and one reads the thread": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "repair", Text: "fix issue <issue:number>", ThreadInput: "talk"})...)
+		}, note: "More than one workflow takes that, and one of them reads this thread, so I started nothing. An operator has to change one of their phrases."},
 		"too long for a card": {text: "could you audit " + strings.Repeat("a", maxCard), note: askTooLong},
 		"a stranger":          {text: "fix issue 78", change: func(_ *world, e *chat.Event) { e.Message.Person.User = "" }, note: unmapped},
 		"a channel that isn't the bot's": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
@@ -79,6 +91,10 @@ func TestWhatAnAskGets(t *testing.T) {
 		"the inbox refuses": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Always("StartRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Forbidden}})
 		}, note: "I can't start that. Try again later."},
+		"the thread can't be read for now": {text: "build this", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+			w.Always("StartRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Unreadable}, Why: "I couldn't read this thread, so I started nothing. Ask again in a minute"})
+		}, note: "I can't start that: I couldn't read this thread, so I started nothing. Ask again in a minute."},
 		"the record refuses the question": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Always("Requests", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
 		}, note: maybeKept},
@@ -302,4 +318,88 @@ func TestAChangeWithoutACardReadsNothing(t *testing.T) {
 	w.lives()
 	require.Zero(t, w.Calls("ReadThread"))
 	require.Zero(t, w.Calls("Requests"))
+}
+
+// TestAPhraseThatReadsTheThreadStartsWithIt passes the key of the run's input to the start, and the run keeps what the
+// phrase's values say.
+func TestAPhraseThatReadsTheThreadStartsWithIt(t *testing.T) {
+	w, e := newAsk(t, bot+"build this")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", Input: map[string]string{"repo": "a/b"}, ThreadInput: "talk"})...)
+	w.after(0, func() { w.deliver(e) })
+	w.after(time.Minute, func() {
+		require.Len(t, w.Started(), 1)
+		require.Equal(t, "map[repo:a/b] with the thread as talk", w.Run(w.Started()[0]).Title)
+	})
+	w.after(2*time.Minute, w.endAsked)
+	w.lives()
+}
+
+// TestACardForAThreadThatTheServiceRefuses tells the person to write the phrase, because a command reads no thread.
+func TestACardForAThreadThatTheServiceRefuses(t *testing.T) {
+	w, e := newAsk(t, bot+"can you build this?")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+	w.Always("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Content}})
+	w.after(0, func() { w.deliver(e) })
+	w.lives()
+	require.Equal(t, []string{askWrite}, w.told(alice))
+}
+
+// TestACardReadsTheThreadUpToTheClick tells the start the moment of the click, because people add to the thread
+// while the card is open, and the moment of the message when nobody clicks.
+func TestACardReadsTheThreadUpToTheClick(t *testing.T) {
+	w, e := newAsk(t, bot+"can you build this?")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
+	var clicked time.Time
+	w.after(0, func() { w.deliver(e) })
+	w.after(time.Minute, func() {
+		var card chattest.Message
+		for _, m := range w.Posts() {
+			if m.To == "" {
+				card = m
+			}
+		}
+		click := w.Click(card, alice, "Start")
+		clicked = click.Click.At
+		w.deliver(click)
+	})
+	w.after(2*time.Minute, func() {
+		calls := w.StartCalls()
+		require.Len(t, calls, 1)
+		require.Equal(t, "talk", calls[0].ThreadInput)
+		require.Equal(t, clicked.UTC(), calls[0].Until.UTC())
+		require.True(t, calls[0].Until.After(e.Message.At))
+	})
+	w.after(3*time.Minute, w.endAsked)
+	w.lives()
+
+	w, e = newAsk(t, bot+"build this")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
+	w.after(0, func() { w.deliver(e) })
+	w.after(time.Minute, func() { require.Equal(t, e.Message.At.UTC(), w.StartCalls()[0].Until.UTC()) })
+	w.after(2*time.Minute, w.endAsked)
+	w.lives()
+}
+
+// TestATryAfterAnEarlierOneSaysSo has a start tell the bridge that an earlier try may have reached the server, when
+// its first try failed, so that a start that can't read the thread doesn't say that it started nothing.
+func TestATryAfterAnEarlierOneSaysSo(t *testing.T) {
+	for name, fault := range map[string]chattest.Fault{
+		"the activity tries again": {Result: chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}},
+		"the thread tries again":   chattest.Limited(90 * time.Second),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, e := newAsk(t, bot+"build this")
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
+			w.Fail("StartRun", fault)
+			w.after(0, func() { w.deliver(e) })
+			w.after(5*time.Minute, func() {
+				calls := w.StartCalls()
+				require.GreaterOrEqual(t, len(calls), 2)
+				require.False(t, calls[0].Again)
+				require.True(t, calls[1].Again)
+			})
+			w.after(6*time.Minute, w.endAsked)
+			w.lives()
+		})
+	}
 }

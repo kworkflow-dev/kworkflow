@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -226,6 +227,9 @@ func checkStarters(s *v1alpha1.Starters) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].text: %w", i, err))
 		}
+		if err := checkThreadInput(i, r, p); err != nil {
+			errs = append(errs, err)
+		}
 		for _, name := range slices.Sorted(maps.Keys(r.Input)) {
 			switch {
 			case slices.Contains(p.Names(), name):
@@ -236,6 +240,25 @@ func checkStarters(s *v1alpha1.Starters) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+var inputKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,62}$`)
+
+// checkThreadInput refuses a threadInput key that an expression can't read, and one that a phrase's value or its
+// fixed input also sets (TestCompileErrors).
+func checkThreadInput(i int, r v1alpha1.StartRequest, p phrase.Phrase) error {
+	at := fmt.Sprintf("allowedStarters.requests[%d].threadInput", i)
+	switch _, fixed := r.Input[r.ThreadInput]; {
+	case r.ThreadInput == "":
+		return nil
+	case !inputKey.MatchString(r.ThreadInput):
+		return fmt.Errorf("%s: %q isn't a key that an expression can read as input.%s, so use letters, digits and _, starting with a letter", at, r.ThreadInput, r.ThreadInput)
+	case slices.Contains(p.Names(), r.ThreadInput):
+		return fmt.Errorf("%s: text sets %q too, so pick a key that its values don't use", at, r.ThreadInput)
+	case fixed:
+		return fmt.Errorf("%s: input sets %q too, so remove it there or pick another key", at, r.ThreadInput)
+	}
+	return nil
 }
 
 // Load reads the Workflow ns/name and compiles it. For one that doesn't compile, it returns

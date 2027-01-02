@@ -35,6 +35,8 @@ type Fault struct {
 	Late time.Duration
 	// Lost loses the answer to a call that worked.
 	Lost bool
+	// Why is what StartRun tells the person when Result refuses the start.
+	Why string
 }
 
 // The faults that the service answers itself.
@@ -88,15 +90,16 @@ type Fake struct {
 	runs     map[string]inbox.RunDetail
 	started  map[string]string
 	// askers has who asked for each run.
-	askers   map[string]string
-	starts   []string
-	open     map[string]string
-	clicked  time.Time
-	sent     map[string][]string
-	texts    map[string]string
-	statuses map[chat.Place]string
-	marked   map[string]bool
-	shown    []string
+	askers    map[string]string
+	starts    []string
+	askedRuns []chat.StartCall
+	open      map[string]string
+	clicked   time.Time
+	sent      map[string][]string
+	texts     map[string]string
+	statuses  map[chat.Place]string
+	marked    map[string]bool
+	shown     []string
 	// refused are the people whom the server refuses.
 	refused map[string]bool
 	// discussed are the messages that came while a stage was open that a message ends.
@@ -200,6 +203,13 @@ func (f *Fake) Started() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.starts)
+}
+
+// StartCalls are the calls of StartRun, in order.
+func (f *Fake) StartCalls() []chat.StartCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.askedRuns)
 }
 
 // SetRun has the inbox show run.

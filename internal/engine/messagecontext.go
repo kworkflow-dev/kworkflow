@@ -116,8 +116,8 @@ func (c *MessageContext) Check() error {
 	return nil
 }
 
-// turnContext is a MessageContext as the agent gets it.
-type turnContext struct {
+// TurnContext is a MessageContext as the agent gets it.
+type TurnContext struct {
 	Omitted  int              `json:"omitted"`
 	Missing  []string         `json:"missing,omitempty"`
 	Files    []string         `json:"files,omitempty"`
@@ -125,13 +125,24 @@ type turnContext struct {
 	Messages []ContextMessage `json:"messages"`
 }
 
+// Talk is c as a run's input has it: what an agent that had none of the thread gets, without the phrases by which a
+// person can start a run. It always has a list of messages (TestWhatAThreadGivesARun).
+func (c *MessageContext) Talk() *TurnContext {
+	t := c.unheard(time.Time{})
+	if t == nil {
+		t = &TurnContext{Messages: []ContextMessage{}}
+	}
+	t.Requests = nil
+	return t
+}
+
 // unheard is the part of c for a session that has had the thread up to and including the
 // message at heard, or all of c when heard is zero. It is nil when that is nothing.
-func (c *MessageContext) unheard(heard time.Time) *turnContext {
+func (c *MessageContext) unheard(heard time.Time) *TurnContext {
 	if c == nil {
 		return nil
 	}
-	out := &turnContext{Omitted: c.LinkedOmitted, Missing: c.Missing, Files: c.Files, Requests: c.Requests, Messages: []ContextMessage{}}
+	out := &TurnContext{Omitted: c.LinkedOmitted, Missing: c.Missing, Files: c.Files, Requests: c.Requests, Messages: []ContextMessage{}}
 	fresh := heard.IsZero()
 	if fresh {
 		out.Omitted += c.OmittedReplies

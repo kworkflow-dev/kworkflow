@@ -29,6 +29,7 @@ const (
 	askTooLong = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
 	// askNoCard goes before the command that starts what the card would have.
 	askNoCard   = "I can't show my question here, so I started nothing. To start this, write "
+	askWrite    = "I can't show my question here, so I started nothing. To start this, write just the phrase in this thread, so that the run can read it."
 	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up soon, here or in a channel of its own. Give it a few minutes before you ask again."
 	askOver     = "This is already settled. To start something, ask again."
 	askTaken    = "A run works here already, so I started nothing. To start another, ask in another thread or channel."
@@ -70,6 +71,9 @@ func (w Work) text() string {
 			v = string(b)
 		}
 		lines = append(lines, name+": "+v)
+	}
+	if w.ThreadInput != "" {
+		lines = append(lines, w.ThreadInput+": what this thread says")
 	}
 	return strings.Join(lines, "\n")
 }
@@ -142,11 +146,7 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	attached := len(m.Files) > 0 || m.Forwarded
 	switch {
 	case len(asked.Fits) > 1:
-		said := words("More than one workflow takes that, so I started nothing. Start the one you mean:")
-		for _, f := range asked.Fits {
-			said = append(said, raw("\n"), f.command())
-		}
-		return refuse(said, "several_workflows")
+		return refuse(several(asked.Fits), "several_workflows")
 	case len(asked.Fits) == 1:
 		f := asked.Fits[0]
 		switch {
@@ -215,7 +215,7 @@ func (t *thread) began(message string) bool {
 func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, at time.Time) (r chat.Started, outcome string) {
 	var a *Activities
 	who := q.person()
-	call := chat.StartCall{Place: t.in.Place, Person: who, Message: message, Namespace: w.Namespace, Workflow: w.Workflow, Version: w.Version, Input: w.Input}
+	call := chat.StartCall{Place: t.in.Place, Person: who, Message: message, Namespace: w.Namespace, Workflow: w.Workflow, Version: w.Version, Input: w.Input, ThreadInput: w.ThreadInput, Until: at, Again: t.Starting != nil && t.Starting.Message == message}
 	t.Starting = &Starting{Message: message, About: w.about(), At: at}
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, t.patience(q.Message.ID)), a.StartRun, Call[chat.StartCall]{Place: t.in.Place, Call: call, Cause: q.Cause}).Get(ctx, &r); err != nil {
 		r.Result = lostAnswer
@@ -276,7 +276,7 @@ func (t *thread) propose(ctx workflow.Context, q Queued, f Fit, attached bool) s
 		return "too_long"
 	}
 	var left []string
-	if f.Rest != "" {
+	if f.Rest != "" && f.ThreadInput == "" {
 		left = append(left, strconv.Quote(truncate(f.Rest, maxLeft)))
 	}
 	if attached {
@@ -318,5 +318,32 @@ func (t *thread) noCard(ctx workflow.Context, id string) {
 	}
 	card := *c
 	t.Cards = slices.DeleteFunc(t.Cards, func(c Card) bool { return c.ID == id })
+	if card.ThreadInput != "" {
+		t.tellOne(ctx, card.Person, words(askWrite), "")
+		return
+	}
 	t.tellOne(ctx, card.Person, line{raw(askNoCard), card.command()}, "")
+}
+
+// several is the note for phrases of several Workflows. A command reads no thread, so for a Workflow that
+// reads it the note names the phrase to write, or says that an operator has to tell the phrases apart.
+func several(fits []Fit) line {
+	said := words("More than one workflow takes that, so I started nothing. Start the one you mean:")
+	var phrases []string
+	for _, f := range fits {
+		if !slices.Contains(phrases, f.Phrase) {
+			phrases = append(phrases, f.Phrase)
+		}
+	}
+	for _, f := range fits {
+		switch {
+		case f.ThreadInput == "":
+			said = append(said, raw("\n"), f.command())
+		case len(phrases) == len(fits):
+			said = append(said, raw("\nWrite "), code(f.Phrase), raw(" here for "+f.Namespace+"/"+f.Workflow+", which reads this thread."))
+		default:
+			return words("More than one workflow takes that, and one of them reads this thread, so I started nothing. An operator has to change one of their phrases.")
+		}
+	}
+	return said
 }

@@ -41,7 +41,8 @@ const (
 	Expired Reason = "expired"
 	// Unsettled means that the try before may still show up until Wait is over.
 	Unsettled Reason = "unsettled"
-	// Unreadable means that the thread can't be read for now, so a post might be there.
+	// Unreadable means that the thread can't be read for now, so a post might be there, or a run that reads it
+	// can't start.
 	Unreadable Reason = "unreadable"
 	// NoAnswer means that the answer to the call got lost.
 	NoAnswer Reason = "no_answer"

@@ -182,7 +182,7 @@ func TestAPostThatMentionsACrowdAsksAboutTwenty(t *testing.T) {
 	}
 	thread := []slack.Message{{Timestamp: "1.0", BotID: "BME", Text: strings.Join(crowd, " ")}, {Timestamp: "1.1", ThreadTimestamp: "1.0", BotID: "BOTHER", Text: "<@UBBB>"}}
 	msg := slack.Msg{Timestamp: "2.0", ThreadTimestamp: "1.0", User: "UAWRITER", Text: "hi <@UAAA>"}
-	_, known, _, err := b.around(t.Context(), "T1", spot{channel: "C1", ts: "1.0"}, msg, thread, nil, nil)
+	_, known, _, err := b.around(t.Context(), "T1", spot{channel: "C1", ts: "1.0"}, msg, thread, nil, aimed{})
 	require.NoError(t, err)
 	require.Len(t, known, maxMentions+1)
 	require.Len(t, asked, maxMentions+1)

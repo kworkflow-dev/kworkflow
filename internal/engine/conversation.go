@@ -383,7 +383,7 @@ func (c *conversation) run(ctx workflow.Context, i int) error {
 
 // aboutRun gives the turn of a run's conversation where the run is, and what is left of its time
 // since the message arrived (TestAnAnswerNobodyWaitsForAsksNoAgent).
-func (c *conversation) aboutRun(ctx workflow.Context, t Turn, around *turnContext, in *AgentStepInput) error {
+func (c *conversation) aboutRun(ctx workflow.Context, t Turn, around *TurnContext, in *AgentStepInput) error {
 	if c.Run == "" {
 		return nil
 	}
@@ -413,7 +413,7 @@ const contextPreamble = ` "context" is what else was said in the chat that you h
 // turnMessage is t as the agent gets it, with around as its context and about when it is about a
 // run. The JSON is one line and escapes the text, so nothing a person types stands
 // outside it (TestASenderCantForgeAnother).
-func turnMessage(t Turn, around *turnContext, about *RunWords) string {
+func turnMessage(t Turn, around *TurnContext, about *RunWords) string {
 	stop := ""
 	if about != nil && t.Context != nil {
 		stop = t.Context.HowToStop
@@ -424,7 +424,7 @@ func turnMessage(t Turn, around *turnContext, about *RunWords) string {
 		Text    string       `json:"text"`
 		Run     *RunWords    `json:"run,omitempty"`
 		Stop    string       `json:"howToStop,omitempty"`
-		Context *turnContext `json:"context,omitempty"`
+		Context *TurnContext `json:"context,omitempty"`
 	}{t.From, t.Via, t.Text, about, stop, around})
 	var line strings.Builder
 	for _, r := range string(b) {

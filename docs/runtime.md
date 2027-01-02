@@ -1295,14 +1295,17 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   object gets 400.
 - **Phrases.** `GET /v1/requests/{namespace}` lists the phrases in `allowedStarters.requests` of the
   Workflows that the person may start now, each with its fixed `input` and the Workflow's
-  `version`. A start that sends this `version` gets 409 when the Workflow has changed since.
+  `version`. A start that sends this `version` gets 409 when the Workflow has changed since. A phrase with
+  [`threadInput`](slack.md#give-the-run-the-conversation) has that key too, and the bridge puts what the thread said
+  under it in `input`. The inbox reads no thread, and a start without that key has no such value.
 - **Thread.** Only a bridge may send `thread`, at most 256 bytes that say where the person asked.
   The run keeps it in its memo, and `GET /v1/runs` gives it back, so a bridge that restarts
   still knows. Expressions don't see it.
 - **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. It is at
   most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
   bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that
-  passes a message through reaches the limit sooner than its length suggests. Workflows don't declare their inputs yet
+  passes a message through reaches the limit sooner than its length suggests. The bridge that reads a thread for
+  `threadInput` leaves out the oldest messages until the input fits, and says how many in `omitted`. Workflows don't declare their inputs yet
   ([ROADMAP](../ROADMAP.md)), so nothing checks the
   input against what the Workflow reads. Send the keys the Workflow's expressions read. A
   missing key fails the expression that reads it, as it would with a trigger. Text in the

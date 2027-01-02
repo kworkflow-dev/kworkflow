@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
@@ -531,8 +533,25 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 		return chat.Started{Result: c.refuse(ctx, "start_run", at, chat.NotShown)}
 	}
 	r := request{Namespace: call.Namespace, Workflow: call.Workflow, Version: call.Version, Input: call.Input, Key: at.channel + "/" + call.Message}
+	// The place names the work by what was asked, and not by what the thread said, which a repeat of the call reads again.
+	about := r.about()
+	if call.ThreadInput != "" {
+		readCtx, stop := context.WithTimeout(ctx, slackWithin)
+		talk, err := c.talkOf(readCtx, call.Place, call.Message, call.ThreadInput, call.Input, call.Until)
+		stop()
+		if errors.Is(err, errNoRoom) {
+			c.logger.InfoContext(ctx, "a thread's call", "call", "start_run", "channel", at.channel, "thread", at.ts, "outcome", chat.Refused, "reason", chat.TooLarge)
+			return chat.Started{Outcome: chat.Refused, Reason: chat.TooLarge, Why: noRoomWhy}
+		}
+		if err != nil {
+			return c.unread(ctx, at, err, call.Again)
+		}
+		r.Input = map[string]any{}
+		maps.Copy(r.Input, call.Input)
+		r.Input[call.ThreadInput] = talk
+	}
 	var err error
-	out.Run, err = c.inbox.start(ctx, r, place{channel: at.channel, ts: cmp.Or(at.ts, call.Message), after: call.Message, about: r.about(), by: call.Person}, person)
+	out.Run, err = c.inbox.start(ctx, r, place{channel: at.channel, ts: cmp.Or(at.ts, call.Message), after: call.Message, about: about, by: call.Person}, person)
 	out.Result = c.ended(ctx, "start_run", at, err, true)
 	if e, ok := errors.AsType[*inboxError](err); ok && out.Outcome == chat.Refused {
 		out.Why = e.message
@@ -540,16 +559,77 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	return out
 }
 
+// What the person hears after "I can't start that:" when a run that needs what the thread said can't start.
+const (
+	unreadWhy   = "I couldn't read this thread, so I started nothing. Ask again in a minute"
+	noAccessWhy = "I can't read this thread, so I started nothing. Ask an operator to check my access to this channel"
+	noRoomWhy   = "there is no room left for this message beside the rest of the run's input, so I started nothing. Write less after the phrase, or ask an operator to shorten the phrase's input"
+)
+
+// errNotShownYet is a message that the thread's read doesn't show yet.
+var errNotShownYet = errors.New("slack doesn't show the message yet")
+
+// errNoRoom is a message that doesn't fit into the run's input beside the rest of it.
+var errNoRoom = errors.New("the message doesn't fit the run's input")
+
+// unread answers a start whose thread couldn't be read. The first try sent nothing to the server, so the person hears
+// at once that nothing started. A later try follows one that may have started the run and lost its answer, so it
+// answers Later and the thread goes on as for any start that nobody is sure of (TestARunThatCannotReadItsThread).
+func (c *Chat) unread(ctx context.Context, at spot, err error, again bool) chat.Started {
+	read := c.ended(ctx, "start_run", at, err, false)
+	switch {
+	case again && read.Outcome == chat.Refused:
+		return chat.Started{Outcome: chat.Later, Reason: chat.Unreadable}
+	case again:
+		return chat.Started{Result: read}
+	case read.Outcome == chat.Refused:
+		return chat.Started{Outcome: chat.Refused, Reason: chat.Unreadable, Why: noAccessWhy}
+	}
+	return chat.Started{Outcome: chat.Refused, Reason: chat.Unreadable, Why: unreadWhy}
+}
+
+// talkOf is what the thread says of the message that asks for a run, sized to fit beside input under key. It fails
+// when the thread can't be read, so that no run starts without it (TestARunThatCannotReadItsThread).
+func (c *Chat) talkOf(ctx context.Context, at chat.Place, message, key string, input map[string]any, until time.Time) (*engine.TurnContext, error) {
+	in := spotOf(at, "")
+	var thread []slack.Message
+	var err error
+	if in.ts == "" {
+		thread, err = c.readAround(ctx, in.channel, "", message, 1)
+	} else {
+		thread, err = c.readAround(ctx, in.channel, in.ts, message, 999)
+	}
+	if err != nil {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.context.error", causeOf(err)))
+		return nil, err
+	}
+	i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message })
+	if i < 0 {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.context.error", "not_shown"))
+		return nil, errNotShownYet
+	}
+	encoded, _ := json.Marshal(input)
+	around, _, _, err := c.around(ctx, at.Workspace, in, thread[i].Msg, thread, nil, aimed{size: min(engine.MaxContextSize, max(inbox.MaxStartInput-len(encoded)-len(key)-8, 1)), forRun: true, until: until})
+	if err != nil {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.context.error", causeOf(err)))
+		return nil, err
+	}
+	if !slices.ContainsFunc(around.Messages, func(m engine.ContextMessage) bool { return m.At.Equal(around.At) }) {
+		return nil, errNoRoom
+	}
+	return around.Talk(), nil
+}
+
 // contextOf is what the thread says around the message with the ID message, whose text gets names in place of
 // mentions of those who wrote there. When Slack doesn't show that message yet, or shows nothing, it is text alone.
 func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (named string, around *engine.MessageContext, elsewhere bool, err error) {
 	in := spotOf(at, "")
-	thread, unread := c.readAround(ctx, in.channel, in.ts, message)
+	thread, unread := c.readAround(ctx, in.channel, in.ts, message, 999)
 	msg := slack.Msg{Timestamp: message, ThreadTimestamp: in.ts, Text: escape(text)}
 	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
 		msg = thread[i].Msg
 	}
-	around, known, elsewhere, err := c.around(ctx, at.Workspace, in, msg, thread, unread, requests)
+	around, known, elsewhere, err := c.around(ctx, at.Workspace, in, msg, thread, unread, aimed{requests: requests})
 	return withNames(text, func(user string) string { return known[user].user }), around, elsewhere, err
 }
 

@@ -40,9 +40,12 @@ func (f *Fake) Requests(ctx context.Context, _ chat.RequestsCall) chat.Requests 
 
 // StartRun starts one run for a message, whose title is its input.
 func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
+	f.mu.Lock()
+	f.askedRuns = append(f.askedRuns, call)
+	f.mu.Unlock()
 	fault, r, stop := f.begin(ctx, "StartRun")
 	if stop {
-		return chat.Started{Result: r}
+		return chat.Started{Result: r, Why: fault.Why}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -58,6 +61,9 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 		var run inbox.RunDetail
 		run.ID, run.Workflow, run.Status = id, call.Workflow, string(engine.ExecutionRunning)
 		run.Title = fmt.Sprint(call.Input)
+		if call.ThreadInput != "" {
+			run.Title += " with the thread as " + call.ThreadInput
+		}
 		if f.Starts != nil {
 			f.Starts(&run)
 		}

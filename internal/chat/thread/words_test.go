@@ -57,8 +57,14 @@ func formatted(l line) string {
 	return out.String()
 }
 
-// drawn is p as people see it: "> " starts a quote, "~ " a small line, and [Label] is a button.
+// drawn is p as people see it, without the line of the work that the newest message has: "> " starts a quote, "~ " a small
+// line, and [Label] is a button. drawnWithLine has the line, under the note.
 func drawn(p chat.Post) string {
+	p.After = nil
+	return drawnWithLine(p)
+}
+
+func drawnWithLine(p chat.Post) string {
 	var out []string
 	for _, part := range p.Parts {
 		text := formatted(part.Line) + part.Markdown + part.Typed
@@ -72,6 +78,9 @@ func drawn(p chat.Post) string {
 	}
 	if len(p.Note) > 0 {
 		out = append(out, "~ "+formatted(p.Note))
+	}
+	if len(p.After) > 0 {
+		out = append(out, "~ "+formatted(p.After))
 	}
 	for _, b := range p.Buttons {
 		out = append(out, "["+b.Label+"]")

@@ -196,14 +196,48 @@ func (p *wholePath) snapshot(scene, when, thread string, want []string) {
 	require.Equal(p.t, want, p.said(thread), "%s: %s", scene, when)
 }
 
-var decideLink = regexp.MustCompile(`<You can decide here\.: [^>]+>`)
+// snapshotWithLine is snapshot with the line of the work in the messages.
+func (p *wholePath) snapshotWithLine(scene, when, thread string, want []string) {
+	p.t.Helper()
+	p.settle()
+	p.t.Logf("%s: %s\n%s", scene, when, p.screen(thread))
+	require.Equal(p.t, want, p.saidWithLine(thread), "%s: %s", scene, when)
+}
 
-// said is what the bot says in thread, after the first message, as a person reads it now.
-func (p *wholePath) said(thread string) (out []string) {
+var (
+	decideLink = regexp.MustCompile(`<You can decide here\.: [^>]+>`)
+	aTime      = regexp.MustCompile(`<!date\^\d+\^\{time\}\|[^>]*>`)
+)
+
+// withoutLine is q without the line of the work that my newest message has, which comes after the note and before the
+// buttons. The scenes leave it out, because which message has it depends on when the test looks.
+func withoutLine(q fakeslack.Post) fakeslack.Post {
+	if m := marksOf(slack.Message{Metadata: q.Metadata}); m != nil && m.below > 0 {
+		blocks := slices.Clone(q.Blocks.BlockSet)
+		i := len(blocks) - 1
+		if _, ok := blocks[i].(*slack.ActionBlock); ok {
+			i--
+		}
+		q.Blocks.BlockSet = slices.Delete(blocks, i, i+1)
+	}
+	return q
+}
+
+// said is what the bot says in thread, after the first message, as a person reads it now, without the line of the work.
+func (p *wholePath) said(thread string) []string { return p.says(thread, false) }
+
+// saidWithLine is said with the line, and the time in it as "<time>".
+func (p *wholePath) saidWithLine(thread string) []string { return p.says(thread, true) }
+
+func (p *wholePath) says(thread string, line bool) (out []string) {
 	for _, q := range p.fs.Sent(func(q fakeslack.Post) bool {
 		return q.Method == "chat.postMessage" && q.Thread == thread && q.Bot != fakeslack.Human
 	}) {
-		out = append(out, decideLink.ReplaceAllString(p.draw(q), "<You can decide here.>"))
+		if !line {
+			q = withoutLine(q)
+		}
+		text := decideLink.ReplaceAllString(p.draw(q), "<You can decide here.>")
+		out = append(out, aTime.ReplaceAllString(text, "<time>"))
 	}
 	return out
 }
@@ -216,7 +250,7 @@ const (
 	reading    = "small I'm reading a message about this first."
 	done       = "text :white_check_mark: I'm done."
 	built      = "quote The pull request is open."
-	approved   = "small <@UALICE> approved. I'm on it."
+	onIt       = "small <@UALICE> approved. I'm on it."
 	versionTwo = "text I changed the plan. This is version 2.\nquote I added a test for the size.\ntext {b:Go ahead with this plan?}\n" +
 		"ordered0.1 Add a cache in front of the file reader.\nordered0.2 Test it.\nordered0.3 Add a test for the cache's size.\n"
 	sameText = "quote " + sceneAnswer + "\ntext The plan is the same. <You can decide here.>"
@@ -240,7 +274,7 @@ func (p *wholePath) approves(thread string, r *planned) {
 	post, ok := p.withButton(thread, "Approve")
 	require.True(p.t, ok)
 	p.press(post, "Approve")
-	p.soon("the coder starts", func() bool { return strings.Contains(strings.Join(p.said(thread), "\n"), approved) })
+	p.soon("the coder starts", func() bool { return strings.Contains(strings.Join(p.said(thread), "\n"), onIt) })
 	r.built.Store(true)
 }
 
@@ -261,14 +295,14 @@ func TestSceneAQuestionAboutAPlan(t *testing.T) {
 	p.snapshot("a", "the plan", thread, []string{summary, askPlan + buttons})
 	p.untilAcked(p.say(thread, "UALICE", sceneAsk))
 	p.soon("the agent reads", func() bool { return len(p.agent.Opens()) == 2 })
-	p.snapshot("a", "while I read", thread, []string{summary, askPlan + reading})
+	p.snapshotWithLine("a", "while I read", thread, []string{summary, askPlan + reading + "\nsmall Plan the fix · started at <time>"})
 	r.gate.Store(true)
 	p.soon("the answer", func() bool { return len(p.in(thread, sceneAnswer)) > 0 })
 	p.snapshot("a", "the answer", thread, []string{summary, askPlan + buttons, sameText})
 	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
-	p.snapshot("a", "after the click", thread, []string{summary, askPlan + approved, sameText, built, done})
+	p.snapshot("a", "after the click", thread, []string{summary, askPlan + onIt, sameText, built, done})
 }
 
 // Scene b: a plan, a change, version 2, the approval.
@@ -287,7 +321,7 @@ func TestSceneAChangeToAPlan(t *testing.T) {
 	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
-	p.snapshot("b", "after the click", thread, []string{summary, askPlan + "small This was version 1.", versionTwo + approved, built, done})
+	p.snapshot("b", "after the click", thread, []string{summary, askPlan + "small This was version 1.", versionTwo + onIt, built, done})
 }
 
 // Scene c: two people write while I read, and one writes only "thanks".
@@ -307,7 +341,7 @@ func TestSceneTwoPeopleWriteWhileIRead(t *testing.T) {
 	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
-	p.snapshot("c", "after the click", thread, []string{summary, askPlan + approved, "small <@UALICE>: \"" + sceneAsk + "\"\n" + sameText, built, done})
+	p.snapshot("c", "after the click", thread, []string{summary, askPlan + onIt, "small <@UALICE>: \"" + sceneAsk + "\"\n" + sameText, built, done})
 }
 
 // Scene d: the answer fails.
@@ -324,5 +358,5 @@ func TestSceneTheAnswerFails(t *testing.T) {
 	p.approves(thread, r)
 	require.NoError(t, finished())
 	p.soon("the end", func() bool { return len(p.in(thread, "I'm done.")) > 0 })
-	p.snapshot("d", "after the click", thread, []string{summary, askPlan + approved, "text I couldn't answer your message yet. The plan stays as it is. Write to me and I'll try again.", built, done})
+	p.snapshot("d", "after the click", thread, []string{summary, askPlan + onIt, "text I couldn't answer your message yet. The plan stays as it is. Write to me and I'll try again.", built, done})
 }

@@ -65,6 +65,9 @@ func (m *Message) shown() string {
 		out = append(out, lineOf(p.Line)+plain(p.Markdown)+plain(p.Typed))
 	}
 	out = append(out, lineOf(m.Post.Note))
+	if len(m.Post.After) > 0 {
+		out = append(out, lineOf(m.Post.After))
+	}
 	for _, b := range m.Post.Buttons {
 		text := "[" + b.Label + "]"
 		if b.Confirm != nil {

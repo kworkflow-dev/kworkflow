@@ -41,11 +41,13 @@ type marks struct {
 	part int
 	// over says that the last line is chat.Post.Note, and lost that the post has more than Slack shows.
 	over, lost bool
+	// below is how many small lines of the post come after the Note.
+	below int
 }
 
 func (m *marks) put(payload map[string]any) {
 	if m != nil {
-		payload["kind"], payload["top"], payload["bottom"], payload["part"], payload["over"], payload["lost"] = m.kind, m.top, m.bottom, m.part, m.over, m.lost
+		payload["kind"], payload["top"], payload["bottom"], payload["part"], payload["over"], payload["lost"], payload["below"] = m.kind, m.top, m.bottom, m.part, m.over, m.lost, m.below
 	}
 }
 
@@ -57,19 +59,19 @@ func marksOf(msg slack.Message) *marks {
 		return nil
 	}
 	count := func(key string) int { n, _ := said[key].(float64); return int(n) }
-	m := &marks{kind: kind, top: count("top"), bottom: count("bottom"), part: count("part")}
+	m := &marks{kind: kind, top: count("top"), bottom: count("bottom"), part: count("part"), below: count("below")}
 	m.over, _ = said["over"].(bool)
 	m.lost, _ = said["lost"].(bool)
 	return m
 }
 
-// body is text without those lines, and last the last line of all.
+// body is text without those lines, and last the last line of all but the lines below the note.
 func (m *marks) body(text string) (body, last string) {
 	lines := strings.Split(text, "\n")
 	filled := filledLines(lines)
 	from, to := 0, len(lines)
 	if m.bottom > 0 && len(filled) > 0 {
-		last = lines[filled[len(filled)-1]]
+		last = lines[filled[max(len(filled)-1-m.below, 0)]]
 		to = filled[max(len(filled)-m.bottom, 0)]
 	}
 	if m.top > 0 && len(filled) > 0 {
@@ -230,7 +232,7 @@ func (b *apis) layout(ctx context.Context, post chat.Post, one bool) []threadPos
 	for i, chunks := range messages {
 		m := post
 		if i < len(messages)-1 {
-			m.Buttons, m.Note = nil, nil
+			m.Buttons, m.Note, m.After = nil, nil, nil
 		}
 		p := b.message(m, chunks, whole || i < len(messages)-1)
 		p.marks.part = i
@@ -276,6 +278,10 @@ func (b *apis) message(post chat.Post, chunks []chunk, whole bool) threadPost {
 	}
 	if m.over {
 		chunks = append(chunks, smallLine(b.line(post.Note)))
+	}
+	if len(post.After) > 0 {
+		chunks = append(chunks, smallLine(b.line(post.After)))
+		m.below = 1
 	}
 	p := threadPost{key: post.Key, asTyped: true, marks: m}
 	for _, id := range post.Answers {

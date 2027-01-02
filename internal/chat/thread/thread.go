@@ -191,6 +191,9 @@ type State struct {
 	Changes []Sending         `json:",omitempty"`
 	Shown   map[string]string `json:",omitempty"`
 
+	// Going is the message that says that I'm at work on a step, and how that goes.
+	Going *Going `json:",omitempty"`
+
 	// At is where the run shows, once the thread knows, and Gone the channel in which the bot can't write any more.
 	// Asker is who asked for the run, whom a channel's questions mention.
 	At    chat.Place `json:",omitzero"`
@@ -233,8 +236,12 @@ type thread struct {
 	digest                    string
 	// cause is the trace of what the last signal of the run was about.
 	cause string
-	// unread says that the last read of the run or the agent failed, or that it takes long.
-	unread bool
+	// runUnread and talkUnread say that the last read of the run, or of the conversation with the agent, failed or takes
+	// long. Only the run's says what the line of the work may claim (TestTheLineOfTheWorkIgnoresAFailedReadOfTheConversation).
+	runUnread, talkUnread bool
+	// denied says that the last read was refused for good, and failedAt is when the reads that fail began.
+	denied   bool
+	failedAt time.Time
 	// stirred says that something happened since the last slow read.
 	stirred bool
 	// busy counts what is under way and can't be carried to another run. posting is the key of
@@ -285,7 +292,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.followWork, t.keepMarks, t.tick, t.noteDirect, t.reread} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.keepStatus, t.keepGoing, t.keepHeld, t.followWork, t.keepMarks, t.tick, t.noteDirect, t.reread} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -397,7 +404,7 @@ func (t *thread) tick(ctx workflow.Context) {
 			return
 		}
 		// A read that is refused stays so for long, and a failed one doesn't (TestARefusedRead).
-		failing := t.unread && t.refusedAt.IsZero()
+		failing := t.unread() && t.refusedAt.IsZero()
 		switch {
 		case t.runWorks():
 			every = workRead
@@ -465,3 +472,6 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 	}
 	t.placed(s)
 }
+
+// unread says that the last read of the run or of the conversation with the agent failed, or takes long.
+func (t *thread) unread() bool { return t.runUnread || t.talkUnread }

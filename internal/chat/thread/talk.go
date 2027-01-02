@@ -159,10 +159,10 @@ func (t *thread) hearAgent(ctx workflow.Context) chat.Result {
 	var a *Activities
 	var seen TalkSeen
 	call := Call[TalkCall]{Place: t.in.Place, Call: TalkCall{Person: first.Person, Turn: first.Turn, Text: first.Text}, Cause: first.Cause}
-	if err := t.await(ctx, workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTalk, call), &seen); err != nil {
+	if err := t.await(ctx, workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTalk, call), &seen, &t.talkUnread); err != nil {
 		seen.Result = chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
 	}
-	t.unread = seen.Outcome == chat.Later
+	t.talkUnread = seen.Outcome == chat.Later
 	if len(t.Asked) == 0 || t.Asked[0].ID != first.ID {
 		// Another conversation can have begun meanwhile, whose turns have the same numbers
 		// (TestAReadOfTheConversationBefore).

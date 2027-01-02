@@ -447,7 +447,7 @@ func oneLine(text string, n int) string {
 // working says which step the thread shows the agents of: the run's current step, when its Workflow asks for
 // conversation.detail full and agents work on it.
 func (t *thread) working() (step string, ok bool) {
-	if t.unread || t.run == nil || t.run.Detail != ir.DetailFull || !t.Closed.IsZero() || t.over() || t.run.Stopping {
+	if t.unread() || t.run == nil || t.run.Detail != ir.DetailFull || !t.Closed.IsZero() || t.over() || t.run.Stopping {
 		return "", false
 	}
 	now := t.run.Current()

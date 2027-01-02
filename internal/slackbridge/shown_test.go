@@ -136,7 +136,7 @@ next: [{to: feedback}]
 	posts := func(says string) []string {
 		var out []string
 		for _, q := range p.in(first.TS, says) {
-			out = append(out, drawn(q.Blocks.BlockSet))
+			out = append(out, drawn(withoutLine(q).Blocks.BlockSet))
 		}
 		return out
 	}
@@ -334,7 +334,7 @@ stages:
 	require.Eventually(t, func() bool { return len(p.in(first.TS, "Round 2.")) > 0 }, testutil.Scale(45*time.Second), 20*time.Millisecond, "both reports")
 	p.soon("the events", func() bool { return after != "feedback" || len(p.in(first.TS, "Change 2.")) > 0 })
 	for _, q := range p.in(first.TS, "") {
-		all = append(all, drawn(q.Blocks.BlockSet))
+		all = append(all, drawn(withoutLine(q).Blocks.BlockSet))
 	}
 	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
 	require.Error(t, run.Get(t.Context(), nil))

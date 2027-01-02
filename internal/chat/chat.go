@@ -117,6 +117,8 @@ type Post struct {
 	Buttons []Button `json:"buttons,omitempty"`
 	// Note says how what the post asked for ended. It shows in place of Buttons.
 	Note []Piece `json:"note,omitempty"`
+	// After is a small line under Note, or under the last part when there is none.
+	After []Piece `json:"after,omitempty"`
 }
 
 // Part is a line in kworkflow's words, or an agent's text as Markdown, or a text that shows as typed, or tool calls.

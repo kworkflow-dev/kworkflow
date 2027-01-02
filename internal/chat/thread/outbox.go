@@ -112,6 +112,11 @@ func (t *thread) unsent(i int) bool {
 // want has message show p. Only the newest p counts, also when an older one is on its way
 // (TestTheNewestTextWins).
 func (t *thread) want(ctx workflow.Context, message string, p chat.Post, cause string) {
+	if g := t.Going; g != nil && g.Message == message {
+		// Whoever changes the message, it keeps the line of the work (TestTheLineOfTheWorkSurvivesAnotherChange).
+		g.Post = p
+		p.After = g.Line
+	}
 	i := slices.IndexFunc(t.Changes, func(s Sending) bool { return s.Message == message })
 	if t.Shown[message] == gone || i < 0 && t.Shown[message] == digestOf(p) {
 		return
@@ -213,12 +218,17 @@ func (t *thread) posted(ctx workflow.Context, p chat.Post, messages []string) {
 	if isCard && len(messages) == 0 {
 		t.noCard(ctx, id)
 	}
+	if len(messages) > 1 {
+		t.handOver(ctx, nil)
+	}
 	if len(messages) != 1 {
 		return
 	}
 	t.Shown[messages[0]] = digestOf(p)
 	if p.Key == firstKey {
 		t.First = messages[0]
+	} else {
+		t.handOver(ctx, &Going{Message: messages[0], Post: p})
 	}
 	if c := t.card(id); isCard && c != nil {
 		if c.Message = messages[0]; c.Gone {
@@ -271,7 +281,7 @@ func (t *thread) changeNext(ctx workflow.Context) {
 		}
 	case out.Outcome == chat.Refused && out.Reason == chat.Gone:
 		t.Shown[call.Message] = gone
-	case isTask && (why != "" || s.Refused >= maxRefused):
+	case isTask && t.task(id) >= 0 && (why != "" || s.Refused >= maxRefused):
 		// A post that only lost its buttons for a while stays as it is (TestAPostThatCannotBeHeld).
 		if j := t.task(id); j >= 0 && len(t.Tasks[j].Note) > 0 {
 			t.queue(ctx, t.Tasks[j].apart(), cause)

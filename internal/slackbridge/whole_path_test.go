@@ -537,7 +537,7 @@ func (p *wholePath) blocksIn(thread string) []string {
 	for _, q := range p.fs.Sent(func(q fakeslack.Post) bool {
 		return q.Method == "chat.postMessage" && q.Thread == thread && q.Bot == ""
 	}) {
-		out = append(out, strings.TrimPrefix(drawn(q.Blocks.BlockSet), "hint\n/\n"))
+		out = append(out, strings.TrimPrefix(drawn(withoutLine(q).Blocks.BlockSet), "hint\n/\n"))
 	}
 	return out
 }

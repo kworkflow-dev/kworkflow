@@ -97,17 +97,16 @@ func TestADocumentKeepsItsLatestVersionsWithinTheLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("the same words are no new version", func(t *testing.T) {
+	t.Run("other spaces at the ends of lines and more blank lines are no new version", func(t *testing.T) {
 		l := documentLog{}
 		add(l, "plan", "Step one.\n\n- a\n- b")
-		if add(l, "plan", "Step  one.\r\n- a\n\n\n- b  ") {
-			t.Error("other spaces and line breaks made a version")
+		if add(l, "plan", "Step one. \r\n\n\n\n- a\t\n- b  \n") {
+			t.Error("a text that reads the same made a version")
 		}
-		if !add(l, "plan", "Step one.\n\n- a\n- c") {
-			t.Error("other words made no version")
-		}
-		if got := l.latest("plan"); got.Number != 2 {
-			t.Errorf("the latest is version %d, want 2", got.Number)
+		for _, text := range []string{"Step one.\n\n- a\n- c", "Step one.\n\n- a\n  - c", "Step one.\n- a\n  - c"} {
+			if !add(l, "plan", text) {
+				t.Errorf("%q made no version", text)
+			}
 		}
 	})
 }
@@ -141,13 +140,13 @@ func TestAnUnchangedDocumentTextComesBackEmpty(t *testing.T) {
 	if again, err := evalPublic(t.Context(), in); err != nil || again.Text != "" {
 		t.Errorf("the same text again came back as %q, %v, want none", again.Text, err)
 	}
-	in.Template = "A plan.\n\n"
+	in.Template = "A  plan. \r\n\n"
 	if again, err := evalPublic(t.Context(), in); err != nil || again.Text != "" {
-		t.Errorf("the same words in other spaces came back as %q, %v, want none", again.Text, err)
+		t.Errorf("the same text with other spaces at its end came back as %q, %v, want none", again.Text, err)
 	}
-	in.Template = "Another plan."
-	if other, err := evalPublic(t.Context(), in); err != nil || other.Text != "Another plan." {
-		t.Errorf("other words came back as %q, %v, want the text", other.Text, err)
+	in.Template = "A plan."
+	if other, err := evalPublic(t.Context(), in); err != nil || other.Text != "A plan." {
+		t.Errorf("a text with another space inside came back as %q, %v, want the text", other.Text, err)
 	}
 }
 

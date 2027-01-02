@@ -2855,7 +2855,7 @@ kagent      the agent's spans
   `kworkflow.field` (`TestAWaitsTextThatFailsIsInTheRunsTrace`), also when a reply in prose shows in place of the
   report (`TestAReplyThatStandsInDoesNotHideTheFailure`). A document's `text` that fails does the same, with the field
   ending in `document.text`. A document that gets a new version is the span event `a document got a new version`, with
-  `kworkflow.step` and `kworkflow.document.version` (`TestADocumentCountsAVersionWhenItsWordsChange`).
+  `kworkflow.step` and `kworkflow.document.version` (`TestADocumentCountsAVersionWhenItsTextChanges`).
 - `show event` is in the trace of the event, with `kworkflow.shown.outcome` and `kworkflow.shown.post`, and links to the run's
   span. The post in Slack is in the same trace (`TestAReviewShowsInTheRunsThread`).
 - A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`

@@ -36,8 +36,9 @@ func documented(text string, rounds int) ir.Definition {
 	)
 }
 
-func TestADocumentCountsAVersionWhenItsWordsChange(t *testing.T) {
-	const a, spaced, b = `{"plan": "Step one.\n- a\n- b"}`, `{"plan": "Step one.\r\n\n- a\n\n- b  "}`, `{"plan": "Step one.\n- a\n- c"}`
+func TestADocumentCountsAVersionWhenItsTextChanges(t *testing.T) {
+	const a, spaced, b = `{"plan": "Step one.\n- a\n- b"}`, `{"plan": "Step one. \r\n- a\n- b  \n"}`, `{"plan": "Step one.\n- a\n- c"}`
+	const indented = `{"plan": "Step one.\n- a\n  - b"}`
 	for name, tt := range map[string]struct {
 		text    string
 		replies []string
@@ -45,7 +46,8 @@ func TestADocumentCountsAVersionWhenItsWordsChange(t *testing.T) {
 	}{
 		"one plan":                     {planText, []string{a}, "Code 1: Step one.\n- a\n- b"},
 		"other words":                  {planText, []string{a, b}, "Code 2: Step one.\n- a\n- c"},
-		"the same words, spaced":       {planText, []string{a, spaced}, "Code 1: Step one.\n- a\n- b"},
+		"other spaces at line ends":    {planText, []string{a, spaced}, "Code 1: Step one.\n- a\n- b"},
+		"another indent":               {planText, []string{a, indented}, "Code 2: Step one.\n- a\n  - b"},
 		"the same plan again":          {planText, []string{a, a, b, b}, "Code 2: Step one.\n- a\n- c"},
 		"an answer without a plan":     {planText, []string{a, `{"answer": "In the cache."}`}, "Code 1: Step one.\n- a\n- b"},
 		"broken JSON":                  {planText, []string{a, `{"plan": "Step`}, "Code 1: Step one.\n- a\n- b"},

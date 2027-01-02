@@ -54,7 +54,8 @@ func TestAMessageAtAnApprovalOpensItAgainForTheSameText(t *testing.T) {
 		plan  string
 	}{
 		"a question":             {[]fakea2a.Stage{reply(`{"answer": "Yes."}`)}, approvalIDs(1, 1), "Step one."},
-		"the plan with spaces":   {[]fakea2a.Stage{reply(`{"plan": "Step   one.\n\n"}`)}, approvalIDs(1, 1), "Step one."},
+		"the plan with spaces":   {[]fakea2a.Stage{reply(`{"plan": "Step one. \n\n"}`)}, approvalIDs(1, 1), "Step one."},
+		"the plan with a gap":    {[]fakea2a.Stage{reply(`{"plan": "Step   one."}`)}, approvalIDs(1, 2), "Step   one."},
 		"broken JSON":            {[]fakea2a.Stage{reply(`{"plan": "Step two`)}, approvalIDs(1, 1), "Step one."},
 		"prose":                  {[]fakea2a.Stage{reply("It is safe.")}, approvalIDs(1, 1), "Step one."},
 		"an empty text":          {[]fakea2a.Stage{reply(`{"plan": ""}`)}, approvalIDs(1, 1), "Step one."},

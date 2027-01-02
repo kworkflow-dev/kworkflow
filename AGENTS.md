@@ -188,8 +188,8 @@ describes.
 
 `hack/coverage.sh` prints coverage per package and fails when the total drops below the
 floor CI sets in `COVERAGE_FLOOR`. Add tests rather than lowering the floor. CI runs
-`internal/engine` in a job of its own, `test-engine`, and its `coverage` job merges the two
-profiles. The `go test ./...` command above, without `-short`, gives the same coverage in one run.
+`internal/engine` in a job of its own, `test-engine`. Each of `test`, `test-engine` and `e2e-temporal` runs
+as a matrix of shards, and the `coverage` job merges the profile of every shard. The `go test ./...` command above, without `-short`, gives the same coverage in one run.
 
 A test that runs a worker on the product's task queue, or on another queue with a fixed
 name, uses its package's own Temporal namespace, such as `kworkflow-test-cmd`.

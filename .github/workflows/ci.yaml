@@ -130,6 +130,11 @@ jobs:
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # hack/shard.py gives each shard its packages. Shard 1 saves the build cache, so it compiles every package.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The external storage tests run a worker against a real Temporal server, with S3
@@ -142,6 +147,7 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           name: test
+          restore-only: ${{ matrix.shard != 1 }}
       # A test renders the chart with helm template.
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install the envtest API server
@@ -161,27 +167,42 @@ jobs:
         env:
           TEMPORAL_ADDRESS: localhost:7233
           SHORT: ${{ needs.scope.outputs.short == 'true' && '-short' || '-short=false' }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
-          all=$(go list ./...)
-          mapfile -t pkgs < <(grep -vx github.com/kworkflow-dev/kworkflow/internal/engine <<<"$all")
+          read -ra pkgs < <(hack/shard.py packages "$SHARD" "$SHARDS")
           go test "${pkgs[@]}" -race "$SHORT" -count=1 -timeout 20m -coverpkg=./... -coverprofile=coverage.out
       # The step above skips internal/expr's size and cost-bound tests, which take minutes
       # under -race.
       - name: Test internal/expr without the race detector
+        if: matrix.shard == 3
         run: |
           go test ./internal/expr -count=1 -coverpkg=./... -coverprofile=expr.out
           tail -n +2 expr.out >> coverage.out
+      # The other shards restore the entry without saving it, so this one compiles the test
+      # binaries of their packages too. -exec true links them and runs none.
+      - name: Compile the other shards' tests for the cache
+        if: matrix.shard == 1 && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        run: |
+          mapfile -t pkgs < <(go list ./... | grep -vx github.com/kworkflow-dev/kworkflow/internal/engine)
+          go test "${pkgs[@]}" -race -exec true -count=1 -coverpkg=./...
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-test
+          name: coverage-test-${{ matrix.shard }}
           path: coverage.out
+          if-no-files-found: error
 
   test-engine:
     needs: scope
     if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # hack/shard.py gives each shard its tests. Every shard builds the same test binary.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The tests run workers against a real Temporal server. Started first, so it is up by the
@@ -194,6 +215,7 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           name: test-engine
+          restore-only: ${{ matrix.shard != 1 }}
       # Includes TestReplayRecordedHistories, which catches changes that would break open runs.
       # -short skips the slowest tests on the dev server. Many parallel tests mostly wait for
       # the dev server, so -parallel 16 lets them wait together on 4 CPUs.
@@ -201,23 +223,27 @@ jobs:
         env:
           TEMPORAL_ADDRESS: localhost:7233
           SHORT: ${{ needs.scope.outputs.short == 'true' && '-short' || '-short=false' }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7233) 2>/dev/null; do sleep 1; done'
-          go test ./internal/engine -race "$SHORT" -parallel 16 -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
+          tests=$(hack/shard.py engine "$SHARD" "$SHARDS")
+          go test ./internal/engine -run "$tests" -race "$SHORT" -parallel 16 -count=1 -timeout 20m -coverpkg=./... -coverprofile=engine.out
       # The step above skips the dispatch test, whose largest cases take minutes under -race.
       - name: Test the dispatches without the race detector
-        if: needs.scope.outputs.short != 'true'
+        if: matrix.shard == 1 && needs.scope.outputs.short != 'true'
         env:
           TEMPORAL_ADDRESS: localhost:7233
         run: go test ./internal/engine -run TestEventDispatchStartsEveryRunOnTheDevServer -count=1 -timeout 10m
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-engine
+          name: coverage-engine-${{ matrix.shard }}
           path: engine.out
+          if-no-files-found: error
       # This server suggests continue-as-new after 24 history events, far sooner than the
       # default.
       - name: Test the lanes on a dev server that continues them as new early
-        if: github.event_name == 'schedule'
+        if: matrix.shard == 1 && github.event_name == 'schedule'
         env:
           TEMPORAL_ADDRESS: localhost:7234
         run: |
@@ -246,8 +272,9 @@ jobs:
           COVERAGE_FLOOR: "85.0"
         run: |
           set -o pipefail
-          cp coverage/coverage-test/coverage.out coverage.out
-          tail -n +2 coverage/coverage-engine/engine.out >> coverage.out
+          # A profile that is missing fails the job that uploads it, so the files here are every shard's.
+          head -n 1 coverage/coverage-test-1/coverage.out > coverage.out
+          tail -q -n +2 coverage/*/*.out >> coverage.out
           hack/coverage.sh coverage.out | tee -a "$GITHUB_STEP_SUMMARY"
 
   e2e-temporal:
@@ -255,13 +282,19 @@ jobs:
     if: needs.scope.outputs.e2e != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Shard 1 runs the smoke set, the proxy test and the MinIO test. Shard 2 runs the death test. Each
+    # takes half of the big list. Every shard builds the same test binary. test/docnames checks the lists.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/temporal-dev-server
       # The end to end external storage test stores payloads in it. It is MinIO's release
       # binary of the version the Bitnami image used to hold.
       - name: Start MinIO
-        if: needs.scope.outputs.e2e == 'full'
+        if: matrix.shard == 1 && needs.scope.outputs.e2e == 'full'
         working-directory: ${{ runner.temp }}
         run: |
           curl -sSfL -o minio --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/minio/minio/releases/download/RELEASE.2025-07-23T15-54-02Z/minio.linux-amd64.RELEASE.2025-07-23T15-54-02Z
@@ -275,6 +308,7 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           name: e2e
+          restore-only: ${{ matrix.shard != 1 }}
       # Some tests render the chart with helm template.
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install the envtest API server
@@ -285,17 +319,24 @@ jobs:
       # The inbox test counts overdue tasks across the whole namespace, so it needs this fresh
       # server. The ones that need a cluster run in chart-install. A pull request that changes
       # code runs the smoke set below instead.
-      - name: Run the end-to-end tests that need only Temporal
-        if: needs.scope.outputs.e2e == 'full'
+      - name: Run the end-to-end tests that need only Temporal, part 1
+        if: matrix.shard == 1 && needs.scope.outputs.e2e == 'full'
         env:
           TEMPORAL_ADDRESS: localhost:7233
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
-          -run 'TestRealTemporalSemantics|TestAskingAtAPlanApprovalKeepsTheApproval|TestInboxListsFromSearchAttributes|TestScheduledTriggerStartsAPinnedRun|TestWaitEventRace|TestFanOutRespectsLimits|TestTraceFromWebhookToKagent|TestTraceFromAConversationMessageToKagent|TestAConversationIsListedToItsCaller|TestABridgesContextReachesTheAgent|TestDisposableClusterRefusesARealCluster|TestFixtureStartsNothingWithoutADisposableCluster|TestABinaryNeverInheritsKUBECONFIG|TestASuspendedPersonIsRefusedThroughTheBinary|TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary|TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary|TestAPersonConnectsASlackAccountWithALinkThroughTheBinary|TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary|TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary|TestAHandMadeGroupAnswersATaskThroughTheBinary|TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount|TestPayloadsAreEncryptedAcrossTheBinaries|TestGitHubWebhookStartsARunThroughTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestOneShotScheduleFiresOnce|TestAgentStepOutcomesThroughTheBinaries|TestReviewLoopThroughTheBinaries|TestRefactorInWavesThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled|TestASecretIsSentOnlyToASourceItIsSharedWith|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestTokenPassthroughIsRefusedAtRunTime|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestFiredFollowsItsSourceAcrossAReorder|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy|TestAThreadInputReachesTheRun'
+          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestWaitEventRace|TestTraceFromWebhookToKagent|TestAConversationIsListedToItsCaller|TestDisposableClusterRefusesARealCluster|TestABinaryNeverInheritsKUBECONFIG|TestAPushedPersonSignsInAndIsRefusedOnceRemovedThroughTheBinary|TestAPersonConnectsASlackAccountWithALinkThroughTheBinary|TestAGroupOfPushedPeopleAnswersATaskThroughTheBinary|TestTheBinaryTakesAPersonFromTheRecordOfTheirSlackAccount|TestGitHubWebhookStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestAgentStepOutcomesThroughTheBinaries|TestRefactorInWavesThroughTheBinaries|TestReplacedRunIsCancelled|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy|TestTokenPassthroughIsRefusedAtRunTime|TestFiredFollowsItsSourceAcrossAReorder|TestAThreadInputReachesTheRun|TestKeyedEventsRunOneAtATime|TestASecretIsSentOnlyToASourceItIsSharedWith'
+      - name: Run the end-to-end tests that need only Temporal, part 2
+        if: matrix.shard == 2 && needs.scope.outputs.e2e == 'full'
+        env:
+          TEMPORAL_ADDRESS: localhost:7233
+        run: >-
+          go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
+          -run 'TestAskingAtAPlanApprovalKeepsTheApproval|TestScheduledTriggerStartsAPinnedRun|TestFanOutRespectsLimits|TestTraceFromAConversationMessageToKagent|TestABridgesContextReachesTheAgent|TestFixtureStartsNothingWithoutADisposableCluster|TestASuspendedPersonIsRefusedThroughTheBinary|TestAPushedPersonWritesTwiceAndApprovesThroughTheBinary|TestAStrangerConnectsFromSlackWithTheButtonThroughTheBinary|TestAHandMadeGroupAnswersATaskThroughTheBinary|TestPayloadsAreEncryptedAcrossTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestOneShotScheduleFiresOnce|TestReviewLoopThroughTheBinaries'
       # This test waits 3 minutes for Temporal to repeat a dead worker's call, so it has a step and
       # a timeout of its own.
       - name: Test that runs survive the death of a server and a worker
-        if: needs.scope.outputs.e2e == 'full'
+        if: matrix.shard == 2 && needs.scope.outputs.e2e == 'full'
         env:
           TEMPORAL_ADDRESS: localhost:7233
         run: go test -tags e2e ./test/e2e -race -count=1 -timeout 10m -run 'TestRunsSurviveTheDeathOfAServerAndAWorker'
@@ -303,7 +344,7 @@ jobs:
       # outcomes and a tool approval, runs approvals with real deadlines and concurrent responders, and
       # fires a schedule through the controller.
       - name: Run the end-to-end smoke tests
-        if: needs.scope.outputs.e2e == 'smoke'
+        if: matrix.shard == 1 && needs.scope.outputs.e2e == 'smoke'
         env:
           TEMPORAL_ADDRESS: localhost:7233
         run: >-
@@ -312,7 +353,7 @@ jobs:
       # Runs Envoy's release binary at the version the chart's image pins. The test skips
       # without Envoy, so the step checks that it passed.
       - name: Test that only the worker polls through the proxy
-        if: needs.scope.outputs.e2e != 'none'
+        if: matrix.shard == 1 && needs.scope.outputs.e2e != 'none'
         env:
           TEMPORAL_ADDRESS: localhost:7233
           KW_E2E_ENVOY: ${{ runner.temp }}/envoy
@@ -326,7 +367,7 @@ jobs:
       # The worker and server run as built binaries, so a payload over the threshold has to go to
       # MinIO from each of them for the run to complete.
       - name: Test external storage against MinIO
-        if: needs.scope.outputs.e2e == 'full'
+        if: matrix.shard == 1 && needs.scope.outputs.e2e == 'full'
         run: |
           timeout 60 bash -c 'until curl -sf localhost:9000/minio/health/live; do sleep 1; done'
           go test -tags e2e ./test/e2e -race -run TestLargePayloadsStayOutOfHistory -count=1

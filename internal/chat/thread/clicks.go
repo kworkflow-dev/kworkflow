@@ -23,6 +23,8 @@ func (t *thread) clicked(ctx workflow.Context, q Queued) string {
 		return t.decided(ctx, who, *q.Click.Answer, q.Cause)
 	case chat.Start, chat.Cancel:
 		return t.cardClicked(ctx, q)
+	case chat.Begin:
+		return t.press(ctx, q)
 	case chat.Interrupt:
 		return t.interrupt(ctx, q)
 	default:

@@ -32,6 +32,8 @@ type Ask struct {
 	Text string `json:",omitempty"`
 	// Lost says that nobody can read the turn.
 	Lost bool `json:",omitempty"`
+	// Buttons are the ones that the reply shows.
+	Buttons []chat.Button `json:",omitempty"`
 }
 
 // converse gives q's message to the channel's agent. The bridge adds what else the thread says, as
@@ -72,7 +74,7 @@ func (t *thread) converse(ctx workflow.Context, q Queued, asked Asked) string {
 		}
 	}
 	t.Turn = out.Turn
-	ask := Ask{ID: m.ID, Person: m.Person.ID, At: m.At, Turn: out.Turn, Near: asked.Near, Direct: q.Direct, Alone: out.Alone, Cause: q.Cause}
+	ask := Ask{ID: m.ID, Person: m.Person.ID, At: m.At, Turn: out.Turn, Near: asked.Near, Direct: q.Direct, Alone: out.Alone, Cause: q.Cause, Buttons: asked.Buttons}
 	if unsure {
 		ask.Text = m.Text
 	}
@@ -273,6 +275,9 @@ func (t *thread) answerFirst(ctx workflow.Context) {
 		// Once a run has the thread, the agent answers nothing more in it, and the run may be the one that
 		// the message meant (TestARunStartsInAConversation).
 		p.Parts = append(p.Parts, a.hints(!t.Called.IsZero() || t.in.Place.Whole())...)
+		if outcome == "replied" {
+			p.Buttons = a.Buttons
+		}
 	}
 	count(ctx, replies, "outcome", outcome)
 	t.queue(ctx, post{Post: p, writers: []string{a.Person}}, a.Cause)

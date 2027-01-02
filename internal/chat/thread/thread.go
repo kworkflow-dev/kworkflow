@@ -456,7 +456,7 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
 		t.Run, t.readRun, t.stirred = s.Run, true, true
-		t.Shared = s.First == "" && slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread })
+		t.Shared = s.First == "" && (t.talked() || slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread }))
 		t.place()
 		if t.Starting != nil {
 			t.About, t.Since = t.Starting.About, t.Starting.At

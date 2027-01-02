@@ -1306,7 +1306,7 @@ that it can tell from the YAML when you apply it, and the values when a run star
 
 | What gives a wrong input | What you see when you apply it | What happens when a run starts |
 |---|---|---|
-| A phrase in `allowedStarters.requests` | The Workflow's `Compiled` is `False`. The fixed `input` is text, a value of `text` is a `string` or a `number`, and the key in `threadInput` needs `type: object` | The inbox checks again. The person reads "I can't start that:" and why |
+| A phrase in `allowedStarters.requests` | The Workflow's `Compiled` is `False`. The fixed `input` is text, a value of `text` is a `string` or a `number`, the key in `threadInput` needs `type: object`, and a `button` needs a phrase without values | The inbox checks again. The person reads "I can't start that:" and why |
 | `POST /v1/runs`, `/kw start` or an agent's `startRun` | Nothing, because there is no YAML | The inbox answers 400 and says why |
 | A `WorkflowTrigger` | The trigger's `Compiled` is `False`. It starts no run, and its schedules pause | The gateway skips the trigger for that event and logs `trigger skipped` with the reason. It doesn't try the event again. Other triggers and later events start their runs |
 | A schedule | The same as any trigger. An `at` or `cron` source whose values have a wrong type pauses, and the `Scheduled` condition says why | Nothing, because its input is fixed when you apply it |

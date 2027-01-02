@@ -228,6 +228,9 @@ func (b *apis) layout(ctx context.Context, post chat.Post, one bool) []threadPos
 		}
 		messages, _ = pack(rest, false)
 	}
+	if len(messages) > 1 {
+		post.Buttons = slices.DeleteFunc(slices.Clone(post.Buttons), func(b chat.Button) bool { return b.Action == chat.Begin })
+	}
 	var out []threadPost
 	for i, chunks := range messages {
 		m := post
@@ -311,8 +314,11 @@ func (b *apis) message(post chat.Post, chunks []chunk, whole bool) threadPost {
 		}
 	}
 	var links []string
+	begins := 0
 	for _, b := range post.Buttons {
 		switch b.Action {
+		case chat.Begin:
+			begins++
 		case chat.Open:
 			links = append(links, escape(b.Label+": "+b.Value))
 			m.bottom++
@@ -328,7 +334,7 @@ func (b *apis) message(post chat.Post, chunks []chunk, whole bool) threadPost {
 		p.blocks = append(p.blocks, actions)
 		p.plain = append(p.plain, actions)
 	}
-	if len(buttons) == len(links) || slices.ContainsFunc(post.Buttons, func(b chat.Button) bool { return b.Action == chat.Answer }) {
+	if len(buttons) == len(links)+begins || slices.ContainsFunc(post.Buttons, func(b chat.Button) bool { return b.Action == chat.Answer }) {
 		// Without formatting, a decision goes to the inbox, and other text needs no blocks.
 		p.plain = nil
 	}
@@ -375,6 +381,8 @@ func buttonsOf(all []chat.Button) (buttons []slack.BlockElement, instead []strin
 			id = startAction
 		case chat.Cancel:
 			id = cancelAction
+		case chat.Begin:
+			id = fmt.Sprint(beginAction, i)
 		case chat.Open:
 			id, value = fmt.Sprint(linkKey, i), ""
 		}

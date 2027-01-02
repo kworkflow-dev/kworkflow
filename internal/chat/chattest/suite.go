@@ -179,6 +179,7 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 				{Action: chat.Start, Label: "Start", Value: "m2"},
 				{Action: chat.Cancel, Label: "Cancel", Value: "m2"},
 				{Action: chat.Interrupt, Label: "Interrupt now", Value: "3"},
+				{Action: chat.Begin, Label: "Build this", Value: "0"},
 			} {
 				id := r.post(place, chat.Post{Key: "key/" + b.Label, Run: run, Parts: []chat.Part{line(chat.Piece{Text: "Well?"})}, Buttons: []chat.Button{b}})[0]
 				e := r.Press(id, alice, b.Label)

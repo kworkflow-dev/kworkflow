@@ -60,6 +60,8 @@ func (r request) about() string {
 const (
 	startAction  = "ask-start"
 	cancelAction = "ask-cancel"
+	// beginAction starts the action ID of a button that starts what its phrase asks for, and Slack wants one for each button in a block.
+	beginAction = "begin-"
 )
 
 // shows says whether channel shows the runs of the Workflow namespace/name.

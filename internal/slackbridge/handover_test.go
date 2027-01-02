@@ -106,6 +106,8 @@ type wholePath struct {
 	// accounts are what the records say of each account, beside alice's record. A test can store another
 	// answer for her account.
 	accounts atomic.Pointer[map[v1alpha1.Account]people.Answer]
+	// talksInReview has an agent answer in CREVIEW too, where people ask for runs.
+	talksInReview bool
 	// readerWrote says that the bridge sent something else than a GET in a reader's name.
 	readerWrote atomic.Bool
 }
@@ -363,6 +365,9 @@ func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
 		b.lookEvery = p.lookEvery
 	}
 	p.bridge = b
+	if p.talksInReview {
+		b.config.Agents["CREVIEW"] = Agent{Namespace: "team-a", Name: p.workflow}
+	}
 	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())
 	ctx, cancel := context.WithCancel(p.t.Context())
 	done := make(chan error, 1)

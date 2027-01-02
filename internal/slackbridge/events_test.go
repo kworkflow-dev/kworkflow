@@ -93,10 +93,11 @@ func TestAClickSaysWhatTheButtonHeld(t *testing.T) {
 	question := approve("Which one?")
 	question.Buttons = []chat.Button{{Action: chat.Answer, Label: "Blue", Answer: &chat.TaskAnswer{Task: "1", Approved: true, Choice: "blue; or so"}}}
 	stop := chat.Post{Key: "open", Run: stubRun, Parts: []chat.Part{lineOf("A run")}, Buttons: []chat.Button{{Action: chat.Stop, Label: "Stop", Value: stubRun}, {Action: chat.Open, Label: "View", Value: "https://example.com"}}}
+	begin := chat.Post{Key: "reply/1", Parts: []chat.Part{lineOf("Sounds clear.")}, Buttons: []chat.Button{{Action: chat.Begin, Label: "Build this", Value: "build this"}}}
 	for _, tt := range []struct {
 		post  chat.Post
 		label string
-	}{{approve("Merge it?"), "Approve"}, {approve("Merge it?"), "Reject"}, {question, "Blue"}, {card(), "Start"}, {card(), "Cancel"}, {stop, "Stop"}, {stop, "View"}} {
+	}{{approve("Merge it?"), "Approve"}, {approve("Merge it?"), "Reject"}, {question, "Blue"}, {card(), "Start"}, {card(), "Cancel"}, {begin, "Build this"}, {stop, "Stop"}, {stop, "View"}} {
 		t.Run(tt.label, func(t *testing.T) {
 			e, c, place := chatting(t)
 			e.runs.open(running("review"))

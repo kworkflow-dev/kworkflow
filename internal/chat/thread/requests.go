@@ -63,6 +63,8 @@ type Asked struct {
 	Phrase  string   `json:"phrase,omitempty"`
 	Phrases []string `json:"phrases,omitempty"`
 	Near    []string `json:"near,omitempty"`
+	// Buttons are those of the requests that have one, at most maxButtons. Each one's value is its phrase.
+	Buttons []chat.Button `json:"buttons,omitempty"`
 }
 
 // AskCall reads Text by the phrases of Person.
@@ -93,6 +95,9 @@ func match(requests []chat.Request, text string) Asked {
 			continue
 		}
 		out.Phrases = append(out.Phrases, p.String())
+		if item.Button != "" && len(out.Buttons) < maxButtons {
+			out.Buttons = append(out.Buttons, chat.Button{Action: chat.Begin, Label: item.Button, Value: item.Text})
+		}
 		m := p.Match(text)
 		if m.Fit == phrase.Near {
 			out.Near = append(out.Near, p.String())

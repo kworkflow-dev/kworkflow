@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/fakeslack"
 )
 
 // TestATabOfAWholeChannel shows a post's lines in one section and its Markdown in a markdown block, under a name of at
@@ -111,4 +112,19 @@ func TestALongTab(t *testing.T) {
 	require.True(t, strings.HasSuffix(last, "\n\n_The rest is in the [inbox](https://inbox.example.com)._"), "the rest links to the page that has it")
 	require.LessOrEqual(t, utf8.RuneCountInString(last), maxTabMarkdown)
 	require.True(t, strings.HasSuffix(withRest(paragraph, maxTabMarkdown, ""), paragraph+"\n\n_The rest is in the inbox._"))
+}
+
+// TestATabTooMany refuses a tab that Slack has no room for as invalid, which nobody tries again.
+func TestATabTooMany(t *testing.T) {
+	e, c, _ := opening(t)
+	e.slack.Refusal = func(p fakeslack.Post) string {
+		if p.Method == "agents.conversations.setView" {
+			return "too_many_views"
+		}
+		return ""
+	}
+	whole := chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "C1"}
+	post := chat.Post{Parts: []chat.Part{{Markdown: "Plan"}}}
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}, c.ShowTab(t.Context(), chat.TabCall{Place: whole, Key: "plan", Name: "Plan", Post: post}))
+	require.Contains(t, e.logs.String(), "too_many_views")
 }

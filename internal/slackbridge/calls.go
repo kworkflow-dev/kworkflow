@@ -48,7 +48,7 @@ var accessCodes = []string{"access_denied", "account_inactive", "channel_not_fou
 // labelCodes are the errors of Slack that kw_slack_calls_total names. Any other is "other" there, since
 // a proxy can answer with anything, and the call's span has it.
 var labelCodes = slices.Concat(accessCodes, contentRefusals, unsureCodes, []string{"already_reacted", "cannot_reply_to_message",
-	"cant_update_message", "edit_window_closed", "invite_failed", metadataTooLarge, "message_not_found", "no_reaction", "open_failed", "ratelimited", "request_timeout", "thread_not_found", "user_not_in_channel"})
+	"cant_update_message", "edit_window_closed", "invite_failed", metadataTooLarge, "message_not_found", "no_reaction", "open_failed", "ratelimited", "request_timeout", "thread_not_found", "too_many_views", "user_not_in_channel"})
 
 // metadataTooLarge is Slack's error about the metadata of a message.
 const metadataTooLarge = "metadata_too_large"

@@ -113,6 +113,9 @@ var slackResults = func() map[string]chat.Result {
 	put(chat.Result{Outcome: chat.Refused, Reason: chat.Other}, "bad_timestamp", "cannot_reply_to_message", "invalid_name",
 		"not_reactable", "too_many_emoji", "too_many_reactions", "user_not_in_channel")
 	put(chat.Result{Outcome: chat.Later, Reason: chat.Limited}, "message_limit_exceeded", "rate_limited", "ratelimited")
+	// agents.conversations.setView answered too_many_views for an eleventh tab in the test workspace on 2027-01-02,
+	// and still changed one of the ten (TestATabTooMany).
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}, "too_many_views")
 	// Slack answers these while it moves a workspace or a channel, or when a call reached it in part. The first
 	// table has one of them.
 	put(chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, "external_channel_migrating", "org_login_required", "request_timeout", "team_added_to_org")

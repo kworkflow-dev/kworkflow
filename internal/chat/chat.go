@@ -401,6 +401,29 @@ type Opened struct {
 	Place Place `json:"place"`
 }
 
+// TabCall shows Post in the tab Key of the whole channel at Place, under Name. A repeat with the same Key shows the
+// newest Post in that tab, so a tab that didn't change may come again. Only a whole channel has tabs.
+type TabCall struct {
+	Place Place  `json:"place"`
+	Key   string `json:"key"`
+	Name  string `json:"name"`
+	Post  Post   `json:"post"`
+	// More is the page that has all of Post, for a tab that can't show it all, or "".
+	More string `json:"more,omitempty"`
+}
+
+// BarCall shows Links over the message box of the whole channel at Place, in their order, in place of those before.
+type BarCall struct {
+	Place Place     `json:"place"`
+	Links []BarLink `json:"links,omitempty"`
+}
+
+// BarLink is a link with its label.
+type BarLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
 // InterruptCall ends the turn of the agent that works in Run, so that it gets the message with the number
 // Message now. Over means that there is nothing to interrupt. A repeat does nothing
 // more (TestInterruptRun).
@@ -474,4 +497,6 @@ type Bridge interface {
 	MessageAgent(ctx context.Context, call AgentMessageCall) AgentMessaged
 	ReadTurns(ctx context.Context, call TurnsCall) Turns
 	OpenChannel(ctx context.Context, call OpenCall) Opened
+	ShowTab(ctx context.Context, call TabCall) Result
+	SetBar(ctx context.Context, call BarCall) Result
 }

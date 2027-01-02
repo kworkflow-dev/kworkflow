@@ -1,6 +1,7 @@
 package fakeslack
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -148,4 +149,40 @@ func (f *Server) refuses(w http.ResponseWriter, p Post, scope string) bool {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": refusal})
 	}
 	return refusal != ""
+}
+
+// setView answers agents.conversations.setView: the view with the same key takes the new name and blocks.
+func (f *Server) setView(w http.ResponseWriter, r *http.Request) {
+	p := f.parsed(r, "agents.conversations.setView")
+	channel := r.Form.Get("channel_id")
+	var blocks slack.Blocks
+	if err := json.Unmarshal([]byte(r.Form.Get("blocks")), &blocks); err != nil {
+		f.t.Errorf("setView blocks: %v", err)
+	}
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.refuses(w, p, "code_channels:manage") {
+		return
+	}
+	if f.Views[channel] == nil {
+		f.Views[channel] = map[string]View{}
+	}
+	f.Views[channel][r.Form.Get("view_key")] = View{Name: r.Form.Get("name"), Blocks: blocks}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// setProperties answers agents.conversations.setProperties: the bar takes the new links.
+func (f *Server) setProperties(w http.ResponseWriter, r *http.Request) {
+	p := f.parsed(r, "agents.conversations.setProperties")
+	var props slack.AgentCodeChannelProperties
+	if err := json.Unmarshal([]byte(r.Form.Get("code_channel")), &props); err != nil {
+		f.t.Errorf("setProperties code_channel: %v", err)
+	}
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.refuses(w, p, "code_channels:manage") {
+		return
+	}
+	f.Bars[r.Form.Get("channel_id")] = props.ContextBarItems
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

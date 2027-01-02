@@ -39,6 +39,28 @@ func (f *Fake) Shown(id string) string {
 	return ""
 }
 
+// Tab is what the tab key of the whole channel at place shows, or "".
+func (f *Fake) Tab(place chat.Place, key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.tabs[place][key]
+	if !ok {
+		return ""
+	}
+	return m.shown()
+}
+
+// Bar is each link over the message box of the whole channel at place, as its label and its page.
+func (f *Fake) Bar(place chat.Place) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, l := range f.bars[place] {
+		out = append(out, l.Label+" "+l.URL)
+	}
+	return out
+}
+
 func (f *Fake) Notes(person string) []string {
 	var out []string
 	for _, m := range f.Posts() {

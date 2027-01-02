@@ -95,8 +95,11 @@ type Fake struct {
 	sent     map[string][]string
 	texts    map[string]string
 	statuses map[chat.Place]string
-	marked   map[string]bool
-	shown    []string
+	// tabs are what each whole channel's tabs show, by key, and bars the links over its message box.
+	tabs   map[chat.Place]map[string]Message
+	bars   map[chat.Place][]chat.BarLink
+	marked map[string]bool
+	shown  []string
 	// refused are the people whom the server refuses.
 	refused map[string]bool
 	// discussed are the messages that came while a stage was open that a message ends.
@@ -109,7 +112,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, askers: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{}, marked: map[string]bool{}, refused: map[string]bool{},
+		started: map[string]string{}, askers: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, discussed: map[string]bool{}, turns: map[string][]engine.Turn{}, statuses: map[chat.Place]string{}, tabs: map[chat.Place]map[string]Message{}, bars: map[chat.Place][]chat.BarLink{}, marked: map[string]bool{}, refused: map[string]bool{},
 		agent: agent{over: map[string]bool{}, tasks: map[string][]inbox.TaskItem{}, barred: map[string]bool{}}}
 }
 
@@ -467,6 +470,39 @@ func (f *Fake) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.store(call.Place, Message{Post: call.Post, To: call.Person}, fault.Late)
+	return fault.end()
+}
+
+// ShowTab shows call.Post in the tab call.Key. Only a whole channel has tabs.
+func (f *Fake) ShowTab(ctx context.Context, call chat.TabCall) chat.Result {
+	fault, r, stop := f.begin(ctx, "ShowTab")
+	if stop {
+		return r
+	}
+	if !call.Place.Whole() {
+		return chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tabs[call.Place] == nil {
+		f.tabs[call.Place] = map[string]Message{}
+	}
+	f.tabs[call.Place][call.Key] = Message{Post: call.Post}
+	return fault.end()
+}
+
+// SetBar shows call.Links over the message box. Only a whole channel has one.
+func (f *Fake) SetBar(ctx context.Context, call chat.BarCall) chat.Result {
+	fault, r, stop := f.begin(ctx, "SetBar")
+	if stop {
+		return r
+	}
+	if !call.Place.Whole() {
+		return chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bars[call.Place] = call.Links
 	return fault.end()
 }
 

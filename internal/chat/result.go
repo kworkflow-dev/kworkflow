@@ -184,6 +184,12 @@ func (c OpenCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Home), attribute.String("kworkflow.run", c.Run))
 }
 
+func (c TabCall) attributes() []attribute.KeyValue {
+	return append(attributesOf(c.Place), attribute.String("chat.tab", c.Key))
+}
+
+func (c BarCall) attributes() []attribute.KeyValue { return attributesOf(c.Place) }
+
 func (c TurnsCall) attributes() []attribute.KeyValue {
 	return append(attributesOf(c.Place), attribute.String("kworkflow.run", c.Run))
 }

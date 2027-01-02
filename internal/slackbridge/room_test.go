@@ -242,3 +242,33 @@ func (r *slackRoom) AgentAnswers() {
 func (r *slackRoom) Started() []string { return slices.Collect(maps.Keys(r.runs.starts)) }
 
 func (r *slackRoom) Sent(run string) []string { return slices.Collect(maps.Values(r.runs.texts[run])) }
+
+// Tab is the text of each block of the tab key in place's channel, one to a line.
+func (r *slackRoom) Tab(place chat.Place, key string) string {
+	r.fs.Mu.Lock()
+	defer r.fs.Mu.Unlock()
+	view, ok := r.fs.Views[place.Channel][key]
+	if !ok {
+		return ""
+	}
+	var out []string
+	for _, b := range view.Blocks.BlockSet {
+		switch b := b.(type) {
+		case *slack.SectionBlock:
+			out = append(out, b.Text.Text)
+		case *slack.MarkdownBlock:
+			out = append(out, b.Text)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func (r *slackRoom) Bar(place chat.Place) []string {
+	r.fs.Mu.Lock()
+	defer r.fs.Mu.Unlock()
+	var out []string
+	for _, item := range r.fs.Bars[place.Channel] {
+		out = append(out, item.Label+" "+item.URL)
+	}
+	return out
+}

@@ -136,6 +136,13 @@ func (e *traced) journey() {
 	e.slack.Scopes = append(slices.Clone(e.slack.Scopes), "code_channels:manage", "channels:read")
 	e.slack.Mu.Unlock()
 	serve(func(ctx context.Context) { c.OpenChannel(ctx, chat.OpenCall{Home: place, Run: "r1", Title: "hunter2"}) })
+	whole := chat.Place{Service: service, Workspace: "T1", Channel: "C1", Thread: "C1"}
+	serve(func(ctx context.Context) {
+		c.ShowTab(ctx, chat.TabCall{Place: whole, Key: "plan", Name: "hunter2", Post: card()})
+	})
+	serve(func(ctx context.Context) {
+		c.SetBar(ctx, chat.BarCall{Place: whole, Links: []chat.BarLink{{Label: "hunter2", URL: "https://example.com"}}})
+	})
 	e.command("runs", "UALICE")
 
 	ctx, cancel := context.WithCancel(e.Context())

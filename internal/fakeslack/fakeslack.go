@@ -111,6 +111,15 @@ type Server struct {
 	// users are the members that users.info knows, by ID. A field that a map lacks is missing from Slack's answer, as
 	// is_stranger is for a member.
 	users map[string]map[string]any
+	// Views are the tabs of each channel, by channel and key, and Bars the links over each channel's message box.
+	Views map[string]map[string]View
+	Bars  map[string][]slack.AgentContextBarItem
+}
+
+// View is a tab as setView left it.
+type View struct {
+	Name   string
+	Blocks slack.Blocks
 }
 
 // SetUser makes users.info know the member id, with fields as Slack's user object has them. Slack leaves out
@@ -192,7 +201,7 @@ const (
 // because a command without a test can't use Cleanup.
 func New(t T, scopes []string) *Server {
 	f := &Server{t: t, Acks: map[string]bool{}, statuses: map[string]string{}, reacted: map[string]bool{}, Calls: map[string]int{}, Methods: map[string]int{}, PageCap: 1000, Scopes: scopes,
-		Channels: map[string]map[string]any{}, opened: map[string]string{}, opening: map[string]bool{}, origins: map[string]Post{}}
+		Channels: map[string]map[string]any{}, opened: map[string]string{}, opening: map[string]bool{}, origins: map[string]Post{}, Views: map[string]map[string]View{}, Bars: map[string][]slack.AgentContextBarItem{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		f.Mu.Lock()
@@ -212,6 +221,8 @@ func New(t T, scopes []string) *Server {
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
 	mux.HandleFunc("POST /api/conversations.info", f.info)
 	mux.HandleFunc("POST /api/agents.conversations.create", f.create)
+	mux.HandleFunc("POST /api/agents.conversations.setView", f.setView)
+	mux.HandleFunc("POST /api/agents.conversations.setProperties", f.setProperties)
 	mux.HandleFunc("POST /api/users.info", f.usersInfo)
 	mux.HandleFunc("POST /api/{method}", f.api)
 	mux.HandleFunc("POST /response", func(w http.ResponseWriter, r *http.Request) {

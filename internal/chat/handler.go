@@ -62,6 +62,8 @@ func (h *Handler) Routes() http.Handler {
 	route(h, mux, "message_agent", h.Bridge.MessageAgent)
 	route(h, mux, "read_turns", h.Bridge.ReadTurns)
 	route(h, mux, "open_channel", h.Bridge.OpenChannel)
+	route(h, mux, "show_tab", h.Bridge.ShowTab)
+	route(h, mux, "set_bar", h.Bridge.SetBar)
 	return httpx.Traced(mux, "chat bridge")
 }
 

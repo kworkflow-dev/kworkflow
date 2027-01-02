@@ -37,6 +37,10 @@ type Room interface {
 	Marked(id string) bool
 	// Notes are what the chat service showed to the person with the ID person and to nobody else.
 	Notes(person string) []string
+	// Tab is all that a person can read in the tab key of the whole channel at place, or "" for none, and Bar each
+	// link over its message box as its label, a space and its page.
+	Tab(place chat.Place, key string) string
+	Bar(place chat.Place) []string
 	// Press has person press the button that says label under the message with id, and answer yes when the
 	// service asks. It returns the event that the bridge makes of it.
 	Press(id string, person chat.Person, label string) chat.Event
@@ -53,6 +57,26 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 	alice, bob := chat.Person{ID: "UALICE", User: "alice"}, chat.Person{ID: "UBOB"}
 	line := func(pieces ...chat.Piece) chat.Part { return chat.Part{Line: pieces} }
 	for name, check := range map[string]func(t *testing.T, r *room){
+		"a whole channel has tabs and a bar": func(t *testing.T, r *room) {
+			whole := r.Channel()
+			whole.Thread = whole.Channel
+			show := func(p chat.Place, text string) chat.Result {
+				post := chat.Post{Key: "tab/progress", Parts: []chat.Part{line(chat.Piece{Text: "Write the fix"}), {Markdown: text}}}
+				return r.ShowTab(context.Background(), chat.TabCall{Place: p, Key: "progress", Name: "Progress", Post: post})
+			}
+			require.Equal(t, chat.Done, show(whole, "**one**").Outcome)
+			require.Equal(t, chat.Done, show(whole, "**two**").Outcome)
+			shows := r.Tab(whole, "progress")
+			require.Contains(t, shows, "Write the fix")
+			require.Contains(t, shows, "two")
+			require.NotContains(t, shows, "one", "a tab shows its newest post alone")
+			thread := r.Channel()
+			thread.Thread = r.Say(thread, alice, "hi").Message.ID
+			require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Invalid}, show(thread, "three"), "a thread has no tabs")
+			links := []chat.BarLink{{Label: "Issue 7", URL: "https://example.com/7"}}
+			require.Equal(t, chat.Done, r.SetBar(context.Background(), chat.BarCall{Place: whole, Links: links}).Outcome)
+			require.Equal(t, []string{"Issue 7 https://example.com/7"}, r.Bar(whole))
+		},
 		"a post keeps its marks": func(t *testing.T, r *room) {
 			asked := r.Say(r.Channel(), alice, "review 7")
 			post := chat.Post{Key: "news/1", Run: "run/ns/w/1", Kind: "agent", Answers: []string{asked.Message.ID}, Parts: []chat.Part{line(chat.Piece{Text: "On it."})}}

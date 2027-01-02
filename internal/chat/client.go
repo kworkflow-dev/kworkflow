@@ -96,6 +96,16 @@ func (c *Client) OpenChannel(ctx context.Context, call OpenCall) (out Opened) {
 	return out
 }
 
+func (c *Client) ShowTab(ctx context.Context, call TabCall) (out Result) {
+	c.call(ctx, "show_tab", call, &out, Result{Outcome: Later, Reason: NoAnswer})
+	return out
+}
+
+func (c *Client) SetBar(ctx context.Context, call BarCall) (out Result) {
+	c.call(ctx, "set_bar", call, &out, Result{Outcome: Later, Reason: NoAnswer})
+	return out
+}
+
 func (c *Client) ReadThread(ctx context.Context, call ReadCall) (out Thread) {
 	c.read(ctx, "read_thread", call, &out)
 	return out

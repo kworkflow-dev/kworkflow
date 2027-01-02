@@ -647,6 +647,9 @@ person, or when the agent's runtime saves no tool calls. When kworkflow can't re
 while kagent doesn't answer, it stays for up to two minutes. A long time
 since the latest call doesn't prove a hang, because one tool or the model can take that long.
 
+My newest message also has a line of the work while the run works, so a phone that shows only the end of
+the thread shows it too ([below](#the-line-of-the-work)).
+
 The bridge never posts about tool calls. While an agent works, the thread reads the run once a minute and changes the
 message when the count did (`TestToolCallsWithoutASignal`). The row has clock times, because
 Slack doesn't keep an "ago" up to date in a message that stays on the screen. From 12 hours on, a time has its date, as in
@@ -683,6 +686,7 @@ one. Here is the thread of a run in which nothing goes wrong, under its first me
 
 Shall I go ahead?
 @alice approved. I'm on it.
+Write the fix · started at 10:24 AM · 17 tool calls, the latest at 10:41 AM
 
 | The test now waits for the server to answer, and no longer sleeps for a fixed time.
 I'm on to the next step: Wait for the tests. I'll wait up to 3 hours.
@@ -724,7 +728,8 @@ before the thread has read the run, the message also has what came out of the ro
 - **A wait that asked in vain**, when the run goes on after its `timeout`: "Nothing came in time for *Wait for the
   review*, and I went on." Test: `TestAWaitThatAskedInVain`.
 - **What a decision set off**: when an agent goes on at once, the note on the approval's post says so, as in "@alice
-  approved. I'm on it.", and no other line does (`TestWhenImOnIt`). When a wait or a `parallel` comes next, or the thread
+  approved. I'm on it.", and no other line does (`TestWhenImOnIt`). A small line under the note of my newest message says how the work goes, as
+  [the line of the work](#the-line-of-the-work) says. When a wait or a `parallel` comes next, or the thread
   has no post for the approval, a line says "Approved. I'm on to the next step: *Wait for the tests*." When the run goes
   on after a no, it says "The answer to *Approve the plan* was no." or "Nobody answered *Approve the plan*."
 - **A step back.** The line names the step the run came from and says what the run knows of it:
@@ -1362,6 +1367,42 @@ called Workflow's name. An item without `name` takes these runs too, so give a W
 called many times an item and a channel of its own. The calling run's thread shows only its own
 stages.
 
+
+### The line of the work
+
+The first message is far above the end of a long thread. So while the run works, my newest message in the thread has a
+small line of its own, under everything else in it, whatever the message says. It needs no setting and works for every
+Workflow. Under an approval it comes under the note, so the decision is first:
+
+```text
+Go ahead?
+@alice approved. I'm on it.
+Write the fix · started at 10:24 AM · 17 tool calls, the latest at 10:41 AM
+```
+
+The line has the words of the first message's row, so a step with `parallel` or `forEach` shows its parts too
+(`TestTheLineOfTheWorkShows`, `TestTheLineOfAStepWithPartsShowsTheirProgress`). It follows the step that the run works on,
+also when the step starts again or the next step has no post (`TestTheLineOfAStepThatStartsAgain`,
+`TestTheLineOfANextStepThatNeedsNoPost`). A newer message of mine takes the line from the older one, so no two messages have
+it (`TestTheLineOfTheWorkMovesToTheNewestMessage`). That includes my answer to a person who writes in the thread.
+
+The thread changes the message and posts none, so nobody gets a notification. A new step, or a change of what goes on, such
+as a retry, a stop or a question, shows at once (`TestTheLineOfARetryShowsAtOnce`). A new count, a time or a part done
+changes it at most once a minute, and a change that waited goes out when the minute is over
+(`TestTheLineOfTheWorkChangesOnceAMinute`, `TestTheLineOfTheWorkShowsAHeldChangeWhenTheMinuteIsOver`).
+
+When the run waits for a person or an event, or ends, the line says how long the last step took and its tool calls, as in
+"Write the fix · took 13 minutes · 17 tool calls" (`TestTheLineOfTheWorkStopsSayingItGoesOn`,
+`TestTheLineOfTheWorkFollowsPastAWait`). A step with parts has no count there
+(`TestTheLineOfAnEndWithPartsHasNoCount`). A post of several messages has no line, and the message before it loses its
+own (`TestTheLineOfAPostThatCannotChange`). With [`conversation.detail: full`](#the-agents-work) the agent's own messages
+show the work, so no message has a line (`TestNoProgressWithFullDetail`).
+
+When the thread can't read the run for a minute, or at once when no read can work, the line says the step and the last
+count and no more, and a new message gets no line until a read works
+(`TestTheLineOfARunThatNobodyCanRead`, `TestTheLineOfTheWorkStaysBlankWhileNobodyCanReadTheRun`). A read that fails for a few
+seconds keeps it (`TestTheLineOfARunThatRefusesForASecond`). A failed read of a conversation with the
+agent doesn't count (`TestTheLineOfTheWorkIgnoresAFailedReadOfTheConversation`).
 
 ### The status line
 

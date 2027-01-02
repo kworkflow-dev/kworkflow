@@ -32,7 +32,7 @@ const (
 // atWork is what an agent does for the thread, and the trace that it is in, or "" while the thread waits for a person
 // or an event, or for nothing. It is "" too while nobody can read that (TestNoStatusWithoutARead).
 func (t *thread) atWork() (text, cause string) {
-	if t.unread {
+	if t.unread() {
 		return "", ""
 	}
 	if t.Run == "" {

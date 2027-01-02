@@ -175,6 +175,15 @@ func (w *world) shown() []string {
 	return out
 }
 
+// shownWithLines is shown with the line of the work that my newest message has while the run works.
+func (w *world) shownWithLines() []string {
+	var out []string
+	for _, m := range w.posts() {
+		out = append(out, drawnWithLine(m.Post))
+	}
+	return out
+}
+
 // told are the notes that only who sees.
 func (w *world) told(who chat.Person) []string {
 	var out []string

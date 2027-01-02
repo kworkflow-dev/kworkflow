@@ -37,8 +37,15 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	var a *Activities
 	var seen RunSeen
 	began := workflow.Now(ctx)
-	err := t.await(ctx, workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}, Cause: t.cause}), &seen)
-	t.unread = err != nil || seen.Outcome != chat.Done
+	err := t.await(ctx, workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}, Cause: t.cause}), &seen, &t.runUnread)
+	t.runUnread = err != nil || seen.Outcome != chat.Done
+	t.denied = seen.Outcome != chat.Done && final(seen.Reason)
+	switch {
+	case !t.runUnread:
+		t.failedAt = time.Time{}
+	case t.failedAt.IsZero():
+		t.failedAt = began
+	}
 	if err != nil {
 		return false
 	}
@@ -62,14 +69,14 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	return true
 }
 
-// await waits for read, and notes when that takes unreadFor.
-func (t *thread) await(ctx workflow.Context, read workflow.Future, seen any) error {
+// await waits for read, and has unread say when that takes unreadFor.
+func (t *thread) await(ctx workflow.Context, read workflow.Future, seen any, unread *bool) error {
 	// AwaitWithTimeout would leave its timer to fire after each read, which costs the thread history.
 	timing, stop := workflow.WithCancel(ctx)
 	defer stop()
 	late := workflow.NewTimer(timing, unreadFor)
 	if workflow.Await(ctx, func() bool { return read.IsReady() || late.IsReady() }) == nil && !read.IsReady() {
-		t.unread = true
+		*unread = true
 	}
 	return read.Get(ctx, seen)
 }
@@ -192,6 +199,7 @@ func (t *thread) say(ctx workflow.Context) {
 		if len(t.Posts) == 0 {
 			t.tell(ctx, run)
 		}
+		t.showGoing(ctx, run)
 		if t.First != "" && t.digest != "" {
 			first := firstMessage(run, t.askedAt(run), workflow.Now(ctx))
 			if t.Told[openingKey] {

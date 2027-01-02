@@ -233,6 +233,9 @@ func checkStarters(s *v1alpha1.Starters, inputs []ir.Input) error {
 		if err := checkThreadInput(i, r, p); err != nil {
 			errs = append(errs, err)
 		}
+		if r.Button != "" && len(p.Names()) > 0 {
+			errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].button: the phrase has values (%s) that only text can fill, so a button can't start it", i, strings.Join(p.Names(), ", ")))
+		}
 		given := p.Types()
 		for name := range r.Input {
 			given[name] = string(v1alpha1.InputString)

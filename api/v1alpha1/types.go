@@ -858,6 +858,15 @@ type StartRequest struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	ThreadInput string `json:"threadInput,omitempty"`
+	// Button is the text of a button that the bot shows under its newest reply in a Slack conversation
+	// where nobody has started a run. Whoever presses it asks for this run as if they had written the
+	// phrase in that thread, by the same checks, and it takes the same input and threadInput. Only a
+	// phrase without values can have one. At most three buttons show under a reply. It has at
+	// least one visible character, no line break and at most 75 characters.
+	// +kubebuilder:validation:Pattern=`^\S([^\r\n]*\S)?$`
+	// +kubebuilder:validation:MaxLength=75
+	// +optional
+	Button string `json:"button,omitempty"`
 }
 
 // AllSteps returns the steps, then each stage as a step, sorted by name.

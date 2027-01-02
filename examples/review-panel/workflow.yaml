@@ -24,6 +24,11 @@ spec:
       # The thread where a person asks, and the messages linked in it, become input.talk.
       - text: change <repo> to <task>
         threadInput: talk
+      # The same, from a button under the bot's newest reply in a conversation. A phrase with values has no button.
+      - text: build this
+        input: {repo: acme/shop, task: what the thread asked for}
+        threadInput: talk
+        button: Build this
   conversation:
     title: '${{ input.repo }}: ${{ input.task }}'
     checklist: [implement, review, approve]

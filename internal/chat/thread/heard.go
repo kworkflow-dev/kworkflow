@@ -29,6 +29,10 @@ type Queued struct {
 	Came  time.Time
 	First bool   `json:",omitempty"`
 	Cause string `json:",omitempty"`
+	// Old says that a press came on a message that the thread knew to be older than my newest when it came.
+	Old bool `json:",omitempty"`
+	// Pressed says that Message is the phrase of a button, and not what somebody wrote.
+	Pressed bool `json:",omitempty"`
 }
 
 // compare is the order in which a thread acts on a and b: that of the chat, where the ID decides between two of one
@@ -223,6 +227,7 @@ func (t *thread) hear(q Queued) bool {
 		t.Clicks = append(t.Clicks, clickID(q.Event))
 		// The message is the bot's own.
 		q.Message = chat.Message{ID: id, At: q.Message.At}
+		q.Old = q.Click.Action == chat.Begin && t.Going != nil && id < t.Going.Message
 		t.lineUp(q)
 		return true
 	}

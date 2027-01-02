@@ -31,6 +31,7 @@ const (
 	askNoCard   = "I can't show my question here, so I started nothing. To start this, write "
 	askWrite    = "I can't show my question here, so I started nothing. To start this, write just the phrase in this thread, so that the run can read it."
 	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up soon, here or in a channel of its own. Give it a few minutes before you ask again."
+	pressGone   = "You can't start this, or it's no longer offered."
 	askOver     = "This is already settled. To start something, ask again."
 	askTaken    = "A run works here already, so I started nothing. To start another, ask in another thread or channel."
 	cardOver    = "This can't be started any more."
@@ -145,6 +146,9 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	}
 	attached := len(m.Files) > 0 || m.Forwarded
 	switch {
+	case q.Pressed && len(asked.Fits) == 0:
+		// A press is never talk (TestAPressThatIsNoLongerOfferedIsNotTalk).
+		return refuse(words(pressGone), "press_gone")
 	case len(asked.Fits) > 1:
 		return refuse(several(asked.Fits), "several_workflows")
 	case len(asked.Fits) == 1:

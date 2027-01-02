@@ -201,6 +201,10 @@ func clickOf(button *slack.BlockAction) (click chat.Click, ok bool) {
 	case string(chat.Interrupt):
 		click.Action = chat.Interrupt
 	default:
+		if strings.HasPrefix(button.ActionID, beginAction) {
+			click.Action = chat.Begin
+			break
+		}
 		var a answer
 		if !strings.HasPrefix(button.ActionID, answerAction) || json.Unmarshal([]byte(button.Value), &a) != nil || a.ID == "" {
 			return click, false

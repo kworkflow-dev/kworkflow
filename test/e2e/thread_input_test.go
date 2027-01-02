@@ -21,7 +21,7 @@ import (
 
 // TestAThreadInputReachesTheRun applies a Workflow whose phrase has threadInput to an API server. The API server
 // refuses a key that an expression can't read, and the server lists the field with the phrase, so that a bridge
-// knows to read the thread. A run that a bridge starts for alice with the thread under that key reads it in its
+// knows to read the thread, and the text of its button. The API server also refuses a button of over 75 characters, and one with a line break. A run that a bridge starts for alice with the thread under that key reads it in its
 // output, and Temporal keeps it as the run's input.
 func TestAThreadInputReachesTheRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -36,7 +36,7 @@ humanPolicies: {maintainers: {users: [alice]}}
 allowedStarters:
   policies: [maintainers]
   requests:
-    - {text: build this, threadInput: `+key+`}
+    - {text: build this, threadInput: `+key+`, button: Build this}
 steps:
   - {name: approve, approval: {policy: maintainers, title: "Build it?"}}
 output:
@@ -63,6 +63,14 @@ output:
 		t.Errorf("a key that an expression can't read: %v, want the API server to refuse threadInput", err)
 	}
 
+	for name, button := range map[string]string{"long": strings.Repeat("b", 76), "blank": " ", "broken": "Build\nthis"} {
+		bad := spec("talk")
+		bad.AllowedStarters.Requests[0].Button = button
+		if err := kube.Create(ctx, &v1alpha1.Workflow{Namespace: testNS, Name: name, Spec: bad}); err == nil || !strings.Contains(err.Error(), "button") {
+			t.Errorf("a %s button: %v, want the API server to refuse button", name, err)
+		}
+	}
+
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokensFile := filepath.Join(dir, "tokens.json")
@@ -78,8 +86,8 @@ output:
 	alice := inboxClient{t, serverURL, aliceToken}
 
 	asked := bridge.Requests(testNS, "alice")
-	if len(asked) != 1 || asked[0].Text != "build this" || asked[0].ThreadInput != "talk" {
-		t.Fatalf("alice may ask for %+v, want the phrase with threadInput talk", asked)
+	if len(asked) != 1 || asked[0].Text != "build this" || asked[0].ThreadInput != "talk" || asked[0].Button != "Build this" {
+		t.Fatalf("alice may ask for %+v, want the phrase with threadInput talk and its button", asked)
 	}
 	talk := map[string]any{"omitted": 2, "messages": []any{
 		map[string]any{"author": "bob", "kind": "person", "text": "the button is too small", "at": "2027-01-01T10:00:00Z"},

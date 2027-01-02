@@ -197,6 +197,8 @@ const (
 	// Start starts what the message with the ID Value asked for, and Cancel withdraws the offer.
 	Start  Action = "start"
 	Cancel Action = "cancel"
+	// Begin does what the person would have by writing Value, a phrase, in the thread.
+	Begin Action = "begin"
 	// Interrupt ends the turn of the run's agent, so that it gets the message with the number Value now.
 	Interrupt Action = "interrupt"
 	// Open opens the page at Value. A bridge without such buttons writes the URL out.

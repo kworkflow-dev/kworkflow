@@ -99,6 +99,16 @@ spec:
                       description: StartRequest is a way to ask for a run, and the
                         input that the run gets.
                       properties:
+                        button:
+                          description: |-
+                            Button is the text of a button that the bot shows under its newest reply in a Slack conversation
+                            where nobody has started a run. Whoever presses it asks for this run as if they had written the
+                            phrase in that thread, by the same checks, and it takes the same input and threadInput. Only a
+                            phrase without values can have one. At most three buttons show under a reply. It has at
+                            least one visible character, no line break and at most 75 characters.
+                          maxLength: 75
+                          pattern: ^\S([^\r\n]*\S)?$
+                          type: string
                         input:
                           additionalProperties:
                             type: string

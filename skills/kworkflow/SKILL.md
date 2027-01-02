@@ -466,6 +466,9 @@ Each rule prevents a failure that the schema alone does not catch.
    it, and tell the agent that it is background. Only a run that the phrase starts has it, so declare it as
    `{name: talk, type: object, default: {}}`, or in a workflow without `inputs` read it as `input.?talk.orValue({})`. Pick a key that neither `text` nor `input` sets. Everyone who can read the run
    can read what the thread said.
+   To let people start it with a button too, set `button: "Build this"` on a request whose phrase has no values. The
+   bot shows it under its newest reply in a conversation where no run has started, and a press starts the run as the
+   person who pressed, as if they had written the phrase. The compiler refuses `button` on a phrase with a value.
    When two runs about one thing must not overlap, such as two that push to one branch, also set
    `allowedStarters.concurrencyKey`, a template over `input`. See
    [Runs about the same thing](#runs-about-the-same-thing).

@@ -327,6 +327,20 @@ func (f *Server) api(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(blocks, `"text":""`) {
 			f.t.Errorf("%s has an empty text in a block: %s", p.Method, blocks)
 		}
+		for _, b := range p.Blocks.BlockSet {
+			if actions, ok := b.(*slack.ActionBlock); ok {
+				seen := map[string]bool{}
+				for _, e := range actions.Elements.ElementSet {
+					if button, ok := e.(*slack.ButtonBlockElement); ok {
+						// Slack answers invalid_blocks when two elements of a block have one action_id.
+						if seen[button.ActionID] {
+							f.t.Errorf("%s has the action_id %q twice in a block", p.Method, button.ActionID)
+						}
+						seen[button.ActionID] = true
+					}
+				}
+			}
+		}
 		var raw any
 		_ = json.Unmarshal([]byte(blocks), &raw)
 		if text := parsed(raw); text != "" {

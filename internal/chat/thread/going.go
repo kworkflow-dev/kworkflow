@@ -43,7 +43,7 @@ func (t *thread) handOver(ctx workflow.Context, next *Going) {
 	if next != nil {
 		next.Visit, next.Calls, next.Latest = old.Visit, old.Calls, old.Latest
 	}
-	t.want(ctx, old.Message, old.Post, t.cause)
+	t.want(ctx, old.Message, withoutButtons(old.Post), t.cause)
 }
 
 // works says whether step is work, and not a wait for a person or an event.

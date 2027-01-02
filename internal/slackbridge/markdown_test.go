@@ -96,6 +96,8 @@ func harm(blocks []slack.Block) string {
 		switch block := block.(type) {
 		case *slack.DividerBlock:
 			shows = true
+		case *slack.ActionBlock:
+			// Buttons are the bridge's, and an agent's text never reaches them.
 		case *slack.RichTextBlock:
 			elements = block.Elements
 		case *slack.TableBlock:

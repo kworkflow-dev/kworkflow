@@ -76,7 +76,7 @@ func TestStartRun(t *testing.T) {
 	// The workflow's name is unique to the test, because Temporal keeps run IDs.
 	name := strings.ToLower(queue)
 	allowed := "  allowedStarters: {policies: [maintainers]}\n"
-	asked := "  allowedStarters: {policies: [maintainers], requests: [{text: 'fix issue <issue:number>', input: {repo: a/b}}, {text: ship it, threadInput: talk}]}\n"
+	asked := "  allowedStarters: {policies: [maintainers], requests: [{text: 'fix issue <issue:number>', input: {repo: a/b}}, {text: ship it, threadInput: talk, button: Ship it}]}\n"
 	broken := "  output: {x: '${{ nope.a }}'}\n"
 	authored := startable(t, "team-a", name+"-authored", "  allowedStarters: {policies: [maintainers], concurrencyKey: all}\n")
 	authored.Labels = map[string]string{v1alpha1.AuthoredByLabel: "assistant"}
@@ -341,7 +341,7 @@ func TestStartRun(t *testing.T) {
 			require.Equal(t, http.StatusOK, code)
 			require.Equal(t, []RequestItem{
 				{Workflow: wf.Name, Version: version, Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}},
-				{Workflow: wf.Name, Version: version, Text: "ship it", ThreadInput: "talk"},
+				{Workflow: wf.Name, Version: version, Text: "ship it", ThreadInput: "talk", Button: "Ship it"},
 			}, got, "not those that StartRun refuses")
 		}
 		code, got := ask("team-a", "bridge-token", "eve")

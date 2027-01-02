@@ -228,6 +228,42 @@ Tests: `TestARunThatReadsItsThread`, `TestARunWithoutAThreadReadsOneMessage`, `T
 `TestARunWithNoRoomForItsMessage`, `TestALongThreadFitsTheRunsInput`, `TestWhatAnAskGets`,
 `TestACardReadsTheThreadUpToTheClick` and `TestAThreadInputReachesTheRun`.
 
+#### Start it with a button
+
+A request with `button` gets a button under my newest reply in a conversation where nobody has started a run, so that
+people who talked until it is clear what to build don't need to write the phrase:
+
+```yaml
+requests:
+  - text: build this
+    threadInput: talk
+    button: Build this
+```
+
+A press is the phrase, written by the person who pressed, in that thread: the same lookup, checks, ambiguity, version,
+outage handling and first words in the thread, and the same private answers when it is refused (`TestAPressIsThePhrase`).
+The button holds only the phrase, so a forged one asks for what that person could have written.
+
+- **Which replies.** Only the newest. A newer message of mine takes the button away, and a press on a reply that the
+  thread knows to be older gets "This is already settled" that only the person sees. A thread that doesn't know the reply,
+  because the answer to its post got lost, takes the press (`TestAnOldReplyHasNoButton`,
+  `TestAPressIsOldOnlyWhenTheThreadKnowsANewerMessage`, `TestAPressOnAReplyTheThreadNeverSawStartsTheRun`). It counts when
+  the press arrives, not at a retry. A reply that takes several Slack messages gets none (`TestWhereTheButtonShows`).
+- **Who sees it.** Everybody in the thread, because Slack shows one message. The check is the presser's. A press is never
+  talk: when the phrase is gone or the person may not start it, they get "You can't start this, or it's no longer
+  offered." that only they see, the agent hears nothing and the button stays
+  (`TestAPressThatIsNoLongerOfferedIsNotTalk`, `TestAPressOfSomeoneWhoMayNotStartIsNotTalk`). The buttons are those of the phrases that work in
+  that channel for the person whom the reply answers, at most three in the order of the list
+  (`TestTheButtonsAreAtMostThree`). There are none in direct messages, where phrases don't work either.
+- **Only a phrase without values.** A phrase with `<name>` needs text, so the compiler refuses `button` there.
+- **Twice.** The run's key is my reply, so presses on one reply start one run. A later press gets a private answer, and
+  the button goes (`TestAPressStartsOneRunAndTakesTheButtonAway`, `TestAPressInAThreadThatARunTookOver`).
+- **The input.** With `threadInput`, the run reads the thread up to the press. It needs no message that the reply answered
+  (`TestARunStartedByAPressReadsTheThreadUpToThePress`).
+- **A person I can't match.** A stranger who presses is told so (`TestAStrangerWhoPressesIsTold`).
+- **Slack takes no blocks.** The reply goes out as text without the button (`TestAnAnswerStillGoesOutWhenSlackTakesNoBlocks`).
+- **The agent.** It reads my reply's words and not the button.
+
 ### What a reply gets back
 
 Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone,

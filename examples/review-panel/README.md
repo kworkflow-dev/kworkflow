@@ -9,6 +9,10 @@ The coder pushes to the branch `kw/<run id>`, and the reviewers read its latest 
 The phrase `change <repo> to <task>` has `threadInput: talk`. When a maintainer writes it in a Slack thread where people
 talked the change over, `input.talk` holds what they said, and the coder gets it as `slackThread` in its data, apart from the `messages` that are its tasks.
 
+The phrase `build this` has `button: Build this`. Where the bot talks with people in the channel and nobody has started a
+run, its newest reply shows that button, and whoever presses it starts the run as they would by writing the phrase. It
+reads the thread up to the press, so the coder gets the whole talk as `slackThread`.
+
 `inputs` declares `repo` and `task`, which every run needs, and `talk`, whose default is `{}` for a run that
 a call to the inbox starts. A call with `tsk` in place of `task` gets a 400 that names both
 ([Declared inputs](../../docs/runtime.md#declared-inputs)).

@@ -188,9 +188,14 @@ for `test` and `test-engine`. `static` runs the format, tidy, vet, govulncheck, 
 lint, deadcode and generated-file checks, and the hack script tests. `test` runs the unit
 tests of every package but `internal/engine`. `test-engine` runs those of `internal/engine`,
 which take longer than the other packages together, so it has its own runner and its own 20
-minutes. `coverage` merges the coverage of the two and checks the floor. `e2e-temporal` runs
-the end-to-end tests that need only Temporal. `test`, `test-engine` and `e2e-temporal` each
-start their own Temporal dev server.
+minutes. `coverage` merges the coverage of every shard of the two and checks the floor.
+`e2e-temporal` runs the end-to-end tests that need only Temporal. `test` and `test-engine` are
+matrices of 3 shards, and `e2e-temporal` of 2, each on its own runner with its own Temporal dev server.
+`hack/shard.py` gives a `test` shard its packages and a `test-engine` shard its tests, from
+`go list` and `go test -list`, so a new package or test lands in a shard by itself. Its weights
+for the slowest packages are timings from CI. Update them when a shard runs far longer than the
+others. `e2e-temporal` splits the `-run` lists by hand, and `test/docnames` checks that they name
+every test.
 
 The `scope` job in `ci.yaml` reads the files a pull request changes and picks what runs:
 
@@ -243,6 +248,9 @@ the GitHub Actions cache. Jobs that compile with the same flags share an entry:
 | `e2e` | `e2e-temporal` and `chart-install` | The end-to-end tests, built with `-race` |
 | `docs` | `generated-docs` | The documentation generators |
 | `image` | `chart-install` and `quickstart` | The binary, built with the Dockerfile's flags, and its modules |
+
+The shards of a job restore the same entry, and shard 1 alone saves it. On `main` shard 1 of `test`
+also compiles the other shards' tests, so that the entry holds what they need.
 
 Each key ends in a hash of `go.mod` and `go.sum`. The first full run on `main` after either
 file changes finds no entry, so it compiles everything and saves new entries. With the merge

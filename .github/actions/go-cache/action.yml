@@ -7,10 +7,14 @@ inputs:
   name:
     description: The entry's name. Jobs that compile with different flags use different names.
     required: true
+  restore-only:
+    description: Set to true in a job that shares an entry with one that saves it.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
-    - if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    - if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.restore-only == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -20,7 +24,7 @@ runs:
         key: go-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
         restore-keys: go-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-
     # Without restore-keys, an entry holds nothing left over from an older go.mod.
-    - if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    - if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && inputs.restore-only != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

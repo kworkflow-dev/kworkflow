@@ -892,7 +892,11 @@ func TestASuspensionThatTheWatchMissesHoldsWithinTheLimit(t *testing.T) {
 	require.NoError(t, kube.Create(t.Context(), &alice))
 	x := watch(t, through, kube)
 	wait := testutil.Scale(30 * time.Second)
-	require.Eventually(t, func() bool { return statusOf(t, kube, "alice", ConditionConflict) == metav1.ConditionFalse }, wait, 20*time.Millisecond)
+	// A broken watch can't bring the status that the server writes, so wait until the copy has it.
+	require.Eventually(t, func() bool {
+		var copied v1alpha1.Person
+		return x.cache.Get(t.Context(), ctrlclient.ObjectKeyFromObject(&alice), &copied) == nil && meta.IsStatusConditionFalse(copied.Status.Conditions, ConditionConflict)
+	}, wait, 20*time.Millisecond)
 	confirm(t, x, kube)
 	matched := func(after time.Time) func() bool {
 		return func() bool { at := x.confirmed.Load(); return at != nil && at.After(after) }

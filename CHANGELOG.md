@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.39.0-alpha.18](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.17...v0.39.0-alpha.18) (2027-01-02)
+
+
+### Bug Fixes
+
+* **engine:** count a new version of a document when only an indent changes ([8ac3298](https://github.com/kworkflow-dev/kworkflow/commit/8ac3298d92bd1637dfc9227c7532f6bd07d30069))
+* **engine:** count a new version of a document when only an indent changes ([3bd58e3](https://github.com/kworkflow-dev/kworkflow/commit/3bd58e35468164912acdd8024fdbe9d271575498)), refs [#509](https://github.com/kworkflow-dev/kworkflow/issues/509)
+
 ## [0.39.0-alpha.17](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.16...v0.39.0-alpha.17) (2027-01-02)
 
 

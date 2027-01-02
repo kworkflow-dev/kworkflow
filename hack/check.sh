@@ -163,7 +163,7 @@ step "deadcode" no_output go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test -
 step "go mod tidy" go mod tidy
 step "controller-gen object" go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 object paths=./api/...
 step "controller-gen crd" go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd paths=./api/... output:crd:artifacts:config=deploy/crds
-step "helm-docs" go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
+step "helm-docs" go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.16.1 --chart-search-root charts --sort-values-order file
 step "crd-ref-docs" go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
 step "flag table" go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update -count=1
 step "generated files are committed" committed

@@ -26,7 +26,7 @@ fi
 
 status=0
 for f in "${blocks[@]}"; do
-  if npm exec --yes --package=@mermaid-js/mermaid-cli@11.17.1 --package=puppeteer@25.19.0 -- \
+  if npm exec --yes --package=@mermaid-js/mermaid-cli@12.2.0 --package=puppeteer@25.19.0 -- \
     mmdc --quiet -p "$out/puppeteer.json" -i "$f" -o "${f%.mmd}.svg" 2> "$out/err"; then
     echo "ok   ${f##*/}"
   else

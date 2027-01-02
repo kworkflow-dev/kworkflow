@@ -102,7 +102,7 @@ jobs:
       - name: Vet
         run: go vet ./... && go vet -tags e2e ./test/e2e && go vet -tags load ./test/load
       - name: Check for known vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       # go fix -diff exits 1 when a modernizer would change a file.
       - name: Check modernizers have nothing left to do
         run: go fix -diff ./... && go fix -diff -tags e2e ./test/e2e && go fix -diff -tags load ./test/load

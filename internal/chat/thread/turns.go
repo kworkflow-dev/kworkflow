@@ -13,25 +13,25 @@ const replyKey = "reply/"
 const (
 	agentUnmapped  = "I can't match your account here to a kworkflow user, so I didn't take your message. Ask an operator for a Person record with your account here."
 	agentNoText    = "I can only read text, and your message has none for me. Write what you want to say in the same message."
-	agentUnread    = "I couldn't read this thread, so I didn't take your message. Send it again in a minute."
+	agentUnread    = "I couldn't read the messages here, so I didn't take your message. Send it again in a minute."
 	agentElsewhere = "I can follow only links to messages in this channel. I got your message, but not what your link to another channel says."
 	agentNoReply   = "I may have your message, but you don't have access to my replies, so I can't post them. Ask an operator for `get` on the conversations of this channel's agent."
 	agentSilent    = "I finished that, but I have no reply to show."
 
 	// noteReset and noteReread go above a reply. The first is for an agent that gets no context.
 	noteReset  = "I lost track of this conversation, so I no longer know what was said before."
-	noteReread = "I lost track of this conversation, so I know only what I could read in this thread."
+	noteReread = "I lost track of this conversation, so I know only what I could read here."
 
 	hintDirect       = "Reply in this thread to go on. A new message outside it starts a new conversation."
 	hintCalled       = "Write here to go on. You don't need to mention me. I don't answer a message that mentions only other people, but I read it with the next one I answer."
 	hintCalledAlone  = "Write here to go on. You don't need to mention me. I don't get a message that mentions only other people."
-	hintPartway      = "Mention me again in this thread to go on. I answer only the messages that mention me, and read the others along with them."
-	hintPartwayAlone = "Mention me again in this thread to go on. I get only the messages that mention me."
+	hintPartway      = "Mention me again here to go on. I answer only the messages that mention me, and read the others along with them."
+	hintPartwayAlone = "Mention me again here to go on. I get only the messages that mention me."
 	// hintNear stands under the agent's reply whatever that says, because the agent can claim to have
 	// started a run. hintGoOn and hintGoOnPartway follow it, because it says enough already.
 	hintNear        = "I started nothing for that message. To start a run, write "
 	hintGoOn        = "Write here to go on."
-	hintGoOnPartway = "Mention me again in this thread to go on."
+	hintGoOnPartway = "Mention me again here to go on."
 )
 
 // agentRefusal says to its writer why the agent didn't get a message.

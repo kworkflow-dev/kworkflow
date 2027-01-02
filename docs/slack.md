@@ -206,7 +206,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "I can't go back to an earlier step for messages any more, so I'll read your message later, if I get to it." | The run's history has [no room to go back](stages.md#send-messages-to-one-agent) for a message |
 | "I'm stopping, so I won't read your message." | Someone stopped the run after it took the message |
 | "I've stopped taking messages." | The run is stopping, or it has taken its 200 messages |
-| "This is over. I'm not reading here any more. Mention me outside this thread if you need something new." | The run ended before the message came |
+| "This is over. I'm not reading here any more. Mention me in another thread or channel if you need something new." | The run ended before the message came |
 | "I can't take messages from you here. Ask an operator if you need to write to me." | `allowedSenders` doesn't let Eve send. Only Eve sees it, as a private note, once for each thread (`TestARefusedWriterHearsOnceInPrivate`). It comes again after the run took a message from her. The thread tries for a few minutes and then gives up, and Eve hears it with her next message. It holds up no post. If the thread said in public that a message of hers waits, she gets a note after that line, even when she had one before (`TestALateLineComesBeforeTheNote`) |
 | "I couldn't take your message: this is long over, or you don't have access to it." | Eve has no access to the run. A private note, as above (`TestAReplyAfterTheEnd`) |
 | "I can't match your account here to a kworkflow user" or "I can't act for you right now" | Eve's account has no [Person record](auth.md#people-and-their-records), or the record is suspended. A private note, but it comes for each message |
@@ -1410,7 +1410,7 @@ The first reply in a thread says how to go on. What people see:
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestNobodyAnswersWhatTheyCannotSee`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestATurnWithoutAReply`) |
-| The agent's session was gone | "I lost track of this conversation, so I know only what I could read in this thread." above the reply. With `context: none`, the line ends "so I no longer know what was said before" |
+| The agent's session was gone | "I lost track of this conversation, so I know only what I could read here." above the reply. With `context: none`, the line ends "so I no longer know what was said before" |
 | A message links to a message in another channel | A note that only the sender sees. It says that the bot didn't get what the link says |
 
 ### Markdown in a reply

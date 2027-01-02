@@ -164,6 +164,21 @@ func TestAPressInAThreadThatARunTookOver(t *testing.T) {
 	require.Equal(t, []string{askTaken}, w.told(bob))
 }
 
+// TestAReplyAfterARunStartedHasNoButton has somebody write the phrase while the agent still answers.
+func TestAReplyAfterARunStartedHasNoButton(t *testing.T) {
+	w, e := newTalk(t, bot+"we want a dark mode")
+	w.Offer(append(offers, build)...)
+	w.after(0, func() { w.deliver(e) })
+	w.after(5*time.Second, func() { w.say(bob, "build this") })
+	w.after(5*time.Second, func() { require.Len(t, w.Started(), 1); w.answers(1, "Sounds clear.") })
+	w.after(5*time.Second, func() {
+		require.Contains(t, w.shown(), "Sounds clear.")
+		require.Empty(t, w.newest().Post.Buttons)
+	})
+	w.then(w.endAsked)
+	w.lives()
+}
+
 // TestTheRunStartedByAPressTakesTheButtonAway does it also when the thread shows no post that moves the button.
 func TestTheRunStartedByAPressTakesTheButtonAway(t *testing.T) {
 	w, _ := buttoned(t)

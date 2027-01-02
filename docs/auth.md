@@ -1405,7 +1405,8 @@ order. Test: `TestStartRun`.
    [impersonation](#who-may-send-a-run-a-message) under the same check as messages. A
    ServiceAccount can't start a run as itself.
 2. **Body.** A body over 1 MiB gets 413. The body must be one JSON object with an `input`
-   object and an optional `id`, `version` and `thread`, and nothing else. A missing or `null`
+   object and an optional `id`, `version`, `thread` and `find`, and nothing else. `find` with an `id` starts nothing:
+   it answers with the run that key names, or with 404 and the reason `no_run`. A missing or `null`
    `input`, an unknown field, or data after the object gets 400. A `thread` from anyone but a bridge
    gets 403, and one over 256 bytes gets 400. An `input` over 64 KiB gets 413. The inbox
    measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
@@ -1917,8 +1918,9 @@ input. The copy is in Temporal's history for the namespace's retention, and [pay
 encryption](operations.md#payload-encryption) hides it from someone without the keys. Everyone who can read the run
 can read it, whether or not they were in the channel, and so can anyone who can read the namespace in Temporal. An
 agent step that puts it in `data` sends it to kagent and the model provider, as for any input. The bridge reads
-the thread with its own token, and reads what the channel's agent reads. No log, span or metric holds a
-message's text (`TestARunThatReadsItsThread`). Deleting a message in Slack changes no copy.
+the thread with its own token, and reads what the channel's agent reads, which includes the text of a forwarded message,
+and that may come from another channel. No log or span of the bridge holds a
+message's text (`TestARunThatReadsItsThread`).
 
 ### Who may start and message a run through the run tools
 

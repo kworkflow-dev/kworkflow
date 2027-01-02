@@ -97,8 +97,11 @@ type aimed struct {
 	requests []string
 	// size, when it is set, is the most JSON that the context takes.
 	size int
-	// includeMessage keeps msg among the messages, for a run whose input the thread is.
-	includeMessage bool
+	// forRun says that the context is a run's input. It keeps msg among the messages, follows the links of the whole
+	// thread, newest first, and fails when a link can't be read for now.
+	forRun bool
+	// until, when it is set, is the last moment that a message may have. A later message isn't in the context.
+	until time.Time
 }
 
 // around is the context of msg, a message from a mapped person in team. thread is what the
@@ -127,16 +130,33 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	} else {
 		threads[root] = thread
 	}
+	cutoff := max(around.At.UnixNano(), want.until.UnixNano())
+	later := func(m slack.Message) bool { return want.forRun && when(m.Timestamp).UnixNano() > cutoff }
 	links := linksIn(msg.Text, b.me.Load().URL)
+	if want.forRun {
+		links = nil
+		for _, m := range slices.Backward(whole) {
+			if personWrote(m) && !later(m) {
+				for _, l := range linksIn(m.Text, b.me.Load().URL) {
+					if !slices.Contains(links, l) {
+						links = append(links, l)
+					}
+				}
+			}
+		}
+	}
 	for _, l := range links[:min(len(links), maxLinks)] {
 		if _, ok := threads[l.thread]; ok || l.channel != channel {
 			continue
 		}
-		found, err := b.readAround(ctx, l.channel, l.thread, "")
+		found, err := b.readAround(ctx, l.channel, l.thread, "", 999)
 		if err != nil {
+			if later := resultOf(err, false).Outcome == chat.Later; later && want.forRun {
+				return nil, nil, false, err
+			}
 			missing(engine.MissingLink, err)
 		}
-		threads[l.thread] = found
+		threads[l.thread] = slices.DeleteFunc(found, later)
 	}
 	var ids []string
 	mentions := map[string]bool{}
@@ -163,7 +183,7 @@ func (b *apis) around(ctx context.Context, team string, at spot, msg slack.Msg, 
 	var own, others []*engine.ContextMessage
 	for _, m := range b.said(team, whole, known) {
 		// What the person forwards with msg is context. The rest of msg is the request.
-		if m.At.Before(around.At) || m.At.Equal(around.At) && (m.Kind == engine.KindForwarded || want.includeMessage) {
+		if m.At.Before(around.At) || m.At.Equal(around.At) && (m.Kind == engine.KindForwarded || want.forRun) || want.forRun && m.At.After(around.At) && m.At.UnixNano() <= cutoff {
 			own = append(own, m)
 			if !m.FromBridge() {
 				others = append(others, m)
@@ -267,10 +287,10 @@ func byWorth(msgs []*engine.ContextMessage, first bool) []*engine.ContextMessage
 
 // readAround reads a thread for context. With ts "", it reads one page of the channel's newest messages up to the
 // one at latest, oldest first, because a channel grows without end (TestAWholeChannelReadsOnePageForContext).
-func (b *apis) readAround(ctx context.Context, channel, ts, latest string) (all []slack.Message, err error) {
+func (b *apis) readAround(ctx context.Context, channel, ts, latest string, limit int) (all []slack.Message, err error) {
 	err = b.whenAllowed(func() error {
 		if ts == "" {
-			res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: channel, Latest: latest, Inclusive: true, Limit: 999, IncludeAllMetadata: true})
+			res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: channel, Latest: latest, Inclusive: true, Limit: limit, IncludeAllMetadata: true})
 			if err != nil {
 				return err
 			}

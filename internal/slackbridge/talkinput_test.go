@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,8 @@ func talkOfRun(t *testing.T, e *traced, run string) (messages [][]string, talk m
 // as the agent of the channel gets it, and counts the run once when the call comes again or comes from another process.
 func TestARunThatReadsItsThread(t *testing.T) {
 	e, c, place, call := talkAsked(t)
-	first := c.StartRun(t.Context(), call)
+	ctx, span := otel.Tracer("test").Start(t.Context(), "start")
+	first := c.StartRun(ctx, call)
 	require.Equal(t, chat.Done, first.Outcome, first.Reason)
 	messages, talk := talkOfRun(t, e, first.Run.ID)
 	require.Equal(t, [][]string{
@@ -62,7 +64,7 @@ func TestARunThatReadsItsThread(t *testing.T) {
 	before := e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UBOB", Text: "and make it blue", Bot: fakeslack.Human})
 	require.NotEmpty(t, before)
 	for _, again := range []*Chat{c, e.Chat()} {
-		second := again.StartRun(t.Context(), call)
+		second := again.StartRun(ctx, call)
 		require.Equal(t, first, second, "a message that Slack delivers twice, or a bridge that restarts, gets one run")
 	}
 	again, _ := talkOfRun(t, e, first.Run.ID)
@@ -73,6 +75,8 @@ func TestARunThatReadsItsThread(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, request{Namespace: "team-a", Workflow: "w", Version: "v1", Input: call.Input}.about(), at.about, "the place names what was asked, and not what was said")
 
+	span.End()
+	require.NotEmpty(t, e.facts(), "the run's start is traced")
 	for _, secret := range []string{"button is too small", "big"} {
 		require.NotContains(t, e.logs.String(), secret)
 		for _, facts := range e.facts() {
@@ -124,7 +128,7 @@ func TestARunThatReadsALinkedMessage(t *testing.T) {
 	require.Equal(t, []string{engine.LinkedMessage}, linked)
 }
 
-// TestARunThatCannotReadItsThread starts no run, and says so to the person in a way that says what to do, and a failed read
+// TestARunThatCannotReadItsThread starts no run and says so at once, in words that say what to do, and a failed read
 // shows in the trace without any of the words.
 func TestARunThatCannotReadItsThread(t *testing.T) {
 	e, c, _, call := talkAsked(t)
@@ -132,9 +136,8 @@ func TestARunThatCannotReadItsThread(t *testing.T) {
 	e.slack.Limited = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
 	out := c.StartRun(ctx, call)
 	span.End()
-	require.Equal(t, chat.Later, out.Outcome)
-	require.Equal(t, chat.Limited, out.Reason)
-	require.Equal(t, "I couldn't read this thread, and this run needs what it says. Ask again in a minute", out.Why)
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unreadable}, out.Result)
+	require.Equal(t, "I couldn't read this thread, so I started nothing. Ask again in a minute", out.Why)
 	require.Empty(t, e.runs.starts)
 	require.True(t, slices.ContainsFunc(e.facts(), func(f []string) bool { return slices.Contains(f, "slack.context.error=ratelimited") }), e.facts())
 
@@ -144,17 +147,128 @@ func TestARunThatCannotReadItsThread(t *testing.T) {
 	c.readMu.Unlock()
 	e.slack.Scopes = slices.DeleteFunc(slices.Clone(e.slack.Scopes), func(s string) bool { return strings.HasSuffix(s, ":history") })
 	out = c.StartRun(t.Context(), call)
-	require.Equal(t, chat.Refused, out.Outcome)
-	require.Contains(t, out.Why, "Ask an operator")
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unreadable}, out.Result)
+	require.Equal(t, "I can't read this thread, so I started nothing. Ask an operator to check my access to this channel", out.Why)
 	require.Empty(t, e.runs.starts)
 }
 
-// TestARunWhoseMessageSlackDoesNotShowYet waits for the message instead of starting a run that lacks it.
+// TestAnEarlierTryThatStartedTheRun finds the run when Slack can't be read on the next try, and doesn't say that nothing
+// started. When the inbox doesn't answer either, the answer is unsure.
+func TestAnEarlierTryThatStartedTheRun(t *testing.T) {
+	e, c, _, call := talkAsked(t)
+	first := c.StartRun(t.Context(), call)
+	require.Equal(t, chat.Done, first.Outcome)
+	e.slack.Limited = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" }
+	again := c.StartRun(t.Context(), call)
+	require.Equal(t, first, again)
+	require.Len(t, e.runs.starts, 1)
+
+	call.Message = e.slack.Add(fakeslack.Post{Channel: "C1", Thread: call.Place.Thread, User: "UALICE", Text: "build that", Bot: fakeslack.Human})
+	e.status = func(r *http.Request) int { return http.StatusServiceUnavailable }
+	require.Equal(t, chat.Uncertain, c.StartRun(t.Context(), call).Outcome)
+}
+
+// TestARunWhoseMessageSlackDoesNotShowYet starts nothing, and says to ask again.
 func TestARunWhoseMessageSlackDoesNotShowYet(t *testing.T) {
 	e, c, _, call := talkAsked(t)
 	call.Message = fmt.Sprintf("%d.000009", time.Now().Unix()+5)
 	out := c.StartRun(t.Context(), call)
-	require.Equal(t, chat.Later, out.Outcome)
+	require.Equal(t, chat.Unreadable, out.Reason)
+	require.Empty(t, e.runs.starts)
+}
+
+// TestARunFollowsTheLinksOfTheWholeThread reads a message that an earlier message of the thread links to, newest links
+// first and at most as many as an agent follows, and says what it left out. Those of another channel and those over
+// the limit show as missing.
+func TestARunFollowsTheLinksOfTheWholeThread(t *testing.T) {
+	e, c, place := chatting(t)
+	e.runs.requests = map[string][]inbox.RequestItem{"alice": {{Workflow: "w", Version: "v1", Text: "build this", ThreadInput: "talk"}}}
+	link := func(channel, ts string) string {
+		return fmt.Sprintf("<https://team.slack.com/archives/%s/p%s>", channel, strings.ReplaceAll(ts, ".", ""))
+	}
+	for i := range 4 {
+		ts := e.slack.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: fmt.Sprintf("design %d", i), Bot: fakeslack.Human})
+		e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UBOB", Text: "see " + link("C1", ts), Bot: fakeslack.Human})
+	}
+	elsewhere := e.slack.Add(fakeslack.Post{Channel: "C2", User: "UBOB", Text: "said elsewhere", Bot: fakeslack.Human})
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UBOB", Text: "and " + link("C2", elsewhere), Bot: fakeslack.Human})
+	ask := e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", Text: "build this", Bot: fakeslack.Human})
+	out := c.StartRun(t.Context(), chat.StartCall{Place: place, Person: "UALICE", Message: ask, Namespace: "team-a", Workflow: "w", Version: "v1", ThreadInput: "talk"})
+	require.Equal(t, chat.Done, out.Outcome, out.Reason)
+	messages, talk := talkOfRun(t, e, out.Run.ID)
+	var texts []string
+	for _, m := range messages {
+		texts = append(texts, m[2])
+	}
+	require.NotContains(t, texts, "said elsewhere")
+	require.Contains(t, texts, "design 3", "the newest link is followed")
+	require.Equal(t, []any{engine.MissingLink}, talk["missing"], "the link of another channel and those over the limit show as missing")
+	followed := 0
+	for _, text := range texts {
+		if strings.HasPrefix(text, "design ") {
+			followed++
+		}
+	}
+	require.Equal(t, maxLinks-1, followed, "the limit counts the link of the other channel too")
+}
+
+// TestALinkThatCannotBeReadForNow starts nothing, and a link that Slack refuses is missing.
+func TestALinkThatCannotBeReadForNow(t *testing.T) {
+	e, c, place, call := talkAsked(t)
+	other := e.slack.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: "the design", Bot: fakeslack.Human})
+	call.Message = e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", Text: "build this " + fmt.Sprintf("<https://team.slack.com/archives/C1/p%s>", strings.ReplaceAll(other, ".", "")), Bot: fakeslack.Human})
+	e.slack.Fail = func(p fakeslack.Post) bool { return p.Method == "conversations.replies" && p.TS == other }
+	out := c.StartRun(t.Context(), call)
+	require.Equal(t, chat.Unreadable, out.Reason)
+	require.Empty(t, e.runs.starts)
+
+	e.slack.Fail = nil
+	e.slack.Gone = true
+	call.Message = e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", Text: "build this <https://team.slack.com/archives/C1/p1700000000999999>", Bot: fakeslack.Human})
+	out = c.StartRun(t.Context(), call)
+	require.Equal(t, chat.Done, out.Outcome, out.Reason)
+	_, talk := talkOfRun(t, e, out.Run.ID)
+	require.Equal(t, []any{engine.MissingLink}, talk["missing"])
+}
+
+// TestTheThreadGoesUpToTheClick leaves out what was said after the moment in the call, in the thread and in a linked
+// thread, and keeps the message that asked.
+func TestTheThreadGoesUpToTheClick(t *testing.T) {
+	e, c, place, call := talkAsked(t)
+	at := func(offset int) string {
+		return fmt.Sprintf("%d.000001", time.Now().Add(-time.Hour).Unix()+int64(offset))
+	}
+	for _, m := range []struct {
+		offset int
+		text   string
+	}{{-30, "before the phrase"}, {-10, "while the card was open"}, {10, "after the click"}} {
+		e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UBOB", TS: at(m.offset), Text: m.text, Bot: fakeslack.Human})
+	}
+	design := e.slack.Add(fakeslack.Post{Channel: "C1", User: "UBOB", TS: at(-40), Text: "the design", Bot: fakeslack.Human})
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: design, User: "UBOB", TS: at(-15), Text: "design note", Bot: fakeslack.Human})
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: design, User: "UBOB", TS: at(15), Text: "design note after the click", Bot: fakeslack.Human})
+	call.Message = e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", TS: at(-20), Text: "build this <https://team.slack.com/archives/C1/p" + strings.ReplaceAll(design, ".", "") + ">", Bot: fakeslack.Human})
+	call.Until = time.Unix(time.Now().Add(-time.Hour).Unix(), 0)
+	out := c.StartRun(t.Context(), call)
+	require.Equal(t, chat.Done, out.Outcome, out.Reason)
+	messages, _ := talkOfRun(t, e, out.Run.ID)
+	var texts []string
+	for _, m := range messages {
+		texts = append(texts, m[2])
+	}
+	require.NotContains(t, texts, "after the click")
+	require.NotContains(t, texts, "design note after the click")
+	require.Contains(t, texts, "while the card was open")
+	require.Contains(t, texts, "the design")
+}
+
+// TestARunWithNoRoomForItsMessage starts nothing, and says what to do.
+func TestARunWithNoRoomForItsMessage(t *testing.T) {
+	e, c, _, call := talkAsked(t)
+	call.Input = map[string]any{"repo": strings.Repeat("&", 10_900)}
+	out := c.StartRun(t.Context(), call)
+	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.TooLarge}, out.Result)
+	require.Equal(t, "there is no room left for this message beside the rest of the run's input, so I started nothing. Write less after the phrase, or ask an operator to shorten the phrase's input", out.Why)
 	require.Empty(t, e.runs.starts)
 }
 
@@ -175,4 +289,34 @@ func TestALongThreadFitsTheRunsInput(t *testing.T) {
 	require.LessOrEqual(t, len(encoded), inbox.MaxStartInput)
 	require.Positive(t, talk["omitted"], "the value says that messages are left out")
 	require.Equal(t, []string{"person", "alice", "build this"}, messages[len(messages)-1], "the newest message stays")
+	raw, marks := 0, 0
+	for _, m := range messages {
+		raw += len(m[2])
+		marks += strings.Count(m[2], "<")
+	}
+	require.Positive(t, marks, "Slack's &lt; reaches the run as <")
+	require.GreaterOrEqual(t, len(encoded), raw+5*marks, "each < takes 6 bytes of the JSON that the limit measures")
+	require.Greater(t, len(encoded), inbox.MaxStartInput/2, "the input is filled, not emptied")
+}
+
+// TestTheThreadGoesUpToThePhraseWithoutACard leaves out what was said after the phrase's message, in the thread and in a
+// linked thread.
+func TestTheThreadGoesUpToThePhraseWithoutACard(t *testing.T) {
+	e, c, place, call := talkAsked(t)
+	design := e.slack.Add(fakeslack.Post{Channel: "C1", User: "UBOB", Text: "the design", Bot: fakeslack.Human})
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: design, User: "UBOB", Text: "design note before", Bot: fakeslack.Human})
+	call.Message = e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UALICE", Text: "build this <https://team.slack.com/archives/C1/p" + strings.ReplaceAll(design, ".", "") + ">", Bot: fakeslack.Human})
+	time.Sleep(1100 * time.Millisecond)
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: design, User: "UBOB", Text: "design note after", Bot: fakeslack.Human})
+	e.slack.Add(fakeslack.Post{Channel: "C1", Thread: place.Thread, User: "UBOB", Text: "said after the phrase", Bot: fakeslack.Human})
+	out := c.StartRun(t.Context(), call)
+	require.Equal(t, chat.Done, out.Outcome, out.Reason)
+	messages, _ := talkOfRun(t, e, out.Run.ID)
+	var texts []string
+	for _, m := range messages {
+		texts = append(texts, m[2])
+	}
+	require.NotContains(t, texts, "said after the phrase")
+	require.NotContains(t, texts, "design note after")
+	require.Contains(t, texts, "the design")
 }

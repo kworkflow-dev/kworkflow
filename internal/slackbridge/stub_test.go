@@ -80,6 +80,7 @@ type stubInbox struct {
 type startBody struct {
 	Input               map[string]any
 	ID, Version, Thread string
+	Find                bool
 	as                  string
 }
 
@@ -93,6 +94,12 @@ func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) 
 	run := "run/" + r.PathValue("rest") + "/api" + ids.Short(body.as+body.ID)
 	if _, dup := s.starts[run]; dup {
 		writeJSON(w, inbox.Started{ID: run})
+		return
+	}
+	if body.Find {
+		w.Header().Set(httpx.ReasonHeader, inbox.NoRun)
+		w.WriteHeader(http.StatusNotFound)
+		writeJSON(w, map[string]string{"error": "no run has this id"})
 		return
 	}
 	if !slices.ContainsFunc(s.requests[body.as], func(q inbox.RequestItem) bool {

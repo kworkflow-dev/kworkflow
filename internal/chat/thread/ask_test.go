@@ -66,6 +66,9 @@ func TestWhatAnAskGets(t *testing.T) {
 		"it reads the thread": {text: "can you build this?", change: func(w *world, _ *chat.Event) {
 			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
 		}, card: "<@UALICE>, shall I start this?\nteam-a/build\ntalk: what this thread says\n[Start]\n[Cancel]"},
+		"it reads the thread, so nothing is left out": {text: "build this, the plan is above", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+		}, card: "<@UALICE>, shall I start this?\nteam-a/build\ntalk: what this thread says\n[Start]\n[Cancel]"},
 		"it has a file":               {text: "fix issue 78", change: func(_ *world, e *chat.Event) { e.Message.Files = []string{"log.txt"} }, card: strings.Replace(card, "\n[Start]", "\n~ Left out: what you attached. Once it has started, reply here with anything it should know.\n[Start]", 1)},
 		"nothing that anybody offers": {text: "hello", note: "I don't know what to start for that. You can ask me one of these:\n{c:fix issue <issue>}\n{c:audit <repo>}"},
 		"nothing is offered":          {text: "hello", change: func(w *world, _ *chat.Event) { w.Offer() }},
@@ -88,6 +91,10 @@ func TestWhatAnAskGets(t *testing.T) {
 		"the inbox refuses": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Always("StartRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Forbidden}})
 		}, note: "I can't start that. Try again later."},
+		"the thread can't be read for now": {text: "build this", change: func(w *world, _ *chat.Event) {
+			w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Text: "build this", ThreadInput: "talk"})...)
+			w.Always("StartRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Unreadable}, Why: "I couldn't read this thread, so I started nothing. Ask again in a minute"})
+		}, note: "I can't start that: I couldn't read this thread, so I started nothing. Ask again in a minute."},
 		"the record refuses the question": {text: "fix issue 78", change: func(w *world, _ *chat.Event) {
 			w.Always("Requests", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.PersonRefused}})
 		}, note: maybeKept},
@@ -335,4 +342,40 @@ func TestACardForAThreadThatTheServiceRefuses(t *testing.T) {
 	w.after(0, func() { w.deliver(e) })
 	w.lives()
 	require.Equal(t, []string{askWrite}, w.told(alice))
+}
+
+// TestACardReadsTheThreadUpToTheClick tells the start the moment of the click, because people add to the thread
+// while the card is open, and the moment of the message when nobody clicks.
+func TestACardReadsTheThreadUpToTheClick(t *testing.T) {
+	w, e := newAsk(t, bot+"can you build this?")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
+	var clicked time.Time
+	w.after(0, func() { w.deliver(e) })
+	w.after(time.Minute, func() {
+		var card chattest.Message
+		for _, m := range w.Posts() {
+			if m.To == "" {
+				card = m
+			}
+		}
+		click := w.Click(card, alice, "Start")
+		clicked = click.Click.At
+		w.deliver(click)
+	})
+	w.after(2*time.Minute, func() {
+		calls := w.StartCalls()
+		require.Len(t, calls, 1)
+		require.Equal(t, "talk", calls[0].ThreadInput)
+		require.Equal(t, clicked, calls[0].Until)
+		require.True(t, calls[0].Until.After(e.Message.At))
+	})
+	w.after(3*time.Minute, w.endAsked)
+	w.lives()
+
+	w, e = newAsk(t, bot+"build this")
+	w.Offer(append(offers, chat.Request{Namespace: "team-a", Workflow: "build", Version: "v1", Text: "build this", ThreadInput: "talk"})...)
+	w.after(0, func() { w.deliver(e) })
+	w.after(time.Minute, func() { require.Equal(t, e.Message.At, w.StartCalls()[0].Until) })
+	w.after(2*time.Minute, w.endAsked)
+	w.lives()
 }

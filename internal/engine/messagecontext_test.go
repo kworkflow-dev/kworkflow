@@ -499,6 +499,9 @@ func TestWhatAThreadGivesARun(t *testing.T) {
 	if got["omitted"] != float64(6) || len(got["messages"].([]any)) != 1 || got["messages"].([]any)[0].(map[string]any)["author"] != "alice" {
 		t.Errorf("the thread is %s, want 6 left out and alice's message", b)
 	}
+	if _, has := got["requests"]; has {
+		t.Errorf("the thread is %s, and it lists the phrases that the agent may get", b)
+	}
 	empty, _ := json.Marshal((&engine.MessageContext{At: at}).Talk())
 	if want := `{"omitted":0,"messages":[]}`; string(empty) != want {
 		t.Errorf("an empty thread is %s, want %s", empty, want)

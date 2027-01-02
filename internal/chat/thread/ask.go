@@ -215,7 +215,7 @@ func (t *thread) began(message string) bool {
 func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, at time.Time) (r chat.Started, outcome string) {
 	var a *Activities
 	who := q.person()
-	call := chat.StartCall{Place: t.in.Place, Person: who, Message: message, Namespace: w.Namespace, Workflow: w.Workflow, Version: w.Version, Input: w.Input, ThreadInput: w.ThreadInput}
+	call := chat.StartCall{Place: t.in.Place, Person: who, Message: message, Namespace: w.Namespace, Workflow: w.Workflow, Version: w.Version, Input: w.Input, ThreadInput: w.ThreadInput, Until: at}
 	t.Starting = &Starting{Message: message, About: w.about(), At: at}
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, t.patience(q.Message.ID)), a.StartRun, Call[chat.StartCall]{Place: t.in.Place, Call: call, Cause: q.Cause}).Get(ctx, &r); err != nil {
 		r.Result = lostAnswer
@@ -276,7 +276,7 @@ func (t *thread) propose(ctx workflow.Context, q Queued, f Fit, attached bool) s
 		return "too_long"
 	}
 	var left []string
-	if f.Rest != "" {
+	if f.Rest != "" && f.ThreadInput == "" {
 		left = append(left, strconv.Quote(truncate(f.Rest, maxLeft)))
 	}
 	if attached {

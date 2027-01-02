@@ -193,26 +193,35 @@ and a prompt gets the JSON that the channel's agent gets:
 ```
 
 Messages have the fields that [the agent reads](#what-the-agent-knows-of-a-thread), and `missing` lists
-what the bridge couldn't read. The bridge reads the thread and the messages of the same channel that people linked in it,
-with the agent's reader. In a channel without a thread, it is the phrase's own message. Phrases don't work in
-direct messages. What others said is not the starter's word, so put it in an agent step's `data`, as the
+what the bridge couldn't read or left out. The bridge reads the thread up to the moment of the click on the card,
+or up to the phrase when there is no card, and the messages of the same channel that a message of the thread links to,
+the newest link first, up to three. A link over the limit or to another channel is in `missing`. A forwarded message
+can carry text from another channel. In a channel without a thread, the value is the phrase's own message. What others said is not the starter's word, so put it in an agent step's `data`, as the
 [example](../examples/review-panel/README.md) does.
 
-- **Size.** The oldest messages after the first of the thread go until the input fits the run's
-  [64 KiB](runtime.md#starting-a-run). `omitted` counts them.
+- **Size.** At most 32 KiB, and less when the run's other input is large. The oldest messages after the first of the
+  thread go until the input fits the run's [64 KiB](runtime.md#starting-a-run). `omitted` counts them. When not even
+  the phrase's own message fits, no run starts, and the person hears: "I can't start that: there is no room left for
+  this message beside the rest of the run's input, so I started nothing. Write less after the phrase, or ask an
+  operator to shorten the phrase's input."
 - **Who can read it.** Everybody who can read the run, whether or not they were in the channel. It is in
   Temporal's history as part of the input. [What a run keeps of a thread](auth.md#what-a-run-keeps-of-a-thread)
   has the rest.
-- **When the thread can't be read.** No run starts. The person gets a private note: "I can't start that: I
-  couldn't read this thread, and this run needs what it says. Ask again in a minute", or "... Ask an operator to
-  check my access to this channel". The bridge tries for a while first. A message that Slack delivers twice, or a
-  bridge that restarts between the read and the start, gives one run, with what the first read found.
+- **When the thread or a link can't be read.** No run starts, and the person gets a private note within about
+  two minutes: "I can't start that: I couldn't read this thread, so I started nothing. Ask again in a minute", or
+  "... I can't read this thread, so I started nothing. Ask an operator to check my access to this channel". A link that
+  Slack refuses goes to `missing` instead. When an earlier try may have started the run, the bridge asks the inbox
+  for it first, and a run that exists is the answer. A message that Slack delivers twice, or a bridge that restarts
+  between the read and the start, gives one run, with what the first read found.
+- **The card.** It doesn't say "Left out" for a phrase with `threadInput`, because the run has that message.
 - **A command reads no thread.** Where a note would show a `/kw start` line, it says to write the phrase here
   instead, or that an operator has to change one of two identical phrases.
 
 Tests: `TestARunThatReadsItsThread`, `TestARunWithoutAThreadReadsOneMessage`, `TestARunThatReadsALinkedMessage`,
-`TestARunThatCannotReadItsThread`, `TestARunWhoseMessageSlackDoesNotShowYet`, `TestALongThreadFitsTheRunsInput`,
-`TestWhatAnAskGets` and `TestAThreadInputReachesTheRun`.
+`TestARunThatCannotReadItsThread`, `TestAnEarlierTryThatStartedTheRun`, `TestARunWhoseMessageSlackDoesNotShowYet`,
+`TestARunFollowsTheLinksOfTheWholeThread`, `TestALinkThatCannotBeReadForNow`, `TestTheThreadGoesUpToTheClick`,
+`TestARunWithNoRoomForItsMessage`, `TestALongThreadFitsTheRunsInput`, `TestWhatAnAskGets`,
+`TestACardReadsTheThreadUpToTheClick` and `TestAThreadInputReachesTheRun`.
 
 ### What a reply gets back
 

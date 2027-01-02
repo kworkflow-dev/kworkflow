@@ -536,11 +536,13 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	// The place names the work by what was asked, and not by what the thread said, which a repeat of the call reads again.
 	about := r.about()
 	if call.ThreadInput != "" {
-		talk, err := c.talkOf(ctx, call.Place, call.Message, call.ThreadInput, call.Input)
+		talk, err := c.talkOf(ctx, call.Place, call.Message, call.ThreadInput, call.Input, call.Until)
+		if errors.Is(err, errNoRoom) {
+			c.logger.InfoContext(ctx, "a thread's call", "call", "start_run", "channel", at.channel, "thread", at.ts, "outcome", chat.Refused, "reason", chat.TooLarge)
+			return chat.Started{Outcome: chat.Refused, Reason: chat.TooLarge, Why: noRoomWhy}
+		}
 		if err != nil {
-			out.Result = c.ended(ctx, "start_run", at, err, false)
-			out.Why = unreadWhy(out.Outcome)
-			return out
+			return c.unread(ctx, at, r, person, err)
 		}
 		r.Input = map[string]any{}
 		maps.Copy(r.Input, call.Input)
@@ -555,27 +557,48 @@ func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Star
 	return out
 }
 
-// unreadWhy is what the person hears when a run that needs the thread's words can't start, after "I can't start that:".
-func unreadWhy(outcome chat.Outcome) string {
-	if outcome == chat.Refused {
-		return "I can't read this thread, and this run needs what it says. Ask an operator to check my access to this channel"
-	}
-	return "I couldn't read this thread, and this run needs what it says. Ask again in a minute"
-}
+// What the person hears after "I can't start that:" when a run that needs what the thread said can't start.
+const (
+	unreadWhy   = "I couldn't read this thread, so I started nothing. Ask again in a minute"
+	noAccessWhy = "I can't read this thread, so I started nothing. Ask an operator to check my access to this channel"
+	noRoomWhy   = "there is no room left for this message beside the rest of the run's input, so I started nothing. Write less after the phrase, or ask an operator to shorten the phrase's input"
+)
 
 // errNotShownYet is a message that the thread's read doesn't show yet.
 var errNotShownYet = errors.New("slack doesn't show the message yet")
 
+// errNoRoom is a message that doesn't fit into the run's input beside the rest of it.
+var errNoRoom = errors.New("the message doesn't fit the run's input")
+
+// unread answers a start whose thread couldn't be read. An earlier try may have started the run and lost its answer,
+// so the inbox says first. With no run, nothing started and the person hears that now, not after the thread's
+// retries (TestARunThatCannotReadItsThread).
+func (c *Chat) unread(ctx context.Context, at spot, r request, person account, err error) chat.Started {
+	run, found, askErr := c.inbox.find(ctx, r, person)
+	switch {
+	case askErr != nil:
+		return chat.Started{Result: c.ended(ctx, "start_run", at, askErr, true)}
+	case found:
+		return chat.Started{Outcome: chat.Done, Run: run}
+	}
+	read := c.ended(ctx, "start_run", at, err, false)
+	why := unreadWhy
+	if read.Outcome == chat.Refused {
+		why = noAccessWhy
+	}
+	return chat.Started{Outcome: chat.Refused, Reason: chat.Unreadable, Why: why}
+}
+
 // talkOf is what the thread says of the message that asks for a run, sized to fit beside input under key. It fails
 // when the thread can't be read, so that no run starts without it (TestARunThatCannotReadItsThread).
-func (c *Chat) talkOf(ctx context.Context, at chat.Place, message, key string, input map[string]any) (*engine.TurnContext, error) {
+func (c *Chat) talkOf(ctx context.Context, at chat.Place, message, key string, input map[string]any, until time.Time) (*engine.TurnContext, error) {
 	in := spotOf(at, "")
 	var thread []slack.Message
 	var err error
 	if in.ts == "" {
-		thread, err = c.readMessage(ctx, in.channel, message)
+		thread, err = c.readAround(ctx, in.channel, "", message, 1)
 	} else {
-		thread, err = c.readAround(ctx, in.channel, in.ts, message)
+		thread, err = c.readAround(ctx, in.channel, in.ts, message, 999)
 	}
 	if err != nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.context.error", causeOf(err)))
@@ -587,31 +610,22 @@ func (c *Chat) talkOf(ctx context.Context, at chat.Place, message, key string, i
 		return nil, errNotShownYet
 	}
 	encoded, _ := json.Marshal(input)
-	around, _, _, err := c.around(ctx, at.Workspace, in, thread[i].Msg, thread, nil, aimed{size: min(engine.MaxContextSize, max(inbox.MaxStartInput-len(encoded)-len(key)-8, 1)), includeMessage: true})
+	around, _, _, err := c.around(ctx, at.Workspace, in, thread[i].Msg, thread, nil, aimed{size: min(engine.MaxContextSize, max(inbox.MaxStartInput-len(encoded)-len(key)-8, 1)), forRun: true, until: until})
 	if err != nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.context.error", causeOf(err)))
 		return nil, err
 	}
+	if !slices.ContainsFunc(around.Messages, func(m engine.ContextMessage) bool { return m.At.Equal(around.At) }) {
+		return nil, errNoRoom
+	}
 	return around.Talk(), nil
-}
-
-// readMessage reads the message at ts of a channel that shows it without a thread.
-func (b *apis) readMessage(ctx context.Context, channel, ts string) (read []slack.Message, err error) {
-	err = b.whenAllowed(func() error {
-		res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: channel, Latest: ts, Inclusive: true, Limit: 1, IncludeAllMetadata: true})
-		if err == nil {
-			read = res.Messages
-		}
-		return err
-	})
-	return read, err
 }
 
 // contextOf is what the thread says around the message with the ID message, whose text gets names in place of
 // mentions of those who wrote there. When Slack doesn't show that message yet, or shows nothing, it is text alone.
 func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (named string, around *engine.MessageContext, elsewhere bool, err error) {
 	in := spotOf(at, "")
-	thread, unread := c.readAround(ctx, in.channel, in.ts, message)
+	thread, unread := c.readAround(ctx, in.channel, in.ts, message, 999)
 	msg := slack.Msg{Timestamp: message, ThreadTimestamp: in.ts, Text: escape(text)}
 	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
 		msg = thread[i].Msg

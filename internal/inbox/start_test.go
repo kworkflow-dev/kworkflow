@@ -170,6 +170,20 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, id, again)
 	})
 
+	t.Run("a find answers with the run of a key and starts nothing", func(t *testing.T) {
+		ib := *ib
+		run, err := ib.StartRun(t.Context(), Person(Identity{User: "alice"}, ""), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "k1", Find: true})
+		require.NoError(t, err)
+		require.Equal(t, Started{ID: id}, run)
+		_, err = ib.StartRun(t.Context(), Person(Identity{User: "alice"}, ""), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "nobody-started-this", Find: true})
+		var se *httpx.StatusError
+		require.ErrorAs(t, err, &se)
+		require.Equal(t, http.StatusNotFound, se.Status)
+		require.Equal(t, NoRun, se.Reason)
+		_, err = ib.StartRun(t.Context(), Person(Identity{User: "alice"}, ""), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Find: true})
+		require.Error(t, err, "a find needs a key")
+	})
+
 	t.Run("a retry returns the run of a person who may no longer start one", func(t *testing.T) {
 		ib := *ib
 		ib.Access = readableBy{}

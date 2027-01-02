@@ -42,7 +42,7 @@ func (f *Fake) Requests(ctx context.Context, _ chat.RequestsCall) chat.Requests 
 func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 	fault, r, stop := f.begin(ctx, "StartRun")
 	if stop {
-		return chat.Started{Result: r}
+		return chat.Started{Result: r, Why: fault.Why}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -54,7 +54,7 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 	if id == "" {
 		id = fmt.Sprintf("run/%s/%s/%s-%d", call.Namespace, call.Workflow, call.Place.Channel, len(f.started)+1)
 		f.started[call.Message], f.open[key] = id, id
-		f.starts = append(f.starts, id)
+		f.starts, f.askedRuns = append(f.starts, id), append(f.askedRuns, call)
 		var run inbox.RunDetail
 		run.ID, run.Workflow, run.Status = id, call.Workflow, string(engine.ExecutionRunning)
 		run.Title = fmt.Sprint(call.Input)

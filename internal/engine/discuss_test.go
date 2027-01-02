@@ -148,6 +148,9 @@ func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
 		t.Errorf("message refused with %v, late approval of the closed task refused with %v", first.rejected, stale.rejected)
 	}
 	wantRows(t, *moved, "plan succeeded x2 after ok replied", "ok running x2 asks plan", "code pending")
+	for i := range moved.Decisions {
+		moved.Decisions[i].At = time.Time{}
+	}
 	if want := []engine.TaskDecision{{Task: gateID(1), Step: "ok", Outcome: engine.OutcomeReplied, Bridged: true}}; !slices.Equal(moved.Decisions, want) {
 		t.Errorf("decisions = %+v, want %+v", moved.Decisions, want)
 	}

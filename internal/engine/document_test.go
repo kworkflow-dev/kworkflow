@@ -321,7 +321,10 @@ func TestAnApprovalBeforeTheFirstVersionNamesNoDocument(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "There's no Plan yet.", g.opened[gateID(1)].Body)
 	require.Nil(t, g.opened[gateID(1)].Document, "no version 0")
-	require.Empty(t, queryStatus(t, env).Documents, "a document with no version isn't listed")
+	status := queryStatus(t, env)
+	require.Empty(t, status.Documents, "a document with no version isn't listed")
+	require.Len(t, status.Decisions, 1)
+	require.Zero(t, status.Decisions[0].Version)
 }
 
 func TestAnApprovalNamesTheDocumentItShows(t *testing.T) {
@@ -333,6 +336,9 @@ func TestAnApprovalNamesTheDocumentItShows(t *testing.T) {
 	_, err := run(t, env, def, nil)
 	require.NoError(t, err)
 	require.Equal(t, &engine.TaskDocument{Step: "plan", Name: "Plan", Version: 1}, g.opened[gateID(1)].Document)
+	decisions := queryStatus(t, env).Decisions
+	require.Len(t, decisions, 1)
+	require.Equal(t, 1, decisions[0].Version, "the decision is for the version that the approval showed")
 }
 
 func TestTheDocumentsAnswerFitsTemporalsLimitForTextThatEscapesBadly(t *testing.T) {

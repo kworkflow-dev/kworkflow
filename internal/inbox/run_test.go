@@ -131,7 +131,7 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, "Running", v.Status)
 	require.Equal(t, []engine.StepStatus{engine.StatusSucceeded, engine.StatusRunning}, statuses(v))
 	decided := engine.TaskDecision{Task: engine.RunID("team-a", trigger, "1") + "/s/first/v1/h", Step: "first", Outcome: engine.OutcomeApproved}
-	require.Equal(t, []engine.TaskDecision{decided}, v.Decisions)
+	require.Equal(t, []engine.TaskDecision{decided}, undated(t, v.Decisions))
 	require.False(t, v.Truncated)
 	task := v.Tasks[0]
 	require.NotNil(t, task.DeadlineAt, "the step's timeout")
@@ -216,7 +216,7 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, []engine.StepStatus{engine.StatusSucceeded, engine.StatusSucceeded}, statuses(v))
 	require.Empty(t, v.Tasks)
 	require.NotContains(t, raw, "output", "a completed run's output is a payload")
-	require.Equal(t, []engine.TaskDecision{decided, {Task: task.ID, Step: "ok", Outcome: engine.OutcomeApproved}}, v.Decisions)
+	require.Equal(t, []engine.TaskDecision{decided, {Task: task.ID, Step: "ok", Outcome: engine.OutcomeApproved}}, undated(t, v.Decisions))
 	require.False(t, v.Declined)
 	require.NotContains(t, raw, "alice", "who decided is step output")
 
@@ -764,4 +764,15 @@ steps: [{name: work, agent: {agentRef: {name: planner}, message: Work.}}]
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &closed))
 	require.Len(t, closed.Documents, 1)
 	require.Equal(t, "Step one.\nStep two.", closed.Documents[0].Versions[0].Text)
+}
+
+// undated is decisions without their times, each of which it wants set.
+func undated(t *testing.T, decisions []engine.TaskDecision) []engine.TaskDecision {
+	t.Helper()
+	out := slices.Clone(decisions)
+	for i := range out {
+		require.False(t, out[i].At.IsZero(), "a decision has its time")
+		out[i].At = time.Time{}
+	}
+	return out
 }

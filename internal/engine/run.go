@@ -1379,7 +1379,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	if err != nil {
 		return StepResult{}, err
 	}
-	r.decided(opts.WorkflowID, step.Name, d)
+	r.decided(ctx, opts.WorkflowID, step.Name, task.Document, d)
 	if d.TimedOut && (policy.FailOnDeadline || !step.Approval.ContinueOnReject) {
 		return StepResult{}, finalError(ErrHumanDeadline, "no decision before the deadline")
 	}

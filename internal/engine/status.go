@@ -141,6 +141,10 @@ type TaskDecision struct {
 	Outcome string `json:"outcome"`
 	// Bridged says that a bridge answered for the person.
 	Bridged bool `json:"bridged,omitempty"`
+	// At is when the run took the decision.
+	At time.Time `json:"at,omitzero"`
+	// Version is the version of the document that the approval showed, or 0 without one.
+	Version int `json:"version,omitempty"`
 }
 
 // reading is the approval whose message the run is answering, or "".
@@ -178,8 +182,8 @@ func latest[T any](list []T, v T, n int) []T {
 	return slices.Delete(list, 0, max(0, len(list)-n))
 }
 
-// decided records how the approval task of step ended.
-func (r *runner) decided(task, step string, d Decision) {
+// decided records how the approval task of step ended, and when, for the version of doc that it showed.
+func (r *runner) decided(ctx workflow.Context, task, step string, doc *TaskDocument, d Decision) {
 	outcome := OutcomeRejected
 	switch {
 	case d.Replied:
@@ -189,7 +193,11 @@ func (r *runner) decided(task, step string, d Decision) {
 	case d.Approved:
 		outcome = OutcomeApproved
 	}
-	r.decisions = latest(r.decisions, TaskDecision{Task: task, Step: step, Outcome: outcome, Bridged: d.Via != ""}, MaxDecisions)
+	decision := TaskDecision{Task: task, Step: step, Outcome: outcome, Bridged: d.Via != "", At: workflow.Now(ctx)}
+	if doc != nil {
+		decision.Version = doc.Version
+	}
+	r.decisions = latest(r.decisions, decision, MaxDecisions)
 }
 
 // RunClient is the part of the Temporal client ReadRun uses.

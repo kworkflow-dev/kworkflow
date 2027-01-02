@@ -1360,7 +1360,9 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   - `decisions` lists how the run's latest 20 approvals ended, each with its `task` ID, `step`
     and `outcome`: `approved`, `rejected`, `timed_out`, or `replied` when a message sent the run
     back from an approval. `bridged` marks one that a bridge answered for a
-    person. It leaves out who decided and why.
+    person. `at` is when the run took the decision, and `version` is the version of the
+    document that the approval showed, left out for an approval without one. It leaves out who
+    decided and why (test `TestDecisionsSayHowApprovalsEnded`).
   - `reading` is an approval that shows a document, while the agent answers the message that ended its task. It stays
     until the run reaches the approval again or starts another stage ([a message at an approval](#a-message-at-an-approval)).
   - `declined` is true when nobody approved the last approval and the run did nothing after it,

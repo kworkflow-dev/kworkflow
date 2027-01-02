@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -172,7 +173,16 @@ func TestDecisionsSayHowApprovalsEnded(t *testing.T) {
 			if _, err := run(t, env, definition(tt.steps...), map[string]any{"v": "1"}); err != nil {
 				t.Fatal(err)
 			}
-			if got := queryStatus(t, env); !reflect.DeepEqual(got.Decisions, tt.want) || got.Declined != tt.declined {
+			got := queryStatus(t, env)
+			encoded, err := json.Marshal(got.Decisions)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), "alice", "a decision leaves out who decided")
+			require.NotContains(t, string(encoded), "secret", "a decision leaves out why")
+			for i := range got.Decisions {
+				require.False(t, got.Decisions[i].At.IsZero(), "a decision has its time")
+				got.Decisions[i].At = time.Time{}
+			}
+			if !reflect.DeepEqual(got.Decisions, tt.want) || got.Declined != tt.declined {
 				t.Errorf("decisions = %+v, declined = %t, want %+v, %t", got.Decisions, got.Declined, tt.want, tt.declined)
 			}
 		})
@@ -189,6 +199,7 @@ func TestTheStatusQueryKeepsTheLatestDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := queryStatus(t, env)
+	got.Decisions[engine.MaxDecisions-1].At = time.Time{}
 	want := engine.TaskDecision{Task: fmt.Sprintf("default-test-workflow-id/s/ok/v%d/h", loops), Step: "ok", Outcome: engine.OutcomeRejected}
 	if len(got.Decisions) != engine.MaxDecisions || got.Decisions[engine.MaxDecisions-1] != want {
 		t.Errorf("decisions = %+v, want the last %d, ending with %+v", got.Decisions, engine.MaxDecisions, want)
